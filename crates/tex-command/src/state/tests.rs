@@ -1,17 +1,13 @@
-use tex_state::glue::{GlueSpec, Order};
-use tex_state::provenance::OriginRecord;
-use tex_state::scaled::Scaled;
 use tex_state::token::{Catcode, OriginId, Token, TracedTokenWord};
-use tex_state::{DefinitionRef, GlueId, ProvenanceId, TokenListId};
+use tex_state::{DefinitionRef, TokenListId};
 
 use super::{CommandGroupError, CommandSemanticDiagnostic, CommandState};
 use crate::execution_scratch::ArgumentSetId;
 use crate::processor::AlignmentIdentity;
 use crate::token_collector::ClassifiedToken;
 use crate::{
-    AttemptDefinitionId, AttemptError, AttemptGlueId, AttemptPromotionDestination,
-    AttemptProvenanceId, AttemptTokenListId, CommandObservation, CommandObserver, InputReason,
-    InputTransition,
+    AttemptDefinitionId, AttemptError, AttemptPromotionDestination, AttemptTokenListId,
+    CommandObservation, CommandObserver, InputReason, InputTransition,
 };
 
 enum ResidentRoot<Attempt, Durable> {
@@ -69,27 +65,17 @@ fn admit_braced_macro_frame<G>(state: &mut CommandState<G>) -> ArgumentSetId<G> 
 
 struct ResidentPromotion<G> {
     tokens: Vec<ResidentRoot<AttemptTokenListId, TokenListId<G>>>,
-    glue: Vec<ResidentRoot<AttemptGlueId, GlueId<G>>>,
     definitions: Vec<ResidentRoot<AttemptDefinitionId, DefinitionRef<G>>>,
-    provenance: Vec<ResidentRoot<AttemptProvenanceId, ProvenanceId<G>>>,
 }
 
 impl<G> ResidentPromotion<G> {
     fn new(
         tokens: &[AttemptTokenListId],
-        glue: &[AttemptGlueId],
         definitions: &[AttemptDefinitionId],
-        provenance: &[AttemptProvenanceId],
     ) -> Self {
         Self {
             tokens: tokens.iter().copied().map(ResidentRoot::Attempt).collect(),
-            glue: glue.iter().copied().map(ResidentRoot::Attempt).collect(),
             definitions: definitions
-                .iter()
-                .copied()
-                .map(ResidentRoot::Attempt)
-                .collect(),
-            provenance: provenance
                 .iter()
                 .copied()
                 .map(ResidentRoot::Attempt)
@@ -104,24 +90,10 @@ impl<G> ResidentPromotion<G> {
         }
     }
 
-    fn glue(&self, index: usize) -> GlueId<G> {
-        match &self.glue[index] {
-            ResidentRoot::Durable(glue) => *glue,
-            ResidentRoot::Attempt(_) => panic!("glue root was not settled"),
-        }
-    }
-
     fn definition(&self, index: usize) -> &DefinitionRef<G> {
         match &self.definitions[index] {
             ResidentRoot::Durable(definition) => definition,
             ResidentRoot::Attempt(_) => panic!("definition root was not settled"),
-        }
-    }
-
-    fn provenance(&self, index: usize) -> ProvenanceId<G> {
-        match &self.provenance[index] {
-            ResidentRoot::Durable(provenance) => *provenance,
-            ResidentRoot::Attempt(_) => panic!("provenance root was not settled"),
         }
     }
 }
@@ -159,38 +131,6 @@ impl<G> AttemptPromotionDestination<G> for ResidentPromotion<G> {
         assert_ne!(matched, 0);
     }
 
-    fn glue_root_count(&self) -> usize {
-        self.glue.len()
-    }
-
-    fn glue_root(&self, index: usize) -> AttemptGlueId {
-        match self.glue[index] {
-            ResidentRoot::Attempt(root) => root,
-            ResidentRoot::Durable(_) => panic!("glue root settled before preflight ended"),
-        }
-    }
-
-    fn next_glue_root(&self) -> AttemptGlueId {
-        self.glue
-            .iter()
-            .find_map(|root| match root {
-                ResidentRoot::Attempt(root) => Some(*root),
-                ResidentRoot::Durable(_) => None,
-            })
-            .expect("glue root remains")
-    }
-
-    fn settle_glue_root(&mut self, source: AttemptGlueId, glue: GlueId<G>) {
-        let mut matched = 0;
-        for root in &mut self.glue {
-            if matches!(root, ResidentRoot::Attempt(candidate) if *candidate == source) {
-                *root = ResidentRoot::Durable(glue);
-                matched += 1;
-            }
-        }
-        assert_ne!(matched, 0);
-    }
-
     fn definition_root_count(&self) -> usize {
         self.definitions.len()
     }
@@ -221,38 +161,6 @@ impl<G> AttemptPromotionDestination<G> for ResidentPromotion<G> {
         for root in &mut self.definitions {
             if matches!(root, ResidentRoot::Attempt(candidate) if *candidate == source) {
                 *root = ResidentRoot::Durable(definition);
-                matched += 1;
-            }
-        }
-        assert_ne!(matched, 0);
-    }
-
-    fn provenance_root_count(&self) -> usize {
-        self.provenance.len()
-    }
-
-    fn provenance_root(&self, index: usize) -> AttemptProvenanceId {
-        match self.provenance[index] {
-            ResidentRoot::Attempt(root) => root,
-            ResidentRoot::Durable(_) => panic!("provenance root settled before preflight ended"),
-        }
-    }
-
-    fn next_provenance_root(&self) -> AttemptProvenanceId {
-        self.provenance
-            .iter()
-            .find_map(|root| match root {
-                ResidentRoot::Attempt(root) => Some(*root),
-                ResidentRoot::Durable(_) => None,
-            })
-            .expect("provenance root remains")
-    }
-
-    fn settle_provenance_root(&mut self, source: AttemptProvenanceId, provenance: ProvenanceId<G>) {
-        let mut matched = 0;
-        for root in &mut self.provenance {
-            if matches!(root, ResidentRoot::Attempt(candidate) if *candidate == source) {
-                *root = ResidentRoot::Durable(provenance);
                 matched += 1;
             }
         }
@@ -601,16 +509,6 @@ fn synchronous_attempt_child_scope_requires_an_active_operation() {
         .expect("parent closes normally");
 }
 
-fn glue(width: i32) -> GlueSpec {
-    GlueSpec {
-        width: Scaled::from_raw(width),
-        stretch: Scaled::from_raw(0),
-        stretch_order: Order::Normal,
-        shrink: Scaled::from_raw(0),
-        shrink_order: Order::Normal,
-    }
-}
-
 #[test]
 fn attempt_promotion_preserves_multiple_root_order_and_duplicates() {
     crate::test_harness::with_universe(|universe| {
@@ -626,7 +524,7 @@ fn attempt_promotion_preserves_multiple_root_order_and_duplicates() {
             .allocate_token_list([word('b')])
             .expect("second list");
 
-        let mut destination = ResidentPromotion::new(&[second, first, second], &[], &[], &[]);
+        let mut destination = ResidentPromotion::new(&[second, first, second], &[]);
         state
             .promote_attempt_roots_into(universe, &mut destination)
             .expect("promotion");
@@ -660,19 +558,8 @@ fn attempt_promotion_returns_mixed_roots_in_declared_order() {
             .allocate_token_list([word('x')])
             .expect("replacement text");
         let definition = attempt_definition(&mut state, &[word('#')], &[word('x')]);
-        let glue_root = state
-            .attempt
-            .arena_mut()
-            .allocate_glue(glue(42))
-            .expect("glue");
-        let provenance = state
-            .attempt
-            .arena_mut()
-            .allocate_provenance(OriginRecord::UnknownBootstrap)
-            .expect("provenance");
 
-        let mut destination =
-            ResidentPromotion::new(&[replacement], &[glue_root], &[definition], &[provenance]);
+        let mut destination = ResidentPromotion::new(&[replacement], &[definition]);
         state
             .promote_attempt_roots_into(universe, &mut destination)
             .expect("mixed promotion");
@@ -685,16 +572,11 @@ fn attempt_promotion_returns_mixed_roots_in_declared_order() {
                 .collect::<Vec<_>>(),
             &[word('x').token_word()]
         );
-        assert_eq!(admitted.glue(destination.glue(0)), glue(42));
         assert_eq!(
             admitted
                 .definition(*destination.definition(0))
                 .replacement_text(),
             &[word('x').token_word()]
-        );
-        assert_eq!(
-            admitted.provenance(destination.provenance(0)),
-            OriginRecord::UnknownBootstrap
         );
     });
 }
@@ -778,7 +660,7 @@ fn one_and_4096_resident_promotions_use_bounded_region_growth_and_keep_owners_st
             let warm: Vec<_> = (0..repetitions)
                 .map(|_| attempt_definition(&mut state, &[], &[word('w')]))
                 .collect();
-            let mut warm_destination = ResidentPromotion::new(&[], &[], &warm, &[]);
+            let mut warm_destination = ResidentPromotion::new(&[], &warm);
             state
                 .promote_attempt_roots_into(universe, &mut warm_destination)
                 .expect("warm resident promotion");
@@ -795,7 +677,7 @@ fn one_and_4096_resident_promotions_use_bounded_region_growth_and_keep_owners_st
             let definitions: Vec<_> = (0..repetitions)
                 .map(|_| attempt_definition(&mut state, &[], &[word('x')]))
                 .collect();
-            let mut destination = ResidentPromotion::new(&[], &[], &definitions, &[]);
+            let mut destination = ResidentPromotion::new(&[], &definitions);
             let state_address = std::ptr::from_ref(&state);
             let attempt_address = std::ptr::from_ref(state.attempt.arena());
             let roots_address = destination.definitions.as_ptr();
@@ -901,7 +783,7 @@ fn foreign_attempt_root_rejection_is_mutation_free() {
             .allocate_token_list([word('x')])
             .expect("foreign root");
 
-        let mut destination = ResidentPromotion::new(&[foreign_root], &[], &[], &[]);
+        let mut destination = ResidentPromotion::new(&[foreign_root], &[]);
         assert!(matches!(
             state.promote_attempt_roots_into(universe, &mut destination),
             Err(AttemptError::ForeignAttempt)
@@ -933,7 +815,7 @@ fn stale_root_rejection_validates_complete_batch_before_mutation() {
             .rollback_attempt_operation(mark)
             .expect("operation rolls back");
 
-        let mut destination = ResidentPromotion::new(&[valid, stale], &[], &[], &[]);
+        let mut destination = ResidentPromotion::new(&[valid, stale], &[]);
         assert!(matches!(
             state.promote_attempt_roots_into(universe, &mut destination),
             Err(AttemptError::InvalidCoordinate)

@@ -8,12 +8,9 @@ use core::marker::PhantomData;
 use core::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tex_state::glue::GlueSpec;
-use tex_state::provenance::OriginRecord;
 use tex_state::token::{TokenWord, TracedTokenWord};
 use tex_state::{
-    DefinitionBuildError, DefinitionBuilder, DefinitionRef, GlueId, PromotionError, ProvenanceId,
-    TokenListId, Universe,
+    DefinitionBuildError, DefinitionBuilder, DefinitionRef, PromotionError, TokenListId, Universe,
 };
 
 mod token_lane;
@@ -95,69 +92,6 @@ impl OwnedAttemptScope {
     }
 }
 
-/// One attempt-local id whose child-scope brand cannot escape an HRTB
-/// callback or be used through a sibling scope.
-#[derive(Debug, Eq, PartialEq)]
-pub struct ScopedAttemptTokenListId<'scope> {
-    id: AttemptTokenListId,
-    scope: AttemptScopeSerial,
-    _scope: PhantomData<fn(&'scope mut ()) -> &'scope mut ()>,
-}
-
-/// Borrowed synchronous child scope.
-///
-/// The dynamic engine uses [`OwnedAttemptScope`] where nested scanner helpers
-/// need a checked LIFO scope. Purely synchronous helpers use this facade so a
-/// child id is statically unable to escape the callback.
-pub struct AttemptScope<'arena, 'scope, G> {
-    arena: &'arena mut AttemptArena<G>,
-    owner: Option<OwnedAttemptScope>,
-    _scope: PhantomData<fn(&'scope mut ()) -> &'scope mut ()>,
-}
-
-impl<'scope, G> AttemptScope<'_, 'scope, G> {
-    pub fn allocate_token_list(
-        &mut self,
-        words: impl IntoIterator<Item = TracedTokenWord>,
-    ) -> Result<ScopedAttemptTokenListId<'scope>, AttemptError> {
-        let id = self.arena.allocate_token_list(words)?;
-        Ok(ScopedAttemptTokenListId {
-            id,
-            scope: self
-                .owner
-                .as_ref()
-                .expect("a lexical attempt scope remains open")
-                .serial,
-            _scope: PhantomData,
-        })
-    }
-
-    pub fn token_words(
-        &self,
-        id: &ScopedAttemptTokenListId<'scope>,
-    ) -> Result<AttemptTokenListView<'_>, AttemptError> {
-        if self
-            .owner
-            .as_ref()
-            .is_none_or(|owner| owner.serial != id.scope)
-        {
-            return Err(AttemptError::InvalidCoordinate);
-        }
-        self.arena.token_words(id.id)
-    }
-}
-
-impl<G> Drop for AttemptScope<'_, '_, G> {
-    fn drop(&mut self) {
-        let Some(owner) = self.owner.take() else {
-            return;
-        };
-        self.arena
-            .close_owned_scope(owner)
-            .expect("a lexical attempt scope closes in exact LIFO order");
-    }
-}
-
 macro_rules! attempt_id {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -191,43 +125,12 @@ macro_rules! attempt_id_constructor {
 }
 
 attempt_id!(AttemptTokenListId);
-attempt_id!(AttemptGlueId);
 attempt_id!(AttemptDefinitionId);
 attempt_id!(AttemptTokenBufferId);
-attempt_id!(AttemptProvenanceId);
 
 attempt_id_constructor!(AttemptTokenListId);
 attempt_id_constructor!(AttemptDefinitionId);
 attempt_id_constructor!(AttemptTokenBufferId);
-
-#[cfg(test)]
-attempt_id_constructor!(AttemptGlueId);
-#[cfg(test)]
-attempt_id_constructor!(AttemptProvenanceId);
-
-/// Reserved coordinate vocabulary for future attempt-local source names.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct AttemptNameId {
-    key: NonZeroU64,
-    row: u32,
-    serial: NonZeroU64,
-}
-
-#[cfg(test)]
-impl AttemptNameId {
-    fn new(key: AttemptKey, row: usize) -> Result<Self, AttemptError> {
-        Ok(Self {
-            key: key.0,
-            row: u32::try_from(row).map_err(|_| AttemptError::CapacityOverflow)?,
-            serial: NonZeroU64::new(NEXT_ATTEMPT_SERIAL.fetch_add(1, Ordering::Relaxed))
-                .ok_or(AttemptError::CapacityOverflow)?,
-        })
-    }
-
-    const fn index(self) -> usize {
-        self.row as usize
-    }
-}
 
 /// Resident fields whose attempt-local roots cross one atomic promotion.
 ///
@@ -244,29 +147,10 @@ pub trait AttemptPromotionDestination<G> {
     fn next_token_root(&self) -> AttemptTokenListId;
     fn settle_token_root(&mut self, source: AttemptTokenListId, tokens: TokenListId<G>);
 
-    fn glue_root_count(&self) -> usize;
-    fn glue_root(&self, index: usize) -> AttemptGlueId;
-    fn next_glue_root(&self) -> AttemptGlueId;
-    fn settle_glue_root(&mut self, source: AttemptGlueId, glue: GlueId<G>);
-
     fn definition_root_count(&self) -> usize;
     fn definition_root(&self, index: usize) -> AttemptDefinitionId;
     fn next_definition_root(&self) -> AttemptDefinitionId;
     fn settle_definition_root(&mut self, source: AttemptDefinitionId, definition: DefinitionRef<G>);
-
-    fn provenance_root_count(&self) -> usize;
-    fn provenance_root(&self, index: usize) -> AttemptProvenanceId;
-    fn next_provenance_root(&self) -> AttemptProvenanceId;
-    fn settle_provenance_root(&mut self, source: AttemptProvenanceId, provenance: ProvenanceId<G>);
-}
-
-/// Provenance beside one attempt token: either an already-admitted compact
-/// origin or a typed row owned by this attempt.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AttemptOrigin {
-    Admitted(tex_state::token::OriginId),
-    Local(AttemptProvenanceId),
 }
 
 /// A typed open token-builder cursor. It names no allocation of its own.
@@ -283,44 +167,21 @@ pub(crate) struct AttemptTokenBuilder {
 pub(crate) struct AttemptMark {
     key: NonZeroU64,
     traced_words: u32,
-    traced_origins: u32,
     token_scratch: u32,
-    origin_scratch: u32,
     token_builders: u32,
     token_lists: u32,
-    glue_values: u32,
     definitions: u32,
     token_buffers: u32,
-    #[cfg(test)]
-    name_bytes: u32,
-    #[cfg(test)]
-    names: u32,
-    provenance: u32,
 }
 
 impl AttemptMark {
     pub(crate) const fn is_empty(self) -> bool {
         self.traced_words == 0
-            && self.traced_origins == 0
             && self.token_scratch == 0
-            && self.origin_scratch == 0
             && self.token_builders == 0
             && self.token_lists == 0
-            && self.glue_values == 0
             && self.definitions == 0
             && self.token_buffers == 0
-            && self.provenance == 0
-            && self.test_names_are_empty()
-    }
-
-    #[cfg(test)]
-    const fn test_names_are_empty(self) -> bool {
-        self.name_bytes == 0 && self.names == 0
-    }
-
-    #[cfg(not(test))]
-    const fn test_names_are_empty(self) -> bool {
-        true
     }
 }
 
@@ -540,12 +401,9 @@ pub(crate) struct AttemptArena<G> {
     top_scope: AttemptScopeSerial,
     next_scope: AttemptScopeSerial,
     traced_words: Vec<TracedTokenWord>,
-    traced_origins: Vec<Option<AttemptProvenanceId>>,
     token_scratch: Vec<TracedTokenWord>,
-    origin_scratch: Vec<Option<AttemptProvenanceId>>,
     token_builders: Vec<AttemptTokenBuilder>,
     token_lists: Vec<AttemptRow<AttemptTokenStorage>>,
-    glue_values: Vec<AttemptRow<GlueSpec>>,
     definitions: Vec<AttemptRow<AttemptDefinition>>,
     recycled_definition_builders: Vec<DefinitionBuilder>,
     #[cfg(test)]
@@ -554,11 +412,6 @@ pub(crate) struct AttemptArena<G> {
     fail_next_definition_finalization: bool,
     token_lane: TokenLane,
     token_buffers: Vec<AttemptRow<AttemptTokenBuffer>>,
-    #[cfg(test)]
-    name_bytes: Vec<u8>,
-    #[cfg(test)]
-    names: Vec<AttemptRow<AttemptRange>>,
-    provenance: Vec<AttemptRow<OriginRecord>>,
     _generation: PhantomData<fn(&G) -> &G>,
 }
 
@@ -571,12 +424,9 @@ impl<G> Default for AttemptArena<G> {
                 .checked_successor()
                 .expect("the root attempt scope has a successor"),
             traced_words: Vec::new(),
-            traced_origins: Vec::new(),
             token_scratch: Vec::new(),
-            origin_scratch: Vec::new(),
             token_builders: Vec::new(),
             token_lists: Vec::new(),
-            glue_values: Vec::new(),
             definitions: Vec::new(),
             recycled_definition_builders: Vec::new(),
             #[cfg(test)]
@@ -585,11 +435,6 @@ impl<G> Default for AttemptArena<G> {
             fail_next_definition_finalization: false,
             token_lane: TokenLane::default(),
             token_buffers: Vec::new(),
-            #[cfg(test)]
-            name_bytes: Vec::new(),
-            #[cfg(test)]
-            names: Vec::new(),
-            provenance: Vec::new(),
             _generation: PhantomData,
         }
     }
@@ -668,50 +513,22 @@ impl<G> AttemptArena<G> {
         Ok(())
     }
 
-    fn with_child_scope<R>(
-        &mut self,
-        operation: impl for<'scope> FnOnce(&mut AttemptScope<'_, 'scope, G>) -> R,
-    ) -> Result<R, AttemptError> {
-        let owner = self.begin_owned_scope()?;
-        let mut scope = AttemptScope {
-            arena: self,
-            owner: Some(owner),
-            _scope: PhantomData,
-        };
-        let result = operation(&mut scope);
-        drop(scope);
-        Ok(result)
-    }
-
     #[must_use]
     pub(crate) fn mark(&self) -> AttemptMark {
         AttemptMark {
             key: self.key.0,
             traced_words: u32::try_from(self.traced_words.len())
                 .expect("attempt traced-word length is bounded"),
-            traced_origins: u32::try_from(self.traced_origins.len())
-                .expect("attempt traced-origin length is bounded"),
             token_scratch: u32::try_from(self.token_scratch.len())
                 .expect("attempt token-scratch length is bounded"),
-            origin_scratch: u32::try_from(self.origin_scratch.len())
-                .expect("attempt origin-scratch length is bounded"),
             token_builders: u32::try_from(self.token_builders.len())
                 .expect("attempt token-builder length is bounded"),
             token_lists: u32::try_from(self.token_lists.len())
                 .expect("attempt token-list length is bounded"),
-            glue_values: u32::try_from(self.glue_values.len())
-                .expect("attempt glue length is bounded"),
             definitions: u32::try_from(self.definitions.len())
                 .expect("attempt definition length is bounded"),
             token_buffers: u32::try_from(self.token_buffers.len())
                 .expect("attempt token-buffer length is bounded"),
-            #[cfg(test)]
-            name_bytes: u32::try_from(self.name_bytes.len())
-                .expect("attempt name-byte length is bounded"),
-            #[cfg(test)]
-            names: u32::try_from(self.names.len()).expect("attempt name length is bounded"),
-            provenance: u32::try_from(self.provenance.len())
-                .expect("attempt provenance length is bounded"),
         }
     }
 
@@ -720,27 +537,11 @@ impl<G> AttemptArena<G> {
     #[inline]
     fn is_at(&self, mark: &AttemptMark) -> bool {
         self.traced_words.len() == mark.traced_words as usize
-            && self.traced_origins.len() == mark.traced_origins as usize
             && self.token_scratch.len() == mark.token_scratch as usize
-            && self.origin_scratch.len() == mark.origin_scratch as usize
             && self.token_builders.len() == mark.token_builders as usize
             && self.token_lists.len() == mark.token_lists as usize
-            && self.glue_values.len() == mark.glue_values as usize
             && self.definitions.len() == mark.definitions as usize
             && self.token_buffers.len() == mark.token_buffers as usize
-            && self.provenance.len() == mark.provenance as usize
-            && self.test_names_are_at(mark)
-    }
-
-    #[cfg(test)]
-    fn test_names_are_at(&self, mark: &AttemptMark) -> bool {
-        self.name_bytes.len() == mark.name_bytes as usize && self.names.len() == mark.names as usize
-    }
-
-    #[cfg(not(test))]
-    #[inline(always)]
-    const fn test_names_are_at(&self, _mark: &AttemptMark) -> bool {
-        true
     }
 
     pub(crate) fn validate_mark(&self, mark: AttemptMark) -> Result<(), AttemptError> {
@@ -749,23 +550,13 @@ impl<G> AttemptArena<G> {
         }
         let lengths = [
             (mark.traced_words as usize, self.traced_words.len()),
-            (mark.traced_origins as usize, self.traced_origins.len()),
             (mark.token_scratch as usize, self.token_scratch.len()),
-            (mark.origin_scratch as usize, self.origin_scratch.len()),
             (mark.token_builders as usize, self.token_builders.len()),
             (mark.token_lists as usize, self.token_lists.len()),
-            (mark.glue_values as usize, self.glue_values.len()),
             (mark.definitions as usize, self.definitions.len()),
             (mark.token_buffers as usize, self.token_buffers.len()),
-            (mark.provenance as usize, self.provenance.len()),
         ];
         if lengths.iter().any(|(mark, live)| mark > live) {
-            return Err(AttemptError::InvalidCoordinate);
-        }
-        #[cfg(test)]
-        if mark.name_bytes as usize > self.name_bytes.len()
-            || mark.names as usize > self.names.len()
-        {
             return Err(AttemptError::InvalidCoordinate);
         }
         Ok(())
@@ -777,9 +568,6 @@ impl<G> AttemptArena<G> {
     /// packed token words are never visited, copied, or dropped individually.
     pub(crate) fn truncate(&mut self, mark: AttemptMark) -> Result<(), AttemptError> {
         self.validate_mark(mark)?;
-        #[cfg(test)]
-        self.names.truncate(mark.names as usize);
-        self.provenance.truncate(mark.provenance as usize);
         while self.token_buffers.len() > mark.token_buffers as usize {
             let buffer = self
                 .token_buffers
@@ -799,15 +587,10 @@ impl<G> AttemptArena<G> {
                 self.recycled_definition_builders.push(builder);
             }
         }
-        self.glue_values.truncate(mark.glue_values as usize);
         self.token_lists.truncate(mark.token_lists as usize);
         self.token_builders.truncate(mark.token_builders as usize);
         self.token_scratch.truncate(mark.token_scratch as usize);
-        self.origin_scratch.truncate(mark.origin_scratch as usize);
         self.traced_words.truncate(mark.traced_words as usize);
-        self.traced_origins.truncate(mark.traced_origins as usize);
-        #[cfg(test)]
-        self.name_bytes.truncate(mark.name_bytes as usize);
         Ok(())
     }
 
@@ -837,30 +620,6 @@ impl<G> AttemptArena<G> {
         builder: AttemptTokenBuilder,
         word: TracedTokenWord,
     ) -> Result<(), AttemptError> {
-        self.push_token_parts(builder, word, None)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn push_token_with_local_origin(
-        &mut self,
-        builder: AttemptTokenBuilder,
-        word: TokenWord,
-        origin: AttemptProvenanceId,
-    ) -> Result<(), AttemptError> {
-        self.provenance(origin)?;
-        self.push_token_parts(
-            builder,
-            TracedTokenWord::from_parts(word, tex_state::token::OriginId::UNKNOWN),
-            Some(origin),
-        )
-    }
-
-    fn push_token_parts(
-        &mut self,
-        builder: AttemptTokenBuilder,
-        word: TracedTokenWord,
-        origin: Option<AttemptProvenanceId>,
-    ) -> Result<(), AttemptError> {
         #[cfg(feature = "profiling")]
         let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
             tex_state::measurement::HotCoreAllocationOwner::AttemptScratch,
@@ -874,11 +633,7 @@ impl<G> AttemptArena<G> {
         self.token_scratch
             .try_reserve(1)
             .map_err(|_| AttemptError::AllocationFailed)?;
-        self.origin_scratch
-            .try_reserve(1)
-            .map_err(|_| AttemptError::AllocationFailed)?;
         self.token_scratch.push(word);
-        self.origin_scratch.push(origin);
         Ok(())
     }
 
@@ -905,18 +660,12 @@ impl<G> AttemptArena<G> {
         self.traced_words
             .try_reserve(len)
             .map_err(|_| AttemptError::AllocationFailed)?;
-        self.traced_origins
-            .try_reserve(len)
-            .map_err(|_| AttemptError::AllocationFailed)?;
         self.token_lists
             .try_reserve(1)
             .map_err(|_| AttemptError::AllocationFailed)?;
         self.traced_words
             .extend_from_slice(&self.token_scratch[start..]);
-        self.traced_origins
-            .extend_from_slice(&self.origin_scratch[start..]);
         self.token_scratch.truncate(start);
-        self.origin_scratch.truncate(start);
         self.token_builders.pop();
         self.token_lists.push(AttemptRow {
             serial: id.serial,
@@ -1013,92 +762,6 @@ impl<G> AttemptArena<G> {
             }
             AttemptTokenStorage::PendingBuffer | AttemptTokenStorage::ConsumedBuffer => None,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn allocate_glue(&mut self, value: GlueSpec) -> Result<AttemptGlueId, AttemptError> {
-        let id = AttemptGlueId::new(self.key, self.glue_values.len())?;
-        self.glue_values
-            .try_reserve(1)
-            .map_err(|_| AttemptError::AllocationFailed)?;
-        self.glue_values.push(AttemptRow {
-            serial: id.serial,
-            value,
-        });
-        Ok(id)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn allocate_provenance(
-        &mut self,
-        value: OriginRecord,
-    ) -> Result<AttemptProvenanceId, AttemptError> {
-        let id = AttemptProvenanceId::new(self.key, self.provenance.len())?;
-        self.provenance
-            .try_reserve(1)
-            .map_err(|_| AttemptError::AllocationFailed)?;
-        self.provenance.push(AttemptRow {
-            serial: id.serial,
-            value,
-        });
-        Ok(id)
-    }
-
-    pub(crate) fn provenance(&self, id: AttemptProvenanceId) -> Result<OriginRecord, AttemptError> {
-        self.validate_key(id.key)?;
-        self.provenance
-            .get(id.index())
-            .copied()
-            .filter(|row| row.serial == id.serial)
-            .map(|row| row.value)
-            .ok_or(AttemptError::InvalidCoordinate)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn token_origin(
-        &self,
-        id: AttemptTokenListId,
-        index: usize,
-    ) -> Result<AttemptOrigin, AttemptError> {
-        self.validate_key(id.key)?;
-        let storage = &self
-            .token_lists
-            .get(id.index())
-            .filter(|row| row.serial == id.serial)
-            .ok_or(AttemptError::InvalidCoordinate)?
-            .value;
-        match storage {
-            AttemptTokenStorage::Range(range) => {
-                if index >= range.len as usize {
-                    return Err(AttemptError::InvalidCoordinate);
-                }
-                let absolute = range.start as usize + index;
-                match self.traced_origins[absolute] {
-                    Some(origin) => Ok(AttemptOrigin::Local(origin)),
-                    None => Ok(AttemptOrigin::Admitted(
-                        self.traced_words[absolute].origin(),
-                    )),
-                }
-            }
-            AttemptTokenStorage::Buffer(buffer) => self
-                .token_buffer(*buffer)?
-                .get(index)
-                .map(|word| AttemptOrigin::Admitted(word.origin()))
-                .ok_or(AttemptError::InvalidCoordinate),
-            AttemptTokenStorage::PendingBuffer | AttemptTokenStorage::ConsumedBuffer => {
-                Err(AttemptError::InvalidCoordinate)
-            }
-        }
-    }
-
-    pub(crate) fn glue(&self, id: AttemptGlueId) -> Result<GlueSpec, AttemptError> {
-        self.validate_key(id.key)?;
-        self.glue_values
-            .get(id.index())
-            .copied()
-            .filter(|row| row.serial == id.serial)
-            .map(|row| row.value)
-            .ok_or(AttemptError::InvalidCoordinate)
     }
 
     pub(crate) fn allocate_definition_builder(
@@ -1383,37 +1046,6 @@ impl<G> AttemptArena<G> {
         Ok(result)
     }
 
-    #[cfg(test)]
-    pub(crate) fn allocate_name(&mut self, name: &str) -> Result<AttemptNameId, AttemptError> {
-        let range = AttemptRange::checked(self.name_bytes.len(), name.len())?;
-        let id = AttemptNameId::new(self.key, self.names.len())?;
-        self.name_bytes
-            .try_reserve(name.len())
-            .map_err(|_| AttemptError::AllocationFailed)?;
-        self.names
-            .try_reserve(1)
-            .map_err(|_| AttemptError::AllocationFailed)?;
-        self.name_bytes.extend_from_slice(name.as_bytes());
-        self.names.push(AttemptRow {
-            serial: id.serial,
-            value: range,
-        });
-        Ok(id)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn name(&self, id: AttemptNameId) -> Result<&str, AttemptError> {
-        self.validate_key(id.key)?;
-        let row = self
-            .names
-            .get(id.index())
-            .copied()
-            .filter(|row| row.serial == id.serial)
-            .ok_or(AttemptError::InvalidCoordinate)?;
-        let bytes = row.value.resolve(&self.name_bytes)?;
-        std::str::from_utf8(bytes).map_err(|_| AttemptError::InvalidCoordinate)
-    }
-
     /// Publishes every attempt root directly into one resident destination.
     ///
     /// Complete source and destination traversal precedes reservation. On
@@ -1435,20 +1067,10 @@ impl<G> AttemptArena<G> {
             self.validate_key(id.key)?;
             self.token_words(id)?;
         }
-        for index in 0..destination.glue_root_count() {
-            let id = destination.glue_root(index);
-            self.validate_key(id.key)?;
-            self.glue(id)?;
-        }
         for index in 0..destination.definition_root_count() {
             let id = destination.definition_root(index);
             self.validate_key(id.key)?;
             self.definition_builder(id)?;
-        }
-        for index in 0..destination.provenance_root_count() {
-            let id = destination.provenance_root(index);
-            self.validate_key(id.key)?;
-            self.provenance(id)?;
         }
 
         let definition_count = unique_count_by(destination.definition_root_count(), |index| {
@@ -1591,62 +1213,6 @@ where
         let source = self.destination.next_token_root();
         self.destination.settle_token_root(source, tokens);
     }
-
-    fn glue_source_count(&self) -> usize {
-        self.destination.glue_root_count()
-    }
-
-    fn glue_count(&self) -> usize {
-        unique_count_by(self.destination.glue_root_count(), |index| {
-            self.destination.glue_root(index)
-        })
-    }
-
-    fn glue(&self, index: usize) -> GlueSpec {
-        let id = self.destination.glue_root(index);
-        self.arena
-            .glue(id)
-            .expect("the complete glue source set was validated")
-    }
-
-    fn next_glue(&self) -> GlueSpec {
-        self.arena
-            .glue(self.destination.next_glue_root())
-            .expect("the next preflighted glue source remains resident")
-    }
-
-    fn settle_next_glue(&mut self, glue: GlueId<G>) {
-        let source = self.destination.next_glue_root();
-        self.destination.settle_glue_root(source, glue);
-    }
-
-    fn provenance_source_count(&self) -> usize {
-        self.destination.provenance_root_count()
-    }
-
-    fn provenance_count(&self) -> usize {
-        unique_count_by(self.destination.provenance_root_count(), |index| {
-            self.destination.provenance_root(index)
-        })
-    }
-
-    fn provenance(&self, index: usize) -> OriginRecord {
-        let id = self.destination.provenance_root(index);
-        self.arena
-            .provenance(id)
-            .expect("the complete provenance source set was validated")
-    }
-
-    fn next_provenance(&self) -> OriginRecord {
-        self.arena
-            .provenance(self.destination.next_provenance_root())
-            .expect("the next preflighted provenance source remains resident")
-    }
-
-    fn settle_next_provenance(&mut self, provenance: ProvenanceId<G>) {
-        let source = self.destination.next_provenance_root();
-        self.destination.settle_provenance_root(source, provenance);
-    }
 }
 
 /// Opaque owner for one command operation.
@@ -1754,20 +1320,6 @@ impl<G> CommandAttempt<G> {
         words: impl IntoIterator<Item = TracedTokenWord>,
     ) -> Result<AttemptTokenListId, AttemptError> {
         self.arena.allocate_token_list(words)
-    }
-
-    /// Runs one synchronous child allocation episode under a fresh invariant
-    /// brand and closes it in exact LIFO order before returning.
-    ///
-    /// The higher-ranked callback prevents both its capability and every id
-    /// allocated through it from escaping. Dynamic scanner/macro frames use
-    /// the crate-private owned-scope boundary instead because they use dynamic
-    /// LIFO cleanup while the synchronous scan is active.
-    pub fn with_scope<R>(
-        &mut self,
-        operation: impl for<'scope> FnOnce(&mut AttemptScope<'_, 'scope, G>) -> R,
-    ) -> Result<R, AttemptError> {
-        self.arena.with_child_scope(operation)
     }
 
     pub(crate) fn begin_operation(

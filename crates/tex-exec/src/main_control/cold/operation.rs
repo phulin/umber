@@ -1553,22 +1553,6 @@ impl<G> tex_command::AttemptPromotionDestination<G> for ColdOperationPromotion<'
         debug_assert!(tokens.is_none());
     }
 
-    fn glue_root_count(&self) -> usize {
-        0
-    }
-
-    fn glue_root(&self, _: usize) -> tex_command::AttemptGlueId {
-        unreachable!("cold operations have no attempt-local glue roots")
-    }
-
-    fn next_glue_root(&self) -> tex_command::AttemptGlueId {
-        unreachable!("cold operations have no attempt-local glue roots")
-    }
-
-    fn settle_glue_root(&mut self, _: tex_command::AttemptGlueId, _: tex_state::GlueId<G>) {
-        unreachable!("cold operations have no attempt-local glue roots")
-    }
-
     fn definition_root_count(&self) -> usize {
         match &*self.operation {
             ColdOperation::InputStream {
@@ -1621,26 +1605,6 @@ impl<G> tex_command::AttemptPromotionDestination<G> for ColdOperationPromotion<'
             }
         });
         debug_assert!(definition.is_none());
-    }
-
-    fn provenance_root_count(&self) -> usize {
-        0
-    }
-
-    fn provenance_root(&self, _: usize) -> tex_command::AttemptProvenanceId {
-        unreachable!("cold operations have no attempt-local provenance roots")
-    }
-
-    fn next_provenance_root(&self) -> tex_command::AttemptProvenanceId {
-        unreachable!("cold operations have no attempt-local provenance roots")
-    }
-
-    fn settle_provenance_root(
-        &mut self,
-        _: tex_command::AttemptProvenanceId,
-        _: tex_state::ProvenanceId<G>,
-    ) {
-        unreachable!("cold operations have no attempt-local provenance roots")
     }
 }
 

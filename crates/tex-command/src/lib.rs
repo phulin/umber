@@ -37,10 +37,9 @@ macro_rules! observe {
 mod attempt;
 pub(crate) use attempt::CommandAttemptMark;
 pub use attempt::{
-    AttemptDefinitionId, AttemptError, AttemptGlueId, AttemptNameId, AttemptPromotionDestination,
-    AttemptProvenanceId, AttemptScope, AttemptTokenListId, AttemptTokenListIter,
-    AttemptTokenListView, CommandAttempt, CommandAttemptChildScope, CommandAttemptOperation,
-    ScopedAttemptTokenListId,
+    AttemptDefinitionId, AttemptError, AttemptPromotionDestination, AttemptTokenListId,
+    AttemptTokenListIter, AttemptTokenListView, CommandAttempt, CommandAttemptChildScope,
+    CommandAttemptOperation,
 };
 mod command;
 mod conditionals;

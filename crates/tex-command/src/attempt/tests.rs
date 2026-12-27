@@ -1,13 +1,10 @@
-use tex_state::glue::{GlueSpec, Order};
 use tex_state::interner::InternerBudget;
-use tex_state::scaled::Scaled;
 use tex_state::token::{Catcode, OriginId, Token, TracedTokenWord};
-use tex_state::{DefinitionBuildError, DefinitionRef, GlueId, ProvenanceId, TokenListId};
+use tex_state::{DefinitionBuildError, DefinitionRef, TokenListId};
 
 use super::{
-    AttemptArena, AttemptDefinitionId, AttemptError, AttemptGlueId, AttemptPromotionDestination,
-    AttemptProvenanceId, AttemptScopeSerial, AttemptTokenListId, AttemptTokenStorage,
-    CommandAttempt,
+    AttemptArena, AttemptDefinitionId, AttemptError, AttemptPromotionDestination,
+    AttemptScopeSerial, AttemptTokenListId, AttemptTokenStorage, CommandAttempt,
 };
 
 fn word(ch: char) -> TracedTokenWord {
@@ -34,16 +31,6 @@ fn resident_empty_range_does_not_read_a_later_attempt_list() {
     assert_eq!(attempt.resident_token_word(&later, 0), Some(word('x')));
 }
 
-fn glue(width: i32) -> GlueSpec {
-    GlueSpec {
-        width: Scaled::from_raw(width),
-        stretch: Scaled::from_raw(0),
-        stretch_order: Order::Normal,
-        shrink: Scaled::from_raw(0),
-        shrink_order: Order::Normal,
-    }
-}
-
 fn budget() -> InternerBudget {
     InternerBudget::new(64, 64, 4096).expect("test budget")
 }
@@ -55,23 +42,17 @@ enum TestRoot<Attempt, Durable> {
 
 struct TestPromotionDestination<G> {
     token_lists: Vec<TestRoot<AttemptTokenListId, TokenListId<G>>>,
-    glue: Vec<TestRoot<AttemptGlueId, GlueId<G>>>,
     definitions: Vec<TestRoot<AttemptDefinitionId, DefinitionRef<G>>>,
-    provenance: Vec<TestRoot<AttemptProvenanceId, ProvenanceId<G>>>,
 }
 
 impl<G> TestPromotionDestination<G> {
     fn new(
         token_lists: &[AttemptTokenListId],
-        glue: &[AttemptGlueId],
         definitions: &[AttemptDefinitionId],
-        provenance: &[AttemptProvenanceId],
     ) -> Self {
         Self {
             token_lists: token_lists.iter().copied().map(TestRoot::Attempt).collect(),
-            glue: glue.iter().copied().map(TestRoot::Attempt).collect(),
             definitions: definitions.iter().copied().map(TestRoot::Attempt).collect(),
-            provenance: provenance.iter().copied().map(TestRoot::Attempt).collect(),
         }
     }
 
@@ -82,24 +63,10 @@ impl<G> TestPromotionDestination<G> {
         }
     }
 
-    fn glue(&self, index: usize) -> GlueId<G> {
-        match self.glue[index] {
-            TestRoot::Durable(glue) => glue,
-            TestRoot::Attempt(_) => panic!("glue root was not settled"),
-        }
-    }
-
     fn definition(&self, index: usize) -> &DefinitionRef<G> {
         match &self.definitions[index] {
             TestRoot::Durable(definition) => definition,
             TestRoot::Attempt(_) => panic!("definition root was not settled"),
-        }
-    }
-
-    fn provenance(&self, index: usize) -> ProvenanceId<G> {
-        match self.provenance[index] {
-            TestRoot::Durable(provenance) => provenance,
-            TestRoot::Attempt(_) => panic!("provenance root was not settled"),
         }
     }
 }
@@ -137,38 +104,6 @@ impl<G> AttemptPromotionDestination<G> for TestPromotionDestination<G> {
         assert_ne!(matched, 0);
     }
 
-    fn glue_root_count(&self) -> usize {
-        self.glue.len()
-    }
-
-    fn glue_root(&self, index: usize) -> AttemptGlueId {
-        match self.glue[index] {
-            TestRoot::Attempt(root) => root,
-            TestRoot::Durable(_) => panic!("glue root settled before preflight ended"),
-        }
-    }
-
-    fn next_glue_root(&self) -> AttemptGlueId {
-        self.glue
-            .iter()
-            .find_map(|root| match root {
-                TestRoot::Attempt(root) => Some(*root),
-                TestRoot::Durable(_) => None,
-            })
-            .expect("glue root remains")
-    }
-
-    fn settle_glue_root(&mut self, source: AttemptGlueId, glue: GlueId<G>) {
-        let mut matched = 0;
-        for root in &mut self.glue {
-            if matches!(root, TestRoot::Attempt(candidate) if *candidate == source) {
-                *root = TestRoot::Durable(glue);
-                matched += 1;
-            }
-        }
-        assert_ne!(matched, 0);
-    }
-
     fn definition_root_count(&self) -> usize {
         self.definitions.len()
     }
@@ -199,38 +134,6 @@ impl<G> AttemptPromotionDestination<G> for TestPromotionDestination<G> {
         for root in &mut self.definitions {
             if matches!(root, TestRoot::Attempt(candidate) if *candidate == source) {
                 *root = TestRoot::Durable(definition);
-                matched += 1;
-            }
-        }
-        assert_ne!(matched, 0);
-    }
-
-    fn provenance_root_count(&self) -> usize {
-        self.provenance.len()
-    }
-
-    fn provenance_root(&self, index: usize) -> AttemptProvenanceId {
-        match self.provenance[index] {
-            TestRoot::Attempt(root) => root,
-            TestRoot::Durable(_) => panic!("provenance root settled before preflight ended"),
-        }
-    }
-
-    fn next_provenance_root(&self) -> AttemptProvenanceId {
-        self.provenance
-            .iter()
-            .find_map(|root| match root {
-                TestRoot::Attempt(root) => Some(*root),
-                TestRoot::Durable(_) => None,
-            })
-            .expect("provenance root remains")
-    }
-
-    fn settle_provenance_root(&mut self, source: AttemptProvenanceId, provenance: ProvenanceId<G>) {
-        let mut matched = 0;
-        for root in &mut self.provenance {
-            if matches!(root, TestRoot::Attempt(candidate) if *candidate == source) {
-                *root = TestRoot::Durable(provenance);
                 matched += 1;
             }
         }
@@ -274,12 +177,6 @@ fn mark_truncates_every_suffix_without_inspecting_values() {
         let rejected = attempt
             .allocate_token_list([word('b'), word('c')])
             .expect("test fixture is valid");
-        let rejected_glue = attempt
-            .allocate_glue(glue(17))
-            .expect("test fixture is valid");
-        let rejected_name = attempt
-            .allocate_name("discarded")
-            .expect("test fixture is valid");
 
         attempt.truncate(mark).expect("test fixture is valid");
 
@@ -293,15 +190,7 @@ fn mark_truncates_every_suffix_without_inspecting_values() {
             attempt.token_words(rejected),
             Err(AttemptError::InvalidCoordinate)
         );
-        assert_eq!(
-            attempt.glue(rejected_glue),
-            Err(AttemptError::InvalidCoordinate)
-        );
-        assert_eq!(
-            attempt.name(rejected_name),
-            Err(AttemptError::InvalidCoordinate)
-        );
-        let mut destination = TestPromotionDestination::new(&[retained], &[], &[], &[]);
+        let mut destination = TestPromotionDestination::new(&[retained], &[]);
         attempt
             .promote_into(universe, &mut destination)
             .expect("test fixture is valid");
@@ -340,26 +229,12 @@ fn promotion_follows_only_declared_roots_and_owned_definition_builders() {
             .allocate_token_list([word('z')])
             .expect("test fixture is valid");
         let definition = definition(&mut attempt, &[word('#')], &[word('x')]);
-        let promoted_glue = attempt
-            .allocate_glue(glue(42))
-            .expect("test fixture is valid");
-        let unrelated_glue = attempt
-            .allocate_glue(glue(99))
-            .expect("test fixture is valid");
 
-        let mut destination =
-            TestPromotionDestination::new(&[replacement], &[promoted_glue], &[definition], &[]);
+        let mut destination = TestPromotionDestination::new(&[replacement], &[definition]);
         attempt
             .promote_into(universe, &mut destination)
             .expect("test fixture is valid");
 
-        assert_eq!(
-            universe
-                .command_context()
-                .expect("test fixture is valid")
-                .glue(destination.glue(0)),
-            glue(42)
-        );
         assert_eq!(
             universe
                 .command_context()
@@ -376,7 +251,7 @@ fn promotion_follows_only_declared_roots_and_owned_definition_builders() {
             1,
             "the unrelated list and builder words were not independently promoted"
         );
-        let _ = (unrelated, unrelated_glue);
+        let _ = unrelated;
     })
     .expect("test fixture is valid");
 }
@@ -386,7 +261,7 @@ fn generic_cold_promotion_preserves_checked_definition_content() {
     tex_state::with_universe(budget(), |universe| {
         let mut attempt = AttemptArena::default();
         let definition = definition(&mut attempt, &[], &[word('x'); 32]);
-        let mut destination = TestPromotionDestination::new(&[], &[], &[definition], &[]);
+        let mut destination = TestPromotionDestination::new(&[], &[definition]);
         attempt
             .promote_into(universe, &mut destination)
             .expect("definition promotion");
@@ -412,7 +287,7 @@ fn warmed_generic_single_definition_promotion_uses_no_semantic_apply_allocations
     tex_state::with_universe(budget(), |universe| {
         let mut attempt = AttemptArena::default();
         let warm = definition(&mut attempt, &[], &[word('x')]);
-        let mut warm_destination = TestPromotionDestination::new(&[], &[], &[warm], &[]);
+        let mut warm_destination = TestPromotionDestination::new(&[], &[warm]);
         attempt
             .promote_into(universe, &mut warm_destination)
             .expect("warm generic promotion");
@@ -420,7 +295,7 @@ fn warmed_generic_single_definition_promotion_uses_no_semantic_apply_allocations
         let definition = definition(&mut attempt, &[], &[word('x')]);
         let owner = tex_state::measurement::HotCoreAllocationOwner::SemanticApply;
         let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        let mut destination = TestPromotionDestination::new(&[], &[], &[definition], &[]);
+        let mut destination = TestPromotionDestination::new(&[], &[definition]);
         {
             let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
             attempt
@@ -434,34 +309,6 @@ fn warmed_generic_single_definition_promotion_uses_no_semantic_apply_allocations
         let context = universe.command_context().expect("definition context");
         let promoted = context.definition(*destination.definition(0));
         assert_eq!(promoted.replacement_text(), [word('x').token_word()]);
-    })
-    .expect("test fixture is valid");
-}
-
-#[test]
-fn promotion_copies_only_declared_provenance_roots() {
-    tex_state::with_universe(budget(), |universe| {
-        let mut attempt = AttemptArena::default();
-        let retained = attempt
-            .allocate_provenance(tex_state::provenance::OriginRecord::UnknownBootstrap)
-            .expect("test fixture is valid");
-        let discarded = attempt
-            .allocate_provenance(tex_state::provenance::OriginRecord::UnknownBootstrap)
-            .expect("test fixture is valid");
-
-        let mut destination = TestPromotionDestination::new(&[], &[], &[], &[retained]);
-        attempt
-            .promote_into(universe, &mut destination)
-            .expect("test fixture is valid");
-
-        assert_eq!(
-            universe
-                .command_context()
-                .expect("test fixture is valid")
-                .provenance(destination.provenance(0)),
-            tex_state::provenance::OriginRecord::UnknownBootstrap
-        );
-        let _ = discarded;
     })
     .expect("test fixture is valid");
 }
@@ -869,44 +716,6 @@ fn warmed_definition_builder_attempts_allocate_zero_heap() {
 }
 
 #[test]
-fn attempt_local_provenance_stays_aligned_through_nested_builders() {
-    tex_state::with_universe(budget(), |_universe| {
-        let mut attempt = AttemptArena::<()>::default();
-        let origin = attempt
-            .allocate_provenance(tex_state::provenance::OriginRecord::UnknownBootstrap)
-            .expect("test fixture is valid");
-        let outer = attempt.begin_token_list().expect("test fixture is valid");
-        attempt
-            .push_token_with_local_origin(outer, word('a').token_word(), origin)
-            .expect("test fixture is valid");
-        let inner = attempt.begin_token_list().expect("test fixture is valid");
-        attempt
-            .push_token(inner, word('x'))
-            .expect("test fixture is valid");
-        let inner = attempt
-            .finish_token_list(inner)
-            .expect("test fixture is valid");
-        let outer = attempt
-            .finish_token_list(outer)
-            .expect("test fixture is valid");
-
-        assert_eq!(
-            attempt
-                .token_origin(outer, 0)
-                .expect("test fixture is valid"),
-            super::AttemptOrigin::Local(origin)
-        );
-        assert_eq!(
-            attempt
-                .token_origin(inner, 0)
-                .expect("test fixture is valid"),
-            super::AttemptOrigin::Admitted(OriginId::UNKNOWN)
-        );
-    })
-    .expect("test fixture is valid");
-}
-
-#[test]
 fn truncated_row_cannot_alias_a_reallocated_coordinate() {
     tex_state::with_universe(budget(), |_universe| {
         let mut attempt = AttemptArena::<()>::default();
@@ -994,23 +803,6 @@ fn owned_scopes_close_exact_lifo_and_reject_stale_coordinates() {
         attempt.token_words(retained).expect("retained words"),
         &[word('p')]
     );
-}
-
-#[test]
-fn lexical_scope_truncates_its_branded_child_id() {
-    let mut attempt = AttemptArena::<()>::default();
-    attempt
-        .with_child_scope(|scope| {
-            let child = scope
-                .allocate_token_list([word('x')])
-                .expect("child allocation");
-            assert_eq!(
-                scope.token_words(&child).expect("child words"),
-                &[word('x')]
-            );
-        })
-        .expect("lexical scope");
-    assert!(attempt.mark().is_empty());
 }
 
 #[test]

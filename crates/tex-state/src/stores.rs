@@ -685,10 +685,6 @@ impl<'a, G> AdmittedStateMut<'a, G> {
         let definition_source_count = batch.definition_source_count();
         let token_list_count = batch.token_list_count();
         let token_list_source_count = batch.token_list_source_count();
-        let glue_count = batch.glue_count();
-        let glue_source_count = batch.glue_source_count();
-        let provenance_count = batch.provenance_count();
-        let provenance_source_count = batch.provenance_source_count();
 
         let definitions_arena = self.generation.definitions();
         for index in 0..definition_source_count {
@@ -713,16 +709,6 @@ impl<'a, G> AdmittedStateMut<'a, G> {
         self.generation
             .token_lists_mut()
             .reserve_batch(token_list_count, token_words)?;
-        for index in 0..glue_source_count {
-            let _ = batch.glue(index);
-        }
-        for index in 0..provenance_source_count {
-            let _ = batch.provenance(index);
-        }
-        self.generation.glue_mut().reserve_batch(glue_count)?;
-        self.generation
-            .provenance_mut()
-            .reserve_batch(provenance_count)?;
 
         for _ in 0..definition_count {
             let definition = self
@@ -738,22 +724,6 @@ impl<'a, G> AdmittedStateMut<'a, G> {
                 .allocate_from_iter(batch.next_token_list_words())
                 .expect("the complete resident token-list batch was reserved");
             batch.settle_next_token_list(tokens);
-        }
-        for _ in 0..glue_count {
-            let glue = self
-                .generation
-                .glue_mut()
-                .allocate(batch.next_glue())
-                .expect("the complete resident glue batch was reserved");
-            batch.settle_next_glue(glue);
-        }
-        for _ in 0..provenance_count {
-            let provenance = self
-                .generation
-                .provenance_mut()
-                .allocate(batch.next_provenance())
-                .expect("the complete resident provenance batch was reserved");
-            batch.settle_next_provenance(provenance);
         }
         Ok(())
     }

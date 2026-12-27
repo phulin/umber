@@ -767,18 +767,6 @@ pub trait ResidentPromotionBatch<G> {
     /// Streams the next unsettled source list once, in order.
     fn next_token_list_words(&self) -> impl ExactSizeIterator<Item = TokenWord> + '_;
     fn settle_next_token_list(&mut self, tokens: TokenListId<G>);
-
-    fn glue_source_count(&self) -> usize;
-    fn glue_count(&self) -> usize;
-    fn glue(&self, index: usize) -> GlueSpec;
-    fn next_glue(&self) -> GlueSpec;
-    fn settle_next_glue(&mut self, glue: GlueId<G>);
-
-    fn provenance_source_count(&self) -> usize;
-    fn provenance_count(&self) -> usize;
-    fn provenance(&self, index: usize) -> OriginRecord;
-    fn next_provenance(&self) -> OriginRecord;
-    fn settle_next_provenance(&mut self, provenance: ProvenanceId<G>);
 }
 
 /// Failure to promote an exact page-node closure into durable generation
