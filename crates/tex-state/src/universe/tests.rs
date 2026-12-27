@@ -443,13 +443,13 @@ fn rejected_checkpoint_loan_invalidates_candidate_coordinates_before_retry() {
                 .get(0),
             Some(crate::NodeView::Penalty(91))
         );
-        assert_eq!(
+        assert_ne!(
             retry
                 .allocate_glue(crate::glue::GlueSpec::ZERO)
                 .expect("retry glue"),
             first_glue
         );
-        assert_eq!(
+        assert_ne!(
             retry
                 .allocate_provenance(crate::provenance::OriginRecord::UnknownBootstrap)
                 .expect("retry provenance"),

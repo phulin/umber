@@ -335,11 +335,11 @@ impl ReachabilityStore {
             return Err(ReachabilityStoreError::CandidateTransactionMismatch);
         }
         if transaction.origin == CandidateTransactionOrigin::Forked {
-            let candidate = storage.slots[transaction.candidate.slot]
+            let source = storage.slots[transaction.source.slot]
                 .generation
                 .as_mut()
                 .ok_or(ReachabilityStoreError::StaleGeneration)?;
-            candidate.universe.accept_checkpoint_candidate();
+            source.universe.release_superseded_core();
         }
         transaction.phase = CandidateTransactionPhase::DestinationAcceptCommitted;
         storage.candidate_transaction = Some(transaction);

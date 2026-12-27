@@ -3,12 +3,9 @@
 use core::marker::PhantomData;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::definition_arena::{
-    AcceptedDefinitionTail, DefinitionArena, DefinitionArenaCursor, DefinitionCheckpointLease,
-};
-use crate::durable_arena::{AcceptedTokenListTail, GlueArena, ProvenanceArena, TokenListArena};
+use crate::definition_arena::{DefinitionArena, DefinitionArenaCursor, DefinitionCheckpointLease};
+use crate::durable_arena::{GlueArena, ProvenanceArena, TokenListArena};
 use crate::memory_accounting::MemoryAccounting;
-use crate::provenance::OriginRecord;
 
 #[cfg(test)]
 #[path = "generation/tests.rs"]
@@ -62,13 +59,6 @@ pub(crate) struct GenerationCursor {
     token_lists: u32,
     glue: usize,
     provenance: usize,
-}
-
-pub(crate) struct AcceptedGenerationTail<G> {
-    definitions: AcceptedDefinitionTail<G>,
-    token_lists: AcceptedTokenListTail,
-    glue: Vec<crate::glue::GlueSpec>,
-    provenance: Vec<OriginRecord>,
 }
 
 /// Cloneable lifetime authority for one complete immutable generation.
@@ -215,16 +205,6 @@ pub(crate) struct GenerationRetirement {
 }
 
 impl<G> Generation<G> {
-    pub(crate) fn current_and_accepted_definition_contents_equal(
-        &self,
-        accepted: &AcceptedGenerationTail<G>,
-        current: crate::DefinitionRef<G>,
-        prior: crate::DefinitionRef<G>,
-    ) -> bool {
-        self.definitions
-            .current_and_accepted_contents_equal(&accepted.definitions, current, prior)
-    }
-
     pub(crate) fn new() -> Self {
         let accounting = MemoryAccounting::default();
         Self {
@@ -252,12 +232,8 @@ impl<G> Generation<G> {
             && cursor.provenance <= self.provenance.len()
     }
 
-    pub(crate) fn restore_cursor(&mut self, cursor: GenerationCursor) {
-        assert!(self.validates_cursor(cursor));
-        self.definitions.restore_cursor(cursor.definitions);
-        self.token_lists.restore_cursor(cursor.token_lists);
-        self.glue.truncate(cursor.glue);
-        self.provenance.truncate(cursor.provenance);
+    pub(crate) fn close_open_definition_groups(&mut self) {
+        self.definitions.close_open_groups();
     }
 
     /// Enables canonical immutable-value roots before this generation
@@ -267,55 +243,6 @@ impl<G> Generation<G> {
         let token_lists = self.token_lists.enable_semantic_identity();
         let glue = self.glue.enable_semantic_identity();
         token_lists && glue
-    }
-
-    pub(crate) fn begin_checkpoint_candidate(
-        &mut self,
-        cursor: GenerationCursor,
-    ) -> AcceptedGenerationTail<G> {
-        assert!(self.validates_cursor(cursor));
-        let definitions = self
-            .definitions
-            .begin_checkpoint_candidate(cursor.definitions);
-        let glue = self.glue.split_off(cursor.glue);
-        let provenance = self.provenance.split_off(cursor.provenance);
-        let token_lists = self
-            .token_lists
-            .begin_checkpoint_candidate(cursor.token_lists);
-        AcceptedGenerationTail {
-            definitions,
-            token_lists,
-            glue,
-            provenance,
-        }
-    }
-
-    pub(crate) fn reject_checkpoint_candidate(
-        &mut self,
-        cursor: GenerationCursor,
-        mut tail: AcceptedGenerationTail<G>,
-    ) {
-        // Candidate-local publisher coordinates are disposable. They can be
-        // lower than the rooted coordinate when initialization abandoned an
-        // unpublished row, so rejection must not model this as an ordinary
-        // monotonic rewind. Inline arenas retain the rooted prefix in place.
-        assert!(cursor.glue <= self.glue.len());
-        assert!(cursor.provenance <= self.provenance.len());
-        self.glue.truncate(cursor.glue);
-        self.provenance.truncate(cursor.provenance);
-        self.glue.append_rows(&mut tail.glue);
-        self.provenance.append_rows(&mut tail.provenance);
-        self.definitions
-            .reject_checkpoint_candidate(cursor.definitions, tail.definitions);
-        self.token_lists
-            .reject_checkpoint_candidate(cursor.token_lists, tail.token_lists);
-    }
-
-    pub(crate) fn accept_checkpoint_candidate(&mut self, tail: AcceptedGenerationTail<G>) {
-        self.definitions
-            .accept_checkpoint_candidate(tail.definitions);
-        self.token_lists
-            .accept_checkpoint_candidate(tail.token_lists);
     }
 
     #[must_use]

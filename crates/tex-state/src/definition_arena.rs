@@ -399,8 +399,6 @@ struct DefinitionRegion {
     word_head: u32,
     parent: u32,
     promotions: Vec<DefinitionPromotion>,
-    changed_epoch: u64,
-    changed_mutation: u32,
 }
 
 impl DefinitionRegion {
@@ -411,8 +409,6 @@ impl DefinitionRegion {
             word_head: 0,
             parent,
             promotions: Vec::new(),
-            changed_epoch: 0,
-            changed_mutation: 0,
         }
     }
 
@@ -1025,10 +1021,6 @@ impl LocalDefinitionSlots {
             .map(|region| region.data.parent)
     }
 
-    fn lease_count(&self, key: u32) -> Option<u32> {
-        self.store.borrow().region(key).map(|region| region.leases)
-    }
-
     fn acquire(&self, key: u32) -> bool {
         let mut store = self.store.borrow_mut();
         let Some(region) = store.region_mut(key) else {
@@ -1222,7 +1214,6 @@ pub(crate) struct DefinitionArenaCursor {
     global_rows: u32,
     active_local: u32,
     active_local_rows: u32,
-    mutation_mark: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1959,43 +1950,6 @@ impl<G> DefinitionBuildWriter<G> {
     }
 }
 
-struct DefinitionRegionSuffix {
-    headers: Vec<DefinitionHeader>,
-    owner: Option<Rc<DefinitionRegionOwner>>,
-    promotions: Vec<DefinitionPromotion>,
-}
-
-#[derive(Clone, Copy)]
-struct DefinitionRegionMark {
-    headers: u32,
-    promotions: u32,
-    retired: bool,
-}
-
-enum DefinitionRegionMutation {
-    Existing {
-        region: u32,
-        mark: DefinitionRegionMark,
-    },
-    Created {
-        region: u32,
-    },
-}
-
-struct AcceptedRegionMutation {
-    mutation: DefinitionRegionMutation,
-    suffix: Option<DefinitionRegionSuffix>,
-    head_retired: bool,
-}
-
-pub(crate) struct AcceptedDefinitionTail<G> {
-    head: DefinitionArenaCursor,
-    accepted: Vec<AcceptedRegionMutation>,
-    _head_lease: LocalRegionPin<G>,
-    next_build_serial: u32,
-    _brand: PhantomData<fn(&G) -> &G>,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DefinitionAllocationError {
     CapacityOverflow,
@@ -2009,8 +1963,6 @@ pub(crate) struct DefinitionArena<G> {
     global: DefinitionRegion,
     local_slots: Rc<LocalDefinitionSlots>,
     active_local: u32,
-    mutation_epoch: Cell<u64>,
-    mutations: Vec<DefinitionRegionMutation>,
     next_build_serial: u32,
     active_build: Option<ActiveDefinitionBuild>,
     active_writer: Option<NonZeroU32>,
@@ -2162,187 +2114,6 @@ impl<G> DefinitionArena<G> {
         )
     }
 
-    pub(crate) fn current_and_accepted_contents_equal(
-        &self,
-        accepted: &AcceptedDefinitionTail<G>,
-        current: DefinitionRef<G>,
-        prior: DefinitionRef<G>,
-    ) -> bool {
-        if current == prior {
-            return true;
-        }
-        let Some(current) = self.try_get(current) else {
-            return false;
-        };
-        if let Some(prior) = self.try_get(prior) {
-            return Self::raw_contents_equal(
-                current.parameter_pattern(),
-                current.parameter_text(),
-                current.replacement_text(),
-                prior.parameter_pattern(),
-                prior.parameter_text(),
-                prior.replacement_text(),
-            );
-        }
-        for mutation in &accepted.accepted {
-            let DefinitionRegionMutation::Existing { region, mark, .. } = &mutation.mutation else {
-                continue;
-            };
-            if *region != prior.region() {
-                continue;
-            }
-            let Some(suffix) = mutation.suffix.as_ref() else {
-                return false;
-            };
-            let Some(suffix_row) = prior.row_index().checked_sub(mark.headers) else {
-                continue;
-            };
-            let Some(header) = suffix.headers.get(suffix_row as usize) else {
-                continue;
-            };
-            return current.parameter_pattern() == header.pattern
-                && current
-                    .parameter_text()
-                    .iter()
-                    .eq((header.start..header.start + header.parameter_len)
-                        .filter_map(|index| suffix.owner.as_ref()?.word(index)))
-                && current
-                    .replacement_text()
-                    .iter()
-                    .eq((header.start + header.parameter_len..header.end)
-                        .filter_map(|index| suffix.owner.as_ref()?.word(index)));
-        }
-        false
-    }
-
-    fn split_region_suffix(
-        region: &mut DefinitionRegion,
-        mark: DefinitionRegionMark,
-    ) -> DefinitionRegionSuffix {
-        assert!(mark.headers as usize <= region.headers.len());
-        assert!(mark.promotions as usize <= region.promotions.len());
-        let headers = region.headers.split_off(mark.headers as usize);
-        DefinitionRegionSuffix {
-            headers,
-            owner: region.owner.as_ref().map(Rc::clone),
-            promotions: region.promotions.split_off(mark.promotions as usize),
-        }
-    }
-
-    fn append_region_suffix(region: &mut DefinitionRegion, mut suffix: DefinitionRegionSuffix) {
-        region.headers.append(&mut suffix.headers);
-        debug_assert!(match (&region.owner, &suffix.owner) {
-            (Some(region), Some(suffix)) => Rc::ptr_eq(region, suffix),
-            (None, None) => true,
-            _ => false,
-        });
-        region.promotions.append(&mut suffix.promotions);
-    }
-
-    fn release_region_suffix(&self, suffix: &DefinitionRegionSuffix) {
-        for header in &suffix.headers {
-            self.accounting
-                .release_shared_dynamic(definition_memory_words(
-                    (header.end - header.start) as usize,
-                ));
-        }
-    }
-
-    fn advance_mutation_epoch(&self) {
-        self.mutation_epoch.set(
-            self.mutation_epoch
-                .get()
-                .checked_add(1)
-                .expect("definition mutation epoch exhausted"),
-        );
-    }
-
-    fn record_region_change(&mut self, region_id: u32) {
-        let epoch = self.mutation_epoch.get();
-        let mutation_index = u32::try_from(self.mutations.len())
-            .expect("definition mutation journal capacity exhausted");
-        let mutation = match region_id {
-            FORMAT_REGION => {
-                if self.format.changed_epoch == epoch {
-                    return;
-                }
-                self.format.changed_epoch = epoch;
-                self.format.changed_mutation = mutation_index;
-                DefinitionRegionMutation::Existing {
-                    region: region_id,
-                    mark: DefinitionRegionMark {
-                        headers: self.format.headers.len() as u32,
-                        promotions: self.format.promotions.len() as u32,
-                        retired: false,
-                    },
-                }
-            }
-            GLOBAL_REGION => {
-                if self.global.changed_epoch == epoch {
-                    return;
-                }
-                self.global.changed_epoch = epoch;
-                self.global.changed_mutation = mutation_index;
-                DefinitionRegionMutation::Existing {
-                    region: region_id,
-                    mark: DefinitionRegionMark {
-                        headers: self.global.headers.len() as u32,
-                        promotions: self.global.promotions.len() as u32,
-                        retired: false,
-                    },
-                }
-            }
-            _ => {
-                let mut region = self.local_slots.store.borrow_mut();
-                let region = region
-                    .region_mut(region_id)
-                    .expect("changed local definition region exists");
-                if region.data.changed_epoch == epoch {
-                    return;
-                }
-                region.data.changed_epoch = epoch;
-                region.data.changed_mutation = mutation_index;
-                DefinitionRegionMutation::Existing {
-                    region: region_id,
-                    mark: DefinitionRegionMark {
-                        headers: region.data.headers.len() as u32,
-                        promotions: region.data.promotions.len() as u32,
-                        retired: region.retired,
-                    },
-                }
-            }
-        };
-        self.mutations.push(mutation);
-    }
-
-    fn record_created_region(&mut self, region: u32) {
-        let mutation_index = u32::try_from(self.mutations.len())
-            .expect("definition mutation journal capacity exhausted");
-        let mut local = self
-            .local_slots
-            .region_mut(region)
-            .expect("created local definition region exists");
-        local.changed_epoch = self.mutation_epoch.get();
-        local.changed_mutation = mutation_index;
-        drop(local);
-        self.mutations
-            .push(DefinitionRegionMutation::Created { region });
-    }
-
-    fn local_retired(&self, key: u32) -> Option<bool> {
-        self.local_slots
-            .store
-            .borrow()
-            .region(key)
-            .map(|region| region.retired)
-    }
-
-    fn set_local_retired(&self, key: u32, retired: bool) {
-        if let Some(region) = self.local_slots.store.borrow_mut().region_mut(key) {
-            region.retired = retired;
-        }
-    }
-
     fn pin_active_region(&self, key: u32) -> LocalRegionPin<G> {
         if key == 0 {
             return LocalRegionPin {
@@ -2360,128 +2131,16 @@ impl<G> DefinitionArena<G> {
         }
     }
 
-    fn undo_mutation(&mut self, mut mutation: DefinitionRegionMutation) -> AcceptedRegionMutation {
-        match &mut mutation {
-            DefinitionRegionMutation::Existing { region, mark } => {
-                let region_id = *region;
-                let mark = *mark;
-                let head_retired = self.local_retired(region_id).unwrap_or(false);
-                let suffix = {
-                    let mut data = self
-                        .region_mut(region_id)
-                        .expect("changed definition region remains addressable");
-                    Self::split_region_suffix(&mut data, mark)
-                };
-                if region_id >= 3 {
-                    self.local_slots.remove_rows(suffix.headers.len());
-                    self.set_local_retired(region_id, mark.retired);
-                }
-                AcceptedRegionMutation {
-                    mutation,
-                    suffix: Some(suffix),
-                    head_retired,
-                }
-            }
-            DefinitionRegionMutation::Created { region } => {
-                let region_id = *region;
-                let head_retired = self.local_retired(region_id).unwrap_or(true);
-                if self.local_retired(region_id).is_some() {
-                    self.local_slots.retire(region_id);
-                }
-                AcceptedRegionMutation {
-                    mutation,
-                    suffix: None,
-                    head_retired,
-                }
-            }
-        }
-    }
-
-    fn replay_mutation(&mut self, accepted: &mut AcceptedRegionMutation) {
-        match &mut accepted.mutation {
-            DefinitionRegionMutation::Existing { region, .. } => {
-                let region_id = *region;
-                let suffix = accepted
-                    .suffix
-                    .take()
-                    .expect("existing region mutation owns its detached suffix");
-                if region_id >= 3 {
-                    self.local_slots.add_rows(suffix.headers.len());
-                }
-                let mut data = self
-                    .region_mut(region_id)
-                    .expect("accepted definition region remains addressable");
-                Self::append_region_suffix(&mut data, suffix);
-                drop(data);
-                if region_id >= 3 {
-                    self.set_local_retired(region_id, accepted.head_retired);
-                }
-            }
-            DefinitionRegionMutation::Created { region } => {
-                self.set_local_retired(*region, accepted.head_retired);
-            }
-        }
-    }
-
-    pub(crate) fn begin_checkpoint_candidate(
-        &mut self,
-        cursor: DefinitionArenaCursor,
-    ) -> AcceptedDefinitionTail<G> {
-        assert!(self.validates_cursor(cursor));
-        assert!(self.active_build.is_none());
+    pub(crate) fn close_open_groups(&mut self) {
         assert!(self.active_writer.is_none());
-        let head = self.cursor();
-        let head_lease = self.pin_active_region(head.active_local);
-        let mutations = self.mutations.split_off(cursor.mutation_mark as usize);
-        let mut accepted = Vec::with_capacity(mutations.len());
-        for mutation in mutations.into_iter().rev() {
-            accepted.push(self.undo_mutation(mutation));
-            #[cfg(any(test, feature = "profiling", feature = "testing"))]
-            self.retirement_counters.checkpoint_region_inspections.set(
-                self.retirement_counters
-                    .checkpoint_region_inspections
-                    .get()
-                    .saturating_add(1),
-            );
-        }
-        self.active_local = cursor.active_local;
-        AcceptedDefinitionTail {
-            head,
-            accepted,
-            _head_lease: head_lease,
-            next_build_serial: self.next_build_serial,
-            _brand: PhantomData,
-        }
-    }
-
-    pub(crate) fn reject_checkpoint_candidate(
-        &mut self,
-        cursor: DefinitionArenaCursor,
-        tail: AcceptedDefinitionTail<G>,
-    ) {
-        let mut tail = tail;
-        self.restore_cursor(cursor);
-        for mut accepted in tail.accepted.drain(..).rev() {
-            self.replay_mutation(&mut accepted);
-            self.mutations.push(accepted.mutation);
-        }
-        self.active_local = tail.head.active_local;
-        self.next_build_serial = tail.next_build_serial;
-        self.advance_mutation_epoch();
-        debug_assert_eq!(self.cursor(), tail.head);
-    }
-
-    pub(crate) fn accept_checkpoint_candidate(&self, tail: AcceptedDefinitionTail<G>) {
-        for accepted in &tail.accepted {
-            if let Some(suffix) = &accepted.suffix {
-                self.release_region_suffix(suffix);
-            }
+        self.abort_active_build();
+        while self.active_local != 0 {
+            self.end_group();
         }
     }
 
     pub(crate) fn cursor(&self) -> DefinitionArenaCursor {
         assert!(self.active_writer.is_none());
-        self.advance_mutation_epoch();
         let active_local = self.active_local;
         let active_local_rows = self
             .local_slots
@@ -2492,15 +2151,12 @@ impl<G> DefinitionArena<G> {
             global_rows: self.global.headers.len() as u32,
             active_local,
             active_local_rows,
-            mutation_mark: u32::try_from(self.mutations.len())
-                .expect("definition mutation journal capacity exhausted"),
         }
     }
 
     pub(crate) fn validates_cursor(&self, cursor: DefinitionArenaCursor) -> bool {
         cursor.format_rows as usize <= self.format.headers.len()
             && cursor.global_rows as usize <= self.global.headers.len()
-            && cursor.mutation_mark as usize <= self.mutations.len()
             && (cursor.active_local == 0
                 || self
                     .local_slots
@@ -2508,30 +2164,6 @@ impl<G> DefinitionArena<G> {
                     .is_some_and(|region| {
                         cursor.active_local_rows as usize <= region.headers.len()
                     }))
-    }
-
-    pub(crate) fn restore_cursor(&mut self, cursor: DefinitionArenaCursor) {
-        assert!(self.validates_cursor(cursor));
-        assert!(self.active_writer.is_none());
-        self.abort_active_build();
-        let current_lease = self.pin_active_region(self.active_local);
-        let mutations = self.mutations.split_off(cursor.mutation_mark as usize);
-        for mutation in mutations.into_iter().rev() {
-            let accepted = self.undo_mutation(mutation);
-            if let Some(suffix) = &accepted.suffix {
-                self.release_region_suffix(suffix);
-            }
-            #[cfg(any(test, feature = "profiling", feature = "testing"))]
-            self.retirement_counters.checkpoint_region_inspections.set(
-                self.retirement_counters
-                    .checkpoint_region_inspections
-                    .get()
-                    .saturating_add(1),
-            );
-        }
-        self.active_local = cursor.active_local;
-        drop(current_lease);
-        self.advance_mutation_epoch();
     }
 
     pub(super) fn new(
@@ -2550,8 +2182,6 @@ impl<G> DefinitionArena<G> {
             global: DefinitionRegion::new(0),
             local_slots,
             active_local: 0,
-            mutation_epoch: Cell::new(1),
-            mutations: Vec::new(),
             next_build_serial: 1,
             active_build: None,
             active_writer: None,
@@ -2649,7 +2279,6 @@ impl<G> DefinitionArena<G> {
                 .map_err(map_build_error)?;
         }
 
-        self.record_region_change(FORMAT_REGION);
         let accounting = self.accounting.clone();
         let mut region = self
             .region_mut(FORMAT_REGION)
@@ -2683,7 +2312,6 @@ impl<G> DefinitionArena<G> {
         builder: &mut DefinitionBuilder,
         region_id: u32,
     ) -> DefinitionRef<G> {
-        self.record_region_change(region_id);
         let accounting = self.accounting.clone();
         let mut region = self
             .region_mut(region_id)
@@ -2775,7 +2403,6 @@ impl<G> DefinitionArena<G> {
                 .saturating_add(1),
         );
         let region = self.local_slots.allocate(parent)?;
-        self.record_created_region(region);
         self.active_local = region;
         Ok(())
     }
@@ -2791,7 +2418,6 @@ impl<G> DefinitionArena<G> {
             .local_slots
             .parent(child)
             .expect("active definition region stores its exact parent");
-        self.record_region_change(child);
         self.active_local = parent;
         #[cfg(any(test, feature = "profiling", feature = "testing"))]
         self.retirement_counters.group_region_inspections.set(
@@ -2800,14 +2426,6 @@ impl<G> DefinitionArena<G> {
                 .get()
                 .saturating_add(1),
         );
-        if self.local_slots.lease_count(child) == Some(0)
-            && matches!(
-                self.mutations.last(),
-                Some(DefinitionRegionMutation::Created { region }) if *region == child
-            )
-        {
-            self.mutations.pop();
-        }
         self.local_slots.retire(child);
     }
 
@@ -2869,7 +2487,6 @@ impl<G> DefinitionArena<G> {
             .region(region)
             .expect("selected definition region exists")
             .build_mark(region, serial);
-        self.record_region_change(region);
         self.active_build = Some(ActiveDefinitionBuild {
             serial,
             region,
@@ -3207,8 +2824,6 @@ impl<G> DefinitionArena<G> {
         if id.region() == GLOBAL_REGION || id.region() == FORMAT_REGION {
             return Ok(id);
         }
-        self.record_region_change(id.region());
-        self.record_region_change(GLOBAL_REGION);
         let source_slots = Rc::clone(&self.local_slots);
         let mut source_region = source_slots
             .region_mut(id.region())

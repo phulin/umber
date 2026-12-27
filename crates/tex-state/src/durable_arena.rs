@@ -548,29 +548,9 @@ impl Drop for PublishedTokenList {
     }
 }
 
-pub(crate) struct AcceptedTokenListTail {
-    published: Vec<PublishedTokenList>,
-}
-
 impl<G> TokenListArena<G> {
     pub(crate) const fn cursor(&self) -> u32 {
         self.next_serial
-    }
-
-    pub(crate) fn restore_cursor(&mut self, cursor: u32) {
-        assert!(
-            cursor <= self.next_serial,
-            "token-list cursor {cursor} is beyond publisher head {}",
-            self.next_serial
-        );
-        assert!(self.builder_slots.iter().all(|slot| !slot.live));
-        self.published.truncate(cursor as usize);
-        self.next_serial = cursor;
-        self.chunks.clear();
-        self.builder_slots.clear();
-        self.free_builder_slots.clear();
-        self.free_chunk_head = NO_CHUNK;
-        self.next_builder_serial = 1;
     }
 
     pub(super) fn new(
@@ -795,25 +775,6 @@ impl<G> TokenListArena<G> {
         }
         Ok(())
     }
-
-    pub(crate) fn begin_checkpoint_candidate(&mut self, cursor: u32) -> AcceptedTokenListTail {
-        assert!(cursor <= self.next_serial);
-        let published = self.published.split_off(cursor as usize);
-        self.next_serial = cursor;
-        AcceptedTokenListTail { published }
-    }
-
-    pub(crate) fn reject_checkpoint_candidate(
-        &mut self,
-        cursor: u32,
-        mut tail: AcceptedTokenListTail,
-    ) {
-        self.restore_cursor(cursor);
-        self.published.append(&mut tail.published);
-        self.next_serial = self.published.len() as u32;
-    }
-
-    pub(crate) fn accept_checkpoint_candidate(&mut self, _tail: AcceptedTokenListTail) {}
 
     pub(crate) fn begin_builder(&mut self) -> Result<TokenListBuilder<G>, DurableAllocationError> {
         let slot = if let Some(slot) = self.free_builder_slots.pop() {
@@ -1118,20 +1079,6 @@ impl<G> GlueArena<G> {
         self.rows.len()
     }
 
-    pub(crate) fn truncate(&mut self, len: usize) {
-        assert!(len <= self.rows.len(), "glue cursor is beyond the arena");
-        self.rows.truncate(len);
-    }
-
-    pub(crate) fn split_off(&mut self, len: usize) -> Vec<GlueSpec> {
-        assert!(len <= self.rows.len(), "glue cursor is beyond the arena");
-        self.rows.split_off(len)
-    }
-
-    pub(crate) fn append_rows(&mut self, rows: &mut Vec<GlueSpec>) {
-        self.rows.append(rows);
-    }
-
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn is_empty(&self) -> bool {
@@ -1216,26 +1163,6 @@ impl<G> ProvenanceArena<G> {
     #[must_use]
     pub(crate) const fn len(&self) -> usize {
         self.rows.len()
-    }
-
-    pub(crate) fn truncate(&mut self, len: usize) {
-        assert!(
-            len <= self.rows.len(),
-            "provenance cursor is beyond the arena"
-        );
-        self.rows.truncate(len);
-    }
-
-    pub(crate) fn split_off(&mut self, len: usize) -> Vec<OriginRecord> {
-        assert!(
-            len <= self.rows.len(),
-            "provenance cursor is beyond the arena"
-        );
-        self.rows.split_off(len)
-    }
-
-    pub(crate) fn append_rows(&mut self, rows: &mut Vec<OriginRecord>) {
-        self.rows.append(rows);
     }
 
     #[cfg(test)]

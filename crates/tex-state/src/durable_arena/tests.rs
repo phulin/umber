@@ -342,9 +342,8 @@ fn token_coordinate_cutover_preserves_the_resident_node_stage_boundary() {
 }
 
 #[test]
-fn node_token_keys_reject_foreign_and_reused_rows() {
+fn node_token_keys_reject_foreign_and_malformed_rows() {
     with_generation(|mut generation| {
-        let checkpoint = generation.token_lists().cursor();
         let first = generation
             .token_lists_mut()
             .allocate(&[TokenWord::from_raw(7)])
@@ -371,91 +370,9 @@ fn node_token_keys_reject_foreign_and_reused_rows() {
                 .node_words(crate::node::NodeTokenKey::default()),
             Some([].as_slice())
         );
-
-        generation.token_lists_mut().restore_cursor(checkpoint);
-        let replacement = generation
-            .token_lists_mut()
-            .allocate(&[TokenWord::from_raw(9)])
-            .expect("replacement publication");
-        let replacement_key = generation
-            .token_lists()
-            .node_key(&replacement)
-            .expect("replacement node key");
-
-        assert_eq!(generation.token_lists().node_words(stale), None);
         assert_eq!(
-            generation.token_lists().node_words(replacement_key),
-            Some([TokenWord::from_raw(9)].as_slice())
-        );
-    });
-}
-
-#[test]
-fn node_token_keys_settle_accepted_and_candidate_suffixes_exactly() {
-    with_generation(|mut generation| {
-        let prefix = generation
-            .token_lists_mut()
-            .allocate(&[TokenWord::from_raw(1)])
-            .expect("prefix publication");
-        let checkpoint = generation.token_lists().cursor();
-        let accepted = generation
-            .token_lists_mut()
-            .allocate(&[TokenWord::from_raw(2)])
-            .expect("accepted publication");
-        let prefix_key = generation
-            .token_lists()
-            .node_key(&prefix)
-            .expect("prefix key");
-        let accepted_key = generation
-            .token_lists()
-            .node_key(&accepted)
-            .expect("accepted key");
-
-        let tail = generation
-            .token_lists_mut()
-            .begin_checkpoint_candidate(checkpoint);
-        let rejected = generation
-            .token_lists_mut()
-            .allocate(&[TokenWord::from_raw(3)])
-            .expect("candidate publication");
-        let rejected_key = generation
-            .token_lists()
-            .node_key(&rejected)
-            .expect("candidate key");
-        assert_eq!(generation.token_lists().node_words(accepted_key), None);
-        generation
-            .token_lists_mut()
-            .reject_checkpoint_candidate(checkpoint, tail);
-
-        assert_eq!(
-            generation.token_lists().node_words(prefix_key),
-            Some([TokenWord::from_raw(1)].as_slice())
-        );
-        assert_eq!(
-            generation.token_lists().node_words(accepted_key),
-            Some([TokenWord::from_raw(2)].as_slice())
-        );
-        assert_eq!(generation.token_lists().node_words(rejected_key), None);
-
-        let tail = generation
-            .token_lists_mut()
-            .begin_checkpoint_candidate(checkpoint);
-        let selected = generation
-            .token_lists_mut()
-            .allocate(&[TokenWord::from_raw(4)])
-            .expect("selected publication");
-        let selected_key = generation
-            .token_lists()
-            .node_key(&selected)
-            .expect("selected key");
-        generation
-            .token_lists_mut()
-            .accept_checkpoint_candidate(tail);
-
-        assert_eq!(generation.token_lists().node_words(accepted_key), None);
-        assert_eq!(
-            generation.token_lists().node_words(selected_key),
-            Some([TokenWord::from_raw(4)].as_slice())
+            generation.token_lists().node_words(stale),
+            Some([TokenWord::from_raw(7)].as_slice())
         );
     });
 }

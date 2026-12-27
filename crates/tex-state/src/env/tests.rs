@@ -229,21 +229,19 @@ fn checkpoint_values_rewind_and_redo_cleanly() {
         .assign_count(0, 3, AssignmentScope::Global)
         .expect("second accepted assignment");
 
-    let accepted = state
-        .begin_checkpoint_candidate(&checkpoint)
-        .expect("accepted rewind");
-    assert_eq!(state.count(0).expect("rewound count"), 1);
-    state
-        .reject_checkpoint_candidate(accepted)
-        .expect("candidate undo and accepted redo");
-    assert_eq!(state.count(0).expect("redone count"), 3);
+    let candidate = state
+        .fork_checkpoint(&checkpoint)
+        .expect("forked candidate");
+    assert_eq!(candidate.count(0).expect("forked count"), 1);
+    drop(candidate);
+    assert_eq!(state.count(0).expect("source count untouched"), 3);
 
     state.restore(&checkpoint).expect("checkpoint remains live");
     assert_eq!(state.count(0).expect("restored count"), 1);
 }
 
 #[test]
-fn root_checkpoint_candidates_accept_and_reject_cleanly() {
+fn root_checkpoint_forks_isolate_source_and_candidate_mutations() {
     let mut state = state();
     state
         .assign_count(0, 1, AssignmentScope::Global)
@@ -253,46 +251,35 @@ fn root_checkpoint_candidates_accept_and_reject_cleanly() {
         .assign_count(0, 2, AssignmentScope::Global)
         .expect("accepted assignment");
 
-    let accepted = state
-        .begin_checkpoint_candidate(&early)
-        .expect("first candidate");
-    state
+    let mut first = state.fork_checkpoint(&early).expect("first fork");
+    first
         .assign_count(0, 10, AssignmentScope::Global)
         .expect("first candidate assignment");
-    state
-        .accept_checkpoint_candidate(accepted)
-        .expect("accept candidate");
-    assert_eq!(state.count(0).expect("accepted count"), 10);
-    assert!(state.validate_restore(&early).is_ok());
+    assert_eq!(first.count(0).expect("accepted count"), 10);
+    assert_eq!(state.count(0).expect("source untouched"), 2);
+    assert!(first.validate_restore(&early).is_ok());
 
-    let surviving_sibling = state.capture_checkpoint().expect("root checkpoint");
-    state
+    let surviving_sibling = first.capture_checkpoint().expect("root checkpoint");
+    first
         .assign_count(0, 11, AssignmentScope::Global)
         .expect("later accepted assignment");
-    let accepted = state
-        .begin_checkpoint_candidate(&early)
-        .expect("rejected candidate");
-    assert_eq!(state.count(0).expect("rewound count"), 1);
-    state
+    let mut rejected = first.fork_checkpoint(&early).expect("rejected candidate");
+    assert_eq!(rejected.count(0).expect("rewound count"), 1);
+    rejected
         .assign_count(0, 20, AssignmentScope::Global)
         .expect("rejected assignment");
-    state
-        .reject_checkpoint_candidate(accepted)
-        .expect("reject candidate");
-    assert_eq!(state.count(0).expect("restored count"), 11);
-    assert!(state.validate_restore(&surviving_sibling).is_ok());
+    drop(rejected);
+    assert_eq!(first.count(0).expect("restored count"), 11);
+    assert!(first.validate_restore(&surviving_sibling).is_ok());
 
-    let accepted = state
-        .begin_checkpoint_candidate(&early)
+    let mut replacement = first
+        .fork_checkpoint(&early)
         .expect("replacement candidate");
-    state
+    replacement
         .assign_count(0, 30, AssignmentScope::Global)
         .expect("replacement assignment");
-    state
-        .accept_checkpoint_candidate(accepted)
-        .expect("accept candidate");
-    assert_eq!(state.count(0).expect("replacement count"), 30);
-    assert!(state.validate_restore(&early).is_ok());
+    assert_eq!(replacement.count(0).expect("replacement count"), 30);
+    assert!(replacement.validate_restore(&early).is_ok());
 }
 
 #[test]
@@ -405,7 +392,7 @@ fn group_unwind_visits_only_its_direct_segment() {
 }
 
 #[test]
-fn checkpoint_candidate_rejection_drops_candidate_group_records() {
+fn checkpoint_candidate_fork_isolates_candidate_group_records() {
     let mut state = state();
     state
         .assign_count(0, 1, AssignmentScope::Global)
@@ -415,47 +402,17 @@ fn checkpoint_candidate_rejection_drops_candidate_group_records() {
         .expect("accepted value");
     let checkpoint = state.capture_checkpoint().expect("root checkpoint");
 
-    let accepted = state
-        .begin_checkpoint_candidate(&checkpoint)
-        .expect("root candidate");
-    state
+    let mut candidate = state.fork_checkpoint(&checkpoint).expect("root candidate");
+    candidate
         .begin_group(GroupKind::Simple, 1)
         .expect("candidate group");
-    state
+    candidate
         .assign_count(0, 3, AssignmentScope::Local)
         .expect("candidate local");
-    assert_eq!(state.group_depth(), 1);
-    state
-        .reject_checkpoint_candidate(accepted)
-        .expect("reject candidate");
+    assert_eq!(candidate.group_depth(), 1);
+    drop(candidate);
     assert_eq!(state.group_depth(), 0);
-    assert_eq!(state.count(0).expect("rejected value"), 2);
-}
-
-#[test]
-fn checkpoint_candidate_rejection_restores_the_accepted_root() {
-    let mut state = state();
-    state
-        .assign_count(0, 1, AssignmentScope::Global)
-        .expect("base value");
-    state
-        .assign_count(0, 2, AssignmentScope::Global)
-        .expect("accepted value");
-    let checkpoint = state.capture_checkpoint().expect("root checkpoint");
-    let accepted = state
-        .begin_checkpoint_candidate(&checkpoint)
-        .expect("root candidate");
-    state
-        .begin_group(GroupKind::Simple, 1)
-        .expect("candidate group");
-    state
-        .assign_count(0, 4, AssignmentScope::Local)
-        .expect("candidate value");
-    state
-        .reject_checkpoint_candidate(accepted)
-        .expect("reject candidate");
-    assert_eq!(state.group_depth(), 0);
-    assert_eq!(state.count(0).expect("rejected value"), 2);
+    assert_eq!(state.count(0).expect("source value"), 2);
 }
 
 #[test]

@@ -38,7 +38,7 @@ use crate::shipout_scratch::{
     ShipoutScratchArena, ShipoutScratchListId, ShipoutScratchMark, ShipoutScratchNode,
 };
 use crate::source_map::{SourceMap, SourceMapMark};
-use crate::stores::{AcceptedStateCoreTail, StateCore, StateCoreRetirement};
+use crate::stores::{StateCore, StateCoreRetirement};
 use crate::token::TokenWord;
 use crate::world::World;
 use smallvec::SmallVec;
@@ -217,11 +217,6 @@ impl<G> Default for PrimitiveRegistry<G> {
             meanings: Vec::new(),
         }
     }
-}
-
-struct CheckpointStateCandidate<G> {
-    generation: GenerationCursor,
-    core: AcceptedStateCoreTail<G>,
 }
 
 /// Coarse generation owner plus every runtime root needed by an aggregate
@@ -848,7 +843,6 @@ pub struct Universe<G> {
     pub(crate) shipout_scratch: ShipoutScratchArena<G>,
     pub(crate) page: PageBuilderState,
     pub(crate) core: Option<StateCore<G>>,
-    checkpoint_candidate: Option<CheckpointStateCandidate<G>>,
     pub(crate) provenance_demand: crate::ProvenanceDemand,
     pub(crate) provenance_budgets: crate::ProvenanceBudgets,
     command_generation_owner: Option<GenerationOwner<G>>,
@@ -866,16 +860,11 @@ impl<G> Universe<G> {
     /// covered by the aggregate identity before this cold path is entered.
     #[doc(hidden)]
     pub fn definitions_match_accepted_checkpoint(&self, prior: &RuntimeCheckpoint<G>) -> bool {
-        let Some(transaction) = self.checkpoint_candidate.as_ref() else {
-            return false;
-        };
         let Some(core) = self.core.as_ref() else {
             return false;
         };
-        core.definition_meanings_match_accepted_checkpoint(
-            prior.state.mark().journal(),
-            &transaction.core,
-        )
+        core.owns_generation(prior.state.owner().generation())
+            && core.definition_meanings_match_accepted_checkpoint(prior.state.mark().journal())
     }
 
     fn checkpoint_state_is_ready(&self, checkpoint: &RuntimeCheckpoint<G>) -> bool {
@@ -937,7 +926,7 @@ impl<G> Universe<G> {
             } else {
                 core.state_mut().restore(mark.journal())?;
             }
-            core.restore_generation_cursor(checkpoint.generation);
+            core.close_open_definition_groups();
         }
         self.durable_boxes.restore(mark.durable());
         Ok(())
@@ -1009,11 +998,7 @@ impl<G> Universe<G> {
         &mut self,
         checkpoint: &RuntimeCheckpoint<G>,
     ) -> Result<Self, UniverseError> {
-        // A candidate already owns the only mutable current lineage. Capturing
-        // another checkpoint in that lineage is valid, but forking it would
-        // manufacture a third owner and cannot be represented by the two-view
-        // checkpoint journal.
-        if self.checkpoint_candidate.is_some() || !self.checkpoint_eligible() {
+        if !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
         let mark = checkpoint.state.mark();
@@ -1033,11 +1018,11 @@ impl<G> Universe<G> {
             return Err(UniverseError::State(StateError::InvalidCursor));
         }
 
-        let core_tail = self
+        let core = self
             .core
-            .as_mut()
+            .as_ref()
             .ok_or(UniverseError::Retired)?
-            .begin_checkpoint_candidate(mark.journal(), checkpoint.generation)?;
+            .fork_checkpoint(mark.journal(), checkpoint.generation)?;
         let durable_boxes = self.durable_boxes.fork_checkpoint(mark.durable());
         let mut durable_forms = self.durable_forms.clone();
         durable_forms.truncate(checkpoint.pdf.form_count());
@@ -1061,10 +1046,6 @@ impl<G> Universe<G> {
             .fork_checkpoint(&checkpoint.hyphenation);
         let engine_usage =
             crate::command_context::EngineUsageRuntime::fork_checkpoint(&checkpoint.engine_usage);
-        let core = self
-            .core
-            .take()
-            .expect("validated source owns its state core");
         let destination_owner = core.generation_owner();
         let pdf = PdfState::fork_checkpoint(&checkpoint.pdf);
         let fork = Self {
@@ -1089,10 +1070,6 @@ impl<G> Universe<G> {
             shipout_scratch: ShipoutScratchArena::default(),
             page,
             core: Some(core),
-            checkpoint_candidate: Some(CheckpointStateCandidate {
-                generation: checkpoint.generation,
-                core: core_tail,
-            }),
             provenance_demand: self.provenance_demand,
             provenance_budgets: self.provenance_budgets,
             command_generation_owner: Some(destination_owner),
@@ -1106,36 +1083,19 @@ impl<G> Universe<G> {
 
     #[doc(hidden)]
     pub fn reject_checkpoint_candidate(&mut self, candidate: &mut Self) {
-        let Some(transaction) = candidate.checkpoint_candidate.take() else {
-            // Emergency Drop can revisit a candidate after unwinding began.
-            // Normal settlement always arrives here exactly once.
-            return;
-        };
-        let mut core = candidate
-            .core
-            .take()
-            .expect("the current lineage owns the direct state core");
-        core.reject_checkpoint_candidate(transaction.generation, transaction.core)
-            .expect("validated candidate state can undo and redo");
-        self.core = Some(core);
+        if let Some(mut core) = candidate.core.take() {
+            core.close_open_definition_groups();
+        }
+        candidate.command_generation_owner = None;
     }
 
-    pub(crate) fn accept_checkpoint_candidate(&mut self) {
-        let transaction = self
-            .checkpoint_candidate
-            .take()
-            .expect("the current lineage owns one rooted state transaction");
-        self.core
-            .as_mut()
-            .expect("the current lineage owns the direct state core")
-            .accept_checkpoint_candidate(transaction.core);
+    pub(crate) fn release_superseded_core(&mut self) {
+        self.core = None;
     }
 
     #[doc(hidden)]
     #[cfg(feature = "profiling")]
-    pub fn profile_commit_checkpoint_candidate(&mut self) {
-        self.accept_checkpoint_candidate();
-    }
+    pub fn profile_commit_checkpoint_candidate(&mut self) {}
 
     pub(crate) fn interner_mut(&mut self) -> &mut Interner {
         self.command_session
@@ -1309,7 +1269,6 @@ impl<G> Universe<G> {
             shipout_scratch: ShipoutScratchArena::default(),
             page,
             core: Some(core),
-            checkpoint_candidate: None,
             provenance_demand: crate::ProvenanceDemand::default(),
             provenance_budgets: crate::ProvenanceBudgets::default(),
             command_generation_owner: Some(command_generation_owner),
@@ -3155,15 +3114,6 @@ impl<G> Universe<G> {
     #[must_use]
     pub const fn is_retired(&self) -> bool {
         self.core.is_none()
-    }
-}
-
-impl<G> Drop for Universe<G> {
-    fn drop(&mut self) {
-        debug_assert!(
-            self.checkpoint_candidate.is_none(),
-            "reachability-store cleanup settles a candidate before dropping its Universe"
-        );
     }
 }
 

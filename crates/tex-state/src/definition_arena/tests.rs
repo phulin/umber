@@ -915,291 +915,6 @@ fn content_identity_survives_allocation_order_and_local_promotion() {
 }
 
 #[test]
-fn checkpoint_rejection_restores_detached_global_and_local_definition_suffixes() {
-    with_generation(|mut generation| {
-        let arena = generation.definitions_mut();
-        arena.begin_group().expect("local definition group");
-        let root = direct_definition(
-            arena,
-            super::DefinitionDestination::Local,
-            &[],
-            &[TokenWord::pack(Token::frozen_relax())],
-        );
-        let checkpoint = arena.cursor();
-        let accepted = direct_definition(
-            arena,
-            super::DefinitionDestination::Global,
-            &[],
-            &[TokenWord::pack(Token::frozen_relax())],
-        );
-        let tail = arena.begin_checkpoint_candidate(checkpoint);
-        let candidate = direct_definition(arena, super::DefinitionDestination::Global, &[], &[]);
-        assert!(arena.get(candidate).replacement_text().is_empty());
-        arena.reject_checkpoint_candidate(checkpoint, tail);
-        assert_eq!(arena.get(root).replacement_text().len(), 1);
-        assert_eq!(arena.get(accepted).replacement_text().len(), 1);
-    });
-}
-
-#[test]
-fn checkpoint_rejection_restores_active_leased_region_in_deeper_head_suffix() {
-    with_generation(|mut generation| {
-        let arena = generation.definitions_mut();
-        arena.begin_group().expect("checkpoint outer group");
-        let checkpoint = arena.cursor();
-        arena.begin_group().expect("accepted child group");
-        let accepted = direct_definition(
-            arena,
-            super::DefinitionDestination::Local,
-            &[],
-            &[TokenWord::pack(Token::frozen_relax())],
-        );
-        let lease = arena.lease(accepted);
-
-        let tail = arena.begin_checkpoint_candidate(checkpoint);
-        let candidate = direct_definition(arena, super::DefinitionDestination::Local, &[], &[]);
-        assert_ne!(candidate.region(), accepted.region());
-        arena.reject_checkpoint_candidate(checkpoint, tail);
-
-        assert_eq!(arena.get(accepted).replacement_text().len(), 1);
-        let restored_child =
-            direct_definition(arena, super::DefinitionDestination::Local, &[], &[]);
-        assert_eq!(restored_child.region(), accepted.region());
-        drop(lease);
-        arena.end_group();
-        arena.end_group();
-    });
-}
-
-#[test]
-fn checkpoint_acceptance_retires_only_active_leased_region_in_deeper_head_suffix() {
-    with_generation(|mut generation| {
-        let arena = generation.definitions_mut();
-        arena.begin_group().expect("checkpoint outer group");
-        let checkpoint = arena.cursor();
-        arena.begin_group().expect("accepted child group");
-        let accepted = direct_definition(
-            arena,
-            super::DefinitionDestination::Local,
-            &[],
-            &[TokenWord::pack(Token::frozen_relax())],
-        );
-        let lease = arena.lease(accepted);
-
-        let tail = arena.begin_checkpoint_candidate(checkpoint);
-        let candidate = direct_definition(arena, super::DefinitionDestination::Local, &[], &[]);
-        arena.accept_checkpoint_candidate(tail);
-
-        assert_eq!(arena.get(accepted).replacement_text().len(), 1);
-        assert_ne!(candidate.region(), accepted.region());
-        drop(lease);
-        assert!(arena.region(accepted.region()).is_none());
-        arena.end_group();
-    });
-}
-
-#[test]
-fn checkpoint_acceptance_reactivates_leased_region_below_the_head_depth() {
-    with_generation(|mut generation| {
-        let arena = generation.definitions_mut();
-        arena.begin_group().expect("outer group");
-        arena.begin_group().expect("checkpoint child group");
-        let checkpoint = arena.cursor();
-        let checkpoint_lease = arena.checkpoint_lease();
-        arena.end_group();
-
-        let tail = arena.begin_checkpoint_candidate(checkpoint);
-        let candidate = direct_definition(arena, super::DefinitionDestination::Local, &[], &[]);
-        assert_eq!(candidate.region(), checkpoint.active_local);
-        arena.accept_checkpoint_candidate(tail);
-        drop(checkpoint_lease);
-        assert!(arena.region(candidate.region()).is_some());
-        arena.end_group();
-        arena.end_group();
-    });
-}
-
-#[test]
-fn checkpoint_rejection_restores_parent_written_after_ending_checkpoint_child() {
-    with_generation(|mut generation| {
-        let arena = generation.definitions_mut();
-        arena.begin_group().expect("parent A");
-        let parent_root = direct_definition(
-            arena,
-            super::DefinitionDestination::Local,
-            &[],
-            &[TokenWord::pack(Token::frozen_relax())],
-        );
-        arena.begin_group().expect("checkpoint child B");
-        let child_root = direct_definition(
-            arena,
-            super::DefinitionDestination::Local,
-            &[],
-            &[TokenWord::pack(Token::frozen_relax())],
-        );
-        let checkpoint = arena.cursor();
-        let checkpoint_lease = arena.checkpoint_lease();
-
-        arena.end_group();
-        let accepted_parent = direct_definition(
-            arena,
-            super::DefinitionDestination::Local,
-            &[],
-            &[TokenWord::pack(Token::frozen_relax())],
-        );
-        let tail = arena.begin_checkpoint_candidate(checkpoint);
-        let rejected_child =
-            direct_definition(arena, super::DefinitionDestination::Local, &[], &[]);
-        arena.reject_checkpoint_candidate(checkpoint, tail);
-
-        assert_eq!(arena.active_local, parent_root.region());
-        assert_eq!(arena.get(parent_root).replacement_text().len(), 1);
-        assert_eq!(arena.get(accepted_parent).replacement_text().len(), 1);
-        assert_eq!(arena.get(child_root).replacement_text().len(), 1);
-        assert!(
-            arena
-                .region(rejected_child.region())
-                .is_some_and(|region| rejected_child.row_index() as usize >= region.headers.len())
-        );
-        drop(checkpoint_lease);
-        arena.end_group();
-    });
-}
-
-#[test]
-fn checkpoint_acceptance_keeps_restored_child_and_discards_later_parent_write() {
-    with_generation(|mut generation| {
-        let arena = generation.definitions_mut();
-        arena.begin_group().expect("parent A");
-        let parent_root = direct_definition(
-            arena,
-            super::DefinitionDestination::Local,
-            &[],
-            &[TokenWord::pack(Token::frozen_relax())],
-        );
-        arena.begin_group().expect("checkpoint child B");
-        let checkpoint = arena.cursor();
-        let checkpoint_lease = arena.checkpoint_lease();
-
-        arena.end_group();
-        let discarded_parent = direct_definition(
-            arena,
-            super::DefinitionDestination::Local,
-            &[],
-            &[TokenWord::pack(Token::frozen_relax())],
-        );
-        let tail = arena.begin_checkpoint_candidate(checkpoint);
-        let accepted_child = direct_definition(
-            arena,
-            super::DefinitionDestination::Local,
-            &[],
-            &[TokenWord::pack(Token::frozen_relax())],
-        );
-        arena.accept_checkpoint_candidate(tail);
-
-        assert_eq!(arena.active_local, accepted_child.region());
-        assert_eq!(arena.get(accepted_child).replacement_text().len(), 1);
-        assert_eq!(
-            arena
-                .region(parent_root.region())
-                .expect("parent remains structurally pinned")
-                .headers
-                .len(),
-            1,
-            "the parent row written after the checkpoint is not part of the candidate"
-        );
-        assert_eq!(discarded_parent.row_index(), 1);
-        drop(checkpoint_lease);
-        arena.end_group();
-        arena.end_group();
-    });
-}
-
-#[test]
-fn checkpoint_settlement_visits_only_post_checkpoint_region_mutations() {
-    for depth in [2_u64, 64, 4_096] {
-        with_generation(|mut generation| {
-            let arena = generation.definitions_mut();
-            for _ in 0..depth {
-                arena.begin_group().expect("nested group");
-            }
-            let checkpoint = arena.cursor();
-            let checkpoint_lease = arena.checkpoint_lease();
-            arena.end_group();
-            direct_definition(
-                arena,
-                super::DefinitionDestination::Local,
-                &[],
-                &[TokenWord::pack(Token::frozen_relax())],
-            );
-
-            let before = arena.retirement_counters();
-            let tail = arena.begin_checkpoint_candidate(checkpoint);
-            let after = arena.retirement_counters();
-            assert_eq!(
-                after.checkpoint_region_inspections - before.checkpoint_region_inspections,
-                2,
-                "one ended child and one written parent are independent of depth {depth}"
-            );
-            arena.reject_checkpoint_candidate(checkpoint, tail);
-            drop(checkpoint_lease);
-            for _ in 1..depth {
-                arena.end_group();
-            }
-        });
-    }
-}
-
-#[test]
-fn checkpoint_rejection_discards_only_candidate_promotion_mappings() {
-    with_generation(|mut generation| {
-        let arena = generation.definitions_mut();
-        arena.begin_group().expect("outer local group");
-        let source = direct_definition(
-            arena,
-            super::DefinitionDestination::Local,
-            &[],
-            &[TokenWord::pack(Token::frozen_relax())],
-        );
-        arena.begin_group().expect("checkpoint child group");
-        let checkpoint = arena.cursor();
-        let tail = arena.begin_checkpoint_candidate(checkpoint);
-        let rejected = arena.promote_global(source).expect("candidate promotion");
-        assert_eq!(arena.get(rejected).replacement_text().len(), 1);
-        arena.reject_checkpoint_candidate(checkpoint, tail);
-
-        let replacement = arena.promote_global(source).expect("replacement promotion");
-        assert_eq!(replacement.row_index(), 0);
-        assert_eq!(arena.get(replacement).replacement_text().len(), 1);
-    });
-}
-
-#[test]
-fn checkpoint_acceptance_discards_only_detached_prior_promotion_mappings() {
-    with_generation(|mut generation| {
-        let arena = generation.definitions_mut();
-        arena.begin_group().expect("outer local group");
-        let source = direct_definition(
-            arena,
-            super::DefinitionDestination::Local,
-            &[],
-            &[TokenWord::pack(Token::frozen_relax())],
-        );
-        arena.begin_group().expect("checkpoint child group");
-        let checkpoint = arena.cursor();
-        let prior = arena.promote_global(source).expect("prior promotion");
-        let tail = arena.begin_checkpoint_candidate(checkpoint);
-        let candidate = arena.promote_global(source).expect("candidate promotion");
-        assert_eq!(candidate.row_index(), prior.row_index());
-        arena.accept_checkpoint_candidate(tail);
-        assert_eq!(
-            arena.promote_global(source).expect("reused candidate"),
-            candidate
-        );
-    });
-}
-
-#[test]
 fn equal_definitions_receive_distinct_ids() {
     with_generation(|mut generation| {
         let text = [TokenWord::pack(Token::frozen_relax())];
@@ -1223,30 +938,11 @@ fn equal_definitions_receive_distinct_ids() {
 }
 
 #[test]
-fn definition_region_truncation_releases_complete_suffix() {
-    with_generation(|mut generation| {
-        let baseline = generation.memory_accounting().words(false);
-        let cursor = generation.definitions().cursor();
-        let id = generation
-            .definitions_mut()
-            .allocate(&[], &[TokenWord::pack(Token::frozen_relax())])
-            .expect("published definition");
-        assert_eq!(
-            generation.definitions().get(id).replacement_text(),
-            [TokenWord::pack(Token::frozen_relax())]
-        );
-        generation.definitions_mut().restore_cursor(cursor);
-        assert_eq!(generation.memory_accounting().words(false), baseline);
-    });
-}
-
-#[test]
 fn one_way_builder_transfer_prevents_cross_generation_aliasing() {
     let word = TokenWord::pack(Token::frozen_relax());
     let mut builder = checked_builder(&[], &[word]);
     with_generation(|mut first_generation| {
         let first_baseline = first_generation.memory_accounting().words(false);
-        let first_cursor = first_generation.definitions().cursor();
         let first = first_generation
             .definitions_mut()
             .publish(&mut builder)
@@ -1258,7 +954,6 @@ fn one_way_builder_transfer_prevents_cross_generation_aliasing() {
 
         with_generation(|mut second_generation| {
             let second_baseline = second_generation.memory_accounting().words(false);
-            let empty_second_cursor = second_generation.definitions().cursor();
             let second_cursor = second_generation.definitions().cursor();
             assert_eq!(
                 second_generation.definitions_mut().publish(&mut builder),
@@ -1285,25 +980,11 @@ fn one_way_builder_transfer_prevents_cross_generation_aliasing() {
                     .replacement_text()
                     .is_empty()
             );
-            second_generation
-                .definitions_mut()
-                .restore_cursor(empty_second_cursor);
-            assert_eq!(
-                second_generation.memory_accounting().words(false),
-                second_baseline
-            );
         });
 
         assert_eq!(
             first_generation.definitions().get(first).replacement_text(),
             [word]
-        );
-        first_generation
-            .definitions_mut()
-            .restore_cursor(first_cursor);
-        assert_eq!(
-            first_generation.memory_accounting().words(false),
-            first_baseline
         );
     });
 }

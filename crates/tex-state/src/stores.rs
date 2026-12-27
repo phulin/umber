@@ -8,8 +8,7 @@ use crate::durable_arena::{
 };
 use crate::env::{DenseState, DenseStateCheckpoint, DynamicMemoryRoot, StateError};
 use crate::generation::{
-    AcceptedGenerationTail, CheckpointGenerationOwner, Generation, GenerationCursor,
-    GenerationOwner, GenerationRetirement,
+    CheckpointGenerationOwner, Generation, GenerationCursor, GenerationOwner, GenerationRetirement,
 };
 use crate::glue::GlueSpec;
 use crate::provenance::OriginRecord;
@@ -52,11 +51,6 @@ pub(crate) struct StateCore<G> {
     state: DenseState<G>,
 }
 
-pub(crate) struct AcceptedStateCoreTail<G> {
-    dense: DenseStateCheckpoint<G>,
-    generation: AcceptedGenerationTail<G>,
-}
-
 type CapturedFormatValues<G> = (
     Vec<crate::format::schema::FormatDefinition>,
     Vec<(DefinitionRef<G>, u32)>,
@@ -79,17 +73,11 @@ impl<G> StateCore<G> {
     pub(crate) fn definition_meanings_match_accepted_checkpoint(
         &self,
         prior: &DenseStateCheckpoint<G>,
-        accepted: &AcceptedStateCoreTail<G>,
     ) -> bool {
+        let generation = self.generation.generation();
         self.state
             .definition_meanings_match_accepted_checkpoint(prior, |current, prior| {
-                self.generation
-                    .generation()
-                    .current_and_accepted_definition_contents_equal(
-                        &accepted.generation,
-                        current,
-                        prior,
-                    )
+                generation.definitions().contents_equal(current, prior)
             })
     }
 
@@ -135,8 +123,10 @@ impl<G> StateCore<G> {
         self.generation.generation().cursor()
     }
 
-    pub(crate) fn restore_generation_cursor(&mut self, cursor: GenerationCursor) {
-        self.generation.generation_mut().restore_cursor(cursor);
+    pub(crate) fn close_open_definition_groups(&mut self) {
+        self.generation
+            .generation_mut()
+            .close_open_definition_groups();
     }
 
     pub(crate) fn validates_generation_cursor(&self, cursor: GenerationCursor) -> bool {
@@ -240,45 +230,19 @@ impl<G> StateCore<G> {
         &self.state
     }
 
-    pub(crate) fn begin_checkpoint_candidate(
-        &mut self,
+    pub(crate) fn fork_checkpoint(
+        &self,
         dense: &DenseStateCheckpoint<G>,
         generation: GenerationCursor,
-    ) -> Result<AcceptedStateCoreTail<G>, StateError> {
-        self.state.validate_restore(dense)?;
+    ) -> Result<Self, StateError> {
+        let state = self.state.fork_checkpoint(dense)?;
         if !self.generation.generation().validates_cursor(generation) {
             return Err(StateError::InvalidCursor);
         }
-        let dense = self.state.begin_checkpoint_candidate(dense)?;
-        let generation_tail = self
-            .generation
-            .generation_mut()
-            .begin_checkpoint_candidate(generation);
-        Ok(AcceptedStateCoreTail {
-            dense,
-            generation: generation_tail,
+        Ok(Self {
+            generation: self.generation.clone(),
+            state,
         })
-    }
-
-    pub(crate) fn reject_checkpoint_candidate(
-        &mut self,
-        generation: GenerationCursor,
-        tail: AcceptedStateCoreTail<G>,
-    ) -> Result<(), StateError> {
-        self.state.reject_checkpoint_candidate(tail.dense)?;
-        self.generation
-            .generation_mut()
-            .reject_checkpoint_candidate(generation, tail.generation);
-        Ok(())
-    }
-
-    pub(crate) fn accept_checkpoint_candidate(&mut self, tail: AcceptedStateCoreTail<G>) {
-        self.state
-            .accept_checkpoint_candidate(tail.dense)
-            .expect("validated state candidate is at a quiescent checkpoint boundary");
-        self.generation
-            .generation_mut()
-            .accept_checkpoint_candidate(tail.generation);
     }
 
     /// Retires the complete generation after all admitted borrows end.

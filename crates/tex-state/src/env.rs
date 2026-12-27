@@ -1872,38 +1872,42 @@ impl<G> DenseState<G> {
         Ok(())
     }
 
-    /// Captures the current accepted state as an O(1) CoW snapshot and switches
-    /// the live banks to `checkpoint`.
-    pub(crate) fn begin_checkpoint_candidate(
-        &mut self,
+    /// Creates an isolated CoW fork of `DenseState` at `checkpoint` without
+    /// modifying `self`.
+    pub(crate) fn fork_checkpoint(
+        &self,
         checkpoint: &DenseStateCheckpoint<G>,
-    ) -> Result<DenseStateCheckpoint<G>, StateError> {
+    ) -> Result<Self, StateError> {
         self.validate_restore(checkpoint)?;
-        let accepted = self.capture_checkpoint()?;
-        self.restore_snapshot(&checkpoint.snapshot);
-        self.groups.clear();
-        self.journal_mut().reset_groups();
-        Ok(accepted)
-    }
-
-    /// Restores the saved accepted snapshot, dropping any candidate edits and
-    /// open candidate groups.
-    pub(crate) fn reject_checkpoint_candidate(
-        &mut self,
-        accepted: DenseStateCheckpoint<G>,
-    ) -> Result<(), StateError> {
-        self.restore_after_replay(&accepted)
-    }
-
-    pub(crate) fn accept_checkpoint_candidate(
-        &mut self,
-        accepted: DenseStateCheckpoint<G>,
-    ) -> Result<(), StateError> {
-        if !self.checkpoint_eligible() {
-            return Err(StateError::CheckpointIneligible);
-        }
-        drop(accepted);
-        Ok(())
+        let snapshot = &checkpoint.snapshot;
+        Ok(Self {
+            owner: self.owner,
+            meanings: snapshot.meanings.clone(),
+            counts: snapshot.counts.clone(),
+            dimensions: snapshot.dimensions.clone(),
+            token_registers: snapshot.token_registers.clone(),
+            glue_registers: snapshot.glue_registers.clone(),
+            mu_glue_registers: snapshot.mu_glue_registers.clone(),
+            integer_parameters: snapshot.integer_parameters.clone(),
+            dimension_parameters: snapshot.dimension_parameters.clone(),
+            token_parameters: snapshot.token_parameters.clone(),
+            glue_parameters: snapshot.glue_parameters.clone(),
+            current_font: snapshot.current_font.clone(),
+            math_family_fonts: snapshot.math_family_fonts.clone(),
+            catcodes: snapshot.catcodes.clone(),
+            lccodes: snapshot.lccodes.clone(),
+            uccodes: snapshot.uccodes.clone(),
+            sfcodes: snapshot.sfcodes.clone(),
+            mathcodes: snapshot.mathcodes.clone(),
+            delcodes: snapshot.delcodes.clone(),
+            font_runtime: snapshot.font_runtime.clone(),
+            fresh_parameter_profiles: snapshot.fresh_parameter_profiles,
+            journal: Some(SaveJournal::new()),
+            groups: Vec::new(),
+            next_group_lineage: snapshot.next_group_lineage,
+            mutation_version: snapshot.mutation_version,
+            reachable_state_identity_enabled: self.reachable_state_identity_enabled,
+        })
     }
 
     pub(crate) fn begin_state_transaction(&mut self) -> StateOperation<G> {
