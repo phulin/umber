@@ -10,7 +10,7 @@ use crate::dependency::{
 use crate::durable_arena::{DurableAllocationError, GlueId, ProvenanceId, TokenListId};
 use crate::env::group::{GroupFrame, GroupKind};
 use crate::env::{
-    AssignmentScope, CodeTableKind, DenseStateCursor, DurableBoxCheckpoint, DurableBoxState,
+    AssignmentScope, CodeTableKind, DenseStateCheckpoint, DurableBoxCheckpoint, DurableBoxState,
     DurableFormState, StateError,
 };
 use crate::font::{AcceptedFontStoreTail, FontStore, FontStoreMark};
@@ -755,11 +755,11 @@ pub enum NodePromotionError {
 }
 
 /// Fixed-size tex-state portion of a retained aggregate checkpoint.
-pub type StateCheckpointMark<G, Input = DenseStateCursor> =
-    BoundedStateMark<JournalCursor<G>, DurableBoxCheckpoint, (), Input>;
+pub type StateCheckpointMark<G, Input = ()> =
+    BoundedStateMark<DenseStateCheckpoint<G>, DurableBoxCheckpoint, (), Input>;
 
 /// Coarse generation owner plus bounded state cursors.
-pub type StateCheckpoint<G, Input = DenseStateCursor> =
+pub type StateCheckpoint<G, Input = ()> =
     GenerationCheckpoint<CheckpointGenerationOwner<G>, StateCheckpointMark<G, Input>>;
 
 impl From<PromotionError> for NodePromotionError {
@@ -888,8 +888,7 @@ impl<G> Universe<G> {
             return false;
         };
         core.definition_meanings_match_accepted_checkpoint(
-            *transaction.mark.journal(),
-            *prior.state.mark().journal(),
+            prior.state.mark().journal(),
             &transaction.core,
         )
     }
@@ -925,17 +924,16 @@ impl<G> Universe<G> {
         core.owns_generation(checkpoint.state.owner().generation())
             && match validation {
                 CheckpointValidation::Restore => {
-                    core.state().validate_restore(*mark.journal()).is_ok()
+                    core.state().validate_restore(mark.journal()).is_ok()
                 }
                 CheckpointValidation::ReplayRestore => core
                     .state()
-                    .validate_restore_after_replay(*mark.journal())
+                    .validate_restore_after_replay(mark.journal())
                     .is_ok(),
                 CheckpointValidation::Release => {
-                    core.state().validate_checkpoint_release(*mark.journal())
+                    core.state().validate_checkpoint_release(mark.journal())
                 }
             }
-            && core.state().validate_checkpoint_cursor(*mark.input())
             && durable_ready
             && core.validates_generation_cursor(checkpoint.generation)
             && self.page.validates_checkpoint(&checkpoint.page)
@@ -950,11 +948,10 @@ impl<G> Universe<G> {
         {
             let core = self.core.as_mut().ok_or(UniverseError::Retired)?;
             if after_direct_replay_discard {
-                core.state_mut().restore_after_replay(*mark.journal())?;
+                core.state_mut().restore_after_replay(mark.journal())?;
             } else {
-                core.state_mut().restore(*mark.journal())?;
+                core.state_mut().restore(mark.journal())?;
             }
-            core.state_mut().restore_checkpoint_cursor(*mark.input());
             core.restore_generation_cursor(checkpoint.generation);
         }
         self.durable_boxes.restore(mark.durable());
@@ -1070,7 +1067,7 @@ impl<G> Universe<G> {
             .core
             .as_mut()
             .ok_or(UniverseError::Retired)?
-            .begin_checkpoint_candidate(*mark.journal(), *mark.input(), checkpoint.generation)?;
+            .begin_checkpoint_candidate(mark.journal(), checkpoint.generation)?;
         let durable_boxes = self.durable_boxes.fork_checkpoint(mark.durable());
         let mut durable_forms = self.durable_forms.clone();
         durable_forms.truncate(checkpoint.pdf.form_count());
@@ -1165,7 +1162,7 @@ impl<G> Universe<G> {
             // Normal settlement always arrives here exactly once.
             return;
         };
-        let mark = transaction.mark;
+        let _mark = transaction.mark;
         candidate
             .command_retained
             .fonts
@@ -1194,13 +1191,8 @@ impl<G> Universe<G> {
             .core
             .take()
             .expect("the current lineage owns the direct state core");
-        core.reject_checkpoint_candidate(
-            *mark.journal(),
-            *mark.input(),
-            transaction.generation,
-            transaction.core,
-        )
-        .expect("validated candidate state can undo and redo");
+        core.reject_checkpoint_candidate(transaction.generation, transaction.core)
+            .expect("validated candidate state can undo and redo");
         self.core = Some(core);
         self.command_retained.sources = std::mem::take(&mut candidate.command_retained.sources);
         self.command_retained.fonts = std::mem::take(&mut candidate.command_retained.fonts);
@@ -2589,11 +2581,10 @@ impl<G> Universe<G> {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
         let owner = core.checkpoint_generation_owner();
-        let journal = core.state_mut().journal_cursor()?;
-        let dense = core.state().checkpoint_cursor();
+        let dense = core.state().capture_checkpoint()?;
         Ok(GenerationCheckpoint::new(
             owner,
-            BoundedStateMark::new(journal, self.durable_boxes.capture_checkpoint(), (), dense),
+            BoundedStateMark::new(dense, self.durable_boxes.capture_checkpoint(), (), ()),
         ))
     }
 
@@ -2826,13 +2817,6 @@ impl<G> Universe<G> {
         oldest_retained: Option<&RuntimeCheckpoint<G>>,
     ) -> Result<(), UniverseError> {
         self.validate_runtime_checkpoint_release(released, oldest_retained)?;
-        let floor = oldest_retained.unwrap_or(released);
-        let mark = floor.state.mark();
-        self.core
-            .as_mut()
-            .ok_or(UniverseError::Retired)?
-            .state_mut()
-            .release_checkpoint_prefix(*mark.journal())?;
         Ok(())
     }
 
@@ -3383,10 +3367,7 @@ impl<G> RestoreTarget<CheckpointGenerationOwner<G>, StateCheckpointMark<G>> for 
         if !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
-        core.state().validate_restore(*mark.journal())?;
-        if !core.state().validate_checkpoint_cursor(*mark.input()) {
-            return Err(UniverseError::State(StateError::InvalidCursor));
-        }
+        core.state().validate_restore(mark.journal())?;
         if !self.durable_boxes.validates_checkpoint(mark.durable()) {
             return Err(UniverseError::State(StateError::InvalidCursor));
         }
@@ -3403,7 +3384,7 @@ impl<G> RestoreTarget<CheckpointGenerationOwner<G>, StateCheckpointMark<G>> for 
             .as_mut()
             .expect("restore plan validated a live state core")
             .state_mut()
-            .restore(*mark.journal())
+            .restore(mark.journal())
             .expect("restore plan prevalidated dense state");
     }
 
@@ -3414,11 +3395,6 @@ impl<G> RestoreTarget<CheckpointGenerationOwner<G>, StateCheckpointMark<G>> for 
     }
 
     fn truncate_suffixes(&mut self, mark: &StateCheckpointMark<G>) {
-        let core = self
-            .core
-            .as_mut()
-            .expect("restore plan validated a live state core");
-        core.state_mut().restore_checkpoint_cursor(*mark.input());
         self.durable_boxes.restore(mark.durable());
     }
 

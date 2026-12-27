@@ -1,5 +1,7 @@
 //! Direct-index mutable per-font TeX and pdfTeX state.
 
+use std::sync::Arc;
+
 use crate::env::banks::{BankCell, BankError};
 use crate::font::PdfFontCode;
 use crate::scaled::Scaled;
@@ -38,17 +40,13 @@ struct FontRuntimeRow {
     parameters: Vec<BankCell<Scaled>>,
     hyphen_char: BankCell<i32>,
     skew_char: BankCell<i32>,
-    pdf_codes: [Option<Box<[BankCell<i32>; PDF_CODE_COUNT]>>; PDF_CODE_TABLES],
+    pdf_codes: [Option<Arc<[BankCell<i32>; PDF_CODE_COUNT]>>; PDF_CODE_TABLES],
     ligatures_disabled: BankCell<i32>,
 }
 
 #[derive(Clone)]
 pub(crate) struct FontRuntimeBank {
-    rows: Vec<FontRuntimeRow>,
-}
-
-pub(super) struct AcceptedFontRuntimeTail {
-    rows: Vec<FontRuntimeRow>,
+    rows: Arc<Vec<Arc<FontRuntimeRow>>>,
 }
 
 impl FontRuntimeBank {
@@ -96,8 +94,10 @@ impl FontRuntimeBank {
         }
     }
 
-    pub(crate) const fn new() -> Self {
-        Self { rows: Vec::new() }
+    pub(crate) fn new() -> Self {
+        Self {
+            rows: Arc::new(Vec::new()),
+        }
     }
 
     pub(crate) fn capture_format(
@@ -156,14 +156,15 @@ impl FontRuntimeBank {
         )?;
         prepared.row.pdf_codes = core::array::from_fn(|table| {
             format.pdf_codes[table].as_ref().map(|values| {
-                values
+                let boxed: Box<[BankCell<i32>; PDF_CODE_COUNT]> = values
                     .iter()
                     .copied()
                     .map(BankCell::level_one)
                     .collect::<Vec<_>>()
                     .into_boxed_slice()
                     .try_into()
-                    .expect("validated PDF font-code table has 256 entries")
+                    .expect("validated PDF font-code table has 256 entries");
+                Arc::from(boxed)
             })
         });
         prepared.row.ligatures_disabled = BankCell::level_one(i32::from(format.ligatures_disabled));
@@ -176,7 +177,7 @@ impl FontRuntimeBank {
         hyphen_char: i32,
         skew_char: i32,
     ) -> Result<PreparedFontRuntime, BankError> {
-        self.rows
+        Arc::make_mut(&mut self.rows)
             .try_reserve(1)
             .map_err(|_| BankError::AllocationFailed)?;
         let mut runtime_parameters = Vec::new();
@@ -211,7 +212,7 @@ impl FontRuntimeBank {
             default_hyphen_char,
             default_skew_char,
         } = request;
-        self.rows
+        Arc::make_mut(&mut self.rows)
             .try_reserve(1)
             .map_err(|_| BankError::AllocationFailed)?;
         let source = self.row(source)?;
@@ -240,7 +241,7 @@ impl FontRuntimeBank {
                     .into_boxed_slice()
                     .try_into()
                     .map_err(|_| BankError::IndexOutOfBounds)?;
-                *destination = Some(values);
+                *destination = Some(Arc::from(values));
             }
             tables
         } else {
@@ -271,7 +272,7 @@ impl FontRuntimeBank {
         if font as usize != self.rows.len() {
             return Err(BankError::IndexOutOfBounds);
         }
-        self.rows.push(prepared.row);
+        Arc::make_mut(&mut self.rows).push(Arc::new(prepared.row));
         Ok(())
     }
 
@@ -285,31 +286,6 @@ impl FontRuntimeBank {
             .iter()
             .map(|row| usize::try_from(row.parameter_count.value).unwrap_or(usize::MAX))
             .fold(0, usize::saturating_add)
-    }
-
-    pub(super) fn cursor(&self) -> usize {
-        self.rows.len()
-    }
-
-    pub(super) fn truncate(&mut self, cursor: usize) {
-        assert!(cursor <= self.rows.len());
-        self.rows.truncate(cursor);
-    }
-
-    pub(super) fn begin_checkpoint_candidate(&mut self, cursor: usize) -> AcceptedFontRuntimeTail {
-        assert!(cursor <= self.rows.len());
-        AcceptedFontRuntimeTail {
-            rows: self.rows.split_off(cursor),
-        }
-    }
-
-    pub(super) fn reject_checkpoint_candidate(
-        &mut self,
-        cursor: usize,
-        mut tail: AcceptedFontRuntimeTail,
-    ) {
-        self.truncate(cursor);
-        self.rows.append(&mut tail.rows);
     }
 
     pub(crate) fn prepare_dimen_growth(&mut self, font: u32, number: u32) -> Result<(), BankError> {
@@ -335,7 +311,7 @@ impl FontRuntimeBank {
         let row = self.row_mut(font)?;
         let table = table_index(table);
         if row.pdf_codes[table].is_none() {
-            row.pdf_codes[table] = Some(Box::new(core::array::from_fn(|code| {
+            row.pdf_codes[table] = Some(Arc::new(core::array::from_fn(|code| {
                 BankCell::level_one(defaults[code])
             })));
         }
@@ -410,63 +386,13 @@ impl FontRuntimeBank {
                 let values = self.row_mut(font)?.pdf_codes[usize::from(table)]
                     .as_mut()
                     .ok_or(BankError::IndexOutOfBounds)?;
-                values[usize::from(code)] = value;
+                Arc::make_mut(values)[usize::from(code)] = value;
             }
             (FontRuntimeCell::LigaturesDisabled(font), BankCellValue::Integer(value)) => {
                 self.row_mut(font)?.ligatures_disabled = value;
             }
             _ => return Err(BankError::IndexOutOfBounds),
         }
-        Ok(())
-    }
-
-    pub(crate) fn swap_integer(
-        &mut self,
-        cell: FontRuntimeCell,
-        value: &mut i32,
-        level: &mut u32,
-        save_serial: &mut u64,
-    ) -> Result<(), BankError> {
-        let target = match cell {
-            FontRuntimeCell::ParameterCount(font) => &mut self.row_mut(font)?.parameter_count,
-            FontRuntimeCell::HyphenChar(font) => &mut self.row_mut(font)?.hyphen_char,
-            FontRuntimeCell::SkewChar(font) => &mut self.row_mut(font)?.skew_char,
-            FontRuntimeCell::PdfCode { table, font, code } => self.row_mut(font)?.pdf_codes
-                [usize::from(table)]
-            .as_mut()
-            .and_then(|values| values.get_mut(usize::from(code)))
-            .ok_or(BankError::IndexOutOfBounds)?,
-            FontRuntimeCell::LigaturesDisabled(font) => &mut self.row_mut(font)?.ligatures_disabled,
-            FontRuntimeCell::Dimen { .. } => return Err(BankError::IndexOutOfBounds),
-        };
-        std::mem::swap(value, &mut target.value);
-        std::mem::swap(level, &mut target.level);
-        std::mem::swap(save_serial, &mut target.save_serial);
-        Ok(())
-    }
-
-    pub(crate) fn swap_dimension(
-        &mut self,
-        cell: FontRuntimeCell,
-        value: &mut Scaled,
-        level: &mut u32,
-        save_serial: &mut u64,
-    ) -> Result<(), BankError> {
-        let FontRuntimeCell::Dimen { font, number } = cell else {
-            return Err(BankError::IndexOutOfBounds);
-        };
-        let index = number
-            .checked_sub(1)
-            .and_then(|value| usize::try_from(value).ok())
-            .ok_or(BankError::IndexOutOfBounds)?;
-        let target = self
-            .row_mut(font)?
-            .parameters
-            .get_mut(index)
-            .ok_or(BankError::IndexOutOfBounds)?;
-        std::mem::swap(value, &mut target.value);
-        std::mem::swap(level, &mut target.level);
-        std::mem::swap(save_serial, &mut target.save_serial);
         Ok(())
     }
 
@@ -520,13 +446,16 @@ impl FontRuntimeBank {
     fn row(&self, font: u32) -> Result<&FontRuntimeRow, BankError> {
         self.rows
             .get(font as usize)
+            .map(Arc::as_ref)
             .ok_or(BankError::IndexOutOfBounds)
     }
 
     fn row_mut(&mut self, font: u32) -> Result<&mut FontRuntimeRow, BankError> {
-        self.rows
-            .get_mut(font as usize)
-            .ok_or(BankError::IndexOutOfBounds)
+        let index = font as usize;
+        if index >= self.rows.len() {
+            return Err(BankError::IndexOutOfBounds);
+        }
+        Ok(Arc::make_mut(&mut Arc::make_mut(&mut self.rows)[index]))
     }
 }
 

@@ -6,9 +6,7 @@ use crate::definition_arena::{
 use crate::durable_arena::{
     DurableAllocationError, GlueId, ProvenanceId, TokenListBuilder, TokenListId, TokenListView,
 };
-use crate::env::{
-    AcceptedDenseStateTail, DenseState, DenseStateCursor, DynamicMemoryRoot, StateError,
-};
+use crate::env::{DenseState, DenseStateCheckpoint, DynamicMemoryRoot, StateError};
 use crate::generation::{
     AcceptedGenerationTail, CheckpointGenerationOwner, Generation, GenerationCursor,
     GenerationOwner, GenerationRetirement,
@@ -55,7 +53,7 @@ pub(crate) struct StateCore<G> {
 }
 
 pub(crate) struct AcceptedStateCoreTail<G> {
-    dense: AcceptedDenseStateTail<G>,
+    dense: DenseStateCheckpoint<G>,
     generation: AcceptedGenerationTail<G>,
 }
 
@@ -80,14 +78,11 @@ impl<G> StateCore<G> {
 
     pub(crate) fn definition_meanings_match_accepted_checkpoint(
         &self,
-        restart: crate::journal::JournalCursor<G>,
-        prior: crate::journal::JournalCursor<G>,
+        prior: &DenseStateCheckpoint<G>,
         accepted: &AcceptedStateCoreTail<G>,
     ) -> bool {
-        self.state.definition_meanings_match_accepted_checkpoint(
-            restart,
-            prior,
-            |current, prior| {
+        self.state
+            .definition_meanings_match_accepted_checkpoint(prior, |current, prior| {
                 self.generation
                     .generation()
                     .current_and_accepted_definition_contents_equal(
@@ -95,8 +90,7 @@ impl<G> StateCore<G> {
                         current,
                         prior,
                     )
-            },
-        )
+            })
     }
 
     /// Selects semantic identities for immutable format payloads before the
@@ -248,15 +242,14 @@ impl<G> StateCore<G> {
 
     pub(crate) fn begin_checkpoint_candidate(
         &mut self,
-        journal: crate::journal::JournalCursor<G>,
-        dense: DenseStateCursor,
+        dense: &DenseStateCheckpoint<G>,
         generation: GenerationCursor,
     ) -> Result<AcceptedStateCoreTail<G>, StateError> {
-        self.state.validate_restore(journal)?;
+        self.state.validate_restore(dense)?;
         if !self.generation.generation().validates_cursor(generation) {
             return Err(StateError::InvalidCursor);
         }
-        let dense = self.state.begin_checkpoint_candidate(journal, dense)?;
+        let dense = self.state.begin_checkpoint_candidate(dense)?;
         let generation_tail = self
             .generation
             .generation_mut()
@@ -269,13 +262,10 @@ impl<G> StateCore<G> {
 
     pub(crate) fn reject_checkpoint_candidate(
         &mut self,
-        journal: crate::journal::JournalCursor<G>,
-        dense: DenseStateCursor,
         generation: GenerationCursor,
         tail: AcceptedStateCoreTail<G>,
     ) -> Result<(), StateError> {
-        self.state
-            .reject_checkpoint_candidate(journal, dense, tail.dense)?;
+        self.state.reject_checkpoint_candidate(tail.dense)?;
         self.generation
             .generation_mut()
             .reject_checkpoint_candidate(generation, tail.generation);

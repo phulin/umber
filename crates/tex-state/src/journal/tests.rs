@@ -1,6 +1,5 @@
 use super::cell::JournalCell;
 use super::{JournalEntry, Mutation, SaveJournal, canonical_restore_words};
-use crate::StateError;
 use crate::env::group::{GroupFrame, GroupKind};
 use crate::env::{CodeTableKind, FontRuntimeCell, StateCell, StateWord};
 
@@ -38,7 +37,6 @@ fn record_saved_count(journal: &mut SaveJournal<TestGeneration>, cell: u16, befo
         StateCell::Count(cell),
         StateWord::Integer(before),
         level,
-        0,
         Some(level),
     ));
 }
@@ -56,8 +54,8 @@ fn reports_journal_component_widths() {
     );
     #[cfg(target_pointer_width = "64")]
     {
-        assert_eq!(core::mem::size_of::<Mutation<TestGeneration>>(), 64);
-        assert_eq!(core::mem::size_of::<JournalEntry<TestGeneration>>(), 64);
+        assert!(core::mem::size_of::<Mutation<TestGeneration>>() <= 56);
+        assert!(core::mem::size_of::<JournalEntry<TestGeneration>>() <= 64);
     }
 }
 
@@ -123,76 +121,7 @@ fn packed_cells_round_trip_every_coordinate_family_at_accepted_bounds() {
 }
 
 #[test]
-fn cursor_is_an_exact_position_in_ordered_history() {
-    let mut journal = SaveJournal::<TestGeneration>::new();
-    let start = journal.checkpoint_cursor(0).expect("root checkpoint");
-    journal.record_mutation(Mutation::new(
-        StateCell::Count(7),
-        StateWord::Integer(1),
-        1,
-        0,
-        None,
-    ));
-    let end = journal.checkpoint_cursor(0).expect("root checkpoint");
-    assert_ne!(start, end);
-    assert!(journal.validate_cursor(start));
-    assert!(journal.validate_cursor(end));
-    journal.truncate_checkpoint(start);
-    assert_eq!(journal.retained_len(), 0);
-}
-
-#[test]
-fn cursor_from_another_state_is_rejected_even_with_the_same_brand() {
-    let mut first = SaveJournal::<TestGeneration>::new();
-    let second = SaveJournal::<TestGeneration>::new();
-    assert!(!second.validate_cursor(first.checkpoint_cursor(0).expect("root checkpoint")));
-}
-
-#[test]
-fn checkpoint_intervals_deduplicate_the_first_prior_value() {
-    let mut journal = SaveJournal::<TestGeneration>::new();
-    let _start = journal.checkpoint_cursor(0).expect("root checkpoint");
-    let interval_serial = journal.save_serial();
-    for (before, before_save_serial) in [(1, 0), (2, interval_serial)] {
-        journal.record_mutation(Mutation::new(
-            StateCell::Count(7),
-            StateWord::Integer(before),
-            1,
-            before_save_serial,
-            None,
-        ));
-    }
-    assert_eq!(journal.checkpoint_entries, 1);
-    let cursor = journal.checkpoint_cursor(0).expect("root checkpoint");
-    let mut checkpoint_values = Vec::new();
-    journal.visit_checkpoint_prefix(cursor, |delta| {
-        checkpoint_values.push((
-            delta.cell,
-            delta.alternate.clone(),
-            delta.alternate_level,
-            delta.alternate_save_serial,
-        ));
-    });
-    assert_eq!(checkpoint_values.len(), 1);
-    assert_eq!(checkpoint_values[0].0, StateCell::Count(7));
-    assert!(matches!(checkpoint_values[0].1, StateWord::Integer(1)));
-    assert_eq!(checkpoint_values[0].2, 1);
-    assert_eq!(checkpoint_values[0].3, 0);
-    assert!(journal.active_groups.is_empty());
-    let _interval = journal.checkpoint_cursor(0).expect("root checkpoint");
-    journal.record_mutation(Mutation::new(
-        StateCell::Count(7),
-        StateWord::Integer(3),
-        1,
-        interval_serial,
-        None,
-    ));
-    assert_eq!(journal.checkpoint_entries, 2);
-    assert_exact_capacity_accounting(&journal);
-}
-
-#[test]
-fn exact_capacity_accounting_covers_group_reuse_and_checkpoint_settlement() {
+fn exact_capacity_accounting_covers_group_reuse() {
     let mut journal = SaveJournal::<TestGeneration>::new();
     assert_exact_capacity_accounting(&journal);
 
@@ -202,12 +131,12 @@ fn exact_capacity_accounting_covers_group_reuse_and_checkpoint_settlement() {
     }
     assert_exact_capacity_accounting(&journal);
 
-    let _inner = enter_group(&mut journal, 2);
+    let inner = enter_group(&mut journal, 2);
     for cell in 64..128 {
         record_saved_count(&mut journal, cell, i32::from(cell));
     }
     assert_exact_capacity_accounting(&journal);
-    journal.record_group_exit(_inner);
+    journal.record_group_exit(inner);
     let inner = enter_group(&mut journal, 3);
     record_saved_count(&mut journal, 128, 128);
     journal.record_group_exit(inner);
@@ -215,82 +144,11 @@ fn exact_capacity_accounting_covers_group_reuse_and_checkpoint_settlement() {
 
     journal.record_group_exit(outer);
     assert_exact_capacity_accounting(&journal);
-    let _reused = enter_group(&mut journal, 4);
+    let reused = enter_group(&mut journal, 4);
     assert_exact_capacity_accounting(&journal);
-
-    assert_eq!(
-        journal.checkpoint_cursor(1),
-        Err(StateError::CheckpointIneligible)
-    );
-    journal.record_group_exit(_reused);
-    let root = journal.checkpoint_cursor(0).expect("root checkpoint");
-    assert!(journal.validate_cursor(root));
-    assert_exact_capacity_accounting(&journal);
-}
-
-#[test]
-fn exact_capacity_accounting_covers_checkpoint_fork_accept_reject_and_release() {
-    let mut root_journal = SaveJournal::<TestGeneration>::new();
-    let root = root_journal.checkpoint_cursor(0).expect("root checkpoint");
-    root_journal.record_mutation(Mutation::new(
-        StateCell::Count(0),
-        StateWord::Integer(0),
-        1,
-        0,
-        None,
-    ));
-    let tail = root_journal
-        .begin_checkpoint_candidate(root)
-        .expect("root candidate");
-    root_journal.record_mutation(Mutation::new(
-        StateCell::Count(1),
-        StateWord::Integer(1),
-        1,
-        0,
-        None,
-    ));
-    root_journal.reject_checkpoint_candidate(tail);
-    assert_exact_capacity_accounting(&root_journal);
-
-    let mut journal = SaveJournal::<TestGeneration>::new();
-    let root = journal.checkpoint_cursor(0).expect("root checkpoint");
-    journal.record_mutation(Mutation::new(
-        StateCell::Count(0),
-        StateWord::Integer(0),
-        1,
-        0,
-        None,
-    ));
-    let _tail = journal
-        .begin_checkpoint_candidate(root)
-        .expect("root candidate");
-    journal.record_mutation(Mutation::new(
-        StateCell::Count(1),
-        StateWord::Integer(1),
-        1,
-        0,
-        None,
-    ));
-    journal
-        .accept_checkpoint_candidate()
-        .expect("accept candidate");
-    assert_exact_capacity_accounting(&journal);
-
-    let root = journal.checkpoint_cursor(0).expect("root checkpoint");
-    for cell in 512..768 {
-        journal.record_mutation(Mutation::new(
-            StateCell::Count(cell),
-            StateWord::Integer(i32::from(cell)),
-            1,
-            0,
-            None,
-        ));
-    }
-    let floor = journal.checkpoint_cursor(0).expect("root checkpoint");
-    journal
-        .release_checkpoint_prefix(floor)
-        .expect("checkpoint prefix releases");
-    assert!(!journal.validate_cursor(root));
+    assert!(!journal.checkpoint_eligible());
+    journal.record_group_exit(reused);
+    assert!(journal.checkpoint_eligible());
     assert_exact_capacity_accounting(&journal);
 }
 
@@ -316,30 +174,17 @@ fn retained_byte_projection_has_fixed_work_with_many_group_segments() {
         std::hint::black_box(shallow.retained_bytes());
         std::hint::black_box(deep.retained_bytes());
     }
-    assert_eq!(
-        shallow.retained_bytes(),
-        shallow
-            .group_capacity_bytes
-            .saturating_add(shallow.checkpoint_capacity_bytes)
-    );
-    assert_eq!(
-        deep.retained_bytes(),
-        deep.group_capacity_bytes
-            .saturating_add(deep.checkpoint_capacity_bytes)
-    );
+    assert_eq!(shallow.retained_bytes(), shallow.group_capacity_bytes);
+    assert_eq!(deep.retained_bytes(), deep.group_capacity_bytes);
 }
 
 #[test]
 fn null_token_parameter_uses_tex_restore_zero_word() {
-    // TeX82 §§240/275: the typed fixed bank represents the canonical
-    // level-zero null pointer at level one, but its save form remains the
-    // one-word `restore_zero` record.
     assert_eq!(
         canonical_restore_words(&Mutation::<TestGeneration>::new(
             StateCell::TokenParameter(0),
             StateWord::TokenList(None),
             1,
-            0,
             Some(2),
         )),
         Some(1)

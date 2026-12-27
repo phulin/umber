@@ -53,6 +53,7 @@ impl<Journal: Clone, Durable: Clone, Page: Clone, Input: Clone>
         &self._page
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn input(&self) -> &Input {
         &self._input

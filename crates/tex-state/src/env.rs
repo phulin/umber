@@ -14,26 +14,28 @@ mod font_runtime;
 #[path = "env/group.rs"]
 pub(crate) mod group;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use banks::{
     BankCell, BankError, DenseBank, IntParam, LEVEL_ONE, PARAMETER_COUNT, PagedDenseBank,
     RegisterBank,
 };
 pub(crate) use font_runtime::DerivedFontRuntimeRequest;
 pub(crate) use font_runtime::FontRuntimeCell;
-use font_runtime::{AcceptedFontRuntimeTail, BankCellValue, FontRuntimeBank, PreparedFontRuntime};
+use font_runtime::{BankCellValue, FontRuntimeBank, PreparedFontRuntime};
 use group::{GroupFrame, GroupKind, GroupMismatch};
 use meaning_bank::MeaningBank;
 
 use crate::durable_arena::{GlueId, TokenListId};
 use crate::ids::FontId;
 use crate::interner::Symbol;
-use crate::journal::{
-    AcceptedJournalTail, JournalCursor, JournalEntry, Mutation, RestoredGroups, SaveJournal,
-    StateOperation,
-};
+use crate::journal::{JournalCursor, JournalEntry, Mutation, SaveJournal, StateOperation};
 use crate::meaning::{MeaningWord, ResolvedMeaning};
 use crate::scaled::Scaled;
 use crate::world::JobClock;
+
+static NEXT_DENSE_STATE_OWNER: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(test)]
 #[path = "env/tests.rs"]
@@ -453,9 +455,8 @@ impl From<BankError> for StateError {
 
 /// All eqtb-equivalent current-value banks for one revision generation.
 pub(crate) struct DenseState<G> {
-    /// Hot meaning words indexed directly by compact session Symbols. The
-    /// assignment level and checkpoint serials live in MeaningBank's cold
-    /// parallel arrays and are never read by ordinary command resolution.
+    owner: u64,
+    /// Hot meaning words indexed directly by compact session Symbols.
     meanings: MeaningBank<MeaningWord<G>>,
     counts: RegisterBank<i32>,
     dimensions: RegisterBank<Scaled>,
@@ -479,69 +480,79 @@ pub(crate) struct DenseState<G> {
     journal: Option<SaveJournal<G>>,
     groups: Vec<GroupFrame>,
     next_group_lineage: u64,
+    mutation_version: u64,
     reachable_state_identity_enabled: bool,
 }
 
-/// Accepted dense suffix retained while the current candidate mutates the
-/// same direct banks from a rooted mark.
-pub(crate) struct AcceptedDenseStateTail<G> {
-    journal: AcceptedJournalTail<G>,
-    font_runtime: AcceptedFontRuntimeTail,
+struct DenseStateSnapshot<G> {
+    meanings: MeaningBank<MeaningWord<G>>,
+    counts: RegisterBank<i32>,
+    dimensions: RegisterBank<Scaled>,
+    token_registers: RegisterBank<Option<TokenListId<G>>>,
+    glue_registers: RegisterBank<Option<GlueId<G>>>,
+    mu_glue_registers: RegisterBank<Option<GlueId<G>>>,
+    integer_parameters: DenseBank<i32>,
+    dimension_parameters: DenseBank<Scaled>,
+    token_parameters: DenseBank<Option<TokenListId<G>>>,
+    glue_parameters: DenseBank<Option<GlueId<G>>>,
+    current_font: BankCell<FontId>,
+    math_family_fonts: DenseBank<FontId>,
+    catcodes: PagedDenseBank<i64>,
+    lccodes: PagedDenseBank<i64>,
+    uccodes: PagedDenseBank<i64>,
+    sfcodes: PagedDenseBank<i64>,
+    mathcodes: PagedDenseBank<i64>,
+    delcodes: PagedDenseBank<i64>,
+    font_runtime: FontRuntimeBank,
+    fresh_parameter_profiles: u8,
     next_group_lineage: u64,
+    mutation_version: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Copy-on-write snapshot of one generation's dense TeX state.
 #[doc(hidden)]
-pub struct DenseStateCursor {
-    font_runtime_rows: u32,
+pub struct DenseStateCheckpoint<G> {
+    owner: u64,
+    snapshot: Arc<DenseStateSnapshot<G>>,
+}
+
+impl<G> Clone for DenseStateCheckpoint<G> {
+    fn clone(&self) -> Self {
+        Self {
+            owner: self.owner,
+            snapshot: Arc::clone(&self.snapshot),
+        }
+    }
+}
+
+impl<G> core::fmt::Debug for DenseStateCheckpoint<G> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("DenseStateCheckpoint(..)")
+    }
 }
 
 impl<G> DenseState<G> {
     pub(crate) fn definition_meanings_match_accepted_checkpoint(
         &self,
-        restart: JournalCursor<G>,
-        prior: JournalCursor<G>,
+        prior: &DenseStateCheckpoint<G>,
         mut definitions_equal: impl FnMut(crate::DefinitionRef<G>, crate::DefinitionRef<G>) -> bool,
     ) -> bool {
-        fn meaning_index<G>(delta: &crate::journal::CheckpointDelta<G>) -> Option<u32> {
-            match (delta.cell, &delta.alternate) {
-                (StateCell::Meaning(index), StateWord::Meaning(_)) => Some(index),
-                _ => None,
-            }
+        if self.owner != prior.owner {
+            return false;
         }
-
-        for (index, current) in self.meanings.values().enumerate() {
-            let index = index as u32;
-            let mut restart_value = current;
-            let mut candidate_touched = false;
-            self.journal().visit_checkpoint_suffix(restart, |delta| {
-                if !candidate_touched && meaning_index(delta) == Some(index) {
-                    let StateWord::Meaning(value) = delta.alternate else {
-                        unreachable!("meaning cell carries a meaning word")
-                    };
-                    restart_value = value;
-                    candidate_touched = true;
-                }
-            });
-
-            let mut prior_value = restart_value;
-            let mut prior_touched = false;
-            if !self.journal().visit_detached_prefix(prior, |delta| {
-                if meaning_index(delta) == Some(index) {
-                    let StateWord::Meaning(value) = delta.alternate else {
-                        unreachable!("meaning cell carries a meaning word")
-                    };
-                    prior_value = value;
-                    prior_touched = true;
-                }
-            }) {
-                return false;
-            }
-            if !(candidate_touched || prior_touched) {
-                continue;
-            }
-
-            let equal = match (current, prior_value) {
+        let current = self.meanings.values_slice();
+        let prior = prior.snapshot.meanings.values_slice();
+        if std::ptr::eq(current.as_ptr(), prior.as_ptr()) && current.len() == prior.len() {
+            return true;
+        }
+        let max_len = current.len().max(prior.len());
+        for index in 0..max_len {
+            let left = current
+                .get(index)
+                .copied()
+                .unwrap_or(MeaningWord::UNDEFINED);
+            let right = prior.get(index).copied().unwrap_or(MeaningWord::UNDEFINED);
+            let equal = match (left, right) {
                 (MeaningWord::Static(left), MeaningWord::Static(right)) => left == right,
                 (MeaningWord::Font(left), MeaningWord::Font(right)) => left == right,
                 (
@@ -575,21 +586,56 @@ impl<G> DenseState<G> {
             .expect("dense state journal is not recursively borrowed")
     }
 
-    pub(crate) fn checkpoint_cursor(&self) -> DenseStateCursor {
-        DenseStateCursor {
-            font_runtime_rows: u32::try_from(self.font_runtime.cursor())
-                .expect("font runtime rows fit u32"),
+    fn capture_snapshot(&self) -> DenseStateSnapshot<G> {
+        DenseStateSnapshot {
+            meanings: self.meanings.clone(),
+            counts: self.counts.clone(),
+            dimensions: self.dimensions.clone(),
+            token_registers: self.token_registers.clone(),
+            glue_registers: self.glue_registers.clone(),
+            mu_glue_registers: self.mu_glue_registers.clone(),
+            integer_parameters: self.integer_parameters.clone(),
+            dimension_parameters: self.dimension_parameters.clone(),
+            token_parameters: self.token_parameters.clone(),
+            glue_parameters: self.glue_parameters.clone(),
+            current_font: self.current_font.clone(),
+            math_family_fonts: self.math_family_fonts.clone(),
+            catcodes: self.catcodes.clone(),
+            lccodes: self.lccodes.clone(),
+            uccodes: self.uccodes.clone(),
+            sfcodes: self.sfcodes.clone(),
+            mathcodes: self.mathcodes.clone(),
+            delcodes: self.delcodes.clone(),
+            font_runtime: self.font_runtime.clone(),
+            fresh_parameter_profiles: self.fresh_parameter_profiles,
+            next_group_lineage: self.next_group_lineage,
+            mutation_version: self.mutation_version,
         }
     }
 
-    pub(crate) fn validate_checkpoint_cursor(&self, cursor: DenseStateCursor) -> bool {
-        cursor.font_runtime_rows as usize <= self.font_runtime.cursor()
-    }
-
-    pub(crate) fn restore_checkpoint_cursor(&mut self, cursor: DenseStateCursor) {
-        assert!(self.validate_checkpoint_cursor(cursor));
-        self.font_runtime
-            .truncate(cursor.font_runtime_rows as usize);
+    fn restore_snapshot(&mut self, snapshot: &DenseStateSnapshot<G>) {
+        self.meanings = snapshot.meanings.clone();
+        self.counts = snapshot.counts.clone();
+        self.dimensions = snapshot.dimensions.clone();
+        self.token_registers = snapshot.token_registers.clone();
+        self.glue_registers = snapshot.glue_registers.clone();
+        self.mu_glue_registers = snapshot.mu_glue_registers.clone();
+        self.integer_parameters = snapshot.integer_parameters.clone();
+        self.dimension_parameters = snapshot.dimension_parameters.clone();
+        self.token_parameters = snapshot.token_parameters.clone();
+        self.glue_parameters = snapshot.glue_parameters.clone();
+        self.current_font = snapshot.current_font.clone();
+        self.math_family_fonts = snapshot.math_family_fonts.clone();
+        self.catcodes = snapshot.catcodes.clone();
+        self.lccodes = snapshot.lccodes.clone();
+        self.uccodes = snapshot.uccodes.clone();
+        self.sfcodes = snapshot.sfcodes.clone();
+        self.mathcodes = snapshot.mathcodes.clone();
+        self.delcodes = snapshot.delcodes.clone();
+        self.font_runtime = snapshot.font_runtime.clone();
+        self.fresh_parameter_profiles = snapshot.fresh_parameter_profiles;
+        self.next_group_lineage = snapshot.next_group_lineage;
+        self.mutation_version = snapshot.mutation_version;
     }
 
     pub(crate) fn visit_dynamic_memory_roots(&self, mut visit: impl FnMut(DynamicMemoryRoot<G>)) {
@@ -785,7 +831,7 @@ impl<G> DenseState<G> {
                         },
                     };
                     self.meanings
-                        .write(index, meaning, LEVEL_ONE, 0)
+                        .write(index, meaning, LEVEL_ONE)
                         .map_err(|_| "format meaning index is out of range")?;
                 }
                 FormatCell::Count(index, value) => self
@@ -921,7 +967,13 @@ impl<G> DenseState<G> {
     }
 
     fn new_with_meanings(meanings: MeaningBank<MeaningWord<G>>) -> Result<Self, StateError> {
+        let owner = NEXT_DENSE_STATE_OWNER
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .expect("dense state identity space exhausted");
         Ok(Self {
+            owner,
             meanings,
             counts: RegisterBank::new(zero_i32)?,
             dimensions: RegisterBank::new(zero_scaled)?,
@@ -949,6 +1001,7 @@ impl<G> DenseState<G> {
             journal: Some(SaveJournal::new()),
             groups: Vec::new(),
             next_group_lineage: 1,
+            mutation_version: 0,
             reachable_state_identity_enabled: false,
         })
     }
@@ -1209,7 +1262,7 @@ impl<G> DenseState<G> {
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         let index = symbol.raw();
-        let (before_value, before_level, before_save_serial) = self.meanings.row(index)?;
+        let (before_value, before_level) = self.meanings.row(index)?;
         let current_level = self.current_level();
         let after_level = match scope {
             AssignmentScope::Global => LEVEL_ONE,
@@ -1219,19 +1272,16 @@ impl<G> DenseState<G> {
             && current_level != LEVEL_ONE
             && before_level != current_level)
             .then_some(current_level);
-        let save_serial = self.journal().save_serial();
-        let needs_mutation = self.journal().needs_mutation(before_save_serial, saved_at);
-        if needs_mutation {
+        if self.journal().needs_mutation(saved_at) {
             self.journal_mut().record_mutation(Mutation::new(
                 StateCell::Meaning(index),
                 StateWord::Meaning(before_value),
                 before_level,
-                before_save_serial,
                 saved_at,
             ));
         }
-        self.meanings
-            .write(index, value, after_level, save_serial)?;
+        self.meanings.write(index, value, after_level)?;
+        self.mutation_version = self.mutation_version.wrapping_add(1);
         Ok(())
     }
 
@@ -1644,9 +1694,22 @@ impl<G> DenseState<G> {
     }
 
     #[must_use = "handle the checkpoint admission result"]
-    pub(crate) fn journal_cursor(&mut self) -> Result<JournalCursor<G>, StateError> {
-        let group_depth = self.groups.len();
-        self.journal_mut().checkpoint_cursor(group_depth)
+    pub(crate) fn journal_cursor(&self) -> Result<JournalCursor<G>, StateError> {
+        if !self.checkpoint_eligible() {
+            return Err(StateError::CheckpointIneligible);
+        }
+        Ok(JournalCursor::new(self.owner, self.mutation_version))
+    }
+
+    #[must_use = "handle the checkpoint admission result"]
+    pub(crate) fn capture_checkpoint(&self) -> Result<DenseStateCheckpoint<G>, StateError> {
+        if !self.checkpoint_eligible() {
+            return Err(StateError::CheckpointIneligible);
+        }
+        Ok(DenseStateCheckpoint {
+            owner: self.owner,
+            snapshot: Arc::new(self.capture_snapshot()),
+        })
     }
 
     /// Reports whether this dense state is at the only legal checkpoint
@@ -1751,19 +1814,16 @@ impl<G> DenseState<G> {
         } else {
             self.write_cell(
                 cell,
-                BankCell::new(
-                    saved.before.clone(),
-                    saved.before_level,
-                    self.journal().save_serial(),
-                ),
+                BankCell::new(saved.before.clone(), saved.before_level),
             )?;
-            self.journal_mut().record_mutation(Mutation::new(
-                cell,
-                current.value,
-                current.level,
-                current.save_serial,
-                None,
-            ));
+            if self.journal().needs_mutation(None) {
+                self.journal_mut().record_mutation(Mutation::new(
+                    cell,
+                    current.value,
+                    current.level,
+                    None,
+                ));
+            }
             (saved.before.clone(), GroupRestorationOutcome::Restored)
         };
         entries.push(GroupRestorationEntry {
@@ -1787,123 +1847,62 @@ impl<G> DenseState<G> {
         })
     }
 
-    /// Atomically restores all banks and open-group state to `cursor`.
-    pub(crate) fn restore(&mut self, cursor: JournalCursor<G>) -> Result<(), StateError> {
-        self.validate_restore(cursor)?;
-        self.restore_validated(cursor, false)
+    /// Atomically restores all banks and open-group state to `checkpoint`.
+    pub(crate) fn restore(
+        &mut self,
+        checkpoint: &DenseStateCheckpoint<G>,
+    ) -> Result<(), StateError> {
+        self.validate_restore(checkpoint)?;
+        self.restore_snapshot(&checkpoint.snapshot);
+        self.groups.clear();
+        self.journal_mut().reset_groups();
+        Ok(())
     }
 
-    /// Restores an aggregate checkpoint after the direct execution attempt
-    /// which requested a resource has been discarded.  The checkpoint target
-    /// remains an outer level-zero mark, while the current candidate may still
-    /// carry scanner-created group records that this full restore replaces.
+    /// Restores a checkpoint after the direct execution attempt which
+    /// requested a resource has been discarded.
     pub(crate) fn restore_after_replay(
         &mut self,
-        cursor: JournalCursor<G>,
+        checkpoint: &DenseStateCheckpoint<G>,
     ) -> Result<(), StateError> {
-        self.validate_restore_after_replay(cursor)?;
-        self.restore_validated(cursor, true)
-    }
-
-    fn restore_validated(
-        &mut self,
-        cursor: JournalCursor<G>,
-        after_replay: bool,
-    ) -> Result<(), StateError> {
-        let mut journal = self
-            .journal
-            .take()
-            .expect("dense restore exclusively borrows its journal");
-        journal.visit_checkpoint_suffix_mut_reverse(cursor, |delta| {
-            self.swap_checkpoint_delta(delta)
-                .expect("validated dense checkpoint value swaps in place");
-        });
-        let RestoredGroups::Truncate(len) = if after_replay {
-            journal.restore_group_cursor_after_replay(cursor)
-        } else {
-            journal.restore_group_cursor(cursor)
-        };
-        self.groups.truncate(len);
-        journal.truncate_checkpoint(cursor);
-        self.journal = Some(journal);
+        self.validate_restore_after_replay(checkpoint)?;
+        self.restore_snapshot(&checkpoint.snapshot);
+        self.groups.clear();
+        self.journal_mut().reset_groups();
         Ok(())
     }
 
-    /// Inverse-rewinds the accepted values and opens an empty candidate
-    /// journal at `cursor` without cloning the dense banks.
+    /// Captures the current accepted state as an O(1) CoW snapshot and switches
+    /// the live banks to `checkpoint`.
     pub(crate) fn begin_checkpoint_candidate(
         &mut self,
-        cursor: JournalCursor<G>,
-        dense_cursor: DenseStateCursor,
-    ) -> Result<AcceptedDenseStateTail<G>, StateError> {
-        if !self.checkpoint_eligible() {
-            return Err(StateError::CheckpointIneligible);
-        }
-        self.validate_restore(cursor)?;
-        if !self.validate_checkpoint_cursor(dense_cursor) {
-            return Err(StateError::InvalidCursor);
-        }
-        let mut journal = self
-            .journal
-            .take()
-            .expect("dense fork exclusively borrows its journal");
-        journal.visit_checkpoint_suffix_mut_reverse(cursor, |delta| {
-            self.swap_checkpoint_delta(delta)
-                .expect("validated accepted dense value swaps in place");
-        });
-        let journal_tail = journal.begin_checkpoint_candidate(cursor)?;
-        let accepted_next_group_lineage = self.next_group_lineage;
-        let font_runtime = self
-            .font_runtime
-            .begin_checkpoint_candidate(dense_cursor.font_runtime_rows as usize);
-        self.journal = Some(journal);
-        Ok(AcceptedDenseStateTail {
-            journal: journal_tail,
-            font_runtime,
-            next_group_lineage: accepted_next_group_lineage,
-        })
+        checkpoint: &DenseStateCheckpoint<G>,
+    ) -> Result<DenseStateCheckpoint<G>, StateError> {
+        self.validate_restore(checkpoint)?;
+        let accepted = self.capture_checkpoint()?;
+        self.restore_snapshot(&checkpoint.snapshot);
+        self.groups.clear();
+        self.journal_mut().reset_groups();
+        Ok(accepted)
     }
 
-    /// Undoes only candidate mutations, then forward-redoes the saved
-    /// accepted delta and restores the accepted group stack.
+    /// Restores the saved accepted snapshot, dropping any candidate edits and
+    /// open candidate groups.
     pub(crate) fn reject_checkpoint_candidate(
         &mut self,
-        cursor: JournalCursor<G>,
-        dense_cursor: DenseStateCursor,
-        tail: AcceptedDenseStateTail<G>,
+        accepted: DenseStateCheckpoint<G>,
     ) -> Result<(), StateError> {
-        let mut journal = self
-            .journal
-            .take()
-            .expect("dense rejection exclusively borrows its journal");
-        journal.visit_current_suffix_mut_reverse(cursor, |delta| {
-            self.swap_checkpoint_delta(delta)
-                .expect("validated candidate dense value swaps in place");
-        });
-        self.font_runtime.reject_checkpoint_candidate(
-            dense_cursor.font_runtime_rows as usize,
-            tail.font_runtime,
-        );
-        journal.visit_detached_suffix_mut(|delta| {
-            self.swap_checkpoint_delta(delta)
-                .expect("validated accepted dense value redoes in place");
-        });
-        // Candidate grouping is intentionally not part of the accepted tail.
-        // Abandoning a candidate therefore drops every open candidate group as
-        // one scalar-owned suffix before the accepted delta is restored.
-        self.groups.clear();
-        journal.reject_checkpoint_candidate(tail.journal);
-        self.next_group_lineage = tail.next_group_lineage;
-        self.journal = Some(journal);
-        Ok(())
+        self.restore_after_replay(&accepted)
     }
 
     pub(crate) fn accept_checkpoint_candidate(
         &mut self,
-        tail: AcceptedDenseStateTail<G>,
+        accepted: DenseStateCheckpoint<G>,
     ) -> Result<(), StateError> {
-        self.journal_mut().accept_checkpoint_candidate()?;
-        drop(tail);
+        if !self.checkpoint_eligible() {
+            return Err(StateError::CheckpointIneligible);
+        }
+        drop(accepted);
         Ok(())
     }
 
@@ -1912,6 +1911,7 @@ impl<G> DenseState<G> {
         let save_stack = self.journal().current_save_stack();
         let save_position = self.journal().current_save_position();
         let (group_entries, group_sparse_start) = self.journal().current_group_save_metadata();
+        let mutation_version = self.mutation_version;
         let position = self.journal_mut().begin_transaction();
         StateOperation::transaction(
             position,
@@ -1920,6 +1920,7 @@ impl<G> DenseState<G> {
             save_position,
             group_entries,
             group_sparse_start,
+            mutation_version,
         )
     }
 
@@ -1928,6 +1929,7 @@ impl<G> DenseState<G> {
     #[inline]
     pub(crate) fn roll_state_transaction(&mut self, operation: &mut StateOperation<G>) {
         let group_depth = self.groups.len();
+        let mutation_version = self.mutation_version;
         let journal = self.journal_mut();
         let position = journal.roll_transaction();
         let (group_entries, group_sparse_start) = journal.current_group_save_metadata();
@@ -1938,6 +1940,7 @@ impl<G> DenseState<G> {
             journal.current_save_position(),
             group_entries,
             group_sparse_start,
+            mutation_version,
         );
     }
 
@@ -1956,14 +1959,9 @@ impl<G> DenseState<G> {
                 .journal()
                 .transaction_entry(index)
                 .expect("transaction suffix length remains stable");
-            // The checkpoint lane is independent of this operation lane. If
-            // the operation's first write also created a checkpoint delta,
-            // restoring the old value must retain the current interval serial
-            // or the next write would look like a second first touch.
-            let save_serial = self.journal().save_serial();
             self.write_cell(
                 mutation.cell(),
-                BankCell::new(mutation.before, mutation.before_level, save_serial),
+                BankCell::new(mutation.before, mutation.before_level),
             )?;
         }
         if !self.journal_mut().rollback_group_suffix(
@@ -1976,6 +1974,7 @@ impl<G> DenseState<G> {
             return Err(StateError::InvalidCursor);
         }
         self.groups.truncate(operation.group_depth());
+        self.mutation_version = operation.mutation_version();
         self.journal_mut().finish_transaction_rollback(position);
         Ok(())
     }
@@ -2019,20 +2018,17 @@ impl<G> DenseState<G> {
             && current_level != LEVEL_ONE
             && before.level != current_level)
             .then_some(current_level);
-        let needs_mutation = self.journal().needs_mutation(before.save_serial, saved_at);
-        self.write_cell(
-            cell,
-            BankCell::new(value, after_level, self.journal().save_serial()),
-        )?;
+        let needs_mutation = self.journal().needs_mutation(saved_at);
+        self.write_cell(cell, BankCell::new(value, after_level))?;
         if needs_mutation {
             self.journal_mut().record_mutation(Mutation::new(
                 cell,
                 before.value,
                 before.level,
-                before.save_serial,
                 saved_at,
             ));
         }
+        self.mutation_version = self.mutation_version.wrapping_add(1);
         Ok(())
     }
 
@@ -2043,8 +2039,8 @@ impl<G> DenseState<G> {
     fn read_cell(&self, cell: StateCell) -> Result<BankCell<StateWord<G>>, StateError> {
         let value = match cell {
             StateCell::Meaning(index) => {
-                let (value, level, save_serial) = self.meanings.row(index)?;
-                return Ok(BankCell::new(StateWord::Meaning(value), level, save_serial));
+                let (value, level) = self.meanings.row(index)?;
+                return Ok(BankCell::new(StateWord::Meaning(value), level));
             }
             StateCell::Count(index) => self.counts.get(index)?.map(StateWord::Integer),
             StateCell::Dimension(index) => self.dimensions.get(index)?.map(StateWord::Dimension),
@@ -2091,228 +2087,87 @@ impl<G> DenseState<G> {
         cell: StateCell,
         value: BankCell<StateWord<G>>,
     ) -> Result<(), StateError> {
-        let BankCell {
-            value,
-            level,
-            save_serial,
-        } = value;
+        let BankCell { value, level } = value;
         match (cell, value) {
             (StateCell::Meaning(index), StateWord::Meaning(word)) => {
-                self.meanings.write(index, word, level, save_serial)?
+                self.meanings.write(index, word, level)?
             }
-            (StateCell::Count(index), StateWord::Integer(word)) => self
-                .counts
-                .write(index, BankCell::new(word, level, save_serial))?,
-            (StateCell::Dimension(index), StateWord::Dimension(word)) => self
-                .dimensions
-                .write(index, BankCell::new(word, level, save_serial))?,
+            (StateCell::Count(index), StateWord::Integer(word)) => {
+                self.counts.write(index, BankCell::new(word, level))?
+            }
+            (StateCell::Dimension(index), StateWord::Dimension(word)) => {
+                self.dimensions.write(index, BankCell::new(word, level))?
+            }
             (StateCell::TokenRegister(index), StateWord::TokenList(word)) => {
                 self.token_registers
-                    .write(index, BankCell::new(word, level, save_serial))?
+                    .write(index, BankCell::new(word, level))?
             }
             (StateCell::GlueRegister(index), StateWord::Glue(word)) => self
                 .glue_registers
-                .write(index, BankCell::new(word, level, save_serial))?,
+                .write(index, BankCell::new(word, level))?,
             (StateCell::MuGlueRegister(index), StateWord::Glue(word)) => self
                 .mu_glue_registers
-                .write(index, BankCell::new(word, level, save_serial))?,
+                .write(index, BankCell::new(word, level))?,
             (StateCell::IntegerParameter(index), StateWord::Integer(word)) => self
                 .integer_parameters
-                .write(u32::from(index), BankCell::new(word, level, save_serial))?,
+                .write(u32::from(index), BankCell::new(word, level))?,
             (StateCell::DimensionParameter(index), StateWord::Dimension(word)) => self
                 .dimension_parameters
-                .write(u32::from(index), BankCell::new(word, level, save_serial))?,
+                .write(u32::from(index), BankCell::new(word, level))?,
             (StateCell::TokenParameter(index), StateWord::TokenList(word)) => self
                 .token_parameters
-                .write(u32::from(index), BankCell::new(word, level, save_serial))?,
+                .write(u32::from(index), BankCell::new(word, level))?,
             (StateCell::GlueParameter(index), StateWord::Glue(word)) => self
                 .glue_parameters
-                .write(u32::from(index), BankCell::new(word, level, save_serial))?,
+                .write(u32::from(index), BankCell::new(word, level))?,
             (StateCell::CurrentFont, StateWord::Font(word)) => {
-                self.current_font = BankCell::new(word, level, save_serial)
+                self.current_font = BankCell::new(word, level)
             }
             (StateCell::MathFamilyFont(index), StateWord::Font(word)) => self
                 .math_family_fonts
-                .write(u32::from(index), BankCell::new(word, level, save_serial))?,
+                .write(u32::from(index), BankCell::new(word, level))?,
             (StateCell::Code(kind, index), StateWord::Code(word)) => self
                 .code_bank_mut(kind)
-                .write(index, BankCell::new(word, level, save_serial))?,
-            (StateCell::FontRuntime(cell), StateWord::Integer(word)) => self.font_runtime.write(
-                cell,
-                BankCellValue::Integer(BankCell::new(word, level, save_serial)),
-            )?,
-            (StateCell::FontRuntime(cell), StateWord::Dimension(word)) => self.font_runtime.write(
-                cell,
-                BankCellValue::Dimension(BankCell::new(word, level, save_serial)),
-            )?,
+                .write(index, BankCell::new(word, level))?,
+            (StateCell::FontRuntime(cell), StateWord::Integer(word)) => self
+                .font_runtime
+                .write(cell, BankCellValue::Integer(BankCell::new(word, level)))?,
+            (StateCell::FontRuntime(cell), StateWord::Dimension(word)) => self
+                .font_runtime
+                .write(cell, BankCellValue::Dimension(BankCell::new(word, level)))?,
             _ => return Err(StateError::CellKindMismatch),
         }
         Ok(())
     }
 
-    fn swap_checkpoint_delta(
-        &mut self,
-        delta: &mut crate::journal::CheckpointDelta<G>,
+    pub(crate) fn validate_restore(
+        &self,
+        checkpoint: &DenseStateCheckpoint<G>,
     ) -> Result<(), StateError> {
-        fn swap_cell<T>(
-            target: &mut BankCell<T>,
-            value: &mut T,
-            level: &mut u32,
-            save_serial: &mut u64,
-        ) {
-            std::mem::swap(&mut target.value, value);
-            std::mem::swap(&mut target.level, level);
-            std::mem::swap(&mut target.save_serial, save_serial);
-        }
-
-        match (delta.cell, &mut delta.alternate) {
-            (StateCell::Meaning(index), StateWord::Meaning(value)) => self.meanings.swap(
-                index,
-                value,
-                &mut delta.alternate_level,
-                &mut delta.alternate_save_serial,
-            )?,
-            (StateCell::Count(index), StateWord::Integer(value)) => swap_cell(
-                self.counts.get_mut(index)?,
-                value,
-                &mut delta.alternate_level,
-                &mut delta.alternate_save_serial,
-            ),
-            (StateCell::Dimension(index), StateWord::Dimension(value)) => swap_cell(
-                self.dimensions.get_mut(index)?,
-                value,
-                &mut delta.alternate_level,
-                &mut delta.alternate_save_serial,
-            ),
-            (StateCell::TokenRegister(index), StateWord::TokenList(value)) => swap_cell(
-                self.token_registers.get_mut(index)?,
-                value,
-                &mut delta.alternate_level,
-                &mut delta.alternate_save_serial,
-            ),
-            (StateCell::GlueRegister(index), StateWord::Glue(value)) => swap_cell(
-                self.glue_registers.get_mut(index)?,
-                value,
-                &mut delta.alternate_level,
-                &mut delta.alternate_save_serial,
-            ),
-            (StateCell::MuGlueRegister(index), StateWord::Glue(value)) => swap_cell(
-                self.mu_glue_registers.get_mut(index)?,
-                value,
-                &mut delta.alternate_level,
-                &mut delta.alternate_save_serial,
-            ),
-            (StateCell::IntegerParameter(index), StateWord::Integer(value)) => swap_cell(
-                self.integer_parameters.get_mut(u32::from(index))?,
-                value,
-                &mut delta.alternate_level,
-                &mut delta.alternate_save_serial,
-            ),
-            (StateCell::DimensionParameter(index), StateWord::Dimension(value)) => swap_cell(
-                self.dimension_parameters.get_mut(u32::from(index))?,
-                value,
-                &mut delta.alternate_level,
-                &mut delta.alternate_save_serial,
-            ),
-            (StateCell::TokenParameter(index), StateWord::TokenList(value)) => swap_cell(
-                self.token_parameters.get_mut(u32::from(index))?,
-                value,
-                &mut delta.alternate_level,
-                &mut delta.alternate_save_serial,
-            ),
-            (StateCell::GlueParameter(index), StateWord::Glue(value)) => swap_cell(
-                self.glue_parameters.get_mut(u32::from(index))?,
-                value,
-                &mut delta.alternate_level,
-                &mut delta.alternate_save_serial,
-            ),
-            (StateCell::CurrentFont, StateWord::Font(value)) => {
-                swap_cell(
-                    &mut self.current_font,
-                    value,
-                    &mut delta.alternate_level,
-                    &mut delta.alternate_save_serial,
-                );
-            }
-            (StateCell::MathFamilyFont(index), StateWord::Font(value)) => swap_cell(
-                self.math_family_fonts.get_mut(u32::from(index))?,
-                value,
-                &mut delta.alternate_level,
-                &mut delta.alternate_save_serial,
-            ),
-            (StateCell::Code(kind, index), StateWord::Code(value)) => swap_cell(
-                self.code_bank_mut(kind).get_mut(index)?,
-                value,
-                &mut delta.alternate_level,
-                &mut delta.alternate_save_serial,
-            ),
-            (StateCell::FontRuntime(cell), StateWord::Integer(value)) => {
-                self.font_runtime.swap_integer(
-                    cell,
-                    value,
-                    &mut delta.alternate_level,
-                    &mut delta.alternate_save_serial,
-                )?
-            }
-            (StateCell::FontRuntime(cell), StateWord::Dimension(value)) => {
-                self.font_runtime.swap_dimension(
-                    cell,
-                    value,
-                    &mut delta.alternate_level,
-                    &mut delta.alternate_save_serial,
-                )?
-            }
-            _ => return Err(StateError::CellKindMismatch),
-        }
-        Ok(())
-    }
-
-    pub(crate) fn validate_restore(&self, cursor: JournalCursor<G>) -> Result<(), StateError> {
         if !self.checkpoint_eligible() {
             return Err(StateError::CheckpointIneligible);
         }
-        self.validate_restore_cursor(cursor, false)
+        if self.owner != checkpoint.owner {
+            return Err(StateError::InvalidCursor);
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_restore_after_replay(
         &self,
-        cursor: JournalCursor<G>,
+        checkpoint: &DenseStateCheckpoint<G>,
     ) -> Result<(), StateError> {
-        self.validate_restore_cursor(cursor, true)
-    }
-
-    fn validate_restore_cursor(
-        &self,
-        cursor: JournalCursor<G>,
-        after_replay: bool,
-    ) -> Result<(), StateError> {
-        let valid_cursor = if after_replay {
-            self.journal().validate_cursor_after_replay(cursor)
-        } else {
-            self.journal().validate_cursor(cursor)
-        };
-        if !valid_cursor {
-            return Err(StateError::InvalidCursor);
+        if !self.journal().transaction_idle() {
+            return Err(StateError::CheckpointIneligible);
         }
-        let mut words_match = true;
-        self.journal().visit_checkpoint_suffix(cursor, |delta| {
-            words_match &= word_matches(delta.cell, &delta.alternate);
-        });
-        if !words_match {
-            return Err(StateError::CellKindMismatch);
+        if self.owner != checkpoint.owner {
+            return Err(StateError::InvalidCursor);
         }
         Ok(())
     }
 
-    pub(crate) fn validate_checkpoint_release(&self, cursor: JournalCursor<G>) -> bool {
-        self.journal().validate_release_cursor(cursor)
-    }
-
-    pub(crate) fn release_checkpoint_prefix(
-        &mut self,
-        cursor: JournalCursor<G>,
-    ) -> Result<usize, StateError> {
-        self.journal_mut().release_checkpoint_prefix(cursor)
+    pub(crate) fn validate_checkpoint_release(&self, checkpoint: &DenseStateCheckpoint<G>) -> bool {
+        self.owner == checkpoint.owner && self.journal().transaction_idle()
     }
 
     fn code_bank(&self, kind: CodeTableKind) -> &PagedDenseBank<i64> {
@@ -2346,7 +2201,7 @@ pub(crate) enum DynamicMemoryRoot<G> {
 
 impl<T> BankCell<T> {
     fn map<U>(self, map: impl FnOnce(T) -> U) -> BankCell<U> {
-        BankCell::new(map(self.value), self.level, self.save_serial)
+        BankCell::new(map(self.value), self.level)
     }
 }
 

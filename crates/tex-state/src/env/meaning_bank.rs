@@ -1,20 +1,21 @@
 //! Structure-of-arrays storage for Symbol-indexed control-sequence meanings.
 
+use std::sync::Arc;
+
 use super::banks::{BankError, LEVEL_ZERO};
 
-/// Structure-of-arrays storage for the control-sequence meaning namespace.
+/// Structure-of-arrays storage for the control-sequence meaning namespace
+/// with copy-on-write snapshot sharing.
 ///
 /// Meaning resolution reads only `values`, which is the one dense hot array
-/// indexed by a compact [`Symbol`](crate::interner::Symbol) slot. Assignment,
-/// grouping, and named-checkpoint machinery use the equally indexed cold
-/// metadata arrays only on their mutation/rollback paths. All three arrays
-/// reserve their complete session capacity before the first symbol is
-/// admitted, so appending an admitted row never reallocates in steady state.
+/// indexed by a compact [`Symbol`](crate::interner::Symbol) slot. Assignment
+/// and grouping use the equally indexed `levels` array only on mutation and
+/// rollback paths.
 #[derive(Clone)]
 pub(crate) struct MeaningBank<T: Clone> {
-    values: Vec<T>,
-    levels: Vec<u32>,
-    save_serials: Vec<u64>,
+    values: Arc<Vec<T>>,
+    levels: Arc<Vec<u32>>,
+    capacity: usize,
     default: T,
 }
 
@@ -29,14 +30,10 @@ impl<T: Clone> MeaningBank<T> {
         levels
             .try_reserve_exact(capacity)
             .map_err(|_| BankError::AllocationFailed)?;
-        let mut save_serials = Vec::new();
-        save_serials
-            .try_reserve_exact(capacity)
-            .map_err(|_| BankError::AllocationFailed)?;
         Ok(Self {
-            values,
-            levels,
-            save_serials,
+            values: Arc::new(values),
+            levels: Arc::new(levels),
+            capacity,
             default,
         })
     }
@@ -52,9 +49,8 @@ impl<T: Clone> MeaningBank<T> {
             return Err(BankError::IndexOutOfBounds);
         }
         let mut bank = Self::new(capacity, default.clone())?;
-        bank.values.resize(len, default);
-        bank.levels.resize(len, LEVEL_ZERO);
-        bank.save_serials.resize(len, 0);
+        Arc::make_mut(&mut bank.values).resize(len, default);
+        Arc::make_mut(&mut bank.levels).resize(len, LEVEL_ZERO);
         Ok(bank)
     }
 
@@ -66,20 +62,27 @@ impl<T: Clone> MeaningBank<T> {
             .ok()
             .and_then(|index| index.checked_add(1))
             .ok_or(BankError::IndexOutOfBounds)?;
-        if required > self.values.capacity()
-            || required > self.levels.capacity()
-            || required > self.save_serials.capacity()
-        {
+        if required > self.capacity {
             return Err(BankError::IndexOutOfBounds);
         }
         if required <= self.values.len() {
             return Ok(());
         }
         debug_assert_eq!(self.values.len(), self.levels.len());
-        debug_assert_eq!(self.values.len(), self.save_serials.len());
-        self.values.resize(required, self.default.clone());
-        self.levels.resize(required, LEVEL_ZERO);
-        self.save_serials.resize(required, 0);
+        let values = Arc::make_mut(&mut self.values);
+        let levels = Arc::make_mut(&mut self.levels);
+        if required > values.capacity() {
+            values
+                .try_reserve(required - values.len())
+                .map_err(|_| BankError::AllocationFailed)?;
+        }
+        if required > levels.capacity() {
+            levels
+                .try_reserve(required - levels.len())
+                .map_err(|_| BankError::AllocationFailed)?;
+        }
+        values.resize(required, self.default.clone());
+        levels.resize(required, LEVEL_ZERO);
         Ok(())
     }
 
@@ -93,7 +96,7 @@ impl<T: Clone> MeaningBank<T> {
 
     /// Reads a complete row for cold mutation/journal coordination.
     #[inline]
-    pub(crate) fn row(&self, index: u32) -> Result<(T, u32, u64), BankError> {
+    pub(crate) fn row(&self, index: u32) -> Result<(T, u32), BankError> {
         let index = usize::try_from(index).map_err(|_| BankError::IndexOutOfBounds)?;
         Ok((
             self.values
@@ -101,69 +104,24 @@ impl<T: Clone> MeaningBank<T> {
                 .cloned()
                 .ok_or(BankError::IndexOutOfBounds)?,
             *self.levels.get(index).ok_or(BankError::IndexOutOfBounds)?,
-            *self
-                .save_serials
-                .get(index)
-                .ok_or(BankError::IndexOutOfBounds)?,
         ))
     }
 
     /// Writes one coordinated row after journaling has captured its prior
-    /// value and metadata.
+    /// value and level.
     #[inline]
-    pub(crate) fn write(
-        &mut self,
-        index: u32,
-        value: T,
-        level: u32,
-        save_serial: u64,
-    ) -> Result<(), BankError> {
+    pub(crate) fn write(&mut self, index: u32, value: T, level: u32) -> Result<(), BankError> {
         let index = usize::try_from(index).map_err(|_| BankError::IndexOutOfBounds)?;
-        *self
-            .values
-            .get_mut(index)
-            .ok_or(BankError::IndexOutOfBounds)? = value;
-        *self
-            .levels
-            .get_mut(index)
-            .ok_or(BankError::IndexOutOfBounds)? = level;
-        *self
-            .save_serials
-            .get_mut(index)
-            .ok_or(BankError::IndexOutOfBounds)? = save_serial;
+        if index >= self.values.len() {
+            return Err(BankError::IndexOutOfBounds);
+        }
+        Arc::make_mut(&mut self.values)[index] = value;
+        Arc::make_mut(&mut self.levels)[index] = level;
         Ok(())
     }
 
-    /// Swaps a checkpoint alternate with one live row, including its cold
-    /// metadata, without constructing an interleaved temporary cell.
-    #[inline]
-    pub(crate) fn swap(
-        &mut self,
-        index: u32,
-        value: &mut T,
-        level: &mut u32,
-        save_serial: &mut u64,
-    ) -> Result<(), BankError> {
-        let index = usize::try_from(index).map_err(|_| BankError::IndexOutOfBounds)?;
-        std::mem::swap(
-            self.values
-                .get_mut(index)
-                .ok_or(BankError::IndexOutOfBounds)?,
-            value,
-        );
-        std::mem::swap(
-            self.levels
-                .get_mut(index)
-                .ok_or(BankError::IndexOutOfBounds)?,
-            level,
-        );
-        std::mem::swap(
-            self.save_serials
-                .get_mut(index)
-                .ok_or(BankError::IndexOutOfBounds)?,
-            save_serial,
-        );
-        Ok(())
+    pub(crate) fn values_slice(&self) -> &[T] {
+        &self.values
     }
 
     pub(crate) fn values(&self) -> impl Iterator<Item = T> + '_ {
@@ -177,7 +135,7 @@ impl<T: Clone> MeaningBank<T> {
 
     #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
-        self.values.capacity()
+        self.capacity
     }
 }
 

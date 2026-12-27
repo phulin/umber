@@ -1,6 +1,7 @@
 //! Direct-index dense and page/index dense mutable banks.
 
 use core::array;
+use std::sync::Arc;
 
 /// Number of dense classical register slots per bank.
 pub const DENSE_REGISTER_COUNT: usize = 256;
@@ -492,29 +493,20 @@ const PAGE_MASK: u32 = PAGE_LEN as u32 - 1;
 #[path = "banks/tests.rs"]
 mod tests;
 
-/// One current value, its TeX assignment level, and its runtime save serial.
-///
-/// `save_serial` is direct-index first-write metadata for the named-checkpoint
-/// journal. It is not semantic state and is therefore omitted from format and
-/// checkpoint payloads; inverse records restore it alongside the value.
+/// One current value and its TeX assignment level.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BankCell<T> {
     pub(crate) value: T,
     pub(crate) level: u32,
-    pub(crate) save_serial: u64,
 }
 
 impl<T> BankCell<T> {
-    pub(crate) const fn new(value: T, level: u32, save_serial: u64) -> Self {
-        Self {
-            value,
-            level,
-            save_serial,
-        }
+    pub(crate) const fn new(value: T, level: u32) -> Self {
+        Self { value, level }
     }
 
     pub(crate) const fn level_one(value: T) -> Self {
-        Self::new(value, LEVEL_ONE, 0)
+        Self::new(value, LEVEL_ONE)
     }
 }
 
@@ -525,10 +517,10 @@ pub enum BankError {
     AllocationFailed,
 }
 
-/// Contiguous current-value storage. Reads are one bounds-checked index.
+/// Contiguous current-value storage with copy-on-write snapshot sharing.
 #[derive(Clone)]
 pub(crate) struct DenseBank<T: Clone> {
-    cells: Vec<BankCell<T>>,
+    cells: Arc<Vec<BankCell<T>>>,
 }
 
 impl<T: Clone> DenseBank<T> {
@@ -542,10 +534,11 @@ impl<T: Clone> DenseBank<T> {
             BankCell {
                 value: default.clone(),
                 level,
-                save_serial: 0,
             },
         );
-        Ok(Self { cells })
+        Ok(Self {
+            cells: Arc::new(cells),
+        })
     }
 
     #[inline(always)]
@@ -557,18 +550,12 @@ impl<T: Clone> DenseBank<T> {
     }
 
     #[inline(always)]
-    pub(crate) fn get_mut(&mut self, index: u32) -> Result<&mut BankCell<T>, BankError> {
-        self.cells
-            .get_mut(index as usize)
-            .ok_or(BankError::IndexOutOfBounds)
-    }
-
-    #[inline(always)]
     pub(crate) fn write(&mut self, index: u32, cell: BankCell<T>) -> Result<(), BankError> {
-        *self
-            .cells
-            .get_mut(index as usize)
-            .ok_or(BankError::IndexOutOfBounds)? = cell;
+        let slot = index as usize;
+        if slot >= self.cells.len() {
+            return Err(BankError::IndexOutOfBounds);
+        }
+        Arc::make_mut(&mut self.cells)[slot] = cell;
         Ok(())
     }
 
@@ -577,15 +564,15 @@ impl<T: Clone> DenseBank<T> {
     }
 }
 
-type Page<T> = Box<[BankCell<T>; PAGE_LEN]>;
+type Page<T> = Arc<[BankCell<T>; PAGE_LEN]>;
 
-/// Sparse-allocation storage with direct page/index access.
+/// Sparse-allocation storage with direct page/index access and CoW sharing.
 ///
 /// The complete page directory is allocated once. A read performs no search
 /// and absent pages evaluate their algorithmic default without allocation.
 #[derive(Clone)]
 pub(crate) struct PagedDenseBank<T: Clone> {
-    pages: Vec<Option<Page<T>>>,
+    pages: Arc<Vec<Option<Page<T>>>>,
     len: u32,
     default: fn(u32) -> T,
     default_level: u32,
@@ -604,7 +591,7 @@ impl<T: Clone> PagedDenseBank<T> {
             .map_err(|_| BankError::AllocationFailed)?;
         pages.resize_with(page_count, || None);
         Ok(Self {
-            pages,
+            pages: Arc::new(pages),
             len,
             default,
             default_level,
@@ -618,7 +605,6 @@ impl<T: Clone> PagedDenseBank<T> {
             || BankCell {
                 value: (self.default)(index),
                 level: self.default_level,
-                save_serial: 0,
             },
             |values| values[offset].clone(),
         ))
@@ -626,28 +612,19 @@ impl<T: Clone> PagedDenseBank<T> {
 
     pub(crate) fn write(&mut self, index: u32, cell: BankCell<T>) -> Result<(), BankError> {
         let (page, offset) = self.location(index)?;
-        if self.pages[page].is_none() {
+        let pages = Arc::make_mut(&mut self.pages);
+        if pages[page].is_none() {
             let base = page as u32 * PAGE_LEN as u32;
             let default = self.default;
             let default_level = self.default_level;
             let values = array::from_fn(|slot| BankCell {
                 value: default(base + slot as u32),
                 level: default_level,
-                save_serial: 0,
             });
-            self.pages[page] = Some(Box::new(values));
+            pages[page] = Some(Arc::new(values));
         }
-        self.pages[page].as_mut().expect("page was installed")[offset] = cell;
+        Arc::make_mut(pages[page].as_mut().expect("page was installed"))[offset] = cell;
         Ok(())
-    }
-
-    #[inline(always)]
-    pub(crate) fn get_mut(&mut self, index: u32) -> Result<&mut BankCell<T>, BankError> {
-        let (page, offset) = self.location(index)?;
-        self.pages[page]
-            .as_mut()
-            .map(|values| &mut values[offset])
-            .ok_or(BankError::IndexOutOfBounds)
     }
 
     #[must_use]
@@ -682,14 +659,14 @@ impl<T: Clone + PartialEq> PagedDenseBank<T> {
 /// TeX's dense 0--255 register prefix plus page/index dense e-TeX overflow.
 #[derive(Clone)]
 pub(crate) struct RegisterBank<T: Clone> {
-    dense: [BankCell<T>; DENSE_REGISTER_COUNT],
+    dense: Arc<[BankCell<T>; DENSE_REGISTER_COUNT]>,
     overflow: PagedDenseBank<T>,
 }
 
 impl<T: Clone> RegisterBank<T> {
     pub(crate) fn new(default: fn(u32) -> T) -> Result<Self, BankError> {
         Ok(Self {
-            dense: array::from_fn(|_| BankCell::level_one(default(0))),
+            dense: Arc::new(array::from_fn(|_| BankCell::level_one(default(0)))),
             overflow: PagedDenseBank::new(u16::MAX as u32 + 1, default, LEVEL_ONE)?,
         })
     }
@@ -705,19 +682,10 @@ impl<T: Clone> RegisterBank<T> {
 
     pub(crate) fn write(&mut self, index: u16, cell: BankCell<T>) -> Result<(), BankError> {
         if usize::from(index) < DENSE_REGISTER_COUNT {
-            self.dense[index as usize] = cell;
+            Arc::make_mut(&mut self.dense)[index as usize] = cell;
             Ok(())
         } else {
             self.overflow.write(u32::from(index), cell)
-        }
-    }
-
-    #[inline(always)]
-    pub(crate) fn get_mut(&mut self, index: u16) -> Result<&mut BankCell<T>, BankError> {
-        if usize::from(index) < DENSE_REGISTER_COUNT {
-            Ok(&mut self.dense[index as usize])
-        } else {
-            self.overflow.get_mut(u32::from(index))
         }
     }
 

@@ -36,66 +36,6 @@ fn state_with_font(parameters: &[Scaled]) -> DenseState<TestGeneration> {
 }
 
 #[test]
-fn checkpoint_prefix_release_preserves_active_group_restoration() {
-    let mut state = state();
-    state
-        .assign_count(0, 7, AssignmentScope::Global)
-        .expect("initial value");
-    let floor = state.journal_cursor().expect("outer checkpoint");
-    state
-        .begin_group(GroupKind::Simple, 1)
-        .expect("outer group");
-    state
-        .assign_count(0, 11, AssignmentScope::Local)
-        .expect("outer value");
-    state
-        .begin_group(GroupKind::Simple, 2)
-        .expect("inner group");
-    state
-        .assign_count(0, 19, AssignmentScope::Local)
-        .expect("inner value");
-    assert!(
-        state.validate_restore(floor).is_err(),
-        "ordinary restore still requires quiescence"
-    );
-    state
-        .release_checkpoint_prefix(floor)
-        .expect("reclaim history with live groups");
-    assert_eq!(state.count(0).expect("live value"), 19);
-    state
-        .end_group(GroupKind::Simple)
-        .expect("close inner group");
-    assert_eq!(state.count(0).expect("outer value"), 11);
-    state
-        .end_group(GroupKind::Simple)
-        .expect("close outer group");
-    assert_eq!(state.count(0).expect("restored value"), 7);
-}
-
-#[test]
-fn checkpoint_prefix_release_rejects_foreign_or_unsettled_ownership() {
-    let mut state = state();
-    let floor = state.journal_cursor().expect("outer checkpoint");
-    let dense = state.checkpoint_cursor();
-    let mut foreign = DenseState::<TestGeneration>::new().expect("foreign state");
-    assert!(foreign.release_checkpoint_prefix(floor).is_err());
-    let accepted = state
-        .begin_checkpoint_candidate(floor, dense)
-        .expect("candidate");
-    state
-        .assign_count(0, 19, AssignmentScope::Global)
-        .expect("candidate value");
-    assert!(state.release_checkpoint_prefix(floor).is_err());
-    state
-        .reject_checkpoint_candidate(floor, dense, accepted)
-        .expect("reject candidate");
-    assert_eq!(state.count(0).expect("accepted value"), 0);
-    state
-        .release_checkpoint_prefix(floor)
-        .expect("settled release");
-}
-
-#[test]
 fn admitted_meanings_are_direct_dense_slots() {
     let mut names = interner();
     let alpha = names.intern("alpha").expect("intern");
@@ -211,12 +151,12 @@ fn borrowed_meaning_row_copies_only_the_compact_definition_key() {
 }
 
 #[test]
-fn meaning_checkpoint_delta_restores_hot_word_and_cold_metadata_together() {
+fn meaning_checkpoint_snapshot_restores_hot_word_and_level_together() {
     let mut names = interner();
     let symbol = names.intern("checkpointed").expect("symbol");
     let mut state = state();
     state.admit_symbol(symbol.symbol()).expect("admit symbol");
-    let checkpoint = state.journal_cursor().expect("checkpoint");
+    let checkpoint = state.capture_checkpoint().expect("checkpoint");
 
     state
         .assign_meaning(
@@ -225,13 +165,12 @@ fn meaning_checkpoint_delta_restores_hot_word_and_cold_metadata_together() {
             AssignmentScope::Global,
         )
         .expect("assign meaning");
-    assert_eq!(state.journal().checkpoint_entry_count(), 1);
     assert_eq!(
         state.meaning(symbol.symbol()).expect("assigned meaning"),
         ResolvedMeaning::Static(Meaning::Relax)
     );
 
-    state.restore(checkpoint).expect("restore checkpoint");
+    state.restore(&checkpoint).expect("restore checkpoint");
     assert_eq!(
         state.meaning(symbol.symbol()).expect("restored meaning"),
         ResolvedMeaning::Static(Meaning::Undefined)
@@ -255,7 +194,7 @@ fn checkpoint_rollback_releases_macro_and_token_list_carriers() {
         state
             .admit_symbol(selector.symbol())
             .expect("admit selector");
-        let before = state.journal_cursor().expect("root checkpoint");
+        let before = state.capture_checkpoint().expect("root checkpoint");
 
         state
             .assign_meaning(
@@ -270,91 +209,19 @@ fn checkpoint_rollback_releases_macro_and_token_list_carriers() {
         assert_eq!(definition.semantic_owner_count(), 0);
         assert_eq!(tokens.semantic_owner_count(), 3);
 
-        state.restore(before).expect("rollback");
+        state.restore(&before).expect("rollback");
         assert_eq!(definition.semantic_owner_count(), 0);
         assert_eq!(tokens.semantic_owner_count(), 2);
     });
 }
 
-#[cfg(not(feature = "profiling"))]
 #[test]
-fn repeated_dense_writes_construct_only_the_first_checkpoint_inverse() {
-    const WRITES: usize = 4_096;
-    const OWNER: usize = 14;
-
-    let mut state = state();
-    let warm = state.journal_cursor().expect("root checkpoint");
-    state
-        .assign_count(7, 1, AssignmentScope::Global)
-        .expect("warm checkpoint storage");
-    state.restore(warm).expect("rewind warm mutation");
-
-    let entries_before = state.journal().checkpoint_entry_count();
-    let visits_before = state.journal().first_touch_cell_visits();
-    let allocation_before = umber_hot_core_allocator::thread_measurement(OWNER);
-    {
-        let _scope = umber_hot_core_allocator::scope(OWNER);
-        for value in 0..WRITES {
-            state
-                .assign_count(
-                    7,
-                    i32::try_from(std::hint::black_box(value)).expect("test value fits i32"),
-                    AssignmentScope::Global,
-                )
-                .expect("direct dense assignment");
-        }
-    }
-    let allocation_after = umber_hot_core_allocator::thread_measurement(OWNER);
-
-    assert_eq!(
-        state.journal().checkpoint_entry_count() - entries_before,
-        1,
-        "the first write retains the sole checkpoint alternate"
-    );
-    assert_eq!(
-        state.journal().first_touch_cell_visits() - visits_before,
-        1,
-        "only the first write constructs and admits an inverse"
-    );
-    assert_eq!(allocation_after.calls - allocation_before.calls, 0);
-    assert_eq!(
-        allocation_after.requested_bytes - allocation_before.requested_bytes,
-        0
-    );
-}
-
-#[test]
-fn checkpoint_delta_records_each_distinct_first_touch_without_scanning_the_bank() {
-    let mut state = state();
-    let _ = state.journal_cursor().expect("root checkpoint");
-
-    for count in [1_usize, 64, 65] {
-        let before = state.journal().checkpoint_entry_count();
-        for index in 0..count {
-            state
-                .assign_count(
-                    u16::try_from(index).expect("test register index fits"),
-                    i32::try_from(count + index).expect("test value fits"),
-                    AssignmentScope::Global,
-                )
-                .expect("distinct dense assignment");
-        }
-        assert_eq!(
-            state.journal().checkpoint_entry_count() - before,
-            count,
-            "one checkpoint inverse per distinct first touch ({count} cells)"
-        );
-        let _ = state.journal_cursor().expect("root checkpoint");
-    }
-}
-
-#[test]
-fn checkpoint_values_rewind_and_redo_without_consuming_the_accepted_delta() {
+fn checkpoint_values_rewind_and_redo_cleanly() {
     let mut state = state();
     state
         .assign_count(0, 1, AssignmentScope::Global)
         .expect("base assignment");
-    let checkpoint = state.journal_cursor().expect("root checkpoint");
+    let checkpoint = state.capture_checkpoint().expect("root checkpoint");
     state
         .assign_count(0, 2, AssignmentScope::Global)
         .expect("first accepted assignment");
@@ -362,35 +229,32 @@ fn checkpoint_values_rewind_and_redo_without_consuming_the_accepted_delta() {
         .assign_count(0, 3, AssignmentScope::Global)
         .expect("second accepted assignment");
 
-    let dense = state.checkpoint_cursor();
     let accepted = state
-        .begin_checkpoint_candidate(checkpoint, dense)
+        .begin_checkpoint_candidate(&checkpoint)
         .expect("accepted rewind");
     assert_eq!(state.count(0).expect("rewound count"), 1);
     state
-        .reject_checkpoint_candidate(checkpoint, dense, accepted)
+        .reject_checkpoint_candidate(accepted)
         .expect("candidate undo and accepted redo");
     assert_eq!(state.count(0).expect("redone count"), 3);
 
-    state.restore(checkpoint).expect("the delta remained live");
+    state.restore(&checkpoint).expect("checkpoint remains live");
     assert_eq!(state.count(0).expect("restored count"), 1);
 }
 
 #[test]
-fn root_checkpoint_suffixes_accept_and_reject_without_copying_metadata_values() {
+fn root_checkpoint_candidates_accept_and_reject_cleanly() {
     let mut state = state();
     state
         .assign_count(0, 1, AssignmentScope::Global)
         .expect("base assignment");
-    let early = state.journal_cursor().expect("root checkpoint");
+    let early = state.capture_checkpoint().expect("root checkpoint");
     state
         .assign_count(0, 2, AssignmentScope::Global)
         .expect("accepted assignment");
-    let discarded_sibling = state.journal_cursor().expect("root checkpoint");
-    let dense = state.checkpoint_cursor();
 
     let accepted = state
-        .begin_checkpoint_candidate(early, dense)
+        .begin_checkpoint_candidate(&early)
         .expect("first candidate");
     state
         .assign_count(0, 10, AssignmentScope::Global)
@@ -399,28 +263,27 @@ fn root_checkpoint_suffixes_accept_and_reject_without_copying_metadata_values() 
         .accept_checkpoint_candidate(accepted)
         .expect("accept candidate");
     assert_eq!(state.count(0).expect("accepted count"), 10);
-    assert!(state.validate_restore(early).is_ok());
-    assert!(state.validate_restore(discarded_sibling).is_err());
+    assert!(state.validate_restore(&early).is_ok());
 
-    let surviving_sibling = state.journal_cursor().expect("root checkpoint");
+    let surviving_sibling = state.capture_checkpoint().expect("root checkpoint");
     state
         .assign_count(0, 11, AssignmentScope::Global)
         .expect("later accepted assignment");
     let accepted = state
-        .begin_checkpoint_candidate(early, dense)
+        .begin_checkpoint_candidate(&early)
         .expect("rejected candidate");
     assert_eq!(state.count(0).expect("rewound count"), 1);
     state
         .assign_count(0, 20, AssignmentScope::Global)
         .expect("rejected assignment");
     state
-        .reject_checkpoint_candidate(early, dense, accepted)
+        .reject_checkpoint_candidate(accepted)
         .expect("reject candidate");
     assert_eq!(state.count(0).expect("restored count"), 11);
-    assert!(state.validate_restore(surviving_sibling).is_ok());
+    assert!(state.validate_restore(&surviving_sibling).is_ok());
 
     let accepted = state
-        .begin_checkpoint_candidate(early, dense)
+        .begin_checkpoint_candidate(&early)
         .expect("replacement candidate");
     state
         .assign_count(0, 30, AssignmentScope::Global)
@@ -429,8 +292,7 @@ fn root_checkpoint_suffixes_accept_and_reject_without_copying_metadata_values() 
         .accept_checkpoint_candidate(accepted)
         .expect("accept candidate");
     assert_eq!(state.count(0).expect("replacement count"), 30);
-    assert!(state.validate_restore(early).is_ok());
-    assert!(state.validate_restore(surviving_sibling).is_err());
+    assert!(state.validate_restore(&early).is_ok());
 }
 
 #[test]
@@ -439,18 +301,18 @@ fn checkpoint_inside_a_group_is_rejected_without_disturbing_group_saves() {
     state
         .assign_count(0, 1, AssignmentScope::Global)
         .expect("base assignment");
-    let before = state.journal_cursor().expect("root checkpoint");
+    let before = state.capture_checkpoint().expect("root checkpoint");
     state.begin_group(GroupKind::Simple, 1).expect("group");
     state
         .assign_count(0, 2, AssignmentScope::Local)
         .expect("local assignment");
     assert_eq!(
-        state.journal_cursor(),
-        Err(StateError::CheckpointIneligible),
+        state.capture_checkpoint().err(),
+        Some(StateError::CheckpointIneligible),
         "group-local checkpoint admission is rejected at the state boundary"
     );
     assert_eq!(
-        state.restore(before),
+        state.restore(&before),
         Err(StateError::CheckpointIneligible),
         "restore admission is rejected while the group journal is live"
     );
@@ -551,11 +413,10 @@ fn checkpoint_candidate_rejection_drops_candidate_group_records() {
     state
         .assign_count(0, 2, AssignmentScope::Global)
         .expect("accepted value");
-    let cursor = state.journal_cursor().expect("root checkpoint");
-    let dense = state.checkpoint_cursor();
+    let checkpoint = state.capture_checkpoint().expect("root checkpoint");
 
     let accepted = state
-        .begin_checkpoint_candidate(cursor, dense)
+        .begin_checkpoint_candidate(&checkpoint)
         .expect("root candidate");
     state
         .begin_group(GroupKind::Simple, 1)
@@ -565,7 +426,7 @@ fn checkpoint_candidate_rejection_drops_candidate_group_records() {
         .expect("candidate local");
     assert_eq!(state.group_depth(), 1);
     state
-        .reject_checkpoint_candidate(cursor, dense, accepted)
+        .reject_checkpoint_candidate(accepted)
         .expect("reject candidate");
     assert_eq!(state.group_depth(), 0);
     assert_eq!(state.count(0).expect("rejected value"), 2);
@@ -580,10 +441,9 @@ fn checkpoint_candidate_rejection_restores_the_accepted_root() {
     state
         .assign_count(0, 2, AssignmentScope::Global)
         .expect("accepted value");
-    let cursor = state.journal_cursor().expect("root checkpoint");
-    let dense = state.checkpoint_cursor();
+    let checkpoint = state.capture_checkpoint().expect("root checkpoint");
     let accepted = state
-        .begin_checkpoint_candidate(cursor, dense)
+        .begin_checkpoint_candidate(&checkpoint)
         .expect("root candidate");
     state
         .begin_group(GroupKind::Simple, 1)
@@ -592,7 +452,7 @@ fn checkpoint_candidate_rejection_restores_the_accepted_root() {
         .assign_count(0, 4, AssignmentScope::Local)
         .expect("candidate value");
     state
-        .reject_checkpoint_candidate(cursor, dense, accepted)
+        .reject_checkpoint_candidate(accepted)
         .expect("reject candidate");
     assert_eq!(state.group_depth(), 0);
     assert_eq!(state.count(0).expect("rejected value"), 2);
@@ -911,12 +771,15 @@ fn closed_group_saves_pop_when_no_checkpoint_or_operation_pins_them() {
 #[test]
 fn restore_to_pre_group_cursor_rejects_live_group() {
     let mut state = state();
-    let before = state.journal_cursor().expect("root checkpoint");
+    let before = state.capture_checkpoint().expect("root checkpoint");
     state.begin_group(GroupKind::Simple, 1).expect("group");
     state
         .assign_count(0, 9, AssignmentScope::Local)
         .expect("local");
-    assert_eq!(state.restore(before), Err(StateError::CheckpointIneligible));
+    assert_eq!(
+        state.restore(&before),
+        Err(StateError::CheckpointIneligible)
+    );
     assert_eq!(state.group_depth(), 1);
     assert_eq!(state.count(0).expect("live local"), 9);
     state.end_group(GroupKind::Simple).expect("end group");
@@ -955,30 +818,6 @@ fn state_operation_rollback_truncates_preexisting_group_suffix_exactly() {
     assert_eq!(state.journal().group_save_len(), 2);
     state.end_group(GroupKind::Simple).expect("outer end");
     assert_eq!(state.count(0).expect("restored count"), 1);
-}
-
-#[test]
-fn state_operation_rollback_preserves_checkpoint_first_touch_stamp() {
-    let mut state = state();
-    let _ = state.journal_cursor().expect("root checkpoint");
-    let operation = state.begin_state_transaction();
-    state
-        .assign_count(0, 9, AssignmentScope::Global)
-        .expect("operation write");
-    assert_eq!(state.journal().checkpoint_entry_count(), 1);
-
-    state
-        .rollback_state_transaction(&operation)
-        .expect("rollback operation");
-    let entries = state.journal().checkpoint_entry_count();
-    state
-        .assign_count(0, 10, AssignmentScope::Global)
-        .expect("post-rollback write");
-    assert_eq!(
-        state.journal().checkpoint_entry_count(),
-        entries,
-        "the surviving checkpoint delta prevents a duplicate first touch"
-    );
 }
 
 #[test]
@@ -1133,7 +972,7 @@ fn font_runtime_growth_pdf_codes_and_ligatures_rollback_exactly() {
     state
         .prepare_pdf_font_code_table(font, PdfFontCode::Ef, [1000; 256])
         .expect("prepare PDF code table");
-    let before = state.journal_cursor().expect("root checkpoint");
+    let before = state.capture_checkpoint().expect("root checkpoint");
     state.begin_group(GroupKind::Simple, 1).expect("group");
     state
         .assign_font_dimen(font, 3, Scaled::from_raw(30), AssignmentScope::Local)
@@ -1154,7 +993,7 @@ fn font_runtime_growth_pdf_codes_and_ligatures_rollback_exactly() {
     assert!(state.pdf_font_ligatures_disabled(font).expect("ligatures"));
 
     assert_eq!(
-        state.restore(before),
+        state.restore(&before),
         Err(StateError::CheckpointIneligible),
         "checkpoint restore is rejected while the font group is open"
     );
@@ -1173,14 +1012,14 @@ fn font_runtime_growth_pdf_codes_and_ligatures_rollback_exactly() {
 #[test]
 fn foreign_checkpoint_rejection_does_not_mutate_font_runtime() {
     let font = FontId::new(0);
-    let foreign = state().journal_cursor().expect("root checkpoint");
+    let foreign = state().capture_checkpoint().expect("root checkpoint");
     let mut state = state_with_font(&[Scaled::from_raw(10)]);
     state
         .assign_font_hyphen_char(font, 99, AssignmentScope::Global)
         .expect("set hyphen char");
     let journal_len = state.journal_len();
 
-    assert!(state.restore(foreign).is_err());
+    assert!(state.restore(&foreign).is_err());
     assert_eq!(state.font_hyphen_char(font).expect("hyphen char"), 99);
     assert_eq!(state.journal_len(), journal_len);
 }
