@@ -46,10 +46,7 @@ struct TestPromotionDestination<G> {
 }
 
 impl<G> TestPromotionDestination<G> {
-    fn new(
-        token_lists: &[AttemptTokenListId],
-        definitions: &[AttemptDefinitionId],
-    ) -> Self {
+    fn new(token_lists: &[AttemptTokenListId], definitions: &[AttemptDefinitionId]) -> Self {
         Self {
             token_lists: token_lists.iter().copied().map(TestRoot::Attempt).collect(),
             definitions: definitions.iter().copied().map(TestRoot::Attempt).collect(),

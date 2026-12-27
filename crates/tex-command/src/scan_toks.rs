@@ -1866,11 +1866,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         // this one target at the existing boundary.
         let target = target.take().expect("target was installed");
         let target = target.materialize();
-        let scan = self.scan_the_internal_value_retained(&target);
-        let value = match scan {
-            crate::RetainedScalarScan::Complete(value) => value,
-            crate::RetainedScalarScan::Failed(error) => return Err(error),
-        };
+        let value = self.scan_the_internal_value(&target)?;
         let Some(value) = value else {
             self.back_input(target)?;
             return Ok(false);

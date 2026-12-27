@@ -64,21 +64,6 @@ use crate::mode::{AlignColumn, AlignState, AlignmentKind, AlignmentPackSpec};
 use crate::vertical::is_outer_vertical;
 use crate::{ExecError, Mode, ModeNest};
 
-/// Consumes one destination-directed scalar result at its producing call
-/// site. Scalar scanners are ordinary synchronous calls: a resource error
-/// unwinds the whole operation and is handled by checkpoint replay. No
-/// scanner child or caller phase is retained here.
-macro_rules! take_operation_scalar {
-    ($frame:expr, $status:expr, $take:ident) => {{
-        match $status {
-            tex_command::ScalarScanStatus::Complete => $frame.$take(),
-            tex_command::ScalarScanStatus::Failed => {
-                return Err(command_error($frame.take_error()));
-            }
-        }
-    }};
-}
-
 /// Writes a completed cold leaf at its final caller-owned destination.
 macro_rules! write_cold_scan {
     ($cold:expr, $operation:expr $(,)?) => {{
@@ -3090,15 +3075,15 @@ impl<G> MainControl<G> {
             };
             if matches!(barrier, Some(CommandBarrier::Resource))
                 && !(matches!(host_preparation.delivery(), OperationDelivery::Command)
-                && command_episode.current_option().is_some_and(|command| {
-                    matches!(
-                        command.meaning(),
-                        ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                            UnexpandablePrimitive::PdfXImage
-                        ))
-                    )
-                })
-                && stores.int_param(IntParam::PDF_OUTPUT) <= 0)
+                    && command_episode.current_option().is_some_and(|command| {
+                        matches!(
+                            command.meaning(),
+                            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                UnexpandablePrimitive::PdfXImage
+                            ))
+                        )
+                    })
+                    && stores.int_param(IntParam::PDF_OUTPUT) <= 0)
             {
                 if operations != 0 {
                     self.record_direct_episode_commit(
@@ -4253,11 +4238,7 @@ impl<G> MainControl<G> {
                     context.take_page_builder_resume_after_output(),
                     "captured page-builder continuation remains authoritative until selection"
                 );
-                crate::page_builder::build_page(
-                    &mut context,
-                    diagnostic_effects,
-                    &self.command,
-                )?;
+                crate::page_builder::build_page(&mut context, diagnostic_effects, &self.command)?;
                 pending.fire_up = context.page_fire_up();
                 pending.resume_after_output = false;
             }
@@ -6703,10 +6684,7 @@ impl<G> MainControl<G> {
         let completed_preamble = match &*operation {
             ColdOperation::AlignmentPreambleStart { alignment } => {
                 let alignment = *alignment;
-                let preamble = match self
-                    .command
-                    .take_completed_alignment_preamble(alignment)
-                {
+                let preamble = match self.command.take_completed_alignment_preamble(alignment) {
                     Ok(preamble) => preamble,
                     Err(_) => {
                         return Err(TypedOperationError::Preparation(ExecError::MissingToken {
@@ -6729,13 +6707,8 @@ impl<G> MainControl<G> {
                 roots
             })
             .unwrap_or_default();
-        if prepare_cold_operation(
-            operation,
-            &mut self.command,
-            stores,
-            &mut alignment_roots,
-        )
-        .is_err()
+        if prepare_cold_operation(operation, &mut self.command, stores, &mut alignment_roots)
+            .is_err()
         {
             return Err(TypedOperationError::Preparation(ExecError::MissingToken {
                 context: "cold operation root preparation",

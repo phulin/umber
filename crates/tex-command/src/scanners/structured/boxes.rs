@@ -14,9 +14,8 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         set_box_allowed: bool,
     ) -> Result<ScannedSetBoxAssignment, CommandError> {
-        let index = self.scan_profile_register_index_retained().into_result()?;
-        let result = self.scan_optional_equals_retained();
-        result.into_result()?;
+        let index = self.scan_profile_register_index()?;
+        self.scan_optional_equals()?;
         let path = if set_box_allowed {
             ScannedSetBoxPath::Payload(self.scan_box_payload()?)
         } else {
@@ -30,9 +29,8 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// Scans the register operand of TeX82 §1079's `make_box(box_code)` and
     /// e-TeX 2.6 [47.1079]'s sparse-array replacement.
     pub fn scan_box_register(&mut self) -> Result<ScannedBoxRegister, CommandError> {
-        let result = self.scan_profile_register_index_retained();
         Ok(ScannedBoxRegister {
-            index: result.into_result()?,
+            index: self.scan_profile_register_index()?,
         })
     }
 
@@ -41,11 +39,11 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// e-TeX 2.6 [47.1082] widens the source box selector from
     /// `scan_eight_bit_int` to `scan_register_num`.
     pub fn scan_vsplit(&mut self) -> Result<ScannedVSplit, CommandError> {
-        let index = self.scan_profile_register_index_retained().into_result()?;
-        let found = self.scan_keyword_retained("to").into_result()?;
+        let index = self.scan_profile_register_index()?;
+        let found = self.scan_keyword("to")?;
         let missing_to_context =
             (!found.value).then(|| self.command.output_open_context(self.state));
-        let height = self.scan_dimension_retained().into_result()?.value;
+        let height = self.scan_dimension()?.value;
         let split_context = self.command.output_open_context(self.state);
         Ok(ScannedVSplit {
             index,
@@ -130,8 +128,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     /// TeX82 §46's `\\showthe` internal-value scan.
     pub fn scan_showthe(&mut self) -> Result<ScannedDisplayDiagnostic, CommandError> {
-        let result = self.scan_internal_value_or_zero_retained();
-        let value = result.into_result()?;
+        let value = self.scan_internal_value_or_zero()?;
         let text = match value.value {
             value @ (InternalValue::Integer(_)
             | InternalValue::Dimension(_)
@@ -193,8 +190,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         } else {
             RestrictedIntegerClass::EightBit
         };
-        let result = self.scan_restricted_integer_retained(class);
-        let index = result.into_result()?;
+        let index = self.scan_restricted_integer(class)?;
         Ok((
             u16::try_from(index.value).expect("recovered register number is in range"),
             StructuredProvenance {
@@ -216,16 +212,14 @@ impl<G> CommandProcessor<'_, '_, G> {
             .ok_or_else(|| CommandError::input_invariant())?;
         match static_meaning(command.meaning()) {
             Some(Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Box)) => {
-                let result = self.scan_eight_bit_register_index_retained();
                 Ok(ScannedLeaderPayload::BoxRegister {
-                    index: result.into_result()?,
+                    index: self.scan_eight_bit_register_index()?,
                     copy: false,
                 })
             }
             Some(Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Copy)) => {
-                let result = self.scan_eight_bit_register_index_retained();
                 Ok(ScannedLeaderPayload::BoxRegister {
-                    index: result.into_result()?,
+                    index: self.scan_eight_bit_register_index()?,
                     copy: true,
                 })
             }
@@ -256,11 +250,8 @@ impl<G> CommandProcessor<'_, '_, G> {
         index: u16,
         mu: bool,
     ) -> Result<ScannedGlueParameterAssignment, CommandError> {
-        let result = self.scan_optional_equals_retained();
-        result.into_result()?;
-
-        let result = self.scan_glue_retained(mu);
-        let value = result.into_result()?.value;
+        self.scan_optional_equals()?;
+        let value = self.scan_glue(mu)?.value;
         Ok(ScannedGlueParameterAssignment { index, value, mu })
     }
 
@@ -279,63 +270,21 @@ impl<G> CommandProcessor<'_, '_, G> {
         // dimension resolved by alignment or packing; materializing the
         // horizontal defaults here changes that geometry before those owners
         // can apply their canonical values.
-        let (mut width, mut height, mut depth, mut phase) =
+        let (mut width, mut height, mut depth) =
             if matches!(primitive, UnexpandablePrimitive::VRule) {
-                (
-                    Some(default_rule),
-                    None,
-                    None,
-                    RuleScalarPhase::WidthKeyword,
-                )
+                (Some(default_rule), None, None)
             } else {
-                (
-                    None,
-                    Some(default_rule),
-                    Some(Scaled::from_raw(0)),
-                    RuleScalarPhase::WidthKeyword,
-                )
+                (None, Some(default_rule), Some(Scaled::from_raw(0)))
             };
         loop {
-            match phase {
-                RuleScalarPhase::WidthKeyword => {
-                    let result = self.scan_keyword_retained("width");
-                    if result.into_result()?.value {
-                        phase = RuleScalarPhase::WidthDimension;
-                    } else {
-                        phase = RuleScalarPhase::HeightKeyword;
-                    }
-                }
-                RuleScalarPhase::WidthDimension => {
-                    let result = self.scan_dimension_retained();
-                    width = Some(result.into_result()?.value);
-                    phase = RuleScalarPhase::WidthKeyword;
-                }
-                RuleScalarPhase::HeightKeyword => {
-                    let result = self.scan_keyword_retained("height");
-                    if result.into_result()?.value {
-                        phase = RuleScalarPhase::HeightDimension;
-                    } else {
-                        phase = RuleScalarPhase::DepthKeyword;
-                    }
-                }
-                RuleScalarPhase::HeightDimension => {
-                    let result = self.scan_dimension_retained();
-                    height = Some(result.into_result()?.value);
-                    phase = RuleScalarPhase::WidthKeyword;
-                }
-                RuleScalarPhase::DepthKeyword => {
-                    let result = self.scan_keyword_retained("depth");
-                    if result.into_result()?.value {
-                        phase = RuleScalarPhase::DepthDimension;
-                    } else {
-                        break;
-                    }
-                }
-                RuleScalarPhase::DepthDimension => {
-                    let result = self.scan_dimension_retained();
-                    depth = Some(result.into_result()?.value);
-                    phase = RuleScalarPhase::WidthKeyword;
-                }
+            if self.scan_keyword("width")?.value {
+                width = Some(self.scan_dimension()?.value);
+            } else if self.scan_keyword("height")?.value {
+                height = Some(self.scan_dimension()?.value);
+            } else if self.scan_keyword("depth")?.value {
+                depth = Some(self.scan_dimension()?.value);
+            } else {
+                break;
             }
         }
         Ok(ScannedRuleSpec {
@@ -380,35 +329,12 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// skipped straight to §403's mandatory left brace would reject the `t`
     /// of `to` as a missing brace.
     pub(super) fn scan_spec_packing(&mut self) -> Result<ScannedPackingSpec, CommandError> {
-        let mut phase = PackingScalarPhase::ToKeyword;
-        loop {
-            match phase {
-                PackingScalarPhase::ToKeyword => {
-                    let result = self.scan_keyword_retained("to");
-                    if result.into_result()?.value {
-                        phase = PackingScalarPhase::Dimension { exactly: true };
-                    } else {
-                        phase = PackingScalarPhase::SpreadKeyword;
-                    }
-                }
-                PackingScalarPhase::SpreadKeyword => {
-                    let result = self.scan_keyword_retained("spread");
-                    if result.into_result()?.value {
-                        phase = PackingScalarPhase::Dimension { exactly: false };
-                    } else {
-                        return Ok(ScannedPackingSpec::Natural);
-                    }
-                }
-                PackingScalarPhase::Dimension { exactly } => {
-                    let result = self.scan_dimension_retained();
-                    let value = result.into_result()?.value;
-                    return Ok(if exactly {
-                        ScannedPackingSpec::Exactly(value)
-                    } else {
-                        ScannedPackingSpec::Spread(value)
-                    });
-                }
-            }
+        if self.scan_keyword("to")?.value {
+            Ok(ScannedPackingSpec::Exactly(self.scan_dimension()?.value))
+        } else if self.scan_keyword("spread")?.value {
+            Ok(ScannedPackingSpec::Spread(self.scan_dimension()?.value))
+        } else {
+            Ok(ScannedPackingSpec::Natural)
         }
     }
 
@@ -451,15 +377,16 @@ impl<G> CommandProcessor<'_, '_, G> {
         is_vadjust: bool,
     ) -> Result<ScannedInsertConstruction, CommandError> {
         let pre = if is_vadjust && self.command.profile().capabilities().supports_pdftex() {
-            self.scan_keyword_retained("pre").into_result()?.value
+            self.scan_keyword("pre")?.value
         } else {
             false
         };
         let (class, reserved_class_context) = if is_vadjust {
             (255, None)
         } else {
-            let result = self.scan_restricted_integer_retained(RestrictedIntegerClass::EightBit);
-            let class = result.into_result()?.value;
+            let class = self
+                .scan_restricted_integer(RestrictedIntegerClass::EightBit)?
+                .value;
             let context = (class == 255).then(|| self.command.output_open_context(self.state));
             (class, context)
         };
@@ -486,8 +413,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         primitive: UnexpandablePrimitive,
     ) -> Result<ScannedBoxShift, CommandError> {
-        let result = self.scan_dimension_retained();
-        let amount = result.into_result()?.value;
+        let amount = self.scan_dimension()?.value;
         let delta = match primitive {
             UnexpandablePrimitive::Lower | UnexpandablePrimitive::MoveRight => amount,
             UnexpandablePrimitive::Raise | UnexpandablePrimitive::MoveLeft => -amount,

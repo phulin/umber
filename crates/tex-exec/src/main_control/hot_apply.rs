@@ -69,7 +69,6 @@ impl<G> HotOperation<G> {
 pub(super) fn scan<G>(
     processor: &mut CommandProcessor<'_, '_, G>,
     meaning: tex_state::meaning::ResolvedMeaning<G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     global: bool,
     flags: MeaningFlags,
     innermost_group: Option<GroupKind>,
@@ -90,7 +89,7 @@ pub(super) fn scan<G>(
         },
         tex_state::meaning::ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
             UnexpandablePrimitive::CatCode,
-        )) => scan_catcode_assignment(processor, scalar, global)?,
+        )) => scan_catcode_assignment(processor, global)?,
         tex_state::meaning::ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
             primitive @ (UnexpandablePrimitive::Def
             | UnexpandablePrimitive::Edef
@@ -132,10 +131,9 @@ pub(super) fn scan<G>(
 
 pub(super) fn scan_catcode_assignment<G>(
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     global: bool,
 ) -> Result<HotOperation<G>, ExecError> {
-    let (character, value) = scan_code_table_operands(processor, scalar)?;
+    let (character, value) = scan_code_table_operands(processor)?;
     Ok(HotOperation::CatCode {
         character,
         value,

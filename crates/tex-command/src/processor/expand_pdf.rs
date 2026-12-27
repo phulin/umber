@@ -18,19 +18,18 @@ impl<G> CommandProcessor<'_, '_, G> {
         opener: OriginId,
     ) -> Result<(), CommandError> {
         let mut restore_at_page_start = false;
-        let mode = if self.scan_keyword_retained("page").into_result()?.value {
+        let mode = if self.scan_keyword("page")?.value {
             restore_at_page_start = true;
-            let direct = self.scan_keyword_retained("direct").into_result()?.value;
-            if direct {
+            if self.scan_keyword("direct")?.value {
                 tex_state::PdfColorStackMode::Direct
-            } else if self.scan_keyword_retained("page").into_result()?.value {
+            } else if self.scan_keyword("page")?.value {
                 tex_state::PdfColorStackMode::Page
             } else {
                 tex_state::PdfColorStackMode::Origin
             }
-        } else if self.scan_keyword_retained("direct").into_result()?.value {
+        } else if self.scan_keyword("direct")?.value {
             tex_state::PdfColorStackMode::Direct
-        } else if self.scan_keyword_retained("page").into_result()?.value {
+        } else if self.scan_keyword("page")?.value {
             tex_state::PdfColorStackMode::Page
         } else {
             tex_state::PdfColorStackMode::Origin
@@ -62,24 +61,21 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         opener: OriginId,
     ) -> Result<(), CommandError> {
-        let scan = self.scan_integer_retained();
-        let bound = scan.into_result()?.value;
+        let bound = self.scan_integer()?.value;
         let value = self.state.pdf_uniform_deviate(bound);
         self.push_rendered_text(&value.to_string(), opener);
         Ok(())
     }
 
     pub(super) fn expand_pdf_ximage_bbox(&mut self, opener: OriginId) -> Result<(), CommandError> {
-        let scan = self.scan_integer_retained();
-        let object = u32::try_from(scan.into_result()?.value).ok();
+        let object = u32::try_from(self.scan_integer()?.value).ok();
         let id = object.and_then(|raw| tex_state::PdfExternalImageId::new(raw).ok());
         let Some(id) = id.filter(|id| self.state.pdf_external_image(*id).is_some()) else {
             return Err(CommandError::PdfNavigation(
                 "pdfTeX error (ext1): cannot find referenced object.",
             ));
         };
-        let scan = self.scan_integer_retained();
-        let index = scan.into_result()?.value;
+        let index = self.scan_integer()?.value;
         let metadata = self
             .state
             .pdf_external_image(id)
@@ -97,8 +93,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 
     pub(super) fn expand_pdf_xform_name(&mut self, opener: OriginId) -> Result<(), CommandError> {
-        let scan = self.scan_integer_retained();
-        let object = scan.into_result()?.value;
+        let object = self.scan_integer()?.value;
         let resource = u32::try_from(object)
             .ok()
             .and_then(|object| self.state.pdf_form_resource(object))
@@ -108,8 +103,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 
     pub(super) fn expand_pdf_page_ref(&mut self, opener: OriginId) -> Result<(), CommandError> {
-        let scan = self.scan_integer_retained();
-        let page = scan.into_result()?.value;
+        let page = self.scan_integer()?.value;
         if page <= 0 {
             return Err(CommandError::PdfNavigation(
                 "pdfTeX error (pageref): invalid page number",
@@ -124,8 +118,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 
     pub(super) fn expand_pdf_last_match(&mut self, opener: OriginId) -> Result<(), CommandError> {
-        let scan = self.scan_integer_retained();
-        let mut index = scan.into_result()?.value;
+        let mut index = self.scan_integer()?.value;
         if index < 0 {
             self.pdftex_match_number_diagnostic(index);
             index = 1;
@@ -153,8 +146,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         opener: OriginId,
     ) -> Result<(), CommandError> {
-        let scan = self.scan_extended_register_index_retained();
-        let class = scan.into_result()?;
+        let class = self.scan_extended_register_index()?;
         let rendered = self
             .state
             .page_insertion(class)

@@ -225,15 +225,8 @@ impl<G> CommandProcessor<'_, '_, G> {
     ) -> Result<InternalValue, CommandError> {
         let kind = ExpressionKind::of_primitive(primitive)
             .expect("only e-TeX expression primitives reach scan_expr");
-        let mut call = crate::scanners::scalar::ScalarCallFrame::default();
-        let status =
-            self.with_expansion_depth(|processor| Ok(processor.scan_expression(kind, &mut call)))?;
-        let (mut value, overflow) = match status {
-            crate::scanners::scalar::ScalarCallStatus::Complete => call.take_complete(),
-            crate::scanners::scalar::ScalarCallStatus::Failed => {
-                return Err(call.take_error());
-            }
-        };
+        let (mut value, overflow) =
+            self.with_expansion_depth(|processor| processor.scan_expression(kind))?;
         if overflow {
             self.expression_arithmetic_error()?;
             value = kind.zero();
@@ -270,8 +263,7 @@ impl<G> CommandProcessor<'_, '_, G> {
             UnexpandablePrimitive::GlueToMu => (false, "glue_to_mu", true),
             _ => unreachable!("only e-TeX glue conversions reach this scanner"),
         };
-        let scan = self.scan_glue_retained(scan_mu);
-        let value = self.restore_retained_expression_child(scan)?.value;
+        let value = self.scan_glue(scan_mu)?.value;
         self.observe(CommandObservation::Scanner(ScannerRecord {
             kind: scanner,
             value: glue_value(value),
@@ -289,17 +281,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     fn scan_expression(
         &mut self,
         kind: ExpressionKind,
-        call: &mut crate::scanners::scalar::ScalarCallFrame<(ExpressionValue<G>, bool)>,
-    ) -> crate::scanners::scalar::ScalarCallStatus {
-        use crate::scanners::scalar::ScalarCallStatus;
-
-        macro_rules! fail {
-            ($error:expr) => {{
-                call.put_error($error);
-                return ScalarCallStatus::Failed;
-            }};
-        }
-
+    ) -> Result<(ExpressionValue<G>, bool), CommandError> {
         let stack_mark = self.command.scratch.expression_stack_len();
         let mut frame = ExpressionFrame::new(kind);
         let mut overflow = false;
@@ -312,9 +294,7 @@ impl<G> CommandProcessor<'_, '_, G> {
                         let mut first = None;
                         let delivery = match self.request_expanded_token(&mut first) {
                             Ok(delivery) => delivery,
-                            Err(error) => {
-                                return self.suspend_expression(error, stack_mark, call);
-                            }
+                            Err(error) => return Err(self.unwind_expression(error, stack_mark)),
                         };
                         match delivery {
                             DeliveryStatus::End => break None,
@@ -341,17 +321,16 @@ impl<G> CommandProcessor<'_, '_, G> {
                         .is_some_and(|command| is_other_character(command, '('))
                     {
                         let factor_kind = frame.factor_kind();
-                        if let Err(error) = self.command.scratch.push_expression_frame(frame) {
-                            fail!(crate::scan_toks::scratch_command_error(error));
-                        }
+                        self.command
+                            .scratch
+                            .push_expression_frame(frame)
+                            .map_err(crate::scan_toks::scratch_command_error)?;
                         frame = ExpressionFrame::new(factor_kind);
                         phase = ExpressionPhase::FactorLeading;
                         continue;
                     }
-                    if let Some(command) = first
-                        && let Err(error) = self.back_input(command)
-                    {
-                        fail!(error);
+                    if let Some(command) = first {
+                        self.back_input(command)?;
                     }
                     phase = ExpressionPhase::FactorScalar;
                     continue;
@@ -359,19 +338,17 @@ impl<G> CommandProcessor<'_, '_, G> {
                 ExpressionPhase::FactorScalar => {
                     let factor_kind = frame.factor_kind();
                     let value = match factor_kind {
-                        ExpressionKind::Integer => {
-                            let result = self.scan_integer_retained();
-                            self.restore_retained_expression_child(result)
-                                .map(|value| ExpressionValue::Number(i64::from(value.value)))
-                        }
-                        ExpressionKind::Dimension => {
-                            let result = self.scan_dimension_retained();
-                            self.restore_retained_expression_child(result)
-                                .map(|value| ExpressionValue::Number(i64::from(value.value.raw())))
-                        }
-                        ExpressionKind::Glue => {
-                            let result = self.scan_glue_retained(false);
-                            self.restore_retained_expression_child(result).map(|value| {
+                        ExpressionKind::Integer => self
+                            .scan_integer()
+                            .map(|value| ExpressionValue::Number(i64::from(value.value)))
+                            .map_err(CommandError::from),
+                        ExpressionKind::Dimension => self
+                            .scan_dimension()
+                            .map(|value| ExpressionValue::Number(i64::from(value.value.raw())))
+                            .map_err(CommandError::from),
+                        ExpressionKind::Glue => self
+                            .scan_glue(false)
+                            .map(|value| {
                                 ExpressionValue::Glue(ExpressionGlue::from_spec(
                                     value.value,
                                     self.scanned_glue_identity,
@@ -379,10 +356,10 @@ impl<G> CommandProcessor<'_, '_, G> {
                                     self.scanned_glue_shared_zero,
                                 ))
                             })
-                        }
-                        ExpressionKind::MuGlue => {
-                            let result = self.scan_glue_retained(true);
-                            self.restore_retained_expression_child(result).map(|value| {
+                            .map_err(CommandError::from),
+                        ExpressionKind::MuGlue => self
+                            .scan_glue(true)
+                            .map(|value| {
                                 ExpressionValue::Glue(ExpressionGlue::from_spec(
                                     value.value,
                                     self.scanned_glue_identity,
@@ -390,13 +367,11 @@ impl<G> CommandProcessor<'_, '_, G> {
                                     self.scanned_glue_shared_zero,
                                 ))
                             })
-                        }
+                            .map_err(CommandError::from),
                     };
                     match value {
                         Ok(value) => value,
-                        Err(error) => {
-                            return self.suspend_expression(error, stack_mark, call);
-                        }
+                        Err(error) => return Err(self.unwind_expression(error, stack_mark)),
                     }
                 }
                 ExpressionPhase::Operator { factor } => factor,
@@ -405,9 +380,7 @@ impl<G> CommandProcessor<'_, '_, G> {
             let parenthesized = self.command.scratch.expression_stack_len() > stack_mark;
             let mut operator = match self.scan_expression_operator(parenthesized) {
                 Ok(operator) => operator,
-                Err(error) => {
-                    return self.suspend_expression(error, stack_mark, call);
-                }
+                Err(error) => return Err(self.unwind_expression(error, stack_mark)),
             };
             let factor = if frame.factor_negative {
                 frame.factor_negative = false;
@@ -430,45 +403,28 @@ impl<G> CommandProcessor<'_, '_, G> {
             }
 
             let completed = frame.expression;
-            let parent = match self.command.scratch.pop_expression_frame(stack_mark) {
-                Ok(parent) => parent,
-                Err(error) => fail!(crate::scan_toks::scratch_command_error(error)),
-            };
+            let parent = self
+                .command
+                .scratch
+                .pop_expression_frame(stack_mark)
+                .map_err(crate::scan_toks::scratch_command_error)?;
             let Some(parent) = parent else {
-                if let Err(error) = self.command.scratch.truncate_expression_stack(stack_mark) {
-                    fail!(crate::scan_toks::scratch_command_error(error));
-                }
-                call.put_complete((completed, overflow));
-                return ScalarCallStatus::Complete;
+                self.command
+                    .scratch
+                    .truncate_expression_stack(stack_mark)
+                    .map_err(crate::scan_toks::scratch_command_error)?;
+                return Ok((completed, overflow));
             };
             frame = parent;
             phase = ExpressionPhase::Operator { factor: completed };
         }
     }
 
-    fn restore_retained_expression_child<T>(
-        &mut self,
-        result: crate::RetainedScalarScan<T>,
-    ) -> Result<T, CommandError> {
-        match result {
-            crate::RetainedScalarScan::Complete(value) => Ok(value),
-            crate::RetainedScalarScan::Failed(error) => Err(error),
-        }
-    }
-
-    fn suspend_expression(
-        &mut self,
-        mut error: CommandError,
-        stack_mark: usize,
-        call: &mut crate::scanners::scalar::ScalarCallFrame<(ExpressionValue<G>, bool)>,
-    ) -> crate::scanners::scalar::ScalarCallStatus {
-        use crate::scanners::scalar::ScalarCallStatus;
-
+    fn unwind_expression(&mut self, mut error: CommandError, stack_mark: usize) -> CommandError {
         if let Err(truncate_error) = self.command.scratch.truncate_expression_stack(stack_mark) {
             error = crate::scan_toks::scratch_command_error(truncate_error);
         }
-        call.put_error(error);
-        ScalarCallStatus::Failed
+        error
     }
 
     fn scan_expression_operator(

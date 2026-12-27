@@ -217,11 +217,9 @@ fn run_compact<G>(
                             ))
                         ),
                 );
-                let mut scalar = tex_command::ScalarScanFrame::default();
                 let operation = match hot_apply::scan(
                     processor,
                     meaning,
-                    &mut scalar,
                     global,
                     MeaningFlags::EMPTY,
                     innermost_group,

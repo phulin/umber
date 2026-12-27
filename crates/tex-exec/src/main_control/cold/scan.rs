@@ -24,7 +24,6 @@ pub(in crate::main_control) fn scan<G>(
     processor: &mut CommandProcessor<'_, '_, G>,
     command: &mut CommandEpisode<G>,
     cold: &mut ColdOperationSlot<G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     global: bool,
     mode: Mode,
     boxes: &ReplayBoxes<G>,
@@ -156,13 +155,13 @@ pub(in crate::main_control) fn scan<G>(
             complete_cold_scan!(cold, ColdOperation::EjectResidualPage)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Count) => {
-            scan_count_register_assignment(cold, processor, scalar, None, global)
+            scan_count_register_assignment(cold, processor, None, global)
         }
         Meaning::CountRegister(index) => {
-            scan_count_register_assignment(cold, processor, scalar, Some(index), global)
+            scan_count_register_assignment(cold, processor, Some(index), global)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Dimen) => {
-            scan_dimension_register_assignment(cold, processor, scalar, None, global)
+            scan_dimension_register_assignment(cold, processor, None, global)
         }
         Meaning::UnexpandablePrimitive(
             primitive @ (UnexpandablePrimitive::Wd
@@ -175,53 +174,46 @@ pub(in crate::main_control) fn scan<G>(
                 UnexpandablePrimitive::Dp => tex_state::BoxDimension::Depth,
                 _ => unreachable!(),
             };
-            scan_box_dimension_assignment(cold, processor, scalar, None, dimension, global)
+            scan_box_dimension_assignment(cold, processor, None, dimension, global)
         }
         Meaning::DimenRegister(index) => {
-            scan_dimension_register_assignment(cold, processor, scalar, Some(index), global)
+            scan_dimension_register_assignment(cold, processor, Some(index), global)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Skip) => {
-            scan_glue_register_assignment(cold, processor, scalar, None, global, false)
+            scan_glue_register_assignment(cold, processor, None, global, false)
         }
         Meaning::SkipRegister(index) => {
-            scan_glue_register_assignment(cold, processor, scalar, Some(index), global, false)
+            scan_glue_register_assignment(cold, processor, Some(index), global, false)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Muskip) => {
-            scan_glue_register_assignment(cold, processor, scalar, None, global, true)
+            scan_glue_register_assignment(cold, processor, None, global, true)
         }
         Meaning::MuskipRegister(index) => {
-            scan_glue_register_assignment(cold, processor, scalar, Some(index), global, true)
+            scan_glue_register_assignment(cold, processor, Some(index), global, true)
         }
         // TeX82 §458 leaves `scan_glue` entirely in the command machine.
         // Main control receives only its completed typed specification, so a
         // u-template's numeric operand retains the canonical `back_input`
         // and replay sequence before this layer appends the glue node.
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::HSkip) => {
-            scan_unary_scalar_operation(cold, processor, scalar, meaning, global, command_origin)
+            scan_unary_scalar_operation(cold, processor, meaning, global, command_origin)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Kern) => {
-            scan_unary_scalar_operation(cold, processor, scalar, meaning, global, command_origin)
+            scan_unary_scalar_operation(cold, processor, meaning, global, command_origin)
         }
         // TeX82 §1102's `any_mode(break_penalty): append_penalty` (§1103:
         // `scan_int; tail_append(new_penalty(cur_val))`). `\penalty` never
         // switches mode -- it appends directly to whatever list (main
         // vertical, horizontal, restricted horizontal, or math) is current.
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Penalty) => {
-            scan_unary_scalar_operation(cold, processor, scalar, meaning, global, command_origin)
+            scan_unary_scalar_operation(cold, processor, meaning, global, command_origin)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::ControlSpace) => {
             complete_cold_scan!(cold, ColdOperation::ControlSpace)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PrevDepth) => {
             if matches!(mode, Mode::Vertical | Mode::InternalVertical) {
-                scan_unary_scalar_operation(
-                    cold,
-                    processor,
-                    scalar,
-                    meaning,
-                    global,
-                    command_origin,
-                )
+                scan_unary_scalar_operation(cold, processor, meaning, global, command_origin)
             } else {
                 complete_cold_scan!(
                     cold,
@@ -248,18 +240,11 @@ pub(in crate::main_control) fn scan<G>(
             | UnexpandablePrimitive::ErrorStopMode),
         ) => complete_cold_scan!(cold, ColdOperation::SetInteractionMode(primitive)),
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::InteractionMode) => {
-            scan_unary_scalar_operation(cold, processor, scalar, meaning, global, command_origin)
+            scan_unary_scalar_operation(cold, processor, meaning, global, command_origin)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::SpaceFactor) => {
             if matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal) {
-                scan_unary_scalar_operation(
-                    cold,
-                    processor,
-                    scalar,
-                    meaning,
-                    global,
-                    command_origin,
-                )
+                scan_unary_scalar_operation(cold, processor, meaning, global, command_origin)
             } else {
                 complete_cold_scan!(
                     cold,
@@ -270,11 +255,11 @@ pub(in crate::main_control) fn scan<G>(
             }
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PrevGraf) => {
-            scan_unary_scalar_operation(cold, processor, scalar, meaning, global, command_origin)
+            scan_unary_scalar_operation(cold, processor, meaning, global, command_origin)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Char) => {
             let origin = material_origin(processor, command);
-            scan_unary_scalar_operation(cold, processor, scalar, meaning, global, origin)
+            scan_unary_scalar_operation(cold, processor, meaning, global, origin)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Accent) => complete_cold_scan!(
             cold,
@@ -359,7 +344,7 @@ pub(in crate::main_control) fn scan<G>(
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::VSkip)
             if matches!(mode, Mode::Vertical | Mode::InternalVertical) =>
         {
-            scan_unary_scalar_operation(cold, processor, scalar, meaning, global, command_origin)
+            scan_unary_scalar_operation(cold, processor, meaning, global, command_origin)
         }
         Meaning::UnexpandablePrimitive(
             primitive @ (UnexpandablePrimitive::VFil
@@ -388,7 +373,7 @@ pub(in crate::main_control) fn scan<G>(
             }
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::ParShape) => {
-            scan_paragraph_shape_assignment(cold, processor, scalar, global)
+            scan_paragraph_shape_assignment(cold, processor, global)
         }
         // e-TeX 2.6 change [49.1248] extends TeX82 §1248's `set_shape`:
         // after the optional equals and integer count, the four penalty-array
@@ -407,7 +392,7 @@ pub(in crate::main_control) fn scan<G>(
                 UnexpandablePrimitive::DisplayWidowPenalties => PenaltyArrayKind::DisplayWidow,
                 _ => unreachable!("outer match restricts primitive to e-TeX penalty arrays"),
             };
-            scan_penalty_array_assignment(cold, processor, scalar, kind, global)
+            scan_penalty_array_assignment(cold, processor, kind, global)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Toks) => {
             let owner = command.control_sequence().ok_or(ExecError::MissingToken {
@@ -446,7 +431,6 @@ pub(in crate::main_control) fn scan<G>(
         Meaning::IntParam(index) => scan_unary_scalar_operation(
             cold,
             processor,
-            scalar,
             Meaning::IntParam(index),
             global,
             command_origin,
@@ -454,7 +438,6 @@ pub(in crate::main_control) fn scan<G>(
         Meaning::DimenParam(index) => scan_unary_scalar_operation(
             cold,
             processor,
-            scalar,
             Meaning::DimenParam(index),
             global,
             command_origin,
@@ -471,7 +454,6 @@ pub(in crate::main_control) fn scan<G>(
         Meaning::PageDimension(dimension) => scan_unary_scalar_operation(
             cold,
             processor,
-            scalar,
             Meaning::PageDimension(dimension),
             global,
             command_origin,
@@ -479,7 +461,6 @@ pub(in crate::main_control) fn scan<G>(
         Meaning::PageInteger(integer) => scan_unary_scalar_operation(
             cold,
             processor,
-            scalar,
             Meaning::PageInteger(integer),
             global,
             command_origin,
@@ -598,14 +579,7 @@ pub(in crate::main_control) fn scan<G>(
                 return Err(ExecError::PdfExtensionInDviMode(name));
             }
             if primitive == UnexpandablePrimitive::PdfRefXImage {
-                scan_unary_scalar_operation(
-                    cold,
-                    processor,
-                    scalar,
-                    meaning,
-                    global,
-                    command_origin,
-                )?;
+                scan_unary_scalar_operation(cold, processor, meaning, global, command_origin)?;
                 return Ok(());
             }
             complete_cold_scan!(
@@ -622,7 +596,7 @@ pub(in crate::main_control) fn scan<G>(
             )
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfSetRandomSeed) => {
-            scan_unary_scalar_operation(cold, processor, scalar, meaning, global, command_origin)
+            scan_unary_scalar_operation(cold, processor, meaning, global, command_origin)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfResetTimer) => {
             complete_cold_scan!(cold, ColdOperation::PdfResetTimer)
@@ -874,13 +848,13 @@ pub(in crate::main_control) fn scan<G>(
         // scans `=<dimen>` either way; the whole assignment is consumed even
         // when §579 rejects it.
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::FontDimen) => {
-            scan_font_dimen_assignment(cold, processor, scalar)
+            scan_font_dimen_assignment(cold, processor)
         }
         Meaning::UnexpandablePrimitive(
             primitive @ (UnexpandablePrimitive::HyphenChar | UnexpandablePrimitive::SkewChar),
-        ) => scan_font_integer_assignment(cold, processor, scalar, primitive),
+        ) => scan_font_integer_assignment(cold, processor, primitive),
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::OpenOut) => {
-            scan_open_out_operation(cold, processor, scalar)
+            scan_open_out_operation(cold, processor)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::CloseOut) => {
             complete_cold_scan!(
@@ -894,7 +868,7 @@ pub(in crate::main_control) fn scan<G>(
             // pdftex.web §§1680--1682 configures font metrics independently
             // of the selected output backend; generated fonts are valid in
             // both DVI and PDF mode.
-            scan_pdf_font_expand_assignment(cold, processor, scalar)
+            scan_pdf_font_expand_assignment(cold, processor)
         }
         Meaning::UnexpandablePrimitive(
             primitive @ (UnexpandablePrimitive::PdfFontAttr
@@ -966,14 +940,7 @@ pub(in crate::main_control) fn scan<G>(
         // tex.web's `hmode` and `-hmode`.
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::SetLanguage) => {
             if matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal) {
-                scan_unary_scalar_operation(
-                    cold,
-                    processor,
-                    scalar,
-                    meaning,
-                    global,
-                    command_origin,
-                )
+                scan_unary_scalar_operation(cold, processor, meaning, global, command_origin)
             } else {
                 complete_cold_scan!(
                     cold,
@@ -995,7 +962,7 @@ pub(in crate::main_control) fn scan<G>(
             // character zero. The assigned value has the table-specific
             // bound below; it is a distinct operand and must not inherit the
             // selector's recovery.
-            scan_code_table_assignment(cold, processor, scalar, primitive, global)
+            scan_code_table_assignment(cold, processor, primitive, global)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::CatCode) => {
             unreachable!("catcode assignments are owned by fused hot dispatch")
@@ -1010,15 +977,15 @@ pub(in crate::main_control) fn scan<G>(
             | UnexpandablePrimitive::PdfShbsCode
             | UnexpandablePrimitive::PdfKnbcCode
             | UnexpandablePrimitive::PdfKnacCode),
-        ) => scan_pdf_font_code_assignment(cold, processor, scalar, primitive),
+        ) => scan_pdf_font_code_assignment(cold, processor, primitive),
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfNoLigatures) => {
-            scan_font_only_operation(cold, processor, scalar, meaning)
+            scan_font_only_operation(cold, processor, meaning)
         }
         Meaning::UnexpandablePrimitive(
             primitive @ (UnexpandablePrimitive::Advance
             | UnexpandablePrimitive::Multiply
             | UnexpandablePrimitive::Divide),
-        ) => scan_arithmetic_assignment(cold, processor, scalar, primitive, global),
+        ) => scan_arithmetic_assignment(cold, processor, primitive, global),
         Meaning::UnexpandablePrimitive(
             UnexpandablePrimitive::Def
             | UnexpandablePrimitive::Edef
@@ -1404,7 +1371,7 @@ pub(in crate::main_control) fn scan<G>(
             primitive @ (UnexpandablePrimitive::Leaders
             | UnexpandablePrimitive::CLeaders
             | UnexpandablePrimitive::XLeaders),
-        ) => scan_leaders_step(cold, processor, scalar, primitive, mode),
+        ) => scan_leaders_step(cold, processor, primitive, mode),
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Shipout) => {
             complete_cold_scan!(cold, ColdOperation::BeginShipout)
         }
@@ -1515,7 +1482,7 @@ pub(in crate::main_control) fn scan<G>(
         // one extended register number (recovering an invalid selector to
         // class zero), then performs TeX82's expanded mark-text scan.
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Marks) => {
-            scan_marks_operation(cold, processor, scalar)
+            scan_marks_operation(cold, processor)
         }
         // TeX82 §1095's `hmode+halign: head_for_vmode` ends an unrestricted
         // paragraph and retries the alignment in vertical mode.
@@ -2664,7 +2631,6 @@ fn unimplemented_meaning<G>(
 pub(in crate::main_control) fn scan_arithmetic_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     primitive: UnexpandablePrimitive,
     global: bool,
 ) -> Result<(), ExecError> {
@@ -2685,32 +2651,32 @@ pub(in crate::main_control) fn scan_arithmetic_assignment<G>(
         }
         tex_state::meaning::ResolvedMeaning::Static(meaning) => match meaning {
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Count) => {
-                let status = processor.scan_profile_register_index_into(scalar);
-                ArithmeticTarget::IntegerRegister(take_operation_scalar!(
-                    scalar,
-                    status,
-                    take_register
-                ))
+                ArithmeticTarget::IntegerRegister(
+                    processor
+                        .scan_profile_register_index()
+                        .map_err(command_error)?,
+                )
             }
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Dimen) => {
-                let status = processor.scan_profile_register_index_into(scalar);
-                ArithmeticTarget::DimensionRegister(take_operation_scalar!(
-                    scalar,
-                    status,
-                    take_register
-                ))
+                ArithmeticTarget::DimensionRegister(
+                    processor
+                        .scan_profile_register_index()
+                        .map_err(command_error)?,
+                )
             }
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Skip) => {
-                let status = processor.scan_profile_register_index_into(scalar);
                 ArithmeticTarget::GlueRegister {
-                    index: take_operation_scalar!(scalar, status, take_register),
+                    index: processor
+                        .scan_profile_register_index()
+                        .map_err(command_error)?,
                     mu: false,
                 }
             }
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Muskip) => {
-                let status = processor.scan_profile_register_index_into(scalar);
                 ArithmeticTarget::GlueRegister {
-                    index: take_operation_scalar!(scalar, status, take_register),
+                    index: processor
+                        .scan_profile_register_index()
+                        .map_err(command_error)?,
                     mu: true,
                 }
             }
@@ -2734,26 +2700,20 @@ pub(in crate::main_control) fn scan_arithmetic_assignment<G>(
         },
     };
 
-    let status = processor.scan_keyword_into("by", scalar);
-    let _ = take_operation_scalar!(scalar, status, take_boolean);
+    let _ = processor.scan_keyword("by").map_err(command_error)?;
 
     let operand = match target {
         ArithmeticTarget::IntegerRegister(_) | ArithmeticTarget::IntegerParameter(_) => {
-            let status = processor.scan_integer_into(scalar);
-            ArithmeticOperand::Integer(take_operation_scalar!(scalar, status, take_integer).value)
+            ArithmeticOperand::Integer(processor.scan_integer().map_err(command_error)?.value)
         }
         ArithmeticTarget::DimensionRegister(_) | ArithmeticTarget::DimensionParameter(_) => {
             match primitive {
-                UnexpandablePrimitive::Advance => {
-                    let status = processor.scan_dimension_into(scalar);
-                    ArithmeticOperand::Dimension(
-                        take_operation_scalar!(scalar, status, take_dimension).value,
-                    )
-                }
+                UnexpandablePrimitive::Advance => ArithmeticOperand::Dimension(
+                    processor.scan_dimension().map_err(command_error)?.value,
+                ),
                 UnexpandablePrimitive::Multiply | UnexpandablePrimitive::Divide => {
-                    let status = processor.scan_integer_into(scalar);
                     ArithmeticOperand::Integer(
-                        take_operation_scalar!(scalar, status, take_integer).value,
+                        processor.scan_integer().map_err(command_error)?.value,
                     )
                 }
                 _ => unreachable!("arithmetic primitive is filtered above"),
@@ -2762,13 +2722,11 @@ pub(in crate::main_control) fn scan_arithmetic_assignment<G>(
         ArithmeticTarget::GlueRegister { mu, .. } | ArithmeticTarget::GlueParameter { mu, .. } => {
             match primitive {
                 UnexpandablePrimitive::Advance => {
-                    let status = processor.scan_glue_into(mu, scalar);
-                    ArithmeticOperand::Glue(take_operation_scalar!(scalar, status, take_glue).value)
+                    ArithmeticOperand::Glue(processor.scan_glue(mu).map_err(command_error)?.value)
                 }
                 UnexpandablePrimitive::Multiply | UnexpandablePrimitive::Divide => {
-                    let status = processor.scan_integer_into(scalar);
                     ArithmeticOperand::Integer(
-                        take_operation_scalar!(scalar, status, take_integer).value,
+                        processor.scan_integer().map_err(command_error)?.value,
                     )
                 }
                 _ => unreachable!("arithmetic primitive is filtered above"),

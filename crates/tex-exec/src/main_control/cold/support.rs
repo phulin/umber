@@ -1995,7 +1995,8 @@ pub(in crate::main_control) fn font_identifier_for_definition<G>(
 /// into a generic `MissingToken`. This match is written one arm per variant
 /// (no wildcard) so adding a new `CommandError` variant fails to compile here
 /// until it is explicitly handled.
-pub(in crate::main_control) fn command_error(error: CommandError) -> ExecError {
+pub(in crate::main_control) fn command_error(error: impl Into<CommandError>) -> ExecError {
+    let error = error.into();
     match error {
         CommandError::AtOrigin { error, origin } => {
             command_error(*error).capture_command_origin(origin)

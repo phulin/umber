@@ -197,18 +197,12 @@ impl<G> CommandProcessor<'_, '_, G> {
         })
     }
 
-    pub fn scan_restricted_integer_retained(
+    pub fn scan_restricted_integer(
         &mut self,
         class: RestrictedIntegerClass,
-    ) -> crate::RetainedScalarScan<RestrictedInteger> {
-        match self.scan_integer_retained() {
-            crate::RetainedScalarScan::Complete(scanned) => {
-                match self.finish_restricted_integer(class, scanned) {
-                    Ok(value) => crate::RetainedScalarScan::Complete(value),
-                    Err(error) => crate::RetainedScalarScan::Failed(error),
-                }
-            }
-            crate::RetainedScalarScan::Failed(error) => crate::RetainedScalarScan::Failed(error),
-        }
+    ) -> Result<RestrictedInteger, Box<CommandError>> {
+        let scanned = self.scan_integer()?;
+        let result = self.finish_restricted_integer(class, scanned);
+        self.finish_boxed_scalar_call(result)
     }
 }

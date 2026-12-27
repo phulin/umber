@@ -232,52 +232,10 @@ impl<G> CommandProcessor<'_, '_, G> {
                     .allocate_token_buffer()
                     .map_err(|_| CommandError::input_invariant())?,
                 phase: AlignmentPreamblePhase::UTemplate,
-                scalar_scan: None,
                 _generation: PhantomData,
             }
         };
         loop {
-            if let Some(scalar) = pending.scalar_scan.take() {
-                match scalar.phase {
-                    AlignmentPreambleScalarPhase::TabskipEquals => {
-                        match self.scan_optional_equals_retained() {
-                            crate::RetainedScalarScan::Complete(_) => {
-                                pending.scalar_scan = Some(AlignmentPreambleScalar {
-                                    phase: AlignmentPreambleScalarPhase::TabskipGlue,
-                                    _generation: PhantomData,
-                                });
-                                continue;
-                            }
-                            crate::RetainedScalarScan::Failed(error) => {
-                                self.abort_alignment_preamble(pending)?;
-                                return Err(error);
-                            }
-                        }
-                    }
-                    AlignmentPreambleScalarPhase::TabskipGlue => {
-                        match self.scan_glue_retained(false) {
-                            crate::RetainedScalarScan::Complete(value) => {
-                                pending.current_tabskip = tex_state::node::GlueValue {
-                                    spec: value.value,
-                                    origin: if self.scanned_glue_shared_zero {
-                                        tex_state::node::GlueSpecOrigin::SharedZero
-                                    } else {
-                                        tex_state::node::GlueSpecOrigin::Owned
-                                    },
-                                };
-                                let global = self.state.int_param(IntParam::GLOBAL_DEFS) > 0;
-                                self.state
-                                    .define_preamble_tabskip(pending.current_tabskip, global);
-                                continue;
-                            }
-                            crate::RetainedScalarScan::Failed(error) => {
-                                self.abort_alignment_preamble(pending)?;
-                                return Err(error);
-                            }
-                        }
-                    }
-                }
-            }
             let mut destination = None;
             let command = match self.get_preamble_token(&mut destination) {
                 Ok(DeliveryStatus::Command) => destination
@@ -291,10 +249,6 @@ impl<G> CommandProcessor<'_, '_, G> {
                     self.abort_alignment_preamble(pending)?;
                     return Err(CommandError::input_invariant());
                 }
-                Err(error) if error.is_resource_suspension() => {
-                    self.abort_alignment_preamble(pending)?;
-                    return Err(error);
-                }
                 Err(error) => {
                     self.abort_alignment_preamble(pending)?;
                     return Err(error);
@@ -304,10 +258,28 @@ impl<G> CommandProcessor<'_, '_, G> {
                 static_meaning(command.meaning()),
                 Some(Meaning::GlueParam(index)) if index == GlueParam::TAB_SKIP.raw()
             ) {
-                pending.scalar_scan = Some(AlignmentPreambleScalar {
-                    phase: AlignmentPreambleScalarPhase::TabskipEquals,
-                    _generation: PhantomData,
-                });
+                if let Err(error) = self.scan_optional_equals() {
+                    self.abort_alignment_preamble(pending)?;
+                    return Err(*error);
+                }
+                let value = match self.scan_glue(false) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.abort_alignment_preamble(pending)?;
+                        return Err(*error);
+                    }
+                };
+                pending.current_tabskip = tex_state::node::GlueValue {
+                    spec: value.value,
+                    origin: if self.scanned_glue_shared_zero {
+                        tex_state::node::GlueSpecOrigin::SharedZero
+                    } else {
+                        tex_state::node::GlueSpecOrigin::Owned
+                    },
+                };
+                let global = self.state.int_param(IntParam::GLOBAL_DEFS) > 0;
+                self.state
+                    .define_preamble_tabskip(pending.current_tabskip, global);
                 continue;
             }
 

@@ -172,6 +172,12 @@ impl From<crate::execution_scratch::ScratchError> for CommandError {
     }
 }
 
+impl From<Box<CommandError>> for CommandError {
+    fn from(error: Box<CommandError>) -> Self {
+        *error
+    }
+}
+
 impl CommandError {
     /// Constructs [`CommandError::InputInvariant`], capturing the Rust
     /// call site that raised it so a canonical divergence names its true

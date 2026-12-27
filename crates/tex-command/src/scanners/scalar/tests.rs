@@ -3,31 +3,13 @@ use tex_state::meaning::Meaning;
 use tex_state::scaled::Scaled;
 use tex_state::token::{Catcode, Token};
 
-use crate::{
-    CommandHostCapabilities, CommandState, ScalarScanFrame, ScalarScanStatus,
-    processor::DeliveryStatus,
-};
+use crate::{CommandHostCapabilities, CommandState, processor::DeliveryStatus};
 
 #[test]
-fn scalar_call_frame_separates_compact_status_value_and_error() {
-    assert_eq!(std::mem::size_of::<super::ScalarCallStatus>(), 1);
+fn boxed_scalar_error_keeps_ok_result_compact() {
     assert!(
-        std::mem::size_of::<super::ScalarCallFrame<super::ScannedScalar<i32>>>()
-            <= std::mem::size_of::<Option<crate::CommandError>>()
-                + std::mem::size_of::<Option<super::ScannedScalar<i32>>>()
-                + std::mem::align_of::<crate::CommandError>()
+        std::mem::size_of::<Result<super::ScannedScalar<i32>, Box<crate::CommandError>>>() <= 32
     );
-
-    let mut call = super::ScalarCallFrame::default();
-    call.put_complete(super::ScannedScalar {
-        value: 17,
-        recovery: super::ScalarRecovery::None,
-        provenance: super::ScalarProvenance {
-            primary: tex_state::token::OriginId::UNKNOWN,
-        },
-    });
-    assert!(call.error.is_none());
-    assert_eq!(call.take_complete().value, 17);
 }
 
 fn other(ch: char) -> Token {
@@ -67,12 +49,7 @@ fn integer_scanner_preserves_signs_and_backs_up_the_nonspace_terminator() {
             &mut fuel,
             &mut diagnostic_effects,
         );
-        let mut scalar = ScalarScanFrame::default();
-        assert_eq!(
-            processor.scan_integer_into(&mut scalar),
-            ScalarScanStatus::Complete
-        );
-        let integer = scalar.take_integer();
+        let integer = processor.scan_integer().expect("integer");
         assert_eq!(integer.value, -42);
         let mut terminator = None;
         assert_eq!(
@@ -110,12 +87,7 @@ fn integer_scanner_preserves_the_frozen_conditional_recovery_terminator() {
             &mut fuel,
             &mut diagnostic_effects,
         );
-        let mut scalar = ScalarScanFrame::default();
-        assert_eq!(
-            processor.scan_integer_into(&mut scalar),
-            ScalarScanStatus::Complete
-        );
-        assert_eq!(scalar.take_integer().value, 42);
+        assert_eq!(processor.scan_integer().expect("integer").value, 42);
         // TeX82 §§379 and 444: the inserted sentinel is still the next
         // command after scanning the integer; only a spacer is absorbed.
         for expected in [Token::frozen_relax(), other('X')] {
@@ -150,17 +122,13 @@ fn optional_equals_consumes_spaces_but_leaves_the_following_operand() {
             &mut fuel,
             &mut diagnostic_effects,
         );
-        let mut scalar = ScalarScanFrame::default();
-        assert_eq!(
-            processor.scan_optional_equals_into(&mut scalar),
-            ScalarScanStatus::Complete
+        assert!(
+            processor
+                .scan_optional_equals()
+                .expect("optional equals")
+                .value
         );
-        assert!(scalar.take_boolean().value);
-        assert_eq!(
-            processor.scan_integer_into(&mut scalar),
-            ScalarScanStatus::Complete
-        );
-        let integer = scalar.take_integer();
+        let integer = processor.scan_integer().expect("integer");
         assert_eq!(integer.value, 7);
     });
 }
@@ -223,12 +191,7 @@ fn warmed_keyword_success_path_allocates_zero_heap() {
             &mut fuel,
             &mut diagnostic_effects,
         );
-        let mut scalar = ScalarScanFrame::default();
-        assert_eq!(
-            processor.scan_keyword_into("dimension", &mut scalar),
-            ScalarScanStatus::Complete
-        );
-        let warm = scalar.take_boolean();
+        let warm = processor.scan_keyword("dimension").expect("keyword");
         assert!(warm.value);
 
         let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
@@ -236,11 +199,7 @@ fn warmed_keyword_success_path_allocates_zero_heap() {
         {
             let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
             for _ in 1..SCANS {
-                assert_eq!(
-                    processor.scan_keyword_into("dimension", &mut scalar),
-                    ScalarScanStatus::Complete
-                );
-                let scanned = scalar.take_boolean();
+                let scanned = processor.scan_keyword("dimension").expect("keyword");
                 assert!(scanned.value);
             }
         }
@@ -271,14 +230,8 @@ fn warmed_keyword_failed_prefix_path_allocates_zero_heap() {
             &mut fuel,
             &mut diagnostic_effects,
         );
-        let mut scalar = ScalarScanFrame::default();
-        let run = |processor: &mut crate::CommandProcessor<'_, '_, _>,
-                   scalar: &mut ScalarScanFrame| {
-            assert_eq!(
-                processor.scan_keyword_into("dimension", scalar),
-                ScalarScanStatus::Complete
-            );
-            let scanned = scalar.take_boolean();
+        let run = |processor: &mut crate::CommandProcessor<'_, '_, _>| {
+            let scanned = processor.scan_keyword("dimension").expect("keyword");
             assert!(!scanned.value);
             for _ in 0..9 {
                 let mut replayed = None;
@@ -291,14 +244,14 @@ fn warmed_keyword_failed_prefix_path_allocates_zero_heap() {
                 replayed.expect("replayed token");
             }
         };
-        run(&mut processor, &mut scalar);
+        run(&mut processor);
 
         let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
         let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
         {
             let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
             for _ in 1..SCANS {
-                run(&mut processor, &mut scalar);
+                run(&mut processor);
             }
         }
         let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
@@ -334,13 +287,8 @@ fn dimension_scanner_preserves_fractional_points_and_following_input() {
             &mut diagnostic_effects,
         );
 
-        let mut scalar = ScalarScanFrame::default();
         assert_eq!(
-            processor.scan_dimension_into(&mut scalar),
-            ScalarScanStatus::Complete
-        );
-        assert_eq!(
-            scalar.take_dimension().value,
+            processor.scan_dimension().expect("dimension").value,
             Scaled::from_raw(Scaled::UNITY + Scaled::UNITY / 2)
         );
         let mut terminator = None;
@@ -386,13 +334,8 @@ fn glue_scanner_preserves_width_stretch_shrink_and_orders() {
             &mut diagnostic_effects,
         );
 
-        let mut scalar = ScalarScanFrame::default();
         assert_eq!(
-            processor.scan_glue_into(false, &mut scalar),
-            ScalarScanStatus::Complete
-        );
-        assert_eq!(
-            scalar.take_glue().value,
+            processor.scan_glue(false).expect("glue").value,
             GlueSpec {
                 width: Scaled::from_raw(Scaled::UNITY),
                 stretch: Scaled::from_raw(2 * Scaled::UNITY),

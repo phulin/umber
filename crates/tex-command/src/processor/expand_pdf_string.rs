@@ -206,10 +206,10 @@ impl<G> CommandProcessor<'_, '_, G> {
         let mut case_insensitive = false;
         let mut subcount = 10_u32;
         loop {
-            if self.scan_keyword_retained("icase").into_result()?.value {
+            if self.scan_keyword("icase")?.value {
                 case_insensitive = true;
-            } else if self.scan_keyword_retained("subcount").into_result()?.value {
-                subcount = self.scan_integer_retained().into_result()?.value.max(0) as u32;
+            } else if self.scan_keyword("subcount")?.value {
+                subcount = self.scan_integer()?.value.max(0) as u32;
             } else {
                 break;
             }

@@ -128,8 +128,8 @@ pub(super) enum CommandBarrier {
 }
 
 pub(super) fn canonical_static_command_barrier(meaning: Meaning) -> Option<CommandBarrier> {
-    use tex_state::meaning::ExpandablePrimitive;
     use UnexpandablePrimitive as P;
+    use tex_state::meaning::ExpandablePrimitive;
 
     match meaning {
         Meaning::ExpandablePrimitive(ExpandablePrimitive::Input)
@@ -1765,23 +1765,17 @@ pub(super) fn scan_step<G>(
 pub(super) fn scan_count_register_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     index: Option<u16>,
     global: bool,
 ) -> Result<(), ExecError> {
     let index = match index {
         Some(index) => index,
-        None => {
-            let status = processor.scan_profile_register_index_into(scalar);
-            take_operation_scalar!(scalar, status, take_register)
-        }
+        None => processor
+            .scan_profile_register_index()
+            .map_err(command_error)?,
     };
-    {
-        let status = processor.scan_optional_equals_into(scalar);
-        let _ = take_operation_scalar!(scalar, status, take_boolean);
-    }
-    let status = processor.scan_integer_into(scalar);
-    let value = take_operation_scalar!(scalar, status, take_integer).value;
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let value = processor.scan_integer().map_err(command_error)?.value;
     complete_cold_scan!(
         cold,
         ColdOperation::Count {
@@ -1795,23 +1789,17 @@ pub(super) fn scan_count_register_assignment<G>(
 pub(super) fn scan_dimension_register_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     index: Option<u16>,
     global: bool,
 ) -> Result<(), ExecError> {
     let index = match index {
         Some(index) => index,
-        None => {
-            let status = processor.scan_profile_register_index_into(scalar);
-            take_operation_scalar!(scalar, status, take_register)
-        }
+        None => processor
+            .scan_profile_register_index()
+            .map_err(command_error)?,
     };
-    {
-        let status = processor.scan_optional_equals_into(scalar);
-        let _ = take_operation_scalar!(scalar, status, take_boolean);
-    }
-    let status = processor.scan_dimension_into(scalar);
-    let value = take_operation_scalar!(scalar, status, take_dimension).value;
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let value = processor.scan_dimension().map_err(command_error)?.value;
     complete_cold_scan!(
         cold,
         ColdOperation::Dimen {
@@ -1825,24 +1813,18 @@ pub(super) fn scan_dimension_register_assignment<G>(
 pub(super) fn scan_glue_register_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     index: Option<u16>,
     global: bool,
     mu: bool,
 ) -> Result<(), ExecError> {
     let index = match index {
         Some(index) => index,
-        None => {
-            let status = processor.scan_profile_register_index_into(scalar);
-            take_operation_scalar!(scalar, status, take_register)
-        }
+        None => processor
+            .scan_profile_register_index()
+            .map_err(command_error)?,
     };
-    {
-        let status = processor.scan_optional_equals_into(scalar);
-        let _ = take_operation_scalar!(scalar, status, take_boolean);
-    }
-    let status = processor.scan_glue_into(mu, scalar);
-    let value = take_operation_scalar!(scalar, status, take_glue).value;
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let value = processor.scan_glue(mu).map_err(command_error)?.value;
     let source_identity = processor.scanned_glue_identity();
     let source_register = processor.scanned_glue_register();
     if mu {
@@ -1877,24 +1859,18 @@ pub(super) fn scan_glue_register_assignment<G>(
 pub(super) fn scan_box_dimension_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     index: Option<u16>,
     dimension: tex_state::BoxDimension,
     global: bool,
 ) -> Result<(), ExecError> {
     let index = match index {
         Some(index) => index,
-        None => {
-            let status = processor.scan_profile_register_index_into(scalar);
-            take_operation_scalar!(scalar, status, take_register)
-        }
+        None => processor
+            .scan_profile_register_index()
+            .map_err(command_error)?,
     };
-    {
-        let status = processor.scan_optional_equals_into(scalar);
-        let _ = take_operation_scalar!(scalar, status, take_boolean);
-    }
-    let status = processor.scan_dimension_into(scalar);
-    let value = take_operation_scalar!(scalar, status, take_dimension).value;
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let value = processor.scan_dimension().map_err(command_error)?.value;
     complete_cold_scan!(
         cold,
         ColdOperation::BoxDimensionAssignment {
@@ -1906,21 +1882,9 @@ pub(super) fn scan_box_dimension_assignment<G>(
     )
 }
 
-/// Converts a structured scanner result into the local typed operand.
-pub(super) fn retain_operation_child<G, T>(
-    _processor: &mut CommandProcessor<'_, '_, G>,
-    scan: tex_command::RetainedScalarScan<T>,
-) -> Result<T, ExecError> {
-    match scan {
-        tex_command::RetainedScalarScan::Complete(value) => Ok(value),
-        tex_command::RetainedScalarScan::Failed(error) => Err(command_error(error)),
-    }
-}
-
 pub(super) fn scan_unary_scalar_operation<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     meaning: Meaning,
     global: bool,
     origin: tex_state::token::OriginId,
@@ -1938,13 +1902,11 @@ pub(super) fn scan_unary_scalar_operation<G>(
             | Meaning::PageInteger(_)
     );
     if has_optional_equals {
-        let status = processor.scan_optional_equals_into(scalar);
-        let _ = take_operation_scalar!(scalar, status, take_boolean);
+        let _ = processor.scan_optional_equals().map_err(command_error)?;
     }
     match meaning {
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::HSkip) => {
-            let status = processor.scan_glue_into(false, scalar);
-            let value = take_operation_scalar!(scalar, status, take_glue).value;
+            let value = processor.scan_glue(false).map_err(command_error)?.value;
             // pdftex.web §§454, 485, 1003, 1236: an internal zero glue
             // quantity retains the shared `zero_glue` pointer when appended.
             // Scanned literal zero glue and negated internal glue are fresh.
@@ -1958,8 +1920,7 @@ pub(super) fn scan_unary_scalar_operation<G>(
             )
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::VSkip) => {
-            let status = processor.scan_glue_into(false, scalar);
-            let value = take_operation_scalar!(scalar, status, take_glue).value;
+            let value = processor.scan_glue(false).map_err(command_error)?.value;
             let shared_zero_glue = processor.scanned_glue_shared_zero();
             complete_cold_scan!(
                 cold,
@@ -1970,28 +1931,23 @@ pub(super) fn scan_unary_scalar_operation<G>(
             )
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Kern) => {
-            let status = processor.scan_dimension_into(scalar);
-            let amount = take_operation_scalar!(scalar, status, take_dimension).value;
+            let amount = processor.scan_dimension().map_err(command_error)?.value;
             complete_cold_scan!(cold, ColdOperation::Kern { amount })
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PrevDepth) => {
-            let status = processor.scan_dimension_into(scalar);
-            let value = take_operation_scalar!(scalar, status, take_dimension).value;
+            let value = processor.scan_dimension().map_err(command_error)?.value;
             complete_cold_scan!(cold, ColdOperation::PrevDepth { value })
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Penalty) => {
-            let status = processor.scan_integer_into(scalar);
-            let amount = take_operation_scalar!(scalar, status, take_integer).value;
+            let amount = processor.scan_integer().map_err(command_error)?.value;
             complete_cold_scan!(cold, ColdOperation::Penalty { amount })
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfRefXImage) => {
-            let status = processor.scan_integer_into(scalar);
-            let object = take_operation_scalar!(scalar, status, take_integer).value;
+            let object = processor.scan_integer().map_err(command_error)?.value;
             complete_cold_scan!(cold, ColdOperation::PdfRefXImage { object })
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfSetRandomSeed) => {
-            let status = processor.scan_integer_into(scalar);
-            let seed = take_operation_scalar!(scalar, status, take_integer).value;
+            let seed = processor.scan_integer().map_err(command_error)?.value;
             complete_cold_scan!(
                 cold,
                 ColdOperation::PdfSetRandomSeed {
@@ -2000,13 +1956,11 @@ pub(super) fn scan_unary_scalar_operation<G>(
             )
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::SetLanguage) => {
-            let status = processor.scan_integer_into(scalar);
-            let language = take_operation_scalar!(scalar, status, take_integer).value;
+            let language = processor.scan_integer().map_err(command_error)?.value;
             complete_cold_scan!(cold, ColdOperation::SetLanguage { language })
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::InteractionMode) => {
-            let status = processor.scan_integer_into(scalar);
-            let value = take_operation_scalar!(scalar, status, take_integer).value;
+            let value = processor.scan_integer().map_err(command_error)?.value;
             complete_cold_scan!(
                 cold,
                 ColdOperation::SetInteractionModeValue {
@@ -2016,18 +1970,15 @@ pub(super) fn scan_unary_scalar_operation<G>(
             )
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::SpaceFactor) => {
-            let status = processor.scan_integer_into(scalar);
-            let value = take_operation_scalar!(scalar, status, take_integer).value;
+            let value = processor.scan_integer().map_err(command_error)?.value;
             complete_cold_scan!(cold, ColdOperation::SpaceFactor { value })
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PrevGraf) => {
-            let status = processor.scan_integer_into(scalar);
-            let value = take_operation_scalar!(scalar, status, take_integer).value;
+            let value = processor.scan_integer().map_err(command_error)?.value;
             complete_cold_scan!(cold, ColdOperation::PrevGraf { value })
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Char) => {
-            let status = processor.scan_integer_into(scalar);
-            let value = take_operation_scalar!(scalar, status, take_integer).value;
+            let value = processor.scan_integer().map_err(command_error)?.value;
             complete_cold_scan!(
                 cold,
                 ColdOperation::CharacterCode {
@@ -2038,8 +1989,7 @@ pub(super) fn scan_unary_scalar_operation<G>(
             )
         }
         Meaning::IntParam(index) => {
-            let status = processor.scan_integer_into(scalar);
-            let value = take_operation_scalar!(scalar, status, take_integer).value;
+            let value = processor.scan_integer().map_err(command_error)?.value;
             complete_cold_scan!(
                 cold,
                 ColdOperation::IntParam {
@@ -2050,8 +2000,7 @@ pub(super) fn scan_unary_scalar_operation<G>(
             )
         }
         Meaning::DimenParam(index) => {
-            let status = processor.scan_dimension_into(scalar);
-            let value = take_operation_scalar!(scalar, status, take_dimension).value;
+            let value = processor.scan_dimension().map_err(command_error)?.value;
             complete_cold_scan!(
                 cold,
                 ColdOperation::DimenParam {
@@ -2062,13 +2011,11 @@ pub(super) fn scan_unary_scalar_operation<G>(
             )
         }
         Meaning::PageDimension(dimension) => {
-            let status = processor.scan_dimension_into(scalar);
-            let value = take_operation_scalar!(scalar, status, take_dimension).value;
+            let value = processor.scan_dimension().map_err(command_error)?.value;
             complete_cold_scan!(cold, ColdOperation::PageDimension { dimension, value })
         }
         Meaning::PageInteger(integer) => {
-            let status = processor.scan_integer_into(scalar);
-            let value = take_operation_scalar!(scalar, status, take_integer).value;
+            let value = processor.scan_integer().map_err(command_error)?.value;
             complete_cold_scan!(cold, ColdOperation::PageInteger { integer, value })
         }
         _ => unreachable!("unary scalar descriptor restricts command meanings"),
@@ -2078,13 +2025,12 @@ pub(super) fn scan_unary_scalar_operation<G>(
 pub(super) fn scan_paragraph_shape_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     global: bool,
 ) -> Result<(), ExecError> {
-    let status = processor.scan_optional_equals_into(scalar);
-    let _ = take_operation_scalar!(scalar, status, take_boolean);
-    let status = processor.scan_integer_into(scalar);
-    let count = take_operation_scalar!(scalar, status, take_integer)
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let count = processor
+        .scan_integer()
+        .map_err(command_error)?
         .value
         .max(0) as usize;
     let mut lines = Vec::new();
@@ -2092,10 +2038,8 @@ pub(super) fn scan_paragraph_shape_assignment<G>(
         .try_reserve_exact(count)
         .map_err(|_| ExecError::ArithmeticOverflow)?;
     for _ in 0..count {
-        let status = processor.scan_dimension_into(scalar);
-        let indent = take_operation_scalar!(scalar, status, take_dimension).value;
-        let status = processor.scan_dimension_into(scalar);
-        let width = take_operation_scalar!(scalar, status, take_dimension).value;
+        let indent = processor.scan_dimension().map_err(command_error)?.value;
+        let width = processor.scan_dimension().map_err(command_error)?.value;
         lines.push(ParagraphShapeLine { indent, width });
     }
     complete_cold_scan!(cold, ColdOperation::ParagraphShape { lines, global })
@@ -2104,14 +2048,13 @@ pub(super) fn scan_paragraph_shape_assignment<G>(
 pub(super) fn scan_penalty_array_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     kind: tex_state::PenaltyArrayKind,
     global: bool,
 ) -> Result<(), ExecError> {
-    let status = processor.scan_optional_equals_into(scalar);
-    let _ = take_operation_scalar!(scalar, status, take_boolean);
-    let status = processor.scan_integer_into(scalar);
-    let count = take_operation_scalar!(scalar, status, take_integer)
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let count = processor
+        .scan_integer()
+        .map_err(command_error)?
         .value
         .max(0) as usize;
     let mut values = Vec::new();
@@ -2119,8 +2062,7 @@ pub(super) fn scan_penalty_array_assignment<G>(
         .try_reserve_exact(count)
         .map_err(|_| ExecError::ArithmeticOverflow)?;
     for _ in 0..count {
-        let status = processor.scan_integer_into(scalar);
-        let value = take_operation_scalar!(scalar, status, take_integer).value;
+        let value = processor.scan_integer().map_err(command_error)?.value;
         values.push(value);
     }
     complete_cold_scan!(
@@ -2136,18 +2078,13 @@ pub(super) fn scan_penalty_array_assignment<G>(
 pub(super) fn scan_font_dimen_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
 ) -> Result<(), ExecError> {
-    let status = processor.scan_integer_into(scalar);
-    let number = take_operation_scalar!(scalar, status, take_integer).value;
-    let status = processor.scan_font_selector_into(scalar);
-    let font = take_operation_scalar!(scalar, status, take_font);
+    let number = processor.scan_integer().map_err(command_error)?.value;
+    let font = processor.scan_font_selector().map_err(command_error)?;
     let recovery_context =
         (!processor.font_dimen_writable(font, number)).then(|| processor.error_context());
-    let status = processor.scan_optional_equals_into(scalar);
-    let _ = take_operation_scalar!(scalar, status, take_boolean);
-    let status = processor.scan_dimension_into(scalar);
-    let value = take_operation_scalar!(scalar, status, take_dimension);
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let value = processor.scan_dimension().map_err(command_error)?;
     complete_cold_scan!(
         cold,
         ColdOperation::FontDimen {
@@ -2162,15 +2099,11 @@ pub(super) fn scan_font_dimen_assignment<G>(
 pub(super) fn scan_font_integer_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     primitive: UnexpandablePrimitive,
 ) -> Result<(), ExecError> {
-    let status = processor.scan_font_selector_into(scalar);
-    let font = take_operation_scalar!(scalar, status, take_font);
-    let status = processor.scan_optional_equals_into(scalar);
-    let _ = take_operation_scalar!(scalar, status, take_boolean);
-    let status = processor.scan_integer_into(scalar);
-    let value = take_operation_scalar!(scalar, status, take_integer).value;
+    let font = processor.scan_font_selector().map_err(command_error)?;
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let value = processor.scan_integer().map_err(command_error)?.value;
     complete_cold_scan!(
         cold,
         ColdOperation::FontInteger {
@@ -2184,11 +2117,10 @@ pub(super) fn scan_font_integer_assignment<G>(
 pub(super) fn scan_code_table_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     primitive: UnexpandablePrimitive,
     global: bool,
 ) -> Result<(), ExecError> {
-    let (character, value) = scan_code_table_operands(processor, scalar)?;
+    let (character, value) = scan_code_table_operands(processor)?;
     complete_cold_scan!(
         cold,
         ColdOperation::CodeTable {
@@ -2205,36 +2137,31 @@ pub(super) fn scan_code_table_assignment<G>(
 /// character selector, optional equals, and signed value identically.
 pub(super) fn scan_code_table_operands<G>(
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
 ) -> Result<(char, i32), ExecError> {
-    let status =
-        processor.scan_restricted_integer_into(RestrictedIntegerClass::CharacterCode, scalar);
-    let character = take_operation_scalar!(scalar, status, take_restricted).value;
+    let character = processor
+        .scan_restricted_integer(RestrictedIntegerClass::CharacterCode)
+        .map_err(command_error)?
+        .value;
     let character =
         char::from_u32(character as u32).expect("scan_char_num returns a valid character");
-    let status = processor.scan_optional_equals_into(scalar);
-    let _ = take_operation_scalar!(scalar, status, take_boolean);
-    let status = processor.scan_integer_into(scalar);
-    let value = take_operation_scalar!(scalar, status, take_integer).value;
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let value = processor.scan_integer().map_err(command_error)?.value;
     Ok((character, value))
 }
 
 pub(super) fn scan_pdf_font_code_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     primitive: UnexpandablePrimitive,
 ) -> Result<(), ExecError> {
-    let status = processor.scan_font_selector_into(scalar);
-    let font = take_operation_scalar!(scalar, status, take_font);
-    let status =
-        processor.scan_restricted_integer_into(RestrictedIntegerClass::CharacterCode, scalar);
-    let character = take_operation_scalar!(scalar, status, take_restricted).value;
+    let font = processor.scan_font_selector().map_err(command_error)?;
+    let character = processor
+        .scan_restricted_integer(RestrictedIntegerClass::CharacterCode)
+        .map_err(command_error)?
+        .value;
     let character = u8::try_from(character).expect("pdfTeX character scanner is byte bounded");
-    let status = processor.scan_optional_equals_into(scalar);
-    let _ = take_operation_scalar!(scalar, status, take_boolean);
-    let status = processor.scan_integer_into(scalar);
-    let value = take_operation_scalar!(scalar, status, take_integer).value;
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let value = processor.scan_integer().map_err(command_error)?.value;
     complete_cold_scan!(
         cold,
         ColdOperation::PdfFontCode {
@@ -2249,20 +2176,16 @@ pub(super) fn scan_pdf_font_code_assignment<G>(
 pub(super) fn scan_pdf_font_expand_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
 ) -> Result<(), ExecError> {
-    let status = processor.scan_font_selector_into(scalar);
-    let font = take_operation_scalar!(scalar, status, take_font);
-    let status = processor.scan_optional_equals_into(scalar);
-    let _ = take_operation_scalar!(scalar, status, take_boolean);
-    let status = processor.scan_integer_into(scalar);
-    let stretch = take_operation_scalar!(scalar, status, take_integer).value;
-    let status = processor.scan_integer_into(scalar);
-    let shrink = take_operation_scalar!(scalar, status, take_integer).value;
-    let status = processor.scan_integer_into(scalar);
-    let step = take_operation_scalar!(scalar, status, take_integer).value;
-    let status = processor.scan_keyword_into("autoexpand", scalar);
-    let auto_expand = take_operation_scalar!(scalar, status, take_boolean).value;
+    let font = processor.scan_font_selector().map_err(command_error)?;
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let stretch = processor.scan_integer().map_err(command_error)?.value;
+    let shrink = processor.scan_integer().map_err(command_error)?.value;
+    let step = processor.scan_integer().map_err(command_error)?.value;
+    let auto_expand = processor
+        .scan_keyword("autoexpand")
+        .map_err(command_error)?
+        .value;
     let spec = tex_typeset::expansion::FontExpansionSpec::new(stretch, shrink, step, auto_expand)?;
     complete_cold_scan!(cold, ColdOperation::PdfFontExpand { font, spec })
 }
@@ -2270,11 +2193,9 @@ pub(super) fn scan_pdf_font_expand_assignment<G>(
 pub(super) fn scan_font_only_operation<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     meaning: Meaning,
 ) -> Result<(), ExecError> {
-    let status = processor.scan_font_selector_into(scalar);
-    let font = take_operation_scalar!(scalar, status, take_font);
+    let font = processor.scan_font_selector().map_err(command_error)?;
     match meaning {
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfNoLigatures) => {
             complete_cold_scan!(cold, ColdOperation::PdfNoLigatures { font })
@@ -2286,14 +2207,13 @@ pub(super) fn scan_font_only_operation<G>(
 pub(super) fn scan_open_out_operation<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
 ) -> Result<(), ExecError> {
-    let status = processor.scan_restricted_integer_into(RestrictedIntegerClass::FourBit, scalar);
-    let stream = take_operation_scalar!(scalar, status, take_restricted).value as u8;
-    let status = processor.scan_optional_equals_into(scalar);
-    let _ = take_operation_scalar!(scalar, status, take_boolean);
-    let status = processor.scan_file_name_into(scalar);
-    let file_name = take_operation_scalar!(scalar, status, take_file_name);
+    let stream = processor
+        .scan_restricted_integer(RestrictedIntegerClass::FourBit)
+        .map_err(command_error)?
+        .value as u8;
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let file_name = processor.scan_file_name().map_err(command_error)?;
     complete_cold_scan!(
         cold,
         ColdOperation::DeferredOpenOut {
@@ -2306,12 +2226,11 @@ pub(super) fn scan_open_out_operation<G>(
 pub(super) fn scan_marks_operation<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
 ) -> Result<(), ExecError> {
-    let status = processor.scan_extended_register_index_into(scalar);
-    let class = take_operation_scalar!(scalar, status, take_register);
-    let scan = processor.scan_balanced_text_retained(true);
-    let text = retain_operation_child(processor, scan)?;
+    let class = processor
+        .scan_extended_register_index()
+        .map_err(command_error)?;
+    let text = processor.scan_balanced_text(true).map_err(command_error)?;
     complete_cold_scan!(
         cold,
         ColdOperation::Mark {
@@ -2324,16 +2243,12 @@ pub(super) fn scan_marks_operation<G>(
 pub(super) fn scan_math_family_assignment<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     size: tex_command::MathFamilySize,
     global: bool,
 ) -> Result<(), ExecError> {
-    let scan = processor.scan_math_family_retained(size);
-    let family = retain_operation_child(processor, scan)?;
-    let status = processor.scan_optional_equals_into(scalar);
-    let _ = take_operation_scalar!(scalar, status, take_boolean);
-    let status = processor.scan_font_selector_into(scalar);
-    let font = take_operation_scalar!(scalar, status, take_font);
+    let family = processor.scan_math_family(size).map_err(command_error)?;
+    let _ = processor.scan_optional_equals().map_err(command_error)?;
+    let font = processor.scan_font_selector().map_err(command_error)?;
     complete_cold_scan!(
         cold,
         ColdOperation::MathFamily {
@@ -2518,7 +2433,6 @@ pub(super) fn dispatch_main_control_command_inner<G>(
     set_box_allowed: bool,
     mut initial_prefix: Option<(bool, MeaningFlags)>,
 ) -> Result<ScannedOperation<G>, ExecError> {
-    let mut scalar = tex_command::ScalarScanFrame::default();
     // TeX82 §1078 fetches the command following a completed leader payload
     // inside `box_end`, before control returns to §1030's `big_switch` or
     // §1211's prefix loop. Split replay finishes the box in one step and
@@ -2531,14 +2445,7 @@ pub(super) fn dispatch_main_control_command_inner<G>(
             kind: *kind,
             payload: *payload,
         };
-        let scanned = scan_leader_glue_command(
-            cold,
-            processor,
-            &mut scalar,
-            &mut command.command,
-            mode,
-            result,
-        );
+        let scanned = scan_leader_glue_command(cold, processor, &mut command.command, mode, result);
         if !scanned? {
             return Ok(retain_cold_operation(
                 command,
@@ -2942,7 +2849,6 @@ pub(super) fn prepare_command_trace<G>(
 pub(super) fn scan_leaders_step<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     primitive: UnexpandablePrimitive,
     mode: Mode,
 ) -> Result<(), ExecError> {
@@ -2975,8 +2881,7 @@ pub(super) fn scan_leaders_step<G>(
                 });
             }
             let mut glue_command = destination;
-            if !scan_leader_glue_command(cold, processor, scalar, &mut glue_command, mode, result)?
-            {
+            if !scan_leader_glue_command(cold, processor, &mut glue_command, mode, result)? {
                 return complete_cold_scan!(cold, ColdOperation::<G>::LeadersNotFollowedByGlue);
             }
             Ok(())
@@ -2996,8 +2901,7 @@ pub(super) fn scan_leaders_step<G>(
                 });
             }
             let mut glue_command = destination;
-            if !scan_leader_glue_command(cold, processor, scalar, &mut glue_command, mode, result)?
-            {
+            if !scan_leader_glue_command(cold, processor, &mut glue_command, mode, result)? {
                 return complete_cold_scan!(cold, ColdOperation::<G>::LeadersNotFollowedByGlue);
             }
             Ok(())
@@ -3008,7 +2912,6 @@ pub(super) fn scan_leaders_step<G>(
 pub(super) fn scan_leader_glue_command<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     command: &mut Option<tex_command::CurrentCommand<G>>,
     mode: Mode,
     result: LeaderGlueResult,
@@ -3037,8 +2940,7 @@ pub(super) fn scan_leader_glue_command<G>(
     if (horizontal && primitive == UnexpandablePrimitive::HSkip)
         || (!horizontal && primitive == UnexpandablePrimitive::VSkip)
     {
-        let status = processor.scan_glue_into(false, scalar);
-        let glue = take_operation_scalar!(scalar, status, take_glue).value;
+        let glue = processor.scan_glue(false).map_err(command_error)?.value;
         write_completed_leader_glue(cold, result, glue, processor.scanned_glue_shared_zero());
         return Ok(true);
     }
@@ -3207,7 +3109,6 @@ pub(super) fn scan_command<G>(
     set_box_allowed: bool,
     shown_mode: &mut Option<Mode>,
 ) -> Result<ScannedOperation<G>, ExecError> {
-    let mut scalar = tex_command::ScalarScanFrame::default();
     if let ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
         primitive @ (UnexpandablePrimitive::TextFont
         | UnexpandablePrimitive::ScriptFont
@@ -3216,7 +3117,7 @@ pub(super) fn scan_command<G>(
     {
         let size = tex_command::MathFamilySize::of_primitive(primitive)
             .expect("the outer match restricts this to `def_family`");
-        scan_math_family_assignment(cold, processor, &mut scalar, size, global)?;
+        scan_math_family_assignment(cold, processor, size, global)?;
         command.mark_resident_cold(cold);
         return Ok(ScannedOperation::Cold);
     }
@@ -3536,21 +3437,15 @@ pub(super) fn scan_command<G>(
             ColdOperation::<G>::ParagraphStart,
         ));
     }
-    if let Some(operation) = hot_apply::scan(
-        processor,
-        command.meaning(),
-        &mut scalar,
-        global,
-        flags,
-        innermost_group,
-    )? {
+    if let Some(operation) =
+        hot_apply::scan(processor, command.meaning(), global, flags, innermost_group)?
+    {
         return Ok(ScannedOperation::Hot(operation));
     }
     scan_cold_operation(
         processor,
         command,
         cold,
-        &mut scalar,
         global,
         mode,
         boxes,

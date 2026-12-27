@@ -17,8 +17,7 @@ pub(super) fn run<G>(
     origin: tex_state::token::OriginId,
     global: bool,
 ) -> Option<LaneExit<G>> {
-    let mut scalar = tex_command::ScalarScanFrame::default();
-    if let Err(error) = scan(owners.cold, processor, &mut scalar, meaning, origin, global) {
+    if let Err(error) = scan(owners.cold, processor, meaning, origin, global) {
         return Some(LaneExit::ScanFailed(error.capture_command_origin(origin)));
     }
     let operation = owners
@@ -50,32 +49,31 @@ pub(super) fn run<G>(
 fn scan<G>(
     cold: &mut ColdOperationSlot<G>,
     processor: &mut CommandProcessor<'_, '_, G>,
-    scalar: &mut tex_command::ScalarScanFrame,
     meaning: ResolvedMeaning<G>,
     origin: tex_state::token::OriginId,
     global: bool,
 ) -> Result<(), ExecError> {
     match static_meaning(meaning) {
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Count) => {
-            scan_count_register_assignment(cold, processor, scalar, None, global)
+            scan_count_register_assignment(cold, processor, None, global)
         }
         Meaning::CountRegister(index) => {
-            scan_count_register_assignment(cold, processor, scalar, Some(index), global)
+            scan_count_register_assignment(cold, processor, Some(index), global)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Dimen) => {
-            scan_dimension_register_assignment(cold, processor, scalar, None, global)
+            scan_dimension_register_assignment(cold, processor, None, global)
         }
         Meaning::DimenRegister(index) => {
-            scan_dimension_register_assignment(cold, processor, scalar, Some(index), global)
+            scan_dimension_register_assignment(cold, processor, Some(index), global)
         }
         meaning @ (Meaning::IntParam(_) | Meaning::DimenParam(_)) => {
-            scan_unary_scalar_operation(cold, processor, scalar, meaning, global, origin)
+            scan_unary_scalar_operation(cold, processor, meaning, global, origin)
         }
         Meaning::UnexpandablePrimitive(
             primitive @ (UnexpandablePrimitive::Advance
             | UnexpandablePrimitive::Multiply
             | UnexpandablePrimitive::Divide),
-        ) => scan_arithmetic_assignment(cold, processor, scalar, primitive, global),
+        ) => scan_arithmetic_assignment(cold, processor, primitive, global),
         _ => unreachable!("the scalar lane family restricts command meanings"),
     }
 }

@@ -55,8 +55,8 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         owner: Symbol,
     ) -> Result<ScannedTokenRegisterAssignment<G>, CommandError> {
-        let index = self.scan_profile_register_index_retained().into_result()?;
-        self.scan_optional_equals_retained().into_result()?;
+        let index = self.scan_profile_register_index()?;
+        self.scan_optional_equals()?;
         let value = self.scan_token_list_right_hand_side(owner, false)?;
         Ok(ScannedTokenRegisterAssignment {
             index,
@@ -79,7 +79,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         ),
         CommandError,
     > {
-        self.scan_optional_equals_retained().into_result()?;
+        self.scan_optional_equals()?;
         let value = self.scan_token_list_right_hand_side(owner, false)?;
         Ok((value.tokens, value.source))
     }
@@ -104,7 +104,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         parameter: TokParam,
         owner: Symbol,
     ) -> Result<ScannedTokenParameterAssignment<G>, CommandError> {
-        self.scan_optional_equals_retained().into_result()?;
+        self.scan_optional_equals()?;
         let right_hand_side =
             self.scan_token_list_right_hand_side(owner, parameter == TokParam::OUTPUT)?;
         Ok(ScannedTokenParameterAssignment {
@@ -142,8 +142,7 @@ impl<G> CommandProcessor<'_, '_, G> {
                 // e-TeX 2.6 [49.1227] widens this RHS enquiry alongside
                 // [49.1226]'s assignment target; both select the same sparse
                 // token-register namespace.
-                let result = self.scan_profile_register_index_retained();
-                let index = result.into_result()?;
+                let index = self.scan_profile_register_index()?;
                 return Ok(self.token_register_rhs(index));
             }
             Meaning::ToksRegister(index) => {

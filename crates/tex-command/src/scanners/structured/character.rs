@@ -7,8 +7,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// only then `do_assignments`, so the accent code is the whole of what the
     /// command layer owns before the executor takes over.
     pub fn scan_accent(&mut self) -> Result<ScannedAccent, CommandError> {
-        let result = self.scan_integer_retained();
-        let accent = result.into_result()?;
+        let accent = self.scan_integer()?;
         Ok(ScannedAccent {
             accent: accent.value,
             accent_provenance: StructuredProvenance {
@@ -63,8 +62,7 @@ impl<G> CommandProcessor<'_, '_, G> {
                 })
             }
             Some(Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Char)) => {
-                let result = self.scan_integer_retained();
-                let character = u8::try_from(result.into_result()?.value)
+                let character = u8::try_from(self.scan_integer()?.value)
                     .map_err(|_| CommandError::input_invariant())?;
                 Ok(ScannedAccentBase::Character {
                     character,

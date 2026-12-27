@@ -69,10 +69,7 @@ struct ResidentPromotion<G> {
 }
 
 impl<G> ResidentPromotion<G> {
-    fn new(
-        tokens: &[AttemptTokenListId],
-        definitions: &[AttemptDefinitionId],
-    ) -> Self {
+    fn new(tokens: &[AttemptTokenListId], definitions: &[AttemptDefinitionId]) -> Self {
         Self {
             tokens: tokens.iter().copied().map(ResidentRoot::Attempt).collect(),
             definitions: definitions

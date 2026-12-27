@@ -42,75 +42,6 @@ pub(crate) struct InlineKeyword {
     len: u8,
 }
 
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) enum DimensionUnitProgress<G> {
-    Fraction {
-        special_fil: bool,
-    },
-    SpecialFilF,
-    SpecialFilI,
-    SpecialFilL,
-    InfiniteSuffix {
-        order: Order,
-    },
-    ProbeLeading,
-    ProbeInternal {
-        command: CurrentCommand<G>,
-    },
-    Keyword {
-        cursor: u8,
-        magnification: Option<i32>,
-    },
-    InternalOptionalSpace {
-        unit: Scaled,
-    },
-}
-
-impl<G> Clone for DimensionUnitProgress<G> {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Fraction { special_fil } => Self::Fraction {
-                special_fil: *special_fil,
-            },
-            Self::SpecialFilF => Self::SpecialFilF,
-            Self::SpecialFilI => Self::SpecialFilI,
-            Self::SpecialFilL => Self::SpecialFilL,
-            Self::InfiniteSuffix { order } => Self::InfiniteSuffix { order: *order },
-            Self::ProbeLeading => Self::ProbeLeading,
-            Self::ProbeInternal { command } => Self::ProbeInternal {
-                command: command.clone(),
-            },
-            Self::Keyword {
-                cursor,
-                magnification,
-            } => Self::Keyword {
-                cursor: *cursor,
-                magnification: *magnification,
-            },
-            Self::InternalOptionalSpace { unit } => Self::InternalOptionalSpace { unit: *unit },
-        }
-    }
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct PendingDimensionUnits<G> {
-    integer: i32,
-    fraction: [u8; 17],
-    fraction_len: u8,
-    progress: DimensionUnitProgress<G>,
-}
-
-impl<G> Clone for PendingDimensionUnits<G> {
-    fn clone(&self) -> Self {
-        Self {
-            integer: self.integer,
-            fraction: self.fraction,
-            fraction_len: self.fraction_len,
-            progress: self.progress.clone(),
-        }
-    }
-}
-
 impl InlineKeyword {
     fn parse(keyword: &str) -> Result<Self, CommandError> {
         if !keyword.is_ascii() || keyword.len() > KEYWORD_PREFIX_INLINE_CAPACITY {
@@ -197,344 +128,6 @@ pub struct ScannedScalar<T> {
     pub value: T,
     pub recovery: ScalarRecovery,
     pub provenance: ScalarProvenance,
-}
-
-/// Result of an executor-facing scalar scan.
-///
-/// Resource acquisition unwinds the ordinary scanner call. The host retries
-/// the complete checkpoint, so no scanner capability crosses this boundary.
-#[must_use]
-#[derive(Debug)]
-pub enum RetainedScalarScan<T> {
-    Complete(T),
-    Failed(CommandError),
-}
-
-/// Reusable destination for one synchronous scalar scan.
-///
-/// The caller owns this slot for the duration of the scan. A scanner writes
-/// one typed value or one cold error; the caller consumes that payload before
-/// starting another scalar operation. The slot never becomes a mailbox or an
-/// independently retained owner.
-#[derive(Debug, Default)]
-pub struct ScalarScanFrame {
-    value: Option<ScalarScanValue>,
-    error: Option<CommandError>,
-}
-
-#[derive(Debug)]
-enum ScalarScanValue {
-    Boolean(ScannedScalar<bool>),
-    Integer(ScannedScalar<i32>),
-    Dimension(ScannedScalar<Scaled>),
-    Glue(ScannedScalar<GlueSpec>),
-    Internal(ScannedScalar<InternalValue>),
-    OptionalInternal(Option<InternalValue>),
-    Character(char),
-    Register(u16),
-    Restricted(crate::RestrictedInteger),
-    Font(FontId),
-    FileName(crate::ScannedFileName),
-}
-
-/// Payload-free outcome of a scan into [`ScalarScanFrame`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ScalarScanStatus {
-    Complete,
-    Failed,
-}
-
-impl ScalarScanFrame {
-    pub fn is_empty(&self) -> bool {
-        self.value.is_none() && self.error.is_none()
-    }
-
-    fn begin(&self) {
-        assert!(
-            self.is_empty(),
-            "a scalar result must be consumed before the operation frame is reused"
-        );
-    }
-
-    fn put_value(&mut self, value: ScalarScanValue) {
-        debug_assert!(self.value.is_none() && self.error.is_none());
-        self.value = Some(value);
-    }
-
-    fn put_error(&mut self, error: CommandError) {
-        debug_assert!(self.value.is_none() && self.error.is_none());
-        self.error = Some(error);
-    }
-
-    pub fn take_error(&mut self) -> CommandError {
-        debug_assert!(self.value.is_none());
-        self.error
-            .take()
-            .expect("failed scalar scan stores its error in the operation frame")
-    }
-
-    pub fn take_boolean(&mut self) -> ScannedScalar<bool> {
-        match self.value.take() {
-            Some(ScalarScanValue::Boolean(value)) => value,
-            _ => panic!("completed boolean scan stores its typed result"),
-        }
-    }
-
-    pub fn take_integer(&mut self) -> ScannedScalar<i32> {
-        match self.value.take() {
-            Some(ScalarScanValue::Integer(value)) => value,
-            _ => panic!("completed integer scan stores its typed result"),
-        }
-    }
-
-    pub fn take_dimension(&mut self) -> ScannedScalar<Scaled> {
-        match self.value.take() {
-            Some(ScalarScanValue::Dimension(value)) => value,
-            _ => panic!("completed dimension scan stores its typed result"),
-        }
-    }
-
-    pub fn take_glue(&mut self) -> ScannedScalar<GlueSpec> {
-        match self.value.take() {
-            Some(ScalarScanValue::Glue(value)) => value,
-            _ => panic!("completed glue scan stores its typed result"),
-        }
-    }
-
-    pub fn take_internal(&mut self) -> ScannedScalar<InternalValue> {
-        match self.value.take() {
-            Some(ScalarScanValue::Internal(value)) => value,
-            _ => panic!("completed internal-value scan stores its typed result"),
-        }
-    }
-
-    pub fn take_optional_internal(&mut self) -> Option<InternalValue> {
-        match self.value.take() {
-            Some(ScalarScanValue::OptionalInternal(value)) => value,
-            _ => panic!("completed internal-value probe stores its typed result"),
-        }
-    }
-
-    pub fn take_character(&mut self) -> char {
-        match self.value.take() {
-            Some(ScalarScanValue::Character(value)) => value,
-            _ => panic!("completed character scan stores its typed result"),
-        }
-    }
-
-    pub fn take_register(&mut self) -> u16 {
-        match self.value.take() {
-            Some(ScalarScanValue::Register(value)) => value,
-            _ => panic!("completed register scan stores its typed result"),
-        }
-    }
-
-    pub fn take_restricted(&mut self) -> crate::RestrictedInteger {
-        match self.value.take() {
-            Some(ScalarScanValue::Restricted(value)) => value,
-            _ => panic!("completed restricted-integer scan stores its typed result"),
-        }
-    }
-
-    pub fn take_font(&mut self) -> FontId {
-        match self.value.take() {
-            Some(ScalarScanValue::Font(value)) => value,
-            _ => panic!("completed font scan stores its typed result"),
-        }
-    }
-
-    pub fn take_file_name(&mut self) -> crate::ScannedFileName {
-        match self.value.take() {
-            Some(ScalarScanValue::FileName(value)) => value,
-            _ => panic!("completed filename scan stores its typed result"),
-        }
-    }
-}
-
-/// Compact outcome of a scalar call whose payload remains in its caller's
-/// bounded frame.
-///
-/// Keeping the status separate from [`CommandError`] prevents every
-/// successful nested scalar scan from moving the error-sized return carrier.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ScalarCallStatus {
-    Complete,
-    Failed,
-}
-
-/// Caller-owned destination for one synchronous scalar result.
-///
-/// The value and error have disjoint slots so a successful call moves only
-/// `T`. A real failure or suspension moves the error once at that cold edge.
-/// The frame is call-local and retains no allocation or append arena.
-pub(crate) struct ScalarCallFrame<T> {
-    value: Option<T>,
-    error: Option<CommandError>,
-}
-
-/// Static destination used by both an executor-owned scalar frame and a
-/// nested call-local scalar. The scanner drives either destination directly;
-/// no successful value or cold error passes through an intermediate carrier.
-pub(super) trait ScalarCallDestination<T> {
-    fn put_complete(&mut self, value: T);
-    fn put_error(&mut self, error: CommandError);
-}
-
-impl<T> Default for ScalarCallFrame<T> {
-    fn default() -> Self {
-        Self {
-            value: None,
-            error: None,
-        }
-    }
-}
-
-impl<T> ScalarCallFrame<T> {
-    pub(crate) fn put_complete(&mut self, value: T) {
-        debug_assert!(self.value.is_none() && self.error.is_none());
-        self.value = Some(value);
-    }
-
-    pub(crate) fn put_error(&mut self, error: CommandError) {
-        debug_assert!(self.value.is_none() && self.error.is_none());
-        self.error = Some(error);
-    }
-
-    pub(crate) fn take_complete(&mut self) -> T {
-        debug_assert!(self.error.is_none());
-        self.value
-            .take()
-            .expect("complete scalar call stores its value")
-    }
-
-    pub(crate) fn take_error(&mut self) -> CommandError {
-        debug_assert!(self.value.is_none());
-        self.error
-            .take()
-            .expect("failed scalar call stores its error")
-    }
-}
-
-impl<T> ScalarCallDestination<T> for ScalarCallFrame<T> {
-    fn put_complete(&mut self, value: T) {
-        Self::put_complete(self, value);
-    }
-
-    fn put_error(&mut self, error: CommandError) {
-        Self::put_error(self, error);
-    }
-}
-
-macro_rules! impl_scalar_frame_destination {
-    ($value:ty, $variant:path) => {
-        impl ScalarCallDestination<$value> for ScalarScanFrame {
-            fn put_complete(&mut self, value: $value) {
-                self.put_value($variant(value));
-            }
-
-            fn put_error(&mut self, error: CommandError) {
-                Self::put_error(self, error);
-            }
-        }
-    };
-}
-
-impl_scalar_frame_destination!(ScannedScalar<bool>, ScalarScanValue::Boolean);
-impl_scalar_frame_destination!(ScannedScalar<i32>, ScalarScanValue::Integer);
-
-/// Extracts a compact scalar call inside a legacy `Result`-returning scanner.
-/// Only a real cold error moves [`CommandError`] into the caller's return.
-macro_rules! scalar_value_or_return {
-    ($call:ident, $status:expr) => {{
-        match $status {
-            ScalarCallStatus::Complete => $call.take_complete(),
-            ScalarCallStatus::Failed => {
-                return Err($call.take_error());
-            }
-        }
-    }};
-}
-
-/// Publishes one legacy scanner `Result` into the caller-owned scalar frame.
-///
-/// The match remains at the producing call site so the successful ABI never
-/// materializes an error-sized return carrier at a second boundary.
-macro_rules! publish_scalar_result {
-    ($processor:expr, $call:ident, $result:expr $(,)?) => {{
-        match $result {
-            Ok(value) => {
-                let mut terminal_error = None;
-                let status = $processor.finish_scalar_success(&mut terminal_error);
-                if status == ScalarCallStatus::Complete {
-                    $call.put_complete(value);
-                } else {
-                    $call.put_error(
-                        terminal_error
-                            .take()
-                            .expect("failed scalar completion stores its error"),
-                    );
-                }
-                status
-            }
-            Err(error) => {
-                let mut terminal_error = None;
-                let status = $processor.finish_scalar_error(error, &mut terminal_error);
-                $call.put_error(
-                    terminal_error
-                        .take()
-                        .expect("failed scalar call stores its error"),
-                );
-                status
-            }
-        }
-    }};
-}
-
-/// Finishes a legacy `Result`-returning scalar entry point in place.
-///
-/// Unlike a generic value-taking helper, this expansion does not introduce a
-/// second `Result<T, CommandError>` handoff on the successful path.
-macro_rules! finish_scalar_result {
-    ($processor:expr, $result:expr $(,)?) => {{
-        match $result {
-            Ok(value) => {
-                let mut terminal_error = None;
-                match $processor.finish_scalar_success(&mut terminal_error) {
-                    ScalarCallStatus::Complete => Ok(value),
-                    ScalarCallStatus::Failed => Err(terminal_error
-                        .take()
-                        .expect("failed scalar completion stores its error")),
-                }
-            }
-            Err(error) => {
-                let mut terminal_error = None;
-                $processor.finish_scalar_error(error, &mut terminal_error);
-                Err(terminal_error
-                    .take()
-                    .expect("failed scalar call stores its error"))
-            }
-        }
-    }};
-}
-
-impl<T> RetainedScalarScan<T> {
-    /// Convert the cold result of a synchronous scalar scan into the ordinary
-    /// command error boundary.  Resource failures have already unwound the
-    /// scanner call and are retried from the host checkpoint; no scanner
-    /// continuation is retained here.
-    pub(crate) fn into_result(self) -> Result<T, CommandError> {
-        match self {
-            Self::Complete(value) => Ok(value),
-            Self::Failed(error) => Err(error),
-        }
-    }
-
-    pub fn map<U>(self, map: impl FnOnce(T) -> U) -> RetainedScalarScan<U> {
-        match self {
-            Self::Complete(value) => RetainedScalarScan::Complete(map(value)),
-            Self::Failed(error) => RetainedScalarScan::Failed(error),
-        }
-    }
 }
 
 /// A value accepted by TeX's internal-quantity scanner.
@@ -767,272 +360,32 @@ struct ScannedUnits {
 
 impl<G> CommandProcessor<'_, '_, G> {
     fn scan_font_selector_child(&mut self) -> Result<FontId, CommandError> {
-        match self.scan_font_selector_retained() {
-            RetainedScalarScan::Complete(font) => Ok(font),
-            RetainedScalarScan::Failed(error) => Err(error),
-        }
+        Ok(self.scan_font_selector()?)
     }
 
-    pub(crate) fn detach_retained_scalar<T>(
-        &mut self,
-        result: Result<T, CommandError>,
-    ) -> RetainedScalarScan<T> {
-        match result {
-            Ok(value) => RetainedScalarScan::Complete(value),
-            Err(error) => RetainedScalarScan::Failed(error),
-        }
-    }
-
-    pub fn scan_optional_equals_retained(&mut self) -> RetainedScalarScan<ScannedScalar<bool>> {
-        let result = self.scan_optional_equals();
-        self.detach_retained_scalar(result)
-    }
-
-    pub fn scan_keyword_retained(
-        &mut self,
-        keyword: &str,
-    ) -> RetainedScalarScan<ScannedScalar<bool>> {
-        let result = self.scan_keyword(keyword);
-        self.detach_retained_scalar(result)
-    }
-
-    pub fn scan_integer_retained(&mut self) -> RetainedScalarScan<ScannedScalar<i32>> {
-        match self.scan_integer_with_resource_continuation() {
-            Ok(value) => RetainedScalarScan::Complete(value),
-            Err(error) => self.finish_retained_integer_error(error),
-        }
-    }
-
-    /// Scans the integer value needed by the recursive conditional lane. The
-    /// scalar-only result keeps the full retained result out of the caller
-    /// while preserving the same resource-failure cleanup as the public
-    /// retained entry.
+    /// Scans the integer value needed by the recursive conditional lane.
     #[inline(never)]
     pub(crate) fn scan_integer_value_for_condition(&mut self) -> Result<i32, CommandError> {
-        match self.scan_integer_with_resource_continuation() {
-            Ok(value) => Ok(value.value),
-            Err(error) => {
-                if error.is_resource_suspension() {
-                    let _ = self.command.scratch.unwind_resource_failure();
-                }
-                Err(error)
-            }
-        }
+        Ok(self.scan_integer()?.value)
     }
 
-    pub fn scan_dimension_retained(&mut self) -> RetainedScalarScan<ScannedScalar<Scaled>> {
-        let result = self.scan_dimension();
-        self.detach_retained_scalar(result)
-    }
-
-    pub fn scan_mu_dimension_retained(&mut self) -> RetainedScalarScan<ScannedScalar<Scaled>> {
-        let result = self.scan_mu_dimension();
-        self.detach_retained_scalar(result)
-    }
-
-    pub fn scan_glue_retained(&mut self, mu: bool) -> RetainedScalarScan<ScannedScalar<GlueSpec>> {
-        let result = self.scan_glue(mu);
-        self.detach_retained_scalar(result)
-    }
-
-    fn publish_scalar_result<T>(
-        &mut self,
-        frame: &mut ScalarScanFrame,
-        result: Result<T, CommandError>,
-        wrap: impl FnOnce(T) -> ScalarScanValue,
-    ) -> ScalarScanStatus {
-        frame.begin();
-        match result {
-            Ok(value) => {
-                frame.put_value(wrap(value));
-                ScalarScanStatus::Complete
-            }
-            Err(error) => {
-                frame.put_error(error);
-                ScalarScanStatus::Failed
-            }
-        }
-    }
-
-    fn publish_retained_scalar_frame<T>(
-        &mut self,
-        frame: &mut ScalarScanFrame,
-        result: RetainedScalarScan<T>,
-        wrap: impl FnOnce(T) -> ScalarScanValue,
-    ) -> ScalarScanStatus {
-        frame.begin();
-        match result {
-            RetainedScalarScan::Complete(value) => {
-                frame.put_value(wrap(value));
-                ScalarScanStatus::Complete
-            }
-            RetainedScalarScan::Failed(error) => {
-                frame.put_error(error);
-                ScalarScanStatus::Failed
-            }
-        }
-    }
-
-    pub fn scan_optional_equals_into(&mut self, frame: &mut ScalarScanFrame) -> ScalarScanStatus {
-        frame.begin();
-        let status = self.scan_optional_equals_into_call(frame);
-        self.scalar_scan_status(status)
-    }
-
-    pub fn scan_keyword_into(
-        &mut self,
-        keyword: &str,
-        frame: &mut ScalarScanFrame,
-    ) -> ScalarScanStatus {
-        frame.begin();
-        let status = self.scan_keyword_into_call(keyword, frame);
-        self.scalar_scan_status(status)
-    }
-
-    pub fn scan_integer_into(&mut self, frame: &mut ScalarScanFrame) -> ScalarScanStatus {
-        frame.begin();
-        let status = self.scan_integer(frame);
-        self.scalar_scan_status(status)
-    }
-
-    pub fn scan_dimension_into(&mut self, frame: &mut ScalarScanFrame) -> ScalarScanStatus {
-        let result = self.scan_dimension();
-        self.publish_scalar_result(frame, result, ScalarScanValue::Dimension)
-    }
-
-    pub fn scan_mu_dimension_into(&mut self, frame: &mut ScalarScanFrame) -> ScalarScanStatus {
-        let result = self.scan_mu_dimension();
-        self.publish_scalar_result(frame, result, ScalarScanValue::Dimension)
-    }
-
-    pub fn scan_glue_into(&mut self, mu: bool, frame: &mut ScalarScanFrame) -> ScalarScanStatus {
-        let result = self.scan_glue(mu);
-        self.publish_scalar_result(frame, result, ScalarScanValue::Glue)
-    }
-
-    pub fn scan_internal_value_or_zero_into(
-        &mut self,
-        frame: &mut ScalarScanFrame,
-    ) -> ScalarScanStatus {
-        let result = self.scan_internal_value_or_zero();
-        self.publish_scalar_result(frame, result, ScalarScanValue::Internal)
-    }
-
-    pub fn scan_the_internal_value_into(
-        &mut self,
-        target: &CurrentCommand<G>,
-        frame: &mut ScalarScanFrame,
-    ) -> ScalarScanStatus {
-        let result = self.scan_the_internal_value(target);
-        self.publish_scalar_result(frame, result, ScalarScanValue::OptionalInternal)
-    }
-
-    pub fn scan_character_number_into(&mut self, frame: &mut ScalarScanFrame) -> ScalarScanStatus {
-        let result = self.scan_character_number_retained();
-        self.publish_retained_scalar_frame(frame, result, ScalarScanValue::Character)
-    }
-
-    pub fn scan_profile_register_index_into(
-        &mut self,
-        frame: &mut ScalarScanFrame,
-    ) -> ScalarScanStatus {
-        let result = self.scan_profile_register_index_retained();
-        self.publish_retained_scalar_frame(frame, result, ScalarScanValue::Register)
-    }
-
-    pub fn scan_eight_bit_register_index_into(
-        &mut self,
-        frame: &mut ScalarScanFrame,
-    ) -> ScalarScanStatus {
-        let result = self.scan_eight_bit_register_index_retained();
-        self.publish_retained_scalar_frame(frame, result, ScalarScanValue::Register)
-    }
-
-    pub fn scan_extended_register_index_into(
-        &mut self,
-        frame: &mut ScalarScanFrame,
-    ) -> ScalarScanStatus {
-        let result = self.scan_extended_register_index_retained();
-        self.publish_retained_scalar_frame(frame, result, ScalarScanValue::Register)
-    }
-
-    pub fn scan_restricted_integer_into(
-        &mut self,
-        class: crate::RestrictedIntegerClass,
-        frame: &mut ScalarScanFrame,
-    ) -> ScalarScanStatus {
-        let result = self.scan_restricted_integer_retained(class);
-        self.publish_retained_scalar_frame(frame, result, ScalarScanValue::Restricted)
-    }
-
-    pub fn scan_font_selector_into(&mut self, frame: &mut ScalarScanFrame) -> ScalarScanStatus {
-        let result = self.scan_font_selector_retained();
-        self.publish_retained_scalar_frame(frame, result, ScalarScanValue::Font)
-    }
-
-    pub fn scan_file_name_into(&mut self, frame: &mut ScalarScanFrame) -> ScalarScanStatus {
-        let result = self.scan_file_name_retained();
-        self.publish_retained_scalar_frame(frame, result, ScalarScanValue::FileName)
-    }
-
-    /// Preserves the ordinary scalar error cleanup for the compact retained
-    /// integer entry without allocating its success-path call frame.
     #[cold]
     #[inline(never)]
-    fn finish_retained_integer_error(
-        &mut self,
-        error: CommandError,
-    ) -> RetainedScalarScan<ScannedScalar<i32>> {
+    pub(crate) fn finish_boxed_scalar_error(&mut self, error: CommandError) -> Box<CommandError> {
         if error.is_resource_suspension() {
             let _ = self.command.scratch.unwind_resource_failure();
         }
-        RetainedScalarScan::Failed(error)
+        Box::new(error)
     }
 
-    fn scalar_scan_status(&self, status: ScalarCallStatus) -> ScalarScanStatus {
-        match status {
-            ScalarCallStatus::Complete => ScalarScanStatus::Complete,
-            ScalarCallStatus::Failed => ScalarScanStatus::Failed,
+    pub(crate) fn finish_boxed_scalar_call<T>(
+        &mut self,
+        result: Result<T, CommandError>,
+    ) -> Result<T, Box<CommandError>> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.finish_boxed_scalar_error(error)),
         }
-    }
-
-    fn finish_scalar_success(
-        &mut self,
-        terminal_error: &mut Option<CommandError>,
-    ) -> ScalarCallStatus {
-        let _ = terminal_error;
-        ScalarCallStatus::Complete
-    }
-
-    fn finish_scalar_error(
-        &mut self,
-        error: CommandError,
-        terminal_error: &mut Option<CommandError>,
-    ) -> ScalarCallStatus {
-        // Resource failures leave the scanner immediately.  The enclosing
-        // host checkpoint retries the complete command, so keeping a typed
-        // scalar phase here would retain a second copy of the parser stack.
-        // The processor drop hook clears any transient child/control rows.
-        if error.is_resource_suspension() {
-            let _ = self.command.scratch.unwind_resource_failure();
-        }
-        *terminal_error = Some(error);
-        ScalarCallStatus::Failed
-    }
-
-    fn finish_scalar_destination_error<T>(
-        &mut self,
-        error: CommandError,
-        destination: &mut impl ScalarCallDestination<T>,
-    ) -> ScalarCallStatus {
-        let mut terminal_error = None;
-        let status = self.finish_scalar_error(error, &mut terminal_error);
-        destination.put_error(
-            terminal_error
-                .take()
-                .expect("failed scalar call stores its error"),
-        );
-        status
     }
 
     /// Finishes a value-returning structured scanner at the ordinary error
@@ -1042,51 +395,38 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         result: Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        finish_scalar_result!(self, result)
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                if error.is_resource_suspension() {
+                    let _ = self.command.scratch.unwind_resource_failure();
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Consumes TeX82 §405's other-category optional equals sign, after spaces.
-    fn scan_optional_equals(&mut self) -> Result<ScannedScalar<bool>, CommandError> {
-        let mut call = ScalarCallFrame::default();
-        match self.scan_optional_equals_into_call(&mut call) {
-            ScalarCallStatus::Complete => Ok(call.take_complete()),
-            ScalarCallStatus::Failed => Err(call.take_error()),
-        }
-    }
-
-    fn scan_optional_equals_into_call(
-        &mut self,
-        call: &mut impl ScalarCallDestination<ScannedScalar<bool>>,
-    ) -> ScalarCallStatus {
-        macro_rules! fail {
-            ($error:expr) => {{
-                call.put_error($error);
-                return ScalarCallStatus::Failed;
-            }};
-        }
-
+    pub fn scan_optional_equals(&mut self) -> Result<ScannedScalar<bool>, Box<CommandError>> {
         let mut provenance = OriginId::UNKNOWN;
         loop {
             let mut command = None;
             let delivery = match self.request_expanded_hot_token(&mut command) {
                 Ok(delivery) => delivery,
-                Err(error) => {
-                    return self.finish_scalar_destination_error(error, call);
-                }
+                Err(error) => return Err(self.finish_boxed_scalar_error(error)),
             };
             let command = match delivery {
                 DeliveryStatus::Command => {
                     command.expect("command delivery initializes destination")
                 }
                 DeliveryStatus::End => {
-                    call.put_complete(ScannedScalar {
+                    return Ok(ScannedScalar {
                         value: false,
                         recovery: ScalarRecovery::None,
                         provenance: ScalarProvenance {
                             primary: provenance,
                         },
                     });
-                    return ScalarCallStatus::Complete;
                 }
                 _ => unreachable!("ordinary expanded delivery returns only commands"),
             };
@@ -1105,27 +445,23 @@ impl<G> CommandProcessor<'_, '_, G> {
                     ch: '=',
                     cat: Catcode::Other,
                 }) => {
-                    call.put_complete(ScannedScalar {
+                    return Ok(ScannedScalar {
                         value: true,
                         recovery: ScalarRecovery::None,
                         provenance: ScalarProvenance {
                             primary: provenance,
                         },
                     });
-                    return ScalarCallStatus::Complete;
                 }
                 _ => {
-                    if let Err(error) = self.back_input_hot(command) {
-                        fail!(error);
-                    }
-                    call.put_complete(ScannedScalar {
+                    self.back_input_hot(command)?;
+                    return Ok(ScannedScalar {
                         value: false,
                         recovery: ScalarRecovery::None,
                         provenance: ScalarProvenance {
                             primary: provenance,
                         },
                     });
-                    return ScalarCallStatus::Complete;
                 }
             }
         }
@@ -1169,30 +505,11 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// The comparison itself is on `cur_chr` alone, so a keyword letter
     /// matches under any category code, and `cur_chr-"a"+"A"` accepts the
     /// uppercase form of tex.web's all-lowercase keywords.
-    fn scan_keyword(&mut self, keyword: &str) -> Result<ScannedScalar<bool>, CommandError> {
-        let mut call = ScalarCallFrame::default();
-        match self.scan_keyword_into_call(keyword, &mut call) {
-            ScalarCallStatus::Complete => Ok(call.take_complete()),
-            ScalarCallStatus::Failed => Err(call.take_error()),
-        }
-    }
-
-    fn scan_keyword_into_call(
+    pub fn scan_keyword(
         &mut self,
         keyword: &str,
-        call: &mut impl ScalarCallDestination<ScannedScalar<bool>>,
-    ) -> ScalarCallStatus {
-        macro_rules! fail {
-            ($error:expr) => {{
-                call.put_error($error);
-                return ScalarCallStatus::Failed;
-            }};
-        }
-
-        let keyword = match InlineKeyword::parse(keyword) {
-            Ok(keyword) => keyword,
-            Err(error) => fail!(error),
-        };
+    ) -> Result<ScannedScalar<bool>, Box<CommandError>> {
+        let keyword = InlineKeyword::parse(keyword)?;
         // `link(backup_head)`: the tokens matched so far, in delivery order.
         let mut matched = MatchedKeywordPrefix {
             inline: smallvec::SmallVec::new(),
@@ -1205,9 +522,7 @@ impl<G> CommandProcessor<'_, '_, G> {
             let mut command = None;
             let delivery = match self.request_expanded_hot_token(&mut command) {
                 Ok(delivery) => delivery,
-                Err(error) => {
-                    return self.finish_scalar_destination_error(error, call);
-                }
+                Err(error) => return Err(self.finish_boxed_scalar_error(error)),
             };
             let command = match delivery {
                 DeliveryStatus::Command => {
@@ -1220,8 +535,7 @@ impl<G> CommandProcessor<'_, '_, G> {
                     if !matched.is_empty() {
                         self.back_matched_keyword_prefix(matched);
                     }
-                    call.put_complete(Self::keyword_result(false, provenance));
-                    return ScalarCallStatus::Complete;
+                    return Ok(Self::keyword_result(false, provenance));
                 }
                 _ => unreachable!("ordinary expanded delivery returns only commands"),
             };
@@ -1248,20 +562,16 @@ impl<G> CommandProcessor<'_, '_, G> {
                 // `(cur_cmd<>spacer)or(p<>backup_head)` is false: §407 drops
                 // the space and rereads without advancing `k`.
             } else {
-                if let Err(error) = self.back_input_hot(command) {
-                    fail!(error);
-                }
+                self.back_input_hot(command)?;
                 if !matched.is_empty() {
                     self.back_matched_keyword_prefix(matched);
                 }
-                call.put_complete(Self::keyword_result(false, provenance));
-                return ScalarCallStatus::Complete;
+                return Ok(Self::keyword_result(false, provenance));
             }
         }
         // `flush_list(link(backup_head))`: a complete match consumes its
         // tokens outright.
-        call.put_complete(Self::keyword_result(true, provenance));
-        ScalarCallStatus::Complete
+        Ok(Self::keyword_result(true, provenance))
     }
 
     /// §407's `back_list(link(backup_head))`, over commands rather than raw
@@ -1280,12 +590,9 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 
     /// Scans an integer or an internal integer quantity.
-    fn scan_integer(
-        &mut self,
-        call: &mut impl ScalarCallDestination<ScannedScalar<i32>>,
-    ) -> ScalarCallStatus {
+    pub fn scan_integer(&mut self) -> Result<ScannedScalar<i32>, Box<CommandError>> {
         let result = self.scan_integer_with_resource_continuation();
-        publish_scalar_result!(self, call, result)
+        self.finish_boxed_scalar_call(result)
     }
 
     fn scan_integer_with_resource_continuation(
@@ -1404,13 +711,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         // dimension step because `\z@` is a dimension register, not a numeric
         // literal; `\ifnum\parskip>0` and `\count0=\skip3` rely on the glue
         // step.
-        let mut internal_call = ScalarCallFrame::default();
-        let internal_status =
-            self.scan_something_internal(&first, InternalLevel::Integer, false, &mut internal_call);
-        let internal = match internal_status {
-            ScalarCallStatus::Complete => internal_call.take_complete(),
-            ScalarCallStatus::Failed => return Err(internal_call.take_error()),
-        };
+        let internal = self.scan_something_internal(&first, InternalLevel::Integer, false)?;
         let (value, radix, recovery) = match internal {
             InternalScan::Value(InternalValue::Integer(value)) => {
                 (value, NO_RADIX, ScalarRecovery::None)
@@ -1534,15 +835,17 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 
     /// Scans a dimension or an internal dimension quantity.
-    fn scan_dimension(&mut self) -> Result<ScannedScalar<Scaled>, CommandError> {
-        Ok(self.scan_dimension_with_order(false, false)?.0)
+    pub fn scan_dimension(&mut self) -> Result<ScannedScalar<Scaled>, Box<CommandError>> {
+        let result = self.scan_dimension_with_order(false, false).map(|(v, _)| v);
+        self.finish_boxed_scalar_call(result)
     }
 
     /// Scans a dimension requiring TeX's `mu` unit. This is public only at
     /// the command-scanner boundary; replay receives the completed scaled
     /// value and never performs unit recognition itself.
-    fn scan_mu_dimension(&mut self) -> Result<ScannedScalar<Scaled>, CommandError> {
-        Ok(self.scan_dimension_with_order(false, true)?.0)
+    pub fn scan_mu_dimension(&mut self) -> Result<ScannedScalar<Scaled>, Box<CommandError>> {
+        let result = self.scan_dimension_with_order(false, true).map(|(v, _)| v);
+        self.finish_boxed_scalar_call(result)
     }
 
     fn scan_dimension_with_order(
@@ -1551,7 +854,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         mu: bool,
     ) -> Result<(ScannedScalar<Scaled>, Order), CommandError> {
         let result = self.scan_dimension_from_leading(false, OriginId::UNKNOWN, allow_infinite, mu);
-        finish_scalar_result!(self, result)
+        self.finish_scalar_call(result)
     }
 
     fn scan_dimension_from_leading(
@@ -1626,11 +929,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         } else {
             InternalLevel::Dimension
         };
-        let mut internal_call = ScalarCallFrame::default();
-        let internal = scalar_value_or_return!(
-            internal_call,
-            self.scan_something_internal(&first, level, false, &mut internal_call)
-        );
+        let internal = self.scan_something_internal(&first, level, false)?;
         match internal {
             InternalScan::Value(value) => match self.fetch_internal_dimension(value, mu)? {
                 InternalDimension::Complete(value) => self.finish_dimension(
@@ -1693,8 +992,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         mu: bool,
     ) -> Result<(ScannedScalar<Scaled>, Order), CommandError> {
         self.last_integer_terminator = None;
-        let mut integer_call = ScalarCallFrame::default();
-        let integer = scalar_value_or_return!(integer_call, self.scan_integer(&mut integer_call));
+        let integer = self.scan_integer()?;
         let decimal = self
             .last_integer_terminator
             .as_ref()
@@ -1731,56 +1029,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         mu: bool,
         recovery: ScalarRecovery,
     ) -> Result<(ScannedScalar<Scaled>, Order), CommandError> {
-        let flip = integer < 0;
-        let integer = if flip {
-            integer.saturating_neg()
-        } else {
-            integer
-        };
-        let special_fil = allow_infinite
-            && !decimal
-            && self
-                .last_integer_terminator
-                .as_ref()
-                .is_some_and(|meaning| matches!(meaning, Meaning::CharToken { ch: 'f', .. }));
-        let progress = PendingDimensionUnits {
-            integer,
-            fraction: [0; 17],
-            fraction_len: 0,
-            progress: if decimal {
-                DimensionUnitProgress::Fraction { special_fil }
-            } else if special_fil {
-                DimensionUnitProgress::SpecialFilF
-            } else if allow_infinite {
-                DimensionUnitProgress::Keyword {
-                    cursor: 0,
-                    magnification: None,
-                }
-            } else {
-                DimensionUnitProgress::ProbeLeading
-            },
-        };
-        self.scan_dimension_units_from(
-            progress,
-            negative ^ flip,
-            provenance,
-            allow_infinite,
-            mu,
-            recovery,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn scan_dimension_units_from(
-        &mut self,
-        progress: PendingDimensionUnits<G>,
-        negative: bool,
-        provenance: OriginId,
-        allow_infinite: bool,
-        mu: bool,
-        recovery: ScalarRecovery,
-    ) -> Result<(ScannedScalar<Scaled>, Order), CommandError> {
-        let units = self.scan_decimal_dimension_from(progress, allow_infinite, mu)?;
+        let (units, flip) = self.scan_units_after_integer(integer, decimal, allow_infinite, mu)?;
         // TeX82 §448's trailing `<Scan an optional space>` sits between the
         // unit scan and `attach_sign:`, so every path that reached
         // `attach_sign` by a `goto` -- §449's whole internal dimension and
@@ -1791,7 +1040,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         self.finish_dimension(
             units.value,
             units.order,
-            negative,
+            negative ^ flip,
             provenance,
             recovery,
             units.arith_error,
@@ -1946,12 +1195,12 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 
     /// Scans a normal or mu glue specification.
-    fn scan_glue(&mut self, mu: bool) -> Result<ScannedScalar<GlueSpec>, CommandError> {
+    pub fn scan_glue(&mut self, mu: bool) -> Result<ScannedScalar<GlueSpec>, Box<CommandError>> {
         self.scanned_glue_identity = None;
         self.scanned_glue_register = None;
         self.scanned_glue_shared_zero = false;
         let result = self.scan_glue_from_leading(mu, false, OriginId::UNKNOWN);
-        finish_scalar_result!(self, result)
+        self.finish_boxed_scalar_call(result)
     }
 
     fn scan_glue_from_leading(
@@ -2007,11 +1256,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         // one canonical backup/replay cycle before `scan_dimen` owns its
         // integer prefix; collapsing the probe loses that input lifecycle and
         // also prevents a direct `\skip` RHS from being accepted as glue.
-        let mut internal_call = ScalarCallFrame::default();
-        match scalar_value_or_return!(
-            internal_call,
-            self.scan_something_internal(&first, level, negative, &mut internal_call)
-        ) {
+        match self.scan_something_internal(&first, level, negative)? {
             // §461 is the one caller that passes §413's `negative` flag, so
             // §430 negates the committed value -- all three components of a
             // glue specification together -- before §413 returns.
@@ -2219,7 +1464,14 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// This operation owns the operand: §465 consumes an invalid target,
     /// reports `you_cant`,
     /// and publishes integer zero for both `\the` and `\showthe`.
-    fn scan_internal_value_or_zero(
+    pub fn scan_internal_value_or_zero(
+        &mut self,
+    ) -> Result<ScannedScalar<InternalValue>, Box<CommandError>> {
+        let result = self.scan_internal_value_or_zero_inner();
+        self.finish_boxed_scalar_call(result)
+    }
+
+    fn scan_internal_value_or_zero_inner(
         &mut self,
     ) -> Result<ScannedScalar<InternalValue>, CommandError> {
         let mut command = None;
@@ -2291,39 +1543,22 @@ impl<G> CommandProcessor<'_, '_, G> {
         })
     }
 
-    pub fn scan_internal_value_or_zero_retained(
-        &mut self,
-    ) -> RetainedScalarScan<ScannedScalar<InternalValue>> {
-        let result = self.scan_internal_value_or_zero();
-        self.detach_retained_scalar(result)
-    }
-
     /// Runs TeX82 §465's `scan_something_internal(tok_val,false)` on a target
     /// the caller already holds.
     ///
     /// `tok_val` is the top level, so §429's cascade never runs and a font
     /// identifier or token list is a value in its own right rather than §416's
     /// missing number. `None` is §413's "not an internal quantity" test.
-    fn scan_the_internal_value(
+    pub fn scan_the_internal_value(
         &mut self,
         target: &CurrentCommand<G>,
-    ) -> Result<Option<InternalValue>, CommandError> {
-        let mut internal_call = ScalarCallFrame::default();
-        match scalar_value_or_return!(
-            internal_call,
-            self.scan_something_internal(target, InternalLevel::Tokens, false, &mut internal_call,)
-        ) {
-            InternalScan::Value(value) => Ok(Some(value)),
-            InternalScan::NotInternal => Ok(None),
-        }
-    }
-
-    pub fn scan_the_internal_value_retained(
-        &mut self,
-        target: &CurrentCommand<G>,
-    ) -> RetainedScalarScan<Option<InternalValue>> {
-        let result = self.scan_the_internal_value(target);
-        self.detach_retained_scalar(result)
+    ) -> Result<Option<InternalValue>, Box<CommandError>> {
+        let result = match self.scan_something_internal(target, InternalLevel::Tokens, false) {
+            Ok(InternalScan::Value(value)) => Ok(Some(value)),
+            Ok(InternalScan::NotInternal) => Ok(None),
+            Err(error) => Err(error),
+        };
+        self.finish_boxed_scalar_call(result)
     }
 
     /// §445's `<Accumulate the constant until cur_tok is not a suitable
@@ -2445,328 +1680,6 @@ impl<G> CommandProcessor<'_, '_, G> {
             return Ok((0, ScalarRecovery::InsertedZero, false));
         }
         Ok((value, ScalarRecovery::None, true))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn scan_decimal_dimension_from(
-        &mut self,
-        mut pending: PendingDimensionUnits<G>,
-        allow_infinite: bool,
-        mu: bool,
-    ) -> Result<ScannedUnits, CommandError> {
-        loop {
-            match pending.progress {
-                DimensionUnitProgress::Fraction { special_fil } => {
-                    let mut command = None;
-                    let delivery = self.request_expanded_token(&mut command)?;
-                    let command = match delivery {
-                        DeliveryStatus::Command => {
-                            command.expect("command delivery initializes destination")
-                        }
-                        DeliveryStatus::End => {
-                            pending.progress = if special_fil {
-                                DimensionUnitProgress::SpecialFilF
-                            } else if allow_infinite {
-                                DimensionUnitProgress::Keyword {
-                                    cursor: 0,
-                                    magnification: None,
-                                }
-                            } else {
-                                DimensionUnitProgress::ProbeLeading
-                            };
-                            continue;
-                        }
-                        _ => unreachable!("ordinary expanded delivery returns only commands"),
-                    };
-                    match scalar_meaning(command.meaning()) {
-                        Meaning::CharToken {
-                            ch,
-                            cat: Catcode::Other,
-                        } if ch.is_ascii_digit() => {
-                            if usize::from(pending.fraction_len) < pending.fraction.len() {
-                                pending.fraction[usize::from(pending.fraction_len)] =
-                                    ch as u8 - b'0';
-                                pending.fraction_len += 1;
-                            }
-                        }
-                        _ => {
-                            self.back_input_unless_spacer(command)?;
-                            pending.progress = if special_fil {
-                                DimensionUnitProgress::SpecialFilF
-                            } else if allow_infinite {
-                                DimensionUnitProgress::Keyword {
-                                    cursor: 0,
-                                    magnification: None,
-                                }
-                            } else {
-                                DimensionUnitProgress::ProbeLeading
-                            };
-                        }
-                    }
-                }
-                DimensionUnitProgress::SpecialFilF => {
-                    self.expect_infinite_unit_character('f')?;
-                    pending.progress = DimensionUnitProgress::SpecialFilI;
-                }
-                DimensionUnitProgress::SpecialFilI => {
-                    self.expect_infinite_unit_character('i')?;
-                    pending.progress = DimensionUnitProgress::SpecialFilL;
-                }
-                DimensionUnitProgress::SpecialFilL => {
-                    self.expect_infinite_unit_character('l')?;
-                    pending.progress = DimensionUnitProgress::InfiniteSuffix { order: Order::Fil };
-                }
-                DimensionUnitProgress::InfiniteSuffix { mut order } => {
-                    if self.scan_keyword("l")?.value {
-                        if order == Order::Filll {
-                            self.excess_infinite_order_error()?;
-                        } else {
-                            order = raise_infinite_order(order);
-                        }
-                        pending.progress = DimensionUnitProgress::InfiniteSuffix { order };
-                    } else {
-                        let fraction = round_decimal_fraction(
-                            &pending.fraction[..usize::from(pending.fraction_len)],
-                        );
-                        return self.complete_decimal_dimension(
-                            pending.integer,
-                            fraction,
-                            DimensionUnit::Infinite(order),
-                            None,
-                        );
-                    }
-                }
-                DimensionUnitProgress::ProbeLeading => {
-                    let command = loop {
-                        let mut command = None;
-                        let delivery = self.request_expanded_token(&mut command)?;
-                        let command = match delivery {
-                            DeliveryStatus::Command => {
-                                command.expect("command delivery initializes destination")
-                            }
-                            DeliveryStatus::End => {
-                                pending.progress = DimensionUnitProgress::Keyword {
-                                    cursor: if mu { 4 } else { 1 },
-                                    magnification: None,
-                                };
-                                break None;
-                            }
-                            _ => {
-                                unreachable!("ordinary expanded delivery returns only commands")
-                            }
-                        };
-                        if !matches!(
-                            scalar_meaning(command.meaning()),
-                            Meaning::CharToken {
-                                cat: Catcode::Space,
-                                ..
-                            }
-                        ) {
-                            break Some(command);
-                        }
-                    };
-                    if let Some(command) = command {
-                        pending.progress = DimensionUnitProgress::ProbeInternal { command };
-                    }
-                }
-                DimensionUnitProgress::ProbeInternal { command } => {
-                    let level = if mu {
-                        InternalLevel::MuGlue
-                    } else {
-                        InternalLevel::Dimension
-                    };
-                    let mut internal_call = ScalarCallFrame::default();
-                    match scalar_value_or_return!(
-                        internal_call,
-                        self.scan_something_internal(&command, level, false, &mut internal_call,)
-                    ) {
-                        InternalScan::Value(value) => {
-                            if mu && !matches!(value, InternalValue::MuGlue(_)) {
-                                self.mu_error()?;
-                            }
-                            let unit = match value {
-                                InternalValue::Integer(value) => Scaled::from_raw(value),
-                                InternalValue::Dimension(value) => value,
-                                InternalValue::Glue(value) | InternalValue::MuGlue(value) => {
-                                    value.width
-                                }
-                                InternalValue::Font(_) | InternalValue::Tokens { .. } => {
-                                    unreachable!("internal-unit request recovers nonnumeric values")
-                                }
-                            };
-                            let fraction = round_decimal_fraction(
-                                &pending.fraction[..usize::from(pending.fraction_len)],
-                            );
-                            return self.complete_decimal_dimension(
-                                pending.integer,
-                                fraction,
-                                DimensionUnit::Internal(unit),
-                                None,
-                            );
-                        }
-                        InternalScan::NotInternal => {
-                            self.back_input(command)?;
-                            pending.progress = DimensionUnitProgress::Keyword {
-                                cursor: if mu { 4 } else { 1 },
-                                magnification: None,
-                            };
-                        }
-                    }
-                }
-                DimensionUnitProgress::InternalOptionalSpace { unit } => {
-                    self.scan_optional_space()?;
-                    let fraction = round_decimal_fraction(
-                        &pending.fraction[..usize::from(pending.fraction_len)],
-                    );
-                    return self.complete_decimal_dimension(
-                        pending.integer,
-                        fraction,
-                        DimensionUnit::Internal(unit),
-                        None,
-                    );
-                }
-                DimensionUnitProgress::Keyword {
-                    mut cursor,
-                    mut magnification,
-                } => {
-                    if cursor == 0 {
-                        if self.scan_keyword("fil")?.value {
-                            pending.progress =
-                                DimensionUnitProgress::InfiniteSuffix { order: Order::Fil };
-                        } else {
-                            pending.progress = DimensionUnitProgress::ProbeLeading;
-                        }
-                        continue;
-                    }
-                    if mu && cursor < 4 {
-                        cursor = 4;
-                    } else if !mu && cursor == 4 {
-                        cursor = 5;
-                    }
-                    if cursor == 1 || cursor == 2 {
-                        let (keyword, parameter) = if cursor == 1 { ("em", 6) } else { ("ex", 5) };
-                        if self.scan_keyword(keyword)?.value {
-                            pending.progress = DimensionUnitProgress::InternalOptionalSpace {
-                                unit: self.state.current_font_parameter(parameter),
-                            };
-                        } else {
-                            pending.progress = DimensionUnitProgress::Keyword {
-                                cursor: cursor + 1,
-                                magnification,
-                            };
-                        }
-                        continue;
-                    }
-                    if cursor == 3 {
-                        if self.command.profile().capabilities().supports_pdftex()
-                            && self.scan_keyword("px")?.value
-                        {
-                            pending.progress = DimensionUnitProgress::InternalOptionalSpace {
-                                unit: self.state.dimen_param(DimenParam::PDF_PX_DIMEN),
-                            };
-                        } else {
-                            pending.progress = DimensionUnitProgress::Keyword {
-                                cursor: 5,
-                                magnification,
-                            };
-                        }
-                        continue;
-                    }
-                    if cursor == 4 {
-                        if !self.scan_keyword("mu")?.value {
-                            self.illegal_unit_mu_error()?;
-                        }
-                        let fraction = round_decimal_fraction(
-                            &pending.fraction[..usize::from(pending.fraction_len)],
-                        );
-                        return self.complete_decimal_dimension(
-                            pending.integer,
-                            fraction,
-                            DimensionUnit::Mu,
-                            None,
-                        );
-                    }
-                    if cursor == 5 {
-                        if self.scan_keyword("true")?.value {
-                            let (mag, diagnostic) = self.state.prepare_mag();
-                            if let Some(diagnostic) = diagnostic {
-                                self.prepare_mag_error(diagnostic)?;
-                            }
-                            magnification = Some(mag);
-                        }
-                        pending.progress = DimensionUnitProgress::Keyword {
-                            cursor: 6,
-                            magnification,
-                        };
-                        continue;
-                    }
-                    if (14..=15).contains(&cursor)
-                        && !self.command.profile().capabilities().supports_pdftex()
-                    {
-                        cursor = 16;
-                    }
-                    let physical = match cursor {
-                        6 => Some(("pt", PhysicalUnit::Pt)),
-                        7 => Some(("in", PhysicalUnit::In)),
-                        8 => Some(("pc", PhysicalUnit::Pc)),
-                        9 => Some(("cm", PhysicalUnit::Cm)),
-                        10 => Some(("mm", PhysicalUnit::Mm)),
-                        11 => Some(("bp", PhysicalUnit::Bp)),
-                        12 => Some(("dd", PhysicalUnit::Dd)),
-                        13 => Some(("cc", PhysicalUnit::Cc)),
-                        14 => Some(("nd", PhysicalUnit::Nd)),
-                        15 => Some(("nc", PhysicalUnit::Nc)),
-                        16 => Some(("sp", PhysicalUnit::Sp)),
-                        _ => None,
-                    };
-                    if let Some((keyword, unit)) = physical {
-                        if self.scan_keyword(keyword)?.value {
-                            let fraction = round_decimal_fraction(
-                                &pending.fraction[..usize::from(pending.fraction_len)],
-                            );
-                            return self.complete_decimal_dimension(
-                                pending.integer,
-                                fraction,
-                                DimensionUnit::Physical(unit),
-                                magnification,
-                            );
-                        }
-                        pending.progress = DimensionUnitProgress::Keyword {
-                            cursor: cursor + 1,
-                            magnification,
-                        };
-                    } else {
-                        self.illegal_unit_pt_error()?;
-                        let fraction = round_decimal_fraction(
-                            &pending.fraction[..usize::from(pending.fraction_len)],
-                        );
-                        return self.complete_decimal_dimension(
-                            pending.integer,
-                            fraction,
-                            DimensionUnit::Physical(PhysicalUnit::Pt),
-                            magnification,
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    fn expect_infinite_unit_character(&mut self, expected: char) -> Result<(), CommandError> {
-        let mut command = None;
-        let delivery = self.request_expanded_token(&mut command)?;
-        if delivery != DeliveryStatus::Command {
-            return Err(CommandError::input_invariant());
-        }
-        let command = command.expect("command delivery initializes destination");
-        if matches!(
-            scalar_meaning(command.meaning()),
-            Meaning::CharToken { ch, .. } if ch.eq_ignore_ascii_case(&expected)
-        ) {
-            Ok(())
-        } else {
-            Err(CommandError::input_invariant())
-        }
     }
 
     fn scan_decimal_dimension(
@@ -3086,11 +1999,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         // scaled unit unchanged, while either glue kind supplies its width.
         // In a mu scan §455 reports `mu_error` for every level below `mu_val`,
         // but still accepts that value as the unit.
-        let mut internal_call = ScalarCallFrame::default();
-        match scalar_value_or_return!(
-            internal_call,
-            self.scan_something_internal(&command, level, false, &mut internal_call)
-        ) {
+        match self.scan_something_internal(&command, level, false)? {
             InternalScan::Value(value) => {
                 if mu && !matches!(value, InternalValue::MuGlue(_)) {
                     self.mu_error()?;
@@ -3534,11 +2443,9 @@ impl<G> CommandProcessor<'_, '_, G> {
         command: &CurrentCommand<G>,
         level: InternalLevel,
         negative: bool,
-        call: &mut ScalarCallFrame<InternalScan>,
-    ) -> ScalarCallStatus {
-        let command = command.clone();
-        let result = self.scan_something_internal_from(command, level, negative);
-        publish_scalar_result!(self, call, result)
+    ) -> Result<InternalScan, CommandError> {
+        let result = self.scan_something_internal_from(command.clone(), level, negative);
+        self.finish_scalar_call(result)
     }
 
     fn scan_something_internal_from(
@@ -3698,10 +2605,7 @@ impl<G> CommandProcessor<'_, '_, G> {
             // named font's dimension (not just the current font, unlike
             // `current_font_parameter`).
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::FontDimen) => {
-                let mut integer_call = ScalarCallFrame::default();
-                let number =
-                    scalar_value_or_return!(integer_call, self.scan_integer(&mut integer_call))
-                        .value;
+                let number = self.scan_integer()?.value;
                 let font = self.scan_font_selector_child()?;
                 self.internal_font_dimen(number, font)
             }
@@ -3808,10 +2712,7 @@ impl<G> CommandProcessor<'_, '_, G> {
                 | UnexpandablePrimitive::ParShapeIndent
                 | UnexpandablePrimitive::ParShapeDimen),
             ) => {
-                let mut integer_call = ScalarCallFrame::default();
-                let number =
-                    scalar_value_or_return!(integer_call, self.scan_integer(&mut integer_call))
-                        .value;
+                let number = self.scan_integer()?.value;
                 let (line, width) = match primitive {
                     UnexpandablePrimitive::ParShapeLength => (number, true),
                     UnexpandablePrimitive::ParShapeIndent => (number, false),
@@ -3841,10 +2742,7 @@ impl<G> CommandProcessor<'_, '_, G> {
                     UnexpandablePrimitive::DisplayWidowPenalties => PenaltyArrayKind::DisplayWidow,
                     _ => unreachable!("outer match restricts penalty-array primitives"),
                 };
-                let mut integer_call = ScalarCallFrame::default();
-                let index =
-                    scalar_value_or_return!(integer_call, self.scan_integer(&mut integer_call))
-                        .value;
+                let index = self.scan_integer()?.value;
                 InternalValue::Integer(self.state.penalty_array_value(kind, index))
             }
             // e-TeX 2.6 etex.ch [17.5363--5404] extracts one component from
@@ -4274,20 +3172,12 @@ impl<G> CommandProcessor<'_, '_, G> {
     ///
     /// The bound and its recovery live in [`RestrictedIntegerClass`]; this
     /// wrapper only converts the recovered code into Umber's character type.
-    fn scan_character_number(&mut self) -> Result<char, CommandError> {
-        let mut integer_call = ScalarCallFrame::default();
-        let integer = scalar_value_or_return!(integer_call, self.scan_integer(&mut integer_call));
-        let scanned =
-            self.finish_restricted_integer(RestrictedIntegerClass::CharacterCode, integer)?;
+    pub fn scan_character_number(&mut self) -> Result<char, Box<CommandError>> {
+        let scanned = self.scan_restricted_integer(RestrictedIntegerClass::CharacterCode)?;
         Ok(u32::try_from(scanned.value)
             .ok()
             .and_then(char::from_u32)
             .expect("a recovered character code is a character"))
-    }
-
-    pub fn scan_character_number_retained(&mut self) -> RetainedScalarScan<char> {
-        let result = self.scan_character_number();
-        self.detach_retained_scalar(result)
     }
 
     /// Scans TeX82 §433's `scan_eight_bit_int` register index.
@@ -4299,11 +3189,10 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// rather than truncating or addressing an extended bank. e-TeX replaces
     /// those register scans with `scan_register_num` at [26.415], [26.420],
     /// and [26.427].
-    fn scan_eight_bit_register_index(&mut self) -> Result<u16, CommandError> {
-        let mut integer_call = ScalarCallFrame::default();
-        let integer = scalar_value_or_return!(integer_call, self.scan_integer(&mut integer_call));
-        let scanned = self.finish_restricted_integer(RestrictedIntegerClass::EightBit, integer)?;
-        Ok(scanned.value as u16)
+    pub fn scan_eight_bit_register_index(&mut self) -> Result<u16, Box<CommandError>> {
+        Ok(self
+            .scan_restricted_integer(RestrictedIntegerClass::EightBit)?
+            .value as u16)
     }
 
     /// Scans the profile's ordinary register-command selector.
@@ -4311,12 +3200,13 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// TeX82 §1237 uses `scan_eight_bit_int`. e-TeX 2.6 change [49.1237]
     /// replaces it with `scan_register_num`, accepting sparse registers up to
     /// 32767 in extended mode; pdfTeX inherits that behavior.
-    fn scan_profile_register_index(&mut self) -> Result<u16, CommandError> {
-        if self.profile().capabilities().supports_etex() {
-            self.scan_extended_register_index()
+    pub fn scan_profile_register_index(&mut self) -> Result<u16, Box<CommandError>> {
+        let class = if self.profile().capabilities().supports_etex() {
+            RestrictedIntegerClass::Register
         } else {
-            self.scan_eight_bit_register_index()
-        }
+            RestrictedIntegerClass::EightBit
+        };
+        Ok(self.scan_restricted_integer(class)?.value as u16)
     }
 
     /// Scans e-TeX 2.6 `etex.ch`'s `scan_register_num`.
@@ -4324,31 +3214,10 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// Extension primitives using this scanner are absent from TeX82.
     /// e-TeX and pdfTeX accept `0..=32767`, with invalid selectors diagnosed
     /// and recovered to zero.
-    fn scan_extended_register_index(&mut self) -> Result<u16, CommandError> {
-        let mut integer_call = ScalarCallFrame::default();
-        let integer = scalar_value_or_return!(integer_call, self.scan_integer(&mut integer_call));
-        let scanned = self.finish_restricted_integer(RestrictedIntegerClass::Register, integer)?;
-        Ok(scanned.value as u16)
-    }
-
-    pub fn scan_profile_register_index_retained(&mut self) -> RetainedScalarScan<u16> {
-        let class = if self.profile().capabilities().supports_etex() {
-            RestrictedIntegerClass::Register
-        } else {
-            RestrictedIntegerClass::EightBit
-        };
-        self.scan_restricted_integer_retained(class)
-            .map(|scanned| scanned.value as u16)
-    }
-
-    pub fn scan_eight_bit_register_index_retained(&mut self) -> RetainedScalarScan<u16> {
-        self.scan_restricted_integer_retained(RestrictedIntegerClass::EightBit)
-            .map(|scanned| scanned.value as u16)
-    }
-
-    pub fn scan_extended_register_index_retained(&mut self) -> RetainedScalarScan<u16> {
-        self.scan_restricted_integer_retained(RestrictedIntegerClass::Register)
-            .map(|scanned| scanned.value as u16)
+    pub fn scan_extended_register_index(&mut self) -> Result<u16, Box<CommandError>> {
+        Ok(self
+            .scan_restricted_integer(RestrictedIntegerClass::Register)?
+            .value as u16)
     }
 }
 

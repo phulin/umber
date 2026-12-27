@@ -39,14 +39,9 @@ use crate::{
 };
 
 use internal_state::{
-    AlignmentPreamblePhase, AlignmentPreambleScalar, AlignmentPreambleScalarPhase,
-    AlignmentPreambleState, EXTRA_PARAMETER_DIAGNOSTIC, MISSING_DELIMITER_DIAGNOSTIC,
-    MISSING_DELIMITER_HELP, MISSING_PARAMETER_DIAGNOSTIC, MathFieldRestrictedKind,
-    PackingScalarPhase, PdfActionScalarPhase, PdfActionScalarProgress, PdfFormScalarPhase,
-    PdfFormScalarProgress, PdfGraphicsScalarPhase, PdfImageScalarPhase, PdfImageScalarProgress,
-    PdfNavigationScalarPhase, PdfNavigationScalarProgress, PdfObjectScalarPhase,
-    PdfObjectScalarProgress, PendingPdfActionOwner, PendingPdfColorStackAction,
-    PendingPdfImagePage, RuleScalarPhase, static_meaning,
+    AlignmentPreamblePhase, AlignmentPreambleState, EXTRA_PARAMETER_DIAGNOSTIC,
+    MISSING_DELIMITER_DIAGNOSTIC, MISSING_DELIMITER_HELP, MISSING_PARAMETER_DIAGNOSTIC,
+    MathFieldRestrictedKind, static_meaning,
 };
 mod box_values;
 mod definition_values;
@@ -264,8 +259,8 @@ impl<G> CommandProcessor<'_, '_, G> {
                 global: provisional_global,
             }),
         );
-        self.scan_optional_equals_retained().into_result()?;
-        let scanned = self.scan_restricted_integer_retained(class).into_result()?;
+        self.scan_optional_equals()?;
+        let scanned = self.scan_restricted_integer(class)?;
         Ok(ScannedCharacterDefinition {
             target,
             provisional_old,
@@ -298,17 +293,15 @@ impl<G> CommandProcessor<'_, '_, G> {
                 global: provisional_global,
             }),
         );
-        self.scan_optional_equals_retained().into_result()?;
+        self.scan_optional_equals()?;
         // TeX82 §1224 uses `scan_eight_bit_int`, while e-TeX 2.6
         // etex.ch [49.1224] replaces that scan with `scan_register_num` so
         // sparse register shorthands may address 0..=32767. pdfTeX inherits
         // the same e-TeX register extension.
         let index = if self.command.profile().capabilities().supports_etex() {
-            let result = self.scan_extended_register_index_retained();
-            result.into_result()?
+            self.scan_extended_register_index()?
         } else {
-            let result = self.scan_eight_bit_register_index_retained();
-            result.into_result()?
+            self.scan_eight_bit_register_index()?
         };
         Ok(ScannedRegisterDefinition {
             target,

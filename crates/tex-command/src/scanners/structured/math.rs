@@ -42,8 +42,7 @@ impl<G> CommandProcessor<'_, '_, G> {
             MathFieldRestrictedKind::MathCharacter => RestrictedIntegerClass::FifteenBit,
             MathFieldRestrictedKind::Delimiter => RestrictedIntegerClass::TwentySevenBit,
         };
-        let result = self.scan_restricted_integer_retained(class);
-        let scanned = result.into_result()?;
+        let scanned = self.scan_restricted_integer(class)?;
         let (code, provenance) = match kind {
             MathFieldRestrictedKind::Character => {
                 let ch = char::from_u32(scanned.value as u32)
@@ -283,8 +282,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     /// Scans TeX82 §436's `scan_fifteen_bit_int` math-character number.
     pub fn scan_math_character(&mut self) -> Result<ScannedMathCharacter, CommandError> {
-        let result = self.scan_restricted_integer_retained(RestrictedIntegerClass::FifteenBit);
-        let scanned = result.into_result()?;
+        let scanned = self.scan_restricted_integer(RestrictedIntegerClass::FifteenBit)?;
         Ok(ScannedMathCharacter {
             code: scanned.value as u16,
             recovered: scanned.recovered,
@@ -304,8 +302,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// §1160. Every other delimiter position goes through
     /// [`Self::scan_delimiter`].
     pub fn scan_delimiter_number(&mut self) -> Result<ScannedMathDelimiter, CommandError> {
-        let result = self.scan_restricted_integer_retained(RestrictedIntegerClass::TwentySevenBit);
-        let scanned = result.into_result()?;
+        let scanned = self.scan_restricted_integer(RestrictedIntegerClass::TwentySevenBit)?;
         Ok(ScannedMathDelimiter {
             code: scanned.value as u32,
             recovered: scanned.recovered,
@@ -445,8 +442,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         size: MathFamilySize,
     ) -> Result<ScannedMathFamily, CommandError> {
-        let result = self.scan_restricted_integer_retained(RestrictedIntegerClass::FourBit);
-        let scanned = result.into_result()?;
+        let scanned = self.scan_restricted_integer(RestrictedIntegerClass::FourBit)?;
         Ok(ScannedMathFamily {
             size,
             family: scanned.value as u8,
@@ -455,14 +451,6 @@ impl<G> CommandProcessor<'_, '_, G> {
                 primary: scanned.provenance.primary,
             },
         })
-    }
-
-    pub fn scan_math_family_retained(
-        &mut self,
-        size: MathFamilySize,
-    ) -> crate::RetainedScalarScan<ScannedMathFamily> {
-        let result = self.scan_math_family(size);
-        self.detach_retained_scalar(result)
     }
 
     /// Collects the command-owned scalar prefix of TeX82's generalized
@@ -482,10 +470,7 @@ impl<G> CommandProcessor<'_, '_, G> {
             (None, None)
         };
         let thickness = match kind {
-            MathFractionKind::Above => {
-                let result = self.scan_dimension_retained();
-                Some(result.into_result()?.value)
-            }
+            MathFractionKind::Above => Some(self.scan_dimension()?.value),
             MathFractionKind::Atop => Some(Scaled::from_raw(0)),
             MathFractionKind::Over => None,
         };
@@ -503,15 +488,13 @@ impl<G> CommandProcessor<'_, '_, G> {
         glue: bool,
     ) -> Result<ScannedMathMuMaterial, CommandError> {
         if glue {
-            let result = self.scan_glue_retained(true);
-            let spec = result.into_result()?.value;
+            let spec = self.scan_glue(true)?.value;
             Ok(ScannedMathMuMaterial::Glue {
                 spec,
                 shared_zero: self.scanned_glue_shared_zero,
             })
         } else {
-            let result = self.scan_mu_dimension_retained();
-            Ok(ScannedMathMuMaterial::Kern(result.into_result()?.value))
+            Ok(ScannedMathMuMaterial::Kern(self.scan_mu_dimension()?.value))
         }
     }
 
