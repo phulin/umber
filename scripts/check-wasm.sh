@@ -19,7 +19,7 @@ cd "$repo_root"
 source "$repo_root/scripts/optional-check-runner.sh"
 
 OPTIONAL_CHECK_ARGS="$*" optional_check_begin check-wasm.sh \
-  wasm-check biome node-unit wasm-bindgen dense-prefix-wasm dense-arena-wasm default-format browser-package npm-pack
+  wasm-check biome node-unit wasm-bindgen dense-prefix-wasm default-format browser-package npm-pack
 
 biome_check() {
   local biome_cmd=(npx --yes @biomejs/biome@2.4.10)
@@ -60,8 +60,6 @@ optional_check_step_requiring "wasm-pack firefox" wasm-bindgen \
   wasm-pack test --headless --firefox crates/umber-wasm
 optional_check_step_requiring wasm-pack dense-prefix-wasm \
   wasm-pack test --node crates/tex-dense-prefix
-optional_check_step_requiring wasm-pack dense-arena-wasm \
-  wasm-pack test --node crates/tex-dense-arena
 optional_check_step_requiring node default-format \
   node crates/umber-wasm/browser-tests/check-default-format.mjs \
     crates/umber-wasm/assets/plain-format.json crates/umber-wasm/assets/plain.fmt

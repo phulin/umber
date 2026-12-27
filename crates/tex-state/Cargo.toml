@@ -14,7 +14,7 @@ testing = []
 # Compile-time counters for dedicated profiling builds. These are ephemeral
 # process-wide allocation and derived-work counters that never participate in
 # engine state.
-profiling = ["dep:umber-hot-core-allocator"]
+profiling = ["dep:umber-hot-core-allocator", "tex-dense-prefix/profiling"]
 
 [dependencies]
 ahash.workspace = true
@@ -25,7 +25,6 @@ serde.workspace = true
 smallvec.workspace = true
 tex-arith = { path = "../tex-arith" }
 tex-content = { path = "../tex-content" }
-tex-dense-arena = { path = "../tex-dense-arena" }
 tex-dense-prefix = { path = "../tex-dense-prefix" }
 tex-fonts = { path = "../tex-fonts" }
 umber-hot-core-allocator = { path = "profiling-allocator", optional = true }

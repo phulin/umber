@@ -16,4 +16,3 @@ feature	umber	test:it	profiling_stats_flag_reports_feature_only_census	exact	pro
 wasm	umber-wasm	test:it	*	all	-	product-platform	subsystem	scripts/check-wasm.sh wasm-bindgen	wasm-pack,firefox	selected-only
 wasm	umber-wasm	test:virtual_font_acquisition	*	all	-	product-platform	subsystem	scripts/check-wasm.sh wasm-bindgen	wasm-pack,firefox	selected-only
 wasm	tex-dense-prefix	lib	*	all	-	local-rules	subsystem	scripts/check-wasm.sh dense-prefix-wasm	wasm-pack,node	selected-only
-wasm	tex-dense-arena	lib	*	all	-	local-rules	subsystem	scripts/check-wasm.sh dense-arena-wasm	wasm-pack,node	selected-only

@@ -30,10 +30,7 @@ profiling = ["tex-exec/profiling", "tex-state/profiling"]
 
 [dependencies]
 bib-engine = { path = "../bib-engine" }
-flate2.workspace = true
 hayro-syntax.workspace = true
-md-5.workspace = true
-png.workspace = true
 sha2.workspace = true
 test-support = { path = "../test-support", optional = true }
 tex-arith = { path = "../tex-arith" }

@@ -192,7 +192,6 @@ struct LoweredMathSink<'a, 'ctx, G> {
     geometry: &'a mut dyn crate::geometry::PackGeometrySink,
     error_context: Option<&'a MathConversionErrorContext>,
     root_nodes: PageListId,
-    glue_cache: Vec<(GlueSpec, GlueSpec)>,
     family_mask: Cell<u64>,
 }
 
@@ -209,7 +208,6 @@ impl<'a, 'ctx, G> LoweredMathSink<'a, 'ctx, G> {
             geometry,
             error_context,
             root_nodes: PageListId::empty(),
-            glue_cache: Vec::with_capacity(8),
             family_mask: Cell::new(0),
         }
     }
@@ -277,17 +275,9 @@ impl<'a, 'ctx, G> LoweredMathSink<'a, 'ctx, G> {
                     origin,
                     leader,
                 } => {
-                    let value = if let Some((_, value)) =
-                        self.glue_cache.iter().find(|(cached, _)| cached == spec)
-                    {
-                        *value
-                    } else {
-                        self.glue_cache.push((*spec, *spec));
-                        *spec
-                    };
                     self.stores
                         .construct_page_active_list(&mut target, |destination| {
-                            destination.glue(value, lower_math_glue_kind(*kind), *origin, *leader);
+                            destination.glue(*spec, lower_math_glue_kind(*kind), *origin, *leader);
                         });
                 }
                 MathNode::Penalty(penalty) => {

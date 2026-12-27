@@ -12,9 +12,6 @@ use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
-use tex_dense_arena::AcceptedBlockTable;
-#[cfg(test)]
-use tex_dense_arena::{LogicalBlockId as DenseLogicalBlockId, LogicalPosition};
 use tex_dense_prefix::Superblock;
 
 use crate::node_sequence::SemanticSequenceIdentity;
@@ -44,6 +41,7 @@ use sparse_chunks::SparseChunks;
 mod tests;
 
 const DEFAULT_CHUNK_BYTES: usize = 512;
+static NEXT_LOGICAL_SPACE: AtomicU32 = AtomicU32::new(1);
 static NEXT_POOL_OWNER: AtomicU32 = AtomicU32::new(1);
 static NEXT_ARENA_OWNER: AtomicU32 = AtomicU32::new(1);
 static NEXT_ARENA_LINEAGE: AtomicU32 = AtomicU32::new(1);
@@ -65,9 +63,7 @@ struct DenseBlockKey {
 /// Compact block component of a pool-stable logical position.
 ///
 /// The enclosing list stores the coordinate-space id once, allowing both
-/// endpoints plus the list length to remain 32 bytes. Resolution reconstructs
-/// the canonical `tex_dense_arena::LogicalPosition` before consulting the
-/// selected storage view.
+/// endpoints plus the list length to remain 32 bytes.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct LogicalChunkId {
     ordinal: u32,
@@ -80,14 +76,6 @@ const VACANT_LOGICAL_CHUNK: LogicalChunkId = LogicalChunkId {
     ordinal: u32::MAX,
     incarnation: 0,
 };
-
-impl LogicalChunkId {
-    #[cfg(test)]
-    fn block(self, space: u32) -> Result<DenseLogicalBlockId, ForkArenaError> {
-        DenseLogicalBlockId::from_parts(space, self.ordinal, self.incarnation)
-            .ok_or(ForkArenaError::InvalidChunk)
-    }
-}
 
 /// Optional sequence summary of one logical chunk, kept beside the metadata
 /// rows because only identity-tracking appends and operation marks read it.
@@ -927,9 +915,8 @@ impl<T> ChunkStorage<T> {
         let slots_per_chunk = (chunk_bytes / slot_bytes).max(1);
         Self {
             layout,
-            // Share the workspace's coordinate vocabulary. Owner-local rows
-            // resolve each logical block to its fixed pool page.
-            logical_space: AcceptedBlockTable::<u8>::new().space(),
+            // Owner-local rows resolve each logical block to its fixed pool page.
+            logical_space: NEXT_LOGICAL_SPACE.fetch_add(1, Ordering::Relaxed),
             logical_free: Vec::new(),
             chunk_bytes,
             slots_per_chunk,
@@ -2474,14 +2461,6 @@ impl<Lane> ChunkCursor<Lane> {
             _lane: PhantomData,
         }
     }
-
-    #[cfg(test)]
-    fn logical_position(self, space: u32) -> Result<LogicalPosition, ForkArenaError> {
-        Ok(LogicalPosition::from_parts(
-            self.raw.block(space)?,
-            self.offset,
-        ))
-    }
 }
 
 /// Direct root of one generation-owned packed chunk chain.
@@ -2561,16 +2540,6 @@ impl<Lane> Hash for ArenaListId<Lane> {
 }
 
 impl<Lane> ArenaListId<Lane> {
-    #[cfg(test)]
-    fn head_position(self) -> Result<LogicalPosition, ForkArenaError> {
-        self.head.logical_position(self.space)
-    }
-
-    #[cfg(test)]
-    fn tail_position(self) -> Result<LogicalPosition, ForkArenaError> {
-        self.tail.logical_position(self.space)
-    }
-
     pub(crate) const fn words(self) -> [u32; 8] {
         [
             self.space,

@@ -221,18 +221,6 @@ All production mutation of live TeX state should pass through `Universe` or simi
 - `src/frozen_lookup.rs`: Versioned portable literal bucket/index codecs used to encode and validate cold format structures; decoded token lookup tables own no runtime liveness.
 - `src/frozen_lookup/tests.rs`: Deterministic generation, lookup equivalence, and malformed literal-table validation tests.
 - `src/glue.rs`: Storage-independent immutable TeX glue values.
-- `src/hot_core/journal.rs`: Inline-small first-write inverse records, strictly
-  nested marks, exact rollback, and parent-epoch transfer over typed mutable
-  targets.
-- `src/hot_core/mod.rs`: Private HotCore storage module boundary; command
-  semantics remain outside this substrate.
-- `src/hot_core/stack.rs`: Copy-only compact
-  stacks with 32-bit marks, inline common storage, spill reuse, accounting, and
-  bounded-cycle controls.
-- `src/hot_core/state.rs`: Fixed-length
-  inline-small dense mutable banks, typed namespace/generation coordinates,
-  first-write journal integration, stale rejection, nested rollback, and
-  plateau controls.
 - `src/hyphenation.rs`: Liang-style position lookup with one coarse immutable
   owner for the initialized pattern trie and one reversible direct-state
   journal for mutable exceptions, saved codes, and capacity scalars.

@@ -86,7 +86,7 @@ Read the repository-root `AGENTS.md` first. This file adds the directory map for
   validates pinned regeneration selectors, manifests, and publication behavior
   without constructing a live oracle; `oracle-regeneration` remains an alias
   for that selector. `check-wasm.sh` separately selects the WASM-only
-  `tex-dense-prefix` and `tex-dense-arena` unit-test targets and packaged browser
+  `tex-dense-prefix` unit-test target and packaged browser
   integration; browser execution can report BLOCKED when Chrome/Chromium is
   unavailable. The LaTeX entry points
   delegate to `run-latex-*.sh` so their established implementation options

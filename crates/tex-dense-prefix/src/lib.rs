@@ -10,6 +10,7 @@ use core::fmt;
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of};
 use core::ptr::NonNull;
+#[cfg(any(test, feature = "profiling"))]
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::alloc::{Layout, alloc, dealloc};
 
@@ -21,16 +22,25 @@ mod wasm_tests;
 /// The exact requested allocation size of every [`Superblock`].
 pub const SUPERBLOCK_BYTES: usize = 65_536;
 
+#[cfg(any(test, feature = "profiling"))]
 static ALLOCATION_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(test, feature = "profiling"))]
 static REQUESTED_BYTES: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(test, feature = "profiling"))]
 static SUPERBLOCKS_ALLOCATED: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(test, feature = "profiling"))]
 static SUPERBLOCKS_TRUNCATED: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(test, feature = "profiling"))]
 static SUPERBLOCKS_DROPPED: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(test, feature = "profiling"))]
 static SUPERBLOCKS_DEALLOCATED: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(test, feature = "profiling"))]
 static VALUES_CONSTRUCTED: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(test, feature = "profiling"))]
 static VALUES_DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Process-wide low-level event counters intended for isolated measurements.
+#[cfg(any(test, feature = "profiling"))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SubstrateMetrics {
     pub allocation_attempts: u64,
@@ -43,6 +53,7 @@ pub struct SubstrateMetrics {
     pub values_dropped: u64,
 }
 
+#[cfg(any(test, feature = "profiling"))]
 impl SubstrateMetrics {
     #[must_use]
     pub fn snapshot() -> Self {
@@ -59,6 +70,7 @@ impl SubstrateMetrics {
     }
 }
 
+#[cfg(any(test, feature = "profiling"))]
 impl core::ops::Sub for SubstrateMetrics {
     type Output = Self;
 
@@ -151,8 +163,11 @@ impl<T> Superblock<T> {
 
     pub fn try_new() -> Result<Self, LayoutError> {
         let layout = Self::checked_layout()?;
-        ALLOCATION_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
-        REQUESTED_BYTES.fetch_add(SUPERBLOCK_BYTES as u64, Ordering::Relaxed);
+        #[cfg(any(test, feature = "profiling"))]
+        {
+            ALLOCATION_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+            REQUESTED_BYTES.fetch_add(SUPERBLOCK_BYTES as u64, Ordering::Relaxed);
+        }
         // SAFETY: `layout` is a non-zero valid layout. Null is handled below;
         // the resulting allocation is owned exclusively by the returned block.
         let pointer = unsafe { alloc(layout) };
@@ -161,6 +176,7 @@ impl<T> Superblock<T> {
 
     fn finish_allocation(pointer: *mut u8) -> Result<Self, LayoutError> {
         let allocation = NonNull::new(pointer).ok_or(LayoutError::AllocationFailed)?;
+        #[cfg(any(test, feature = "profiling"))]
         SUPERBLOCKS_ALLOCATED.fetch_add(1, Ordering::Relaxed);
         Ok(Self {
             allocation,
@@ -253,6 +269,7 @@ impl<T> Superblock<T> {
                 .copy_from_nonoverlapping(values.as_ptr(), values.len());
         }
         self.len = new_len;
+        #[cfg(any(test, feature = "profiling"))]
         VALUES_CONSTRUCTED.fetch_add(values.len() as u64, Ordering::Relaxed);
         Ok(())
     }
@@ -269,6 +286,7 @@ impl<T> Superblock<T> {
         if new_len > Self::capacity() {
             return Err(CapacityError);
         }
+        #[cfg(any(test, feature = "profiling"))]
         let mut constructed = ConstructedValues(0);
         while self.len < new_len {
             let value = make();
@@ -277,7 +295,10 @@ impl<T> Superblock<T> {
             // an owned value. Publish the prefix immediately after the write.
             unsafe { self.slot_pointer(self.len).as_ptr().write(value) };
             self.len += 1;
-            constructed.0 += 1;
+            #[cfg(any(test, feature = "profiling"))]
+            {
+                constructed.0 += 1;
+            }
         }
         Ok(())
     }
@@ -298,6 +319,7 @@ impl<T> Superblock<T> {
         assert_eq!(initialized.pointer, pointer, "foreign initialized slot");
         initialized.armed = false;
         self.len += 1;
+        #[cfg(any(test, feature = "profiling"))]
         VALUES_CONSTRUCTED.fetch_add(1, Ordering::Relaxed);
         // SAFETY: the builder returned the guard created by writing this exact
         // vacant slot, and the initialized prefix was published immediately
@@ -315,11 +337,13 @@ impl<T> Superblock<T> {
         }
         let old_len = self.len;
         self.len = new_len;
+        #[cfg(any(test, feature = "profiling"))]
         SUPERBLOCKS_TRUNCATED.fetch_add(1, Ordering::Relaxed);
         if !core::mem::needs_drop::<T>() {
             // No removed value has drop glue. The shortened initialized prefix
             // is the complete retirement operation; account for it once rather
             // than touching every slot solely to increment a diagnostic counter.
+            #[cfg(any(test, feature = "profiling"))]
             VALUES_DROPPED.fetch_add((old_len - new_len) as u64, Ordering::Relaxed);
             return;
         }
@@ -364,6 +388,7 @@ pub struct InitializedSlot<'a, T> {
 impl<T> Drop for InitializedSlot<'_, T> {
     fn drop(&mut self) {
         if self.armed {
+            #[cfg(any(test, feature = "profiling"))]
             VALUES_DROPPED.fetch_add(1, Ordering::Relaxed);
             // SAFETY: an armed guard uniquely owns the valid `T` written by
             // `VacantSlot::insert`; it has not been published into the prefix.
@@ -372,8 +397,10 @@ impl<T> Drop for InitializedSlot<'_, T> {
     }
 }
 
+#[cfg(any(test, feature = "profiling"))]
 struct ConstructedValues(u64);
 
+#[cfg(any(test, feature = "profiling"))]
 impl Drop for ConstructedValues {
     fn drop(&mut self) {
         if self.0 != 0 {
@@ -394,6 +421,7 @@ impl<T> DrainGuard<T> {
         while self.next > self.stop {
             self.next -= 1;
             let byte_offset = self.next * size_of::<T>();
+            #[cfg(any(test, feature = "profiling"))]
             VALUES_DROPPED.fetch_add(1, Ordering::Relaxed);
             // SAFETY: `next` walks each formerly initialized suffix slot once,
             // back to `stop`. The owning block shortened its public prefix
@@ -425,12 +453,14 @@ impl Drop for DeallocationGuard {
         // SAFETY: the guard is created exactly once by the allocation owner,
         // after layout revalidation, and runs exactly once even during unwind.
         unsafe { dealloc(self.allocation.as_ptr(), self.layout) };
+        #[cfg(any(test, feature = "profiling"))]
         SUPERBLOCKS_DEALLOCATED.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 impl<T> Drop for Superblock<T> {
     fn drop(&mut self) {
+        #[cfg(any(test, feature = "profiling"))]
         SUPERBLOCKS_DROPPED.fetch_add(1, Ordering::Relaxed);
         let layout = Self::checked_layout().expect("validated superblock layout remains valid");
         let deallocation = DeallocationGuard {
