@@ -159,29 +159,6 @@ fn colliding_buckets_still_use_exact_spelling_equality() {
 }
 
 #[test]
-fn candidate_prefix_rejection_restores_the_detached_live_suffix() {
-    let mut pool = RecycledStringPool::default();
-    pool.reserve(8, 128);
-    assert!(pool.insert("retained"));
-    let checkpoint = pool.mark();
-    assert!(pool.insert("accepted-later"));
-
-    let suffix = pool.detach_suffix(checkpoint);
-    assert!(!pool.insert("retained"));
-    assert!(pool.insert("candidate-only"));
-    pool.restore_suffix(checkpoint, suffix);
-
-    assert!(!pool.insert("retained"));
-    assert!(!pool.insert("accepted-later"));
-    assert!(pool.insert("candidate-only"));
-    assert_eq!(pool.len(), 3);
-    assert_eq!(
-        pool.character_len(),
-        "retainedaccepted-latercandidate-only".len()
-    );
-}
-
-#[test]
 fn suffix_rollback_restores_membership_without_moving_warmed_storage() {
     let mut pool = RecycledStringPool::default();
     pool.reserve(8, 128);

@@ -1,6 +1,6 @@
 //! Coarse immutable font contexts plus rollback-coupled logical font state.
 
-use crate::identity::{AcceptedIdentityTail, IdentityAllocator, IdentityMark};
+use crate::identity::{IdentityAllocator, IdentityMark};
 use crate::ids::FontId;
 use crate::interner::{ControlSequenceKind, SymbolId};
 use crate::scaled::Scaled;
@@ -307,15 +307,12 @@ struct IdentifierWrite {
     id: FontId,
     before: Option<SymbolId>,
     before_fragment: StateHashFragment,
-    after: Option<SymbolId>,
-    after_fragment: StateHashFragment,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct ExpansionWrite {
     id: FontId,
     before: Option<FontExpansion>,
-    after: Option<FontExpansion>,
 }
 
 impl AcceptedFontBlock {
@@ -454,20 +451,6 @@ pub(crate) struct FontStore {
     complete_hash_fragments: Arc<Vec<StateHashFragment>>,
     identities: IdentityAllocator,
     reachable_state_identity: Option<SemanticMapIdentity>,
-}
-
-pub(crate) struct AcceptedFontStoreTail {
-    font_payloads: Vec<FontPayloadId>,
-    identifiers: Vec<Option<SymbolId>>,
-    identifier_writes: Vec<IdentifierWrite>,
-    expansion_specs: Vec<Option<FontExpansion>>,
-    expansion_writes: Vec<ExpansionWrite>,
-    by_key: Vec<(FontKey, FontId)>,
-    by_realized_identity: Vec<(RealizedFontIdentity, FontId)>,
-    font_hash_fragments: Vec<StateHashFragment>,
-    complete_hash_fragments: Vec<StateHashFragment>,
-    non_parameter_font_info_words: usize,
-    identities: AcceptedIdentityTail,
 }
 
 impl Clone for FontStore {
@@ -957,8 +940,6 @@ impl FontStore {
                 id,
                 before: previous,
                 before_fragment: previous_fragment,
-                after: Some(symbol),
-                after_fragment: complete_hash_fragment,
             });
             if let Some(local) = self.local_index(id) {
                 Arc::make_mut(&mut self.identifiers)[local] = Some(symbol);
@@ -1122,7 +1103,6 @@ impl FontStore {
         Arc::make_mut(&mut self.expansion_writes).push(ExpansionWrite {
             id,
             before: previous,
-            after: Some(expansion),
         });
         if let Some(index) = self.local_index(id) {
             Arc::make_mut(&mut self.expansion_specs)[index] = Some(expansion);
@@ -1292,156 +1272,6 @@ impl FontStore {
         self.reachable_state_identity = mark.reachable_state_identity;
     }
 
-    pub(crate) fn begin_checkpoint_candidate(
-        &mut self,
-        mark: FontStoreMark,
-    ) -> AcceptedFontStoreTail {
-        assert!(self.validates(mark));
-        let accepted_len = self.accepted_len();
-        let local_len = mark.len as usize - accepted_len;
-        let font_payloads = Arc::make_mut(&mut self.font_payloads).split_off(local_len);
-        let identifiers = Arc::make_mut(&mut self.identifiers).split_off(local_len);
-        let expansion_specs = Arc::make_mut(&mut self.expansion_specs).split_off(local_len);
-        let font_hash_fragments = Arc::make_mut(&mut self.font_hash_fragments).split_off(local_len);
-        let complete_hash_fragments =
-            Arc::make_mut(&mut self.complete_hash_fragments).split_off(local_len);
-        let mut by_key = Vec::new();
-        Arc::make_mut(&mut self.by_key).retain(|key, id| {
-            if id.raw() < mark.len {
-                true
-            } else {
-                by_key.push((key.clone(), *id));
-                false
-            }
-        });
-
-        let mut by_realized_identity = Vec::new();
-        Arc::make_mut(&mut self.by_realized_identity).retain(|key, id| {
-            if id.raw() < mark.len {
-                true
-            } else {
-                by_realized_identity.push((*key, *id));
-                false
-            }
-        });
-
-        let identifier_mark = mark.identifier_writes_len as usize - self.identifier_writes_base;
-        for write in self.identifier_writes[identifier_mark..]
-            .iter()
-            .rev()
-            .copied()
-        {
-            if write.id.raw() < mark.len {
-                if let Some(index) = self.local_index(write.id) {
-                    Arc::make_mut(&mut self.identifiers)[index] = write.before;
-                    Arc::make_mut(&mut self.complete_hash_fragments)[index] = write.before_fragment;
-                } else {
-                    let accepted = self
-                        .accepted
-                        .as_ref()
-                        .and_then(|block| block.identifier(write.id.raw() as usize))
-                        .flatten();
-                    if write.before == accepted {
-                        self.identifier_overrides.remove(&write.id);
-                    } else {
-                        self.identifier_overrides
-                            .insert(write.id, (write.before, write.before_fragment));
-                    }
-                }
-            }
-        }
-        let identifier_writes =
-            Arc::make_mut(&mut self.identifier_writes).split_off(identifier_mark);
-
-        let expansion_mark = mark.expansion_writes_len as usize - self.expansion_writes_base;
-        for write in self.expansion_writes[expansion_mark..]
-            .iter()
-            .rev()
-            .copied()
-        {
-            if write.id.raw() < mark.len {
-                if let Some(index) = self.local_index(write.id) {
-                    Arc::make_mut(&mut self.expansion_specs)[index] = write.before;
-                } else {
-                    let accepted = self
-                        .accepted
-                        .as_ref()
-                        .and_then(|block| block.expansion(write.id.raw() as usize))
-                        .flatten();
-                    if write.before == accepted {
-                        self.expansion_overrides.remove(&write.id);
-                    } else {
-                        self.expansion_overrides.insert(write.id, write.before);
-                    }
-                }
-            }
-        }
-        let expansion_writes = Arc::make_mut(&mut self.expansion_writes).split_off(expansion_mark);
-        let identities = self
-            .identities
-            .begin_checkpoint_candidate(mark.identities)
-            .expect("validated font identity mark remains rewindable");
-        self.reachable_state_identity = mark.reachable_state_identity;
-        let non_parameter_font_info_words = std::mem::replace(
-            &mut self.non_parameter_font_info_words,
-            mark.non_parameter_font_info_words,
-        );
-        AcceptedFontStoreTail {
-            font_payloads,
-            identifiers,
-            identifier_writes,
-            expansion_specs,
-            expansion_writes,
-            by_key,
-            by_realized_identity,
-            font_hash_fragments,
-            complete_hash_fragments,
-            non_parameter_font_info_words,
-            identities,
-        }
-    }
-
-    pub(crate) fn reject_checkpoint_candidate(
-        &mut self,
-        mark: FontStoreMark,
-        mut tail: AcceptedFontStoreTail,
-    ) {
-        self.truncate_to(mark);
-        self.identities.reject_checkpoint_candidate(tail.identities);
-        Arc::make_mut(&mut self.font_payloads).append(&mut tail.font_payloads);
-        Arc::make_mut(&mut self.identifiers).append(&mut tail.identifiers);
-        Arc::make_mut(&mut self.expansion_specs).append(&mut tail.expansion_specs);
-        Arc::make_mut(&mut self.font_hash_fragments).append(&mut tail.font_hash_fragments);
-        Arc::make_mut(&mut self.complete_hash_fragments).append(&mut tail.complete_hash_fragments);
-        Arc::make_mut(&mut self.by_key).extend(tail.by_key);
-        Arc::make_mut(&mut self.by_realized_identity).extend(tail.by_realized_identity);
-        self.non_parameter_font_info_words = tail.non_parameter_font_info_words;
-
-        for write in &tail.identifier_writes {
-            if let Some(index) = self.local_index(write.id) {
-                Arc::make_mut(&mut self.identifiers)[index] = write.after;
-                Arc::make_mut(&mut self.complete_hash_fragments)[index] = write.after_fragment;
-            } else {
-                self.identifier_overrides
-                    .insert(write.id, (write.after, write.after_fragment));
-            }
-        }
-        Arc::make_mut(&mut self.identifier_writes).append(&mut tail.identifier_writes);
-        for write in &tail.expansion_writes {
-            if let Some(index) = self.local_index(write.id) {
-                Arc::make_mut(&mut self.expansion_specs)[index] = write.after;
-            } else {
-                self.expansion_overrides.insert(write.id, write.after);
-            }
-        }
-        Arc::make_mut(&mut self.expansion_writes).append(&mut tail.expansion_writes);
-    }
-
-    pub(crate) fn accept_checkpoint_candidate(&mut self, tail: AcceptedFontStoreTail) {
-        self.identities.accept_checkpoint_candidate(tail.identities);
-    }
-
-    #[cfg(any(test, feature = "profiling"))]
     pub(crate) fn fork_at(&self, mark: FontStoreMark) -> Self {
         assert!(self.validates(mark));
         let parent_len = self.accepted_len();
@@ -1673,7 +1503,7 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_candidate_rejects_or_promotes_font_values_and_rows() {
+    fn checkpoint_fork_isolates_font_values_and_rows() {
         let mut fonts = FontStore::new();
         let mark = fonts.watermark();
         let accepted_expansion = FontExpansion {
@@ -1687,29 +1517,31 @@ mod tests {
             .expect("accepted expansion");
         let accepted = fonts.intern(test_font()).expect("accepted font");
 
-        let tail = fonts.begin_checkpoint_candidate(mark);
+        let mut candidate = fonts.fork_at(mark);
         let candidate_expansion = FontExpansion {
             stretch: 30,
             ..accepted_expansion
         };
-        fonts
+        candidate
             .set_expansion(NULL_FONT, candidate_expansion)
             .expect("candidate expansion");
-        let rejected = fonts.intern(test_font()).expect("candidate font");
-        fonts.reject_checkpoint_candidate(mark, tail);
+        let rejected = candidate.intern(test_font()).expect("candidate font");
+        drop(candidate);
         assert_eq!(fonts.expansion(NULL_FONT), Some(accepted_expansion));
         assert!(fonts.contains(accepted));
         assert!(!fonts.contains(rejected));
 
-        let tail = fonts.begin_checkpoint_candidate(mark);
-        fonts
+        let mut promoted_fonts = fonts.fork_at(mark);
+        promoted_fonts
             .set_expansion(NULL_FONT, candidate_expansion)
             .expect("sibling expansion");
-        let promoted = fonts.intern(test_font()).expect("sibling font");
-        fonts.accept_checkpoint_candidate(tail);
-        assert_eq!(fonts.expansion(NULL_FONT), Some(candidate_expansion));
-        assert!(!fonts.contains(accepted));
-        assert!(fonts.contains(promoted));
+        let promoted = promoted_fonts.intern(test_font()).expect("sibling font");
+        assert_eq!(
+            promoted_fonts.expansion(NULL_FONT),
+            Some(candidate_expansion)
+        );
+        assert!(!promoted_fonts.contains(accepted));
+        assert!(promoted_fonts.contains(promoted));
     }
 
     const TEST_DOMAIN: u64 = 0x666f_6e74_5f74_6573;

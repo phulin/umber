@@ -377,7 +377,7 @@ fn checkpoint_fork_accepts_only_the_marked_prefix_and_opens_a_private_suffix() {
 }
 
 #[test]
-fn checkpoint_candidate_rejects_or_promotes_one_source_suffix() {
+fn checkpoint_fork_isolates_candidate_and_accepted_source_suffix() {
     let mut map = SourceMap::default();
     map.register(SourceId::new(0), generated(b"root"))
         .expect("root registers");
@@ -387,36 +387,31 @@ fn checkpoint_candidate_rejects_or_promotes_one_source_suffix() {
         .expect("accepted source registers");
     let accepted_charge = map.watermark().checkpoint_retained_bytes();
 
-    let tail = map.begin_checkpoint_candidate(mark);
+    let mut candidate = map.fork_at(mark);
     assert_eq!(
-        map.watermark().checkpoint_retained_bytes(),
+        candidate.watermark().checkpoint_retained_bytes(),
         mark.checkpoint_retained_bytes()
     );
-    let rejected = map
+    let rejected = candidate
         .register(SourceId::new(1), generated(b"rejected-short"))
         .expect("candidate source registers");
-    map.reject_checkpoint_candidate(mark, tail);
+    drop(candidate);
     assert_eq!(map.position(SourceId::new(1), 0), Ok(accepted));
     assert!(map.region_for_position(rejected).is_none());
     assert_eq!(map.watermark().checkpoint_retained_bytes(), accepted_charge);
 
-    let tail = map.begin_checkpoint_candidate(mark);
-    let promoted = map
+    let mut promoted_map = map.fork_at(mark);
+    let promoted = promoted_map
         .register(SourceId::new(1), generated(b"promoted-longer"))
         .expect("sibling source registers");
-    map.accept_checkpoint_candidate(tail);
-    assert_eq!(map.position(SourceId::new(1), 0), Ok(promoted));
-    assert!(map.region_for_position(accepted).is_none());
+    assert_eq!(promoted_map.position(SourceId::new(1), 0), Ok(promoted));
+    assert!(promoted_map.region_for_position(accepted).is_none());
     assert_eq!(
-        map.watermark().checkpoint_retained_bytes(),
+        promoted_map.watermark().checkpoint_retained_bytes(),
         mark.checkpoint_retained_bytes()
             + std::mem::size_of::<SourceRegion>()
             + std::mem::size_of::<GeneratedSource>()
             + b"promoted-longer".len()
-    );
-    assert_eq!(
-        map.fork_at(mark).watermark().checkpoint_retained_bytes(),
-        mark.checkpoint_retained_bytes()
     );
 }
 

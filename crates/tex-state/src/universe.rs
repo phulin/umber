@@ -4,8 +4,8 @@ use crate::checkpoint::{BoundedStateMark, GenerationCheckpoint, RestoreTarget, p
 use crate::command_context::{CommandContext, CommandLifetimeOwners};
 use crate::definition_arena::{DefinitionAllocationError, DefinitionRef};
 use crate::dependency::{
-    AcceptedDependencyTail, DependencyRegionError, DependencyRegionToken, DependencyRuntime,
-    ObservedDependency, TrackedRegionBarrier,
+    DependencyRegionError, DependencyRegionToken, DependencyRuntime, ObservedDependency,
+    TrackedRegionBarrier,
 };
 use crate::durable_arena::{DurableAllocationError, GlueId, ProvenanceId, TokenListId};
 use crate::env::group::{GroupFrame, GroupKind};
@@ -13,7 +13,7 @@ use crate::env::{
     AssignmentScope, CodeTableKind, DenseStateCheckpoint, DurableBoxCheckpoint, DurableBoxState,
     DurableFormState, StateError,
 };
-use crate::font::{AcceptedFontStoreTail, FontStore, FontStoreMark};
+use crate::font::{FontStore, FontStoreMark};
 use crate::generation::{
     CheckpointGenerationOwner, GenerationBrand, GenerationCursor, GenerationOwner, with_generation,
 };
@@ -37,7 +37,7 @@ use crate::session_epoch::{InternerLease, SessionEpochError, SessionInternerEpoc
 use crate::shipout_scratch::{
     ShipoutScratchArena, ShipoutScratchListId, ShipoutScratchMark, ShipoutScratchNode,
 };
-use crate::source_map::{AcceptedSourceMapTail, SourceMap, SourceMapMark};
+use crate::source_map::{SourceMap, SourceMapMark};
 use crate::stores::{AcceptedStateCoreTail, StateCore, StateCoreRetirement};
 use crate::token::TokenWord;
 use crate::world::{AcceptedWorldTail, World, WorldSnapshot};
@@ -220,18 +220,10 @@ impl<G> Default for PrimitiveRegistry<G> {
 }
 
 struct CheckpointStateCandidate<G> {
-    mark: StateCheckpointMark<G>,
     generation: GenerationCursor,
     core: AcceptedStateCoreTail<G>,
-    source_mark: SourceMapMark,
-    sources: AcceptedSourceMapTail,
-    font_mark: FontStoreMark,
-    fonts: AcceptedFontStoreTail,
     world_mark: WorldSnapshot,
     world: AcceptedWorldTail,
-    dependencies: AcceptedDependencyTail,
-    hyphenation: crate::hyphenation::HyphenationCandidate,
-    engine_usage: crate::command_context::EngineUsageCandidate,
 }
 
 /// Coarse generation owner plus every runtime root needed by an aggregate
@@ -429,7 +421,7 @@ impl<G> Clone for RuntimeCheckpoint<G> {
             dependencies: self.dependencies,
             interaction_mode: self.interaction_mode,
             prepared_mag: self.prepared_mag,
-            engine_usage: self.engine_usage,
+            engine_usage: self.engine_usage.clone(),
             identity_roots: self.identity_roots,
             retention: self.retention,
         }
@@ -1053,10 +1045,6 @@ impl<G> Universe<G> {
                 .snapshot_is_retained(&checkpoint.pdf)
             || !self.command_retained.fonts.validates(checkpoint.fonts)
             || !self.command_retained.sources.validates(checkpoint.sources)
-            || !self
-                .command_retained
-                .hyphenation
-                .validates_checkpoint(&checkpoint.hyphenation)
             || !self.page.validates_checkpoint(&checkpoint.page)
             || !self.checkpoint_state_is_ready(checkpoint)
         {
@@ -1079,33 +1067,23 @@ impl<G> Universe<G> {
             .command_retained
             .world
             .begin_checkpoint_candidate(&checkpoint.world);
-        let dependency_tail = self
+        let dependencies = self
             .command_retained
             .dependencies
-            .begin_checkpoint_candidate(&checkpoint.dependencies);
-        let source_tail = self
-            .command_retained
-            .sources
-            .begin_checkpoint_candidate(checkpoint.sources);
-        let font_tail = self
-            .command_retained
-            .fonts
-            .begin_checkpoint_candidate(checkpoint.fonts);
-        let hyphenation_tail = self
+            .fork_checkpoint(&checkpoint.dependencies);
+        let sources = self.command_retained.sources.fork_at(checkpoint.sources);
+        let fonts = self.command_retained.fonts.fork_at(checkpoint.fonts);
+        let hyphenation = self
             .command_retained
             .hyphenation
-            .begin_checkpoint_candidate(&checkpoint.hyphenation);
-        let mut engine_usage = std::mem::take(&mut self.command_retained.engine_usage);
-        let engine_usage_tail = engine_usage.begin_checkpoint_candidate(checkpoint.engine_usage);
+            .fork_checkpoint(&checkpoint.hyphenation);
+        let engine_usage =
+            crate::command_context::EngineUsageRuntime::fork_checkpoint(&checkpoint.engine_usage);
         let core = self
             .core
             .take()
             .expect("validated source owns its state core");
-        let sources = std::mem::take(&mut self.command_retained.sources);
-        let fonts = std::mem::take(&mut self.command_retained.fonts);
         let world = std::mem::take(&mut self.command_retained.world);
-        let dependencies = std::mem::take(&mut self.command_retained.dependencies);
-        let hyphenation = std::mem::take(&mut self.command_retained.hyphenation);
         let destination_owner = core.generation_owner();
         let pdf = self.command_retained.pdf.take_candidate(&checkpoint.pdf);
         let fork = Self {
@@ -1131,18 +1109,10 @@ impl<G> Universe<G> {
             page,
             core: Some(core),
             checkpoint_candidate: Some(CheckpointStateCandidate {
-                mark: mark.clone(),
                 generation: checkpoint.generation,
                 core: core_tail,
-                source_mark: checkpoint.sources,
-                sources: source_tail,
-                font_mark: checkpoint.fonts,
-                fonts: font_tail,
                 world_mark: checkpoint.world.clone(),
                 world: world_tail,
-                dependencies: dependency_tail,
-                hyphenation: hyphenation_tail,
-                engine_usage: engine_usage_tail,
             }),
             provenance_demand: self.provenance_demand,
             provenance_budgets: self.provenance_budgets,
@@ -1162,31 +1132,10 @@ impl<G> Universe<G> {
             // Normal settlement always arrives here exactly once.
             return;
         };
-        let _mark = transaction.mark;
-        candidate
-            .command_retained
-            .fonts
-            .reject_checkpoint_candidate(transaction.font_mark, transaction.fonts);
-        candidate
-            .command_retained
-            .sources
-            .reject_checkpoint_candidate(transaction.source_mark, transaction.sources);
-        candidate
-            .command_retained
-            .dependencies
-            .reject_checkpoint_candidate(transaction.dependencies);
-        candidate
-            .command_retained
-            .hyphenation
-            .reject_checkpoint_candidate(transaction.hyphenation);
         candidate
             .command_retained
             .world
             .reject_checkpoint_candidate(&transaction.world_mark, transaction.world);
-        candidate
-            .command_retained
-            .engine_usage
-            .reject_checkpoint_candidate(transaction.engine_usage);
         let mut core = candidate
             .core
             .take()
@@ -1194,15 +1143,7 @@ impl<G> Universe<G> {
         core.reject_checkpoint_candidate(transaction.generation, transaction.core)
             .expect("validated candidate state can undo and redo");
         self.core = Some(core);
-        self.command_retained.sources = std::mem::take(&mut candidate.command_retained.sources);
-        self.command_retained.fonts = std::mem::take(&mut candidate.command_retained.fonts);
         self.command_retained.world = std::mem::take(&mut candidate.command_retained.world);
-        self.command_retained.dependencies =
-            std::mem::take(&mut candidate.command_retained.dependencies);
-        self.command_retained.hyphenation =
-            std::mem::take(&mut candidate.command_retained.hyphenation);
-        self.command_retained.engine_usage =
-            std::mem::take(&mut candidate.command_retained.engine_usage);
         self.command_retained
             .pdf
             .return_rejected(&mut candidate.command_retained.pdf);
@@ -1220,18 +1161,6 @@ impl<G> Universe<G> {
         self.command_retained
             .world
             .accept_checkpoint_candidate(transaction.world);
-        self.command_retained
-            .dependencies
-            .accept_checkpoint_candidate(transaction.dependencies);
-        self.command_retained
-            .hyphenation
-            .accept_checkpoint_candidate(transaction.hyphenation);
-        self.command_retained
-            .sources
-            .accept_checkpoint_candidate(transaction.sources);
-        self.command_retained
-            .fonts
-            .accept_checkpoint_candidate(transaction.fonts);
         self.command_retained.pdf.commit_candidate();
     }
 
@@ -2949,7 +2878,7 @@ impl<G> Universe<G> {
         self.command_retained.prepared_mag = checkpoint.prepared_mag;
         self.command_retained
             .engine_usage
-            .restore_checkpoint(checkpoint.engine_usage);
+            .restore_checkpoint(&checkpoint.engine_usage);
         transfer_external_roots();
         self.command_retained.fonts.truncate_to(checkpoint.fonts);
         self.command_retained

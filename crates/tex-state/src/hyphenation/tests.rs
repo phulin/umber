@@ -301,7 +301,7 @@ fn checkpoint_restore_rewinds_mutable_hyphenation_without_copying_patterns() {
 }
 
 #[test]
-fn checkpoint_candidate_settlement_preserves_exact_accepted_or_candidate_state() {
+fn checkpoint_fork_isolates_candidate_and_accepted_state() {
     let mut table = HyphenationTable::new();
     table.add_exception(ExceptionSpec {
         word: "word".to_owned(),
@@ -315,25 +315,24 @@ fn checkpoint_candidate_settlement_preserves_exact_accepted_or_candidate_state()
         positions: vec![2],
     });
     table.save_hyphen_codes(0, [('a', 'b')]);
-    let candidate = table.begin_checkpoint_candidate(&checkpoint);
-    table.add_exception(ExceptionSpec {
+    let mut candidate = table.fork_checkpoint(&checkpoint);
+    candidate.add_exception(ExceptionSpec {
         word: "word".to_owned(),
         positions: vec![3],
     });
-    table.save_hyphen_codes(0, [('a', 'c')]);
-    table.reject_checkpoint_candidate(candidate);
+    candidate.save_hyphen_codes(0, [('a', 'c')]);
+    drop(candidate);
     assert_eq!(table.exception("word"), Some(&[2][..]));
     assert_eq!(table.saved_hyphen_code(0, 'a'), Some(Some('b')));
 
-    let candidate = table.begin_checkpoint_candidate(&checkpoint);
-    table.add_exception(ExceptionSpec {
+    let mut candidate = table.fork_checkpoint(&checkpoint);
+    candidate.add_exception(ExceptionSpec {
         word: "word".to_owned(),
         positions: vec![4],
     });
-    table.save_hyphen_codes(0, [('a', 'd')]);
-    table.accept_checkpoint_candidate(candidate);
-    assert_eq!(table.exception("word"), Some(&[4][..]));
-    assert_eq!(table.saved_hyphen_code(0, 'a'), Some(Some('d')));
+    candidate.save_hyphen_codes(0, [('a', 'd')]);
+    assert_eq!(candidate.exception("word"), Some(&[4][..]));
+    assert_eq!(candidate.saved_hyphen_code(0, 'a'), Some(Some('d')));
 }
 
 #[test]
@@ -350,9 +349,9 @@ fn exception_capacity_selection_survives_rollback_with_an_unchanged_number() {
     table.select_process_exception_capacity(8_191);
     assert_eq!(table.exception_usage().capacity, 307);
 
-    let candidate = table.begin_checkpoint_candidate(&checkpoint);
-    assert!(!table.runtime.exception_capacity_fixed);
-    table.reject_checkpoint_candidate(candidate);
+    let candidate = table.fork_checkpoint(&checkpoint);
+    assert!(!candidate.runtime.exception_capacity_fixed);
+    drop(candidate);
     assert!(table.runtime.exception_capacity_fixed);
     table.select_process_exception_capacity(8_191);
     assert_eq!(table.exception_usage().capacity, 307);

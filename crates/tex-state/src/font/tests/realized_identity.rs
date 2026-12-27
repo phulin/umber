@@ -37,24 +37,26 @@ fn identity_lookup_drops_truncated_incarnations_and_follows_replacements() {
 }
 
 #[test]
-fn identity_lookup_restores_rejected_tail_and_keeps_accepted_candidate() {
+fn identity_lookup_isolates_forked_candidate_and_accepted_store() {
     let mut fonts = FontStore::new();
     let mark = fonts.watermark();
     let font = copied_font();
     let identity = font.realized_identity();
     let accepted = fonts.intern(font.clone()).expect("test font fits");
-    let tail = fonts.begin_checkpoint_candidate(mark);
-    assert_eq!(fonts.by_realized_identity(identity), None);
-    let rejected = fonts.intern(font.clone()).expect("test font fits");
-    assert_eq!(fonts.by_realized_identity(identity), Some(rejected));
-    fonts.reject_checkpoint_candidate(mark, tail);
+    let mut candidate = fonts.fork_at(mark);
+    assert_eq!(candidate.by_realized_identity(identity), None);
+    let rejected = candidate.intern(font.clone()).expect("test font fits");
+    assert_eq!(candidate.by_realized_identity(identity), Some(rejected));
+    drop(candidate);
     assert_eq!(fonts.by_realized_identity(identity), Some(accepted));
     assert!(!fonts.contains(rejected));
-    let tail = fonts.begin_checkpoint_candidate(mark);
-    let replacement = fonts.intern(font).expect("test font fits");
-    fonts.accept_checkpoint_candidate(tail);
-    assert_eq!(fonts.by_realized_identity(identity), Some(replacement));
-    assert!(!fonts.contains(accepted));
+    let mut replacement_store = fonts.fork_at(mark);
+    let replacement = replacement_store.intern(font).expect("test font fits");
+    assert_eq!(
+        replacement_store.by_realized_identity(identity),
+        Some(replacement)
+    );
+    assert!(!replacement_store.contains(accepted));
 }
 
 #[test]

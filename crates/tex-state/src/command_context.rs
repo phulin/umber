@@ -378,28 +378,10 @@ pub(crate) struct EngineUsageOperationMark {
     memory: MainMemoryRuntime,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct EngineUsageCheckpoint {
-    profile: crate::EngineCapacityProfile,
-    strings: usize,
-    characters: usize,
-    init_str_ptr: usize,
-    init_pool_ptr: usize,
-    max_strings: usize,
-    pool_size: usize,
-    recycled: crate::string_pool::RecycledStringPoolMark,
-    operation_depth: usize,
-    memory: MainMemoryRuntime,
-}
+#[derive(Clone, Debug)]
+pub(crate) struct EngineUsageCheckpoint(std::sync::Arc<EngineUsageRuntime>);
 
-#[derive(Debug)]
-pub(crate) struct EngineUsageCandidate {
-    checkpoint: EngineUsageCheckpoint,
-    live: EngineUsageCheckpoint,
-    recycled: crate::string_pool::RecycledStringPoolSuffix,
-}
-
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct EngineUsageRuntime {
     profile: crate::EngineCapacityProfile,
     strings: usize,
@@ -434,55 +416,15 @@ impl Default for EngineUsageRuntime {
 
 impl EngineUsageRuntime {
     pub(crate) fn checkpoint(&self) -> EngineUsageCheckpoint {
-        EngineUsageCheckpoint {
-            profile: self.profile,
-            strings: self.strings,
-            characters: self.characters,
-            init_str_ptr: self.init_str_ptr,
-            init_pool_ptr: self.init_pool_ptr,
-            max_strings: self.max_strings,
-            pool_size: self.pool_size,
-            recycled: self.recycled.mark(),
-            operation_depth: self.operation_depth,
-            memory: self.memory,
-        }
+        EngineUsageCheckpoint(std::sync::Arc::new(self.clone()))
     }
 
-    pub(crate) fn restore_checkpoint(&mut self, checkpoint: EngineUsageCheckpoint) {
-        self.recycled.rollback_to(checkpoint.recycled);
-        self.restore_checkpoint_scalars(checkpoint);
+    pub(crate) fn restore_checkpoint(&mut self, checkpoint: &EngineUsageCheckpoint) {
+        *self = checkpoint.0.as_ref().clone();
     }
 
-    pub(crate) fn begin_checkpoint_candidate(
-        &mut self,
-        checkpoint: EngineUsageCheckpoint,
-    ) -> EngineUsageCandidate {
-        let live = self.checkpoint();
-        let recycled = self.recycled.detach_suffix(checkpoint.recycled);
-        self.restore_checkpoint_scalars(checkpoint);
-        EngineUsageCandidate {
-            checkpoint,
-            live,
-            recycled,
-        }
-    }
-
-    pub(crate) fn reject_checkpoint_candidate(&mut self, candidate: EngineUsageCandidate) {
-        self.recycled
-            .restore_suffix(candidate.checkpoint.recycled, candidate.recycled);
-        self.restore_checkpoint_scalars(candidate.live);
-    }
-
-    fn restore_checkpoint_scalars(&mut self, checkpoint: EngineUsageCheckpoint) {
-        self.profile = checkpoint.profile;
-        self.strings = checkpoint.strings;
-        self.characters = checkpoint.characters;
-        self.init_str_ptr = checkpoint.init_str_ptr;
-        self.init_pool_ptr = checkpoint.init_pool_ptr;
-        self.max_strings = checkpoint.max_strings;
-        self.pool_size = checkpoint.pool_size;
-        self.operation_depth = checkpoint.operation_depth;
-        self.memory = checkpoint.memory;
+    pub(crate) fn fork_checkpoint(checkpoint: &EngineUsageCheckpoint) -> Self {
+        checkpoint.0.as_ref().clone()
     }
 
     fn allocate_strings(&mut self, strings: usize, characters: usize) {
