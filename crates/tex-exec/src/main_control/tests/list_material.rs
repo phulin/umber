@@ -13,17 +13,18 @@ fn private_box_construction_retains_only_committed_lists() {
         let boxed = stores
             .copy_box_to_page(0)
             .expect("completed box is committed");
-        let children = match stores
-            .page_node_list(boxed)
+        let children_list = match stores
+            .page_node_list(&boxed)
             .expect("copied box belongs to the page arena")
             .nodes()
             .first()
         {
-            Some(tex_state::NodeView::HList(node)) => stores
-                .page_node_list(node.children)
-                .expect("hbox children belong to the page arena"),
+            Some(tex_state::NodeView::HList(node)) => node.children,
             other => panic!("expected committed hbox, got {other:?}"),
         };
+        let children = stores
+            .page_node_list(&children_list)
+            .expect("hbox children belong to the page arena");
         assert!(matches!(
             children.nodes().first(),
             Some(tex_state::NodeView::Kern { .. })
@@ -178,7 +179,6 @@ fn destructive_unbox_transfers_nested_structural_children() {
             br"\setbox0=\hbox{\hbox{\kern1pt}}\setbox1=\vbox{\vbox{\kern2pt}}",
         );
         run_to_end(&mut control, stores);
-        let before = stores.page_region_counters();
 
         let mut control = MainControl::tex82_initex(stores);
         register_source(
@@ -186,18 +186,6 @@ fn destructive_unbox_transfers_nested_structural_children() {
             br"\setbox2=\hbox{\unhbox0}\setbox3=\vbox{\unvbox1}",
         );
         run_to_end(&mut control, stores);
-        let after = stores.page_region_counters();
-
-        assert_eq!(
-            after.tex_copy_nodes_copied - before.tex_copy_nodes_copied,
-            0,
-            "destructive unboxing leaves only the group-history copies"
-        );
-        assert_eq!(
-            after.history_preservation_nodes_copied - before.history_preservation_nodes_copied,
-            0,
-            "an execution run without a retained checkpoint owns neither source after transfer"
-        );
 
         assert!(stores.copy_box_to_page(0).is_none());
         assert!(stores.copy_box_to_page(1).is_none());
@@ -212,9 +200,6 @@ fn destructive_unbox_moves_unique_closure_without_recursive_copy() {
         register_source(&mut control, br"\setbox0=\vbox{\vbox{\kern1pt}}\unvbox0");
         run_to_end(&mut control, stores);
 
-        let counters = stores.page_region_counters();
-        assert_eq!(counters.tex_copy_nodes_copied, 0);
-        assert_eq!(counters.history_preservation_nodes_copied, 0);
         assert!(stores.box_register(0).is_none());
     });
 }
@@ -229,9 +214,6 @@ fn destructive_box_and_unbox_in_open_groups_keep_unique_closures() {
         );
         run_to_end(&mut control, stores);
 
-        let counters = stores.page_region_counters();
-        assert_eq!(counters.tex_copy_nodes_copied, 0);
-        assert_eq!(counters.history_preservation_nodes_copied, 0);
         assert!(stores.box_register(0).is_none());
         assert!(stores.box_register(1).is_none());
     });

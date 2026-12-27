@@ -552,30 +552,13 @@ pub(in crate::main_control) fn glue_scale(
 pub(in crate::main_control) fn begin_replay_box<G>(
     construction: ScannedBoxConstruction,
     target: Option<PendingSetBox>,
-    shipout_region: Option<tex_state::node_region::PageClosureBuildMark>,
+    ships_out: bool,
     modes: &mut ModeNest,
     stores: &mut tex_state::CommandContext<'_, G>,
     boxes: &mut ReplayBoxes<G>,
     command: &mut CommandMachine<'_, '_, G>,
 ) -> Result<(), ExecError> {
     let kind = ReplayBoxKind::from_scanned(construction.kind);
-    let isolated_box = target.is_none()
-        && shipout_region.is_none()
-        && matches!(
-            modes.current_mode(),
-            Mode::Horizontal | Mode::RestrictedHorizontal | Mode::InternalVertical
-        );
-    if isolated_box {
-        // A pending parent character run belongs before this box. Materialize
-        // it before opening the box's independent allocation interval.
-        crate::box_runtime::flush_pending_hchars_with_fuel(
-            modes,
-            stores,
-            command.diagnostic_effects,
-            command.fuel,
-        )?;
-    }
-    let box_segment_start = isolated_box.then(|| stores.begin_page_node_region());
     let packing = match construction.packing {
         ScannedPackingSpec::Natural => PackSpec::Natural,
         ScannedPackingSpec::Exactly(size) => PackSpec::Exactly(size),
@@ -587,7 +570,7 @@ pub(in crate::main_control) fn begin_replay_box<G>(
     // `hbox_group`.
     let group_kind = if kind == ReplayBoxKind::HBox
         && target.is_none()
-        && shipout_region.is_none()
+        && !ships_out
         && matches!(
             modes.current_mode(),
             Mode::Vertical | Mode::InternalVertical
@@ -615,10 +598,7 @@ pub(in crate::main_control) fn begin_replay_box<G>(
     }
     boxes.active_boxes.push(ActiveReplayBox {
         target,
-        shipout_region,
-        box_segment_start,
-        migration_segment_start: None,
-        migration_segments: Vec::new(),
+        ships_out,
         kind,
         group_kind,
         packing,
@@ -717,7 +697,7 @@ pub(in crate::main_control) fn apply_box_shift<G>(
             } else {
                 BoxShiftAxis::Vertical
             };
-            begin_replay_box(*construction, None, None, modes, stores, boxes, command)?;
+            begin_replay_box(*construction, None, false, modes, stores, boxes, command)?;
             boxes
                 .active_boxes
                 .last_mut()
@@ -758,7 +738,7 @@ pub(in crate::main_control) enum BoxContext {
     /// box register", `eq_define`/`geq_define` by `\setbox`/`\global\setbox`.
     SetBox(PendingSetBox),
     /// `box_context=ship_out_flag`: §1075's `ship_out(cur_box)`.
-    ShipOut(tex_state::node_region::PageClosureBuildMark),
+    ShipOut,
 }
 
 pub(in crate::main_control) fn read_box_register<G>(
@@ -787,11 +767,8 @@ impl<G> ReplayBoxes<G> {
     pub(in crate::main_control) fn take_box_context(&mut self, ships_out: bool) -> BoxContext {
         let target = self.pending_setbox.take();
         if ships_out {
-            let region = self
-                .pending_shipout
-                .take()
-                .expect("scanned shipout operand retains its page region");
-            return BoxContext::ShipOut(region);
+            self.pending_shipout = false;
+            return BoxContext::ShipOut;
         }
         match target {
             Some(target) => BoxContext::SetBox(target),
@@ -822,17 +799,12 @@ pub(in crate::main_control) fn box_end<G>(
             Ok(())
         }
         // §1075 guards `ship_out` with `cur_box<>null`.
-        BoxContext::ShipOut(region) => {
+        BoxContext::ShipOut => {
             if let Some(node) = node {
                 debug_assert!(command.prepared_shipout.is_none());
                 *command.prepared_shipout = Some(PreparedShipout {
                     source: PreparedShipoutSource::Page(node),
-                    region: Some(region),
                 });
-            } else {
-                stores
-                    .release_page_node_region(region)
-                    .expect("void shipout releases its complete operand region");
             }
             Ok(())
         }
@@ -852,123 +824,16 @@ pub(in crate::main_control) fn commit_set_box_target<G>(
     stores: &mut tex_state::CommandContext<'_, G>,
     command: &mut CommandMachine<'_, '_, G>,
 ) {
-    let PendingSetBox {
-        target,
-        region,
-        origin,
-    } = pending;
-    let traced_box = boxed;
+    let PendingSetBox { target } = pending;
+    let traced_box = boxed.clone();
     let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects).box_register(
         target.index,
         traced_box.as_ref(),
         target.global,
         |stores| {
-            let (global, boxed) = (target.global, boxed);
             stores
-                .assign_built_page_box(
-                    target.index,
-                    boxed,
-                    region,
-                    assignment_scope(global),
-                    origin,
-                )
+                .assign_page_box(target.index, boxed, assignment_scope(target.global))
                 .expect("box assignment transfers its admitted construction")
-        },
-    );
-    command.retain_assignment_receipt(receipt);
-}
-
-pub(in crate::main_control) fn commit_unique_register_take_target<G>(
-    pending: PendingSetBox,
-    source: u16,
-    stores: &mut tex_state::CommandContext<'_, G>,
-    command: &mut CommandMachine<'_, '_, G>,
-) {
-    let PendingSetBox { target, region, .. } = pending;
-    // The scanner has already expanded and classified the complete operand
-    // before `apply` opened this mark. Between that mark and here, the direct
-    // register branch only checked the current durable binding and took its
-    // pending target; it has published no page node or annex payload.
-    stores
-        .release_page_node_region(region)
-        .expect("direct register handoff releases its empty page suffix");
-    let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
-        .box_register_unique_take(source, target.index, target.global, |stores, taken| {
-            stores
-                .finish_unique_box_register_take(
-                    taken,
-                    target.index,
-                    assignment_scope(target.global),
-                )
-                .expect("exclusive register handoff belongs to the live owner store");
-        });
-    command.retain_assignment_receipt(receipt);
-}
-
-pub(in crate::main_control) fn commit_output_carrier_take_target<G>(
-    pending: PendingSetBox,
-    modes: tex_state::page::ModeListRegionPreflight,
-    stores: &mut tex_state::CommandContext<'_, G>,
-    command: &mut CommandMachine<'_, '_, G>,
-) -> Result<
-    (),
-    Box<(
-        PendingSetBox,
-        tex_state::page_node_arena::OutputCarrierTakeError,
-    )>,
-> {
-    let PendingSetBox {
-        target,
-        region,
-        origin,
-    } = pending;
-    stores
-        .release_page_node_region(region)
-        .expect("direct output handoff releases its empty setbox suffix");
-    match AssignmentCommitter::new(stores, command.diagnostic_effects).box_register_output_carrier(
-        target.index,
-        target.global,
-        modes,
-    ) {
-        Ok(receipt) => {
-            command.retain_assignment_receipt(receipt);
-            Ok(())
-        }
-        Err(error) => Err(Box::new((
-            PendingSetBox {
-                target,
-                region: stores.begin_page_node_region(),
-                origin,
-            },
-            error,
-        ))),
-    }
-}
-
-pub(in crate::main_control) fn commit_interleaved_set_box_target<G>(
-    pending: PendingSetBox,
-    root: tex_state::page_node_arena::PageListId,
-    metadata: tex_state::page_node_arena::PageBoxMigrationMetadata,
-    reset_shift: bool,
-    stores: &mut tex_state::CommandContext<'_, G>,
-    command: &mut CommandMachine<'_, '_, G>,
-) {
-    let PendingSetBox { target, region, .. } = pending;
-    let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects).box_register(
-        target.index,
-        Some(&root),
-        target.global,
-        |stores| {
-            stores
-                .assign_interleaved_page_box(
-                    target.index,
-                    root,
-                    metadata,
-                    reset_shift,
-                    region,
-                    assignment_scope(target.global),
-                )
-                .expect("preflighted interleaved box transfers into its durable owner")
         },
     );
     command.retain_assignment_receipt(receipt);
@@ -1399,7 +1264,7 @@ pub(in crate::main_control) fn finish_insert_or_adjust_group<G>(
         command.diagnostic_effects,
         &mut geometry,
         &pack_context,
-        content,
+        content.clone(),
         PackSpec::Natural,
         params,
     );

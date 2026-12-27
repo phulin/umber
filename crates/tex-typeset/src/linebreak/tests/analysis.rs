@@ -65,7 +65,7 @@ fn direct_page_chunk_analysis_matches_slice_layout_semantics() {
         nodes.push(Node::Penalty((index % 17) - 8));
     }
     let list = universe.publish_page_nodes(&nodes);
-    let cursor = universe.page_nodes(list);
+    let cursor = universe.page_nodes(&list);
     let params = params(1_000);
 
     let mut direct = LegalBreakpoints::new(&universe, cursor, &params);
@@ -76,90 +76,6 @@ fn direct_page_chunk_analysis_matches_slice_layout_semantics() {
 
     assert_eq!(direct_breakpoints, slice_breakpoints);
     assert_eq!(direct_materialization, slice.materialization);
-}
-
-#[test]
-fn ordinary_breakpoint_analysis_crosses_each_block_once_at_required_sizes() {
-    fn delta(
-        after: tex_state::node_view::NodeTraversalCounters,
-        before: tex_state::node_view::NodeTraversalCounters,
-    ) -> tex_state::node_view::NodeTraversalCounters {
-        tex_state::node_view::NodeTraversalCounters {
-            index_resolutions: after
-                .index_resolutions
-                .saturating_sub(before.index_resolutions),
-            index_predecessor_steps: after
-                .index_predecessor_steps
-                .saturating_sub(before.index_predecessor_steps),
-            forward_chunk_crossings: after
-                .forward_chunk_crossings
-                .saturating_sub(before.forward_chunk_crossings),
-        }
-    }
-
-    for values in [1_usize, 4_096] {
-        let mut universe = TestState::new();
-        let nodes = (0..values)
-            .map(|index| {
-                if index % 3 == 1 {
-                    Node::Glue {
-                        origin: tex_state::node::GlueSpecOrigin::Owned,
-                        spec: GlueSpec {
-                            width: sp(1),
-                            ..GlueSpec::ZERO
-                        },
-                        kind: GlueKind::Normal,
-                        leader: None,
-                    }
-                } else if index % 3 == 2 {
-                    Node::Penalty(0)
-                } else {
-                    rule(1)
-                }
-            })
-            .collect::<Vec<_>>();
-        let list = universe.publish_page_nodes(&nodes);
-        let cursor = universe.page_nodes(list);
-        let parameters = params(1_000);
-
-        let before = cursor.testing_traversal_counters();
-        let mut analyzer = LegalBreakpoints::new(&universe, cursor, &parameters);
-        let breakpoints = analyzer.collect_direct();
-        let sequential = delta(cursor.testing_traversal_counters(), before);
-        assert!(!breakpoints.is_empty());
-        assert_eq!(sequential.index_resolutions, 0);
-        assert_eq!(sequential.index_predecessor_steps, 0);
-
-        let reference_before = cursor.testing_traversal_counters();
-        let mut visited = 0;
-        let _: core::ops::ControlFlow<core::convert::Infallible> = cursor
-            .try_for_each_direct_range(0..cursor.len(), |_, _| {
-                visited += 1;
-                core::ops::ControlFlow::Continue(())
-            });
-        let reference = delta(cursor.testing_traversal_counters(), reference_before);
-        assert_eq!(visited, values);
-        assert_eq!(
-            sequential.forward_chunk_crossings,
-            reference.forward_chunk_crossings
-        );
-
-        let positional_before = cursor.testing_traversal_counters();
-        assert!(cursor.get(0).is_some());
-        let positional = delta(cursor.testing_traversal_counters(), positional_before);
-        assert_eq!(positional.index_resolutions, 1);
-        if values == 4_096 {
-            assert!(positional.index_predecessor_steps > 0);
-        }
-        eprintln!(
-            "LINEBREAK_TRAVERSAL_SCALE values={values} sequential_index_resolutions={} sequential_predecessor_steps={} sequential_block_crossings={} positional_index_resolutions={} positional_predecessor_steps={}",
-            sequential.index_resolutions,
-            sequential.index_predecessor_steps,
-            sequential.forward_chunk_crossings,
-            positional.index_resolutions,
-            positional.index_predecessor_steps,
-        );
-    }
 }
 
 #[test]

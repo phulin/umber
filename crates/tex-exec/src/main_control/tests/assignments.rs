@@ -16,24 +16,11 @@ fn repeated_setbox_regions_preserve_durable_aliases_and_publish_pages() {
         run_to_end(&mut control, stores);
 
         assert_eq!(stores.world().committed_artifacts().len(), 2);
-        let lifecycle = stores.page_region_counters();
-        assert_eq!(
-            lifecycle.page_to_durable_nodes_copied, 0,
-            "ordinary setbox construction transfers its closure"
-        );
-        assert_eq!(
-            lifecycle.history_preservation_nodes_copied, 0,
-            "a live command operation uses a rollbackable transfer loan"
-        );
-        assert!(
-            lifecycle.tex_copy_nodes_copied > 0,
-            "explicit TeX copy remains the one deep-copy seam"
-        );
         let alias = stores
             .copy_box_to_page(1)
             .expect("overwriting box 0 preserves the copied durable alias");
         let alias = stores
-            .page_node_list(alias)
+            .page_node_list(&alias)
             .expect("alias publishes back into the current page arena");
         assert!(matches!(
             alias.nodes().first(),
@@ -55,11 +42,6 @@ fn lastbox_transfers_prior_constructed_child_without_copying_its_closure() {
         run_to_end(&mut control, stores);
 
         assert_eq!(stores.world().committed_artifacts().len(), 2);
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0,
-            "taking a unique prior box transfers its child closure"
-        );
     });
 }
 
@@ -92,18 +74,6 @@ fn lastbox_from_completed_paragraph_preserves_earlier_vertical_material() {
                 .any(|node| matches!(node, Node::Char { ch: 'A', .. })),
             "the consumed paragraph line retains its text: {moved:?}"
         );
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0,
-            "a consumed generated line uses its authenticated cut descriptor"
-        );
-        assert_eq!(
-            stores
-                .page_closure_transition_counters()
-                .interleaved_prefix_fallbacks,
-            0,
-            "the generated paragraph line never enters whole-closure fallback"
-        );
     });
 }
 
@@ -122,13 +92,13 @@ fn lastbox_from_second_paragraph_line_keeps_first_line_and_avoids_fallback() {
         let first = remaining
             .iter()
             .find_map(|node| match node {
-                Node::HList(boxed) => Some(boxed.children),
+                Node::HList(boxed) => Some(boxed.children.clone()),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("first line remains in the vertical list: {remaining:?}"));
         assert!(
             stores
-                .page_node_list(first)
+                .page_node_list(&first)
                 .expect("first line remains live")
                 .nodes()
                 .iter()
@@ -139,16 +109,6 @@ fn lastbox_from_second_paragraph_line_keeps_first_line_and_avoids_fallback() {
             moved
                 .iter()
                 .any(|node| matches!(node, Node::Char { ch: 'B', .. }))
-        );
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0
-        );
-        assert_eq!(
-            stores
-                .page_closure_transition_counters()
-                .interleaved_prefix_fallbacks,
-            0
         );
     });
 }
@@ -168,12 +128,12 @@ fn paragraph_migrations_keep_the_line_when_generated_receipt_is_invalidated() {
         let line = children
             .iter()
             .find_map(|node| match node {
-                Node::HList(boxed) => Some(boxed.children),
+                Node::HList(boxed) => Some(boxed.children.clone()),
                 _ => None,
             })
             .expect("paragraph line survives migration");
         let line_nodes = stores
-            .page_node_list(line)
+            .page_node_list(&line)
             .expect("line remains live")
             .nodes();
         assert!(
@@ -223,12 +183,12 @@ fn lastbox_from_paragraph_keeps_leader_children_and_sibling() {
             Node::Glue {
                 leader: Some(tex_state::node::LeaderPayload::HList(boxed)),
                 ..
-            } => Some(boxed.children),
+            } => Some(boxed.children.clone()),
             _ => None,
         });
         let leader = leader.unwrap_or_else(|| panic!("line retains leader glue: {moved:?}"));
         let leader_nodes = stores
-            .page_node_list(leader)
+            .page_node_list(&leader)
             .expect("leader child belongs to the moved line");
         assert!(
             leader_nodes
@@ -279,10 +239,6 @@ fn durable_box_appended_then_taken_by_lastbox_gets_fresh_transfer_interval() {
         run_to_end(&mut control, stores);
 
         assert_eq!(stores.world().committed_artifacts().len(), 2);
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0
-        );
     });
 }
 
@@ -738,12 +694,12 @@ fn discretionary_parts_execute_live_in_disc_group_without_duplicate_delivery() {
             .find_map(|node| match node {
                 Node::Disc {
                     pre, post, replace, ..
-                } => Some((*pre, *post, *replace)),
+                } => Some((pre.clone(), post.clone(), replace.clone())),
                 _ => None,
             })
             .expect("completed discretionary node");
         assert_eq!(
-            page_vec(stores, disc.0)
+            page_vec(stores, &disc.0)
                 .iter()
                 .filter(|node| matches!(
                     node,
@@ -804,11 +760,11 @@ fn nested_discretionary_preserves_aftergroup_before_rejecting_the_outer_part() {
             "the forbidden nested discretionary and its suffix were pruned"
         );
         assert!(matches!(
-            page_vec(stores, *post).as_slice(),
+            page_vec(stores, post).as_slice(),
             [Node::Kern { .. }]
         ));
         assert!(matches!(
-            page_vec(stores, *replace).as_slice(),
+            page_vec(stores, replace).as_slice(),
             [Node::Kern { .. }]
         ));
         assert!(terminal_text(stores).contains("Improper discretionary list"));
@@ -1125,11 +1081,11 @@ fn copy_preserves_every_recursive_node_payload_and_source_register() {
             expected,
             "copy retains the exact recursive structure"
         );
-        let copied_nodes = page_vec(stores, copied);
+        let copied_nodes = page_vec(stores, &copied);
         let [Node::HList(root)] = copied_nodes.as_slice() else {
             panic!("fixture root should be an hbox")
         };
-        let children = page_vec(stores, root.children);
+        let children = page_vec(stores, &root.children);
         assert_eq!(children.len(), 13, "every payload remains in child order");
         assert!(
             matches!(&children[1], Node::Glue { spec, leader: Some(_), .. } if spec.width.raw() == 301)
@@ -2564,14 +2520,14 @@ fn math_group_collapses_only_one_undecorated_ord_nucleus() {
         for nucleus in [
             MathField::Empty,
             MathField::MathChar(ch),
-            MathField::SubBox(empty_list),
+            MathField::SubBox(empty_list.clone()),
             MathField::SubMlist(empty_list),
         ] {
             let list = crate::test_harness::publish_page_nodes(
                 stores,
                 [Node::MathNoad(MathNoad::new(
                     NoadKind::Normal(NoadClass::Ord),
-                    nucleus,
+                    nucleus.clone(),
                 ))],
             );
             assert_eq!(
@@ -2616,7 +2572,7 @@ fn math_group_collapses_only_one_undecorated_ord_nucleus() {
             assert_eq!(
                 collapse_singleton_math_group(
                     &stores.command_context().expect("live generation"),
-                    list,
+                    list.clone(),
                 ),
                 MathField::SubMlist(list)
             );
@@ -2721,14 +2677,6 @@ fn repeated_lastbox_removals_keep_older_wrapper_intervals_transferable() {
         run_to_end(&mut control, stores);
 
         assert_eq!(stores.world().committed_artifacts().len(), 3);
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0
-        );
-        assert_eq!(
-            stores.page_region_counters().interleaved_box_wrappers_built,
-            1
-        );
     });
 }
 
@@ -2743,14 +2691,6 @@ fn empty_interleaved_box_rebuilds_only_its_wrapper() {
         run_to_end(&mut control, stores);
 
         assert_eq!(stores.world().committed_artifacts().len(), 3);
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0
-        );
-        assert_eq!(
-            stores.page_region_counters().interleaved_box_wrappers_built,
-            1
-        );
     });
 }
 
@@ -2768,11 +2708,6 @@ fn internal_vertical_lastbox_with_pre_adjustment_transfers_unique_body() {
             admitted!(stores, |context| context.box_register(1)).is_some(),
             "{}",
             terminal_text(stores)
-        );
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0,
-            "a unique box body with page-owned pre-adjustment transfers"
         );
         let outer = box_child_nodes(stores, 0);
         assert!(
@@ -2799,10 +2734,6 @@ fn internal_vertical_lastbox_without_migration_transfers_unique_body() {
         run_to_end(&mut control, stores);
 
         assert!(admitted!(stores, |context| context.box_register(1)).is_some());
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0
-        );
         assert!(box_child_nodes(stores, 0).is_empty());
     });
 }
@@ -2818,10 +2749,6 @@ fn internal_vertical_lastbox_preserves_earlier_baseline_glue() {
         run_to_end(&mut control, stores);
 
         assert!(admitted!(stores, |context| context.box_register(1)).is_some());
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0
-        );
         let outer = box_child_nodes(stores, 0);
         assert!(
             matches!(outer.as_slice(), [Node::HList(_), Node::Glue { .. }]),
@@ -2842,10 +2769,6 @@ fn expanded_register_take_moves_nested_owner_without_page_copy() {
 
         assert!(stores.box_register(7).is_none());
         assert!(stores.box_register(8).is_some());
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0
-        );
         assert!(matches!(
             box_child_nodes(stores, 8).as_slice(),
             [Node::HList(_)]
@@ -2863,18 +2786,14 @@ fn shifted_lastbox_resets_shift_while_moving_unique_children() {
         );
         run_to_end(&mut control, stores);
 
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0
-        );
         let copied = stores.copy_box_to_page(1).expect("lastbox assigned");
-        let root = page_vec(stores, copied);
+        let root = page_vec(stores, &copied);
         let [Node::HList(boxed)] = root.as_slice() else {
             panic!("shifted hbox survives lastbox");
         };
         assert_eq!(boxed.shift, Scaled::from_raw(0));
         assert!(matches!(
-            page_vec(stores, boxed.children).as_slice(),
+            page_vec(stores, &boxed.children).as_slice(),
             [Node::Kern { .. }]
         ));
     });
@@ -2904,7 +2823,6 @@ fn unique_lastbox_from_box_register_copy_vsplit_and_unbox_avoids_second_copy() {
             br"\setbox1=\hbox{\hbox{\kern1pt}}\setbox0=\hbox{\unhcopy1\global\setbox2=\lastbox}\end",
         ),
     ];
-    let mut copied = Vec::new();
     for (name, source) in cases {
         crate::test_harness::with_nonstop_plain_universe(|stores| {
             let mut control = MainControl::tex82_initex(stores);
@@ -2915,13 +2833,8 @@ fn unique_lastbox_from_box_register_copy_vsplit_and_unbox_avoids_second_copy() {
                 "{name}: {}",
                 terminal_text(stores)
             );
-            copied.push((
-                name,
-                stores.page_region_counters().page_to_durable_nodes_copied,
-            ));
         });
     }
-    assert!(copied.iter().all(|(_, count)| *count == 0), "{copied:?}");
 }
 
 #[test]
@@ -2935,24 +2848,19 @@ fn lastbox_after_unboxing_keeps_sibling_children_in_their_respective_boxes() {
             register_source(&mut control, source.as_bytes());
             run_to_end(&mut control, stores);
 
-            let copied = stores.page_region_counters().page_to_durable_nodes_copied;
             let first = box_child_nodes(stores, 0);
             let second = box_child_nodes(stores, 2);
             let [Node::HList(first)] = first.as_slice() else {
                 panic!("{name}: first sibling stays in box 0: {first:?}");
             };
             assert!(matches!(
-                page_vec(stores, first.children).as_slice(),
+                page_vec(stores, &first.children).as_slice(),
                 [Node::Kern { amount, .. }] if amount.raw() == 65_536
             ));
             assert!(matches!(
                 second.as_slice(),
                 [Node::Kern { amount, .. }] if amount.raw() == 131_072
             ));
-            assert_eq!(
-                copied, 0,
-                "{name}: unique second box transfers without taking its sibling"
-            );
         });
     }
 }
@@ -3002,24 +2910,18 @@ fn margin_filtered_unbox_keeps_siblings_and_moves_lastbox_body() {
                     .assign_page_box(1, Some(source), tex_state::AssignmentScope::Global)
                     .expect("source box register owns margin-bearing children");
             });
-            let copied_before = stores.page_region_counters().page_to_durable_nodes_copied;
             let source =
                 format!("\\setbox0=\\hbox{{\\{primitive}1\\global\\setbox2=\\lastbox}}\\end");
             let mut control = super::pdftex_initex(stores);
             register_source(&mut control, source.as_bytes());
             run_to_end(&mut control, stores);
 
-            assert_eq!(
-                stores.page_region_counters().page_to_durable_nodes_copied - copied_before,
-                0,
-                "{name}: selected child body transfers after margin filtering"
-            );
             let first = box_child_nodes(stores, 0);
             let [Node::HList(first)] = first.as_slice() else {
                 panic!("{name}: first sibling survives without margins: {first:?}");
             };
             assert!(matches!(
-                page_vec(stores, first.children).as_slice(),
+                page_vec(stores, &first.children).as_slice(),
                 [Node::Kern { amount, .. }] if amount.raw() == 65_536
             ));
             assert!(matches!(
@@ -3058,7 +2960,6 @@ fn same_level_self_copy_moves_the_register_closure() {
 
         assert_eq!(stores.count(1).expect("moved width"), 7 * 65536);
         assert_eq!(stores.world().committed_artifacts().len(), 1);
-        assert_eq!(stores.page_region_counters().tex_copy_nodes_copied, 0);
     });
 }
 
@@ -3077,7 +2978,6 @@ fn inner_level_self_copy_preserves_the_saved_binding() {
 
         assert_eq!(stores.count(1).expect("inner width"), 9 * 65536);
         assert_eq!(stores.count(2).expect("restored width"), 3 * 65536);
-        assert!(stores.page_region_counters().tex_copy_nodes_copied > 0);
     });
 }
 

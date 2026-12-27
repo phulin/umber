@@ -163,7 +163,7 @@ fn compact_char_runs_differentially_match_scalar_mixed_lists() {
         }
         let id = universe.publish_page_nodes(&nodes);
         let view = universe
-            .page_node_list(id)
+            .page_node_list(&id)
             .expect("test list belongs to the page arena")
             .nodes();
         let fast = measure_hlist(&universe, view);
@@ -175,7 +175,7 @@ fn compact_char_runs_differentially_match_scalar_mixed_lists() {
             overfull_rule: sp(0),
         };
         let spec = PackSpec::Natural;
-        let decoded = plan_hpack_nodes(&universe, &nodes, spec, params).finish(id);
+        let decoded = plan_hpack_nodes(&universe, &nodes, spec, params).finish(id.clone());
         let compact = hpack(&universe, id, spec, params);
         assert_eq!(fast.width, scalar.width, "width case {case}");
         assert_eq!(fast.height, scalar.height, "height case {case}");
@@ -344,7 +344,7 @@ fn spread_target_and_highest_glue_order() {
         overfull_rule: sp(0),
     };
 
-    let stretched = hpack(&universe, list, PackSpec::Spread(sp(10)), params);
+    let stretched = hpack(&universe, list.clone(), PackSpec::Spread(sp(10)), params);
     assert_eq!(stretched.node.width, sp(14));
     assert_eq!(stretched.node.glue_sign, Sign::Stretching);
     assert_eq!(stretched.node.glue_order, Order::Filll);
@@ -603,7 +603,7 @@ fn hpack_measures_shifted_child_boxes() {
         glue_set: GlueSetRatio::ZERO,
         glue_sign: Sign::Normal,
         glue_order: Order::Normal,
-        children: child,
+        children: child.clone(),
     }));
     let lowered = Node::HList(BoxNode::new(BoxNodeFields {
         width: sp(5),
@@ -691,7 +691,7 @@ fn pdf_image_reference_contributes_its_declared_box_dimensions() {
     let list = universe.publish_page_nodes(&[image]);
     let hbox = hpack(
         &universe,
-        list,
+        list.clone(),
         PackSpec::Natural,
         HpackParams {
             hbadness: INF_BAD,
@@ -892,7 +892,7 @@ fn packed_box_can_round_trip_through_structural_box_register() {
     let owner = universe.copy_box_to_page(0).expect("box should be stored");
     assert!(matches!(
         universe
-            .page_node_list(owner)
+            .page_node_list(&owner)
             .expect("copied box belongs to the page arena")
             .get(0),
         Some(NodeView::HList(_))

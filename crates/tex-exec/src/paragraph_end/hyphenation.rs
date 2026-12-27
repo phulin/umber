@@ -16,7 +16,6 @@ struct HyphenationProjection<'a> {
 
 pub(super) struct HyphenatedHlist {
     pub(super) semantic: tex_state::page_node_arena::PageListId,
-    pub(super) consumed_source: Option<tex_state::page_node_arena::ConsumedPageSource>,
     pub(super) physical: tex_state::page_node_arena::PageListId,
     pub(super) physical_boundaries: Vec<usize>,
     pub(super) missing_hyphens: Vec<MissingHyphenDiagnostic>,
@@ -43,28 +42,27 @@ enum HyphenationScanNode {
 }
 
 impl HyphenationScanNode {
-    fn from_node(node: tex_state::page_node_arena::PageMaterialNodeRef<'_>) -> Self {
-        if let Some((language, left_hyphen_min, right_hyphen_min)) = node.language() {
-            Self::Language {
+    fn from_node(node: &tex_state::node::Node) -> Self {
+        match node {
+            tex_state::node::Node::Whatsit(tex_state::node::Whatsit::Language {
                 language,
-                left: usize::from(left_hyphen_min.max(1)),
-                right: usize::from(right_hyphen_min.max(1)),
-            }
-        } else if node.is_math_on() {
-            Self::MathOn
-        } else if node.is_math_off() {
-            Self::MathOff
-        } else if node.is_glue() {
-            Self::Glue
-        } else {
-            Self::Other
+                left_hyphen_min,
+                right_hyphen_min,
+            }) => Self::Language {
+                language: *language,
+                left: usize::from((*left_hyphen_min).max(1)),
+                right: usize::from((*right_hyphen_min).max(1)),
+            },
+            tex_state::node::Node::MathOn(_) => Self::MathOn,
+            tex_state::node::Node::MathOff(_) => Self::MathOff,
+            tex_state::node::Node::Glue { .. } => Self::Glue,
+            _ => Self::Other,
         }
     }
 }
 
 struct HyphenationWalk<'walk, 'projection> {
     out: &'walk mut tex_state::page_node_arena::PageMaterialActiveListBuilder,
-    out_segments: &'walk mut Vec<tex_state::page_node_arena::FreshGeneratedSegment>,
     tfm_work: &'walk mut crate::box_runtime::hmode::LigatureWorkList,
     fuel: &'walk mut tex_command::CommandFuel,
     projection: &'walk mut HyphenationProjection<'projection>,
@@ -79,36 +77,17 @@ struct HyphenationWalk<'walk, 'projection> {
 
 impl HyphenationWalk<'_, '_> {
     #[inline(never)]
-    fn visit_chunk_prefix<G>(
+    fn visit_source<G>(
         &mut self,
         stores: &mut CommandContext<'_, G>,
-        source: tex_state::page_node_arena::AdmittedPageList,
-        chunk: tex_state::page_node_arena::PageListChunkCursor,
+        source: &tex_state::page_node_arena::PageListId,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     ) -> Result<(), ExecError> {
-        if let Some(previous) = stores
-            .page_node_span_previous_chunk(&chunk)
-            .expect("hyphenation source chunk remains live")
-        {
-            self.visit_chunk_prefix(stores, source, previous, diagnostic_effects)?;
-        }
-        self.visit_chunk(stores, source, chunk, diagnostic_effects)
-    }
-
-    #[inline(never)]
-    fn visit_chunk<G>(
-        &mut self,
-        stores: &mut CommandContext<'_, G>,
-        source: tex_state::page_node_arena::AdmittedPageList,
-        mut chunk: tex_state::page_node_arena::PageListChunkCursor,
-        diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    ) -> Result<(), ExecError> {
-        while let Some((index, node)) = stores.page_node_span_next_chunk_node(&mut chunk) {
+        for (index, node) in source.as_slice().iter().enumerate() {
             if index < self.skip_until {
                 continue;
             }
-            let observed = { HyphenationScanNode::from_node(node) };
-            match observed {
+            match HyphenationScanNode::from_node(node) {
                 HyphenationScanNode::Language {
                     language,
                     left,
@@ -122,9 +101,9 @@ impl HyphenationWalk<'_, '_> {
                 HyphenationScanNode::MathOff => self.auto_breaking = true,
                 HyphenationScanNode::Glue if self.auto_breaking => {
                     let start = index + 1;
-                    stores.append_page_active_span_range(
+                    stores.append_page_active_list_range(
                         self.out,
-                        source.span(),
+                        source,
                         self.retained_start..start,
                     );
                     self.output_len += start - self.retained_start;
@@ -149,7 +128,6 @@ impl HyphenationWalk<'_, '_> {
                             start,
                             candidate,
                             self.out,
-                            self.out_segments,
                             self.tfm_work,
                             &mut self.output_len,
                             self.fuel,
@@ -216,45 +194,23 @@ pub(crate) fn apply_scanned_hyphenation_exceptions<G>(
     }
 }
 
-struct HyphenationSource {
-    root: tex_state::page_node_arena::PageListId,
-    consumed: Option<tex_state::page_node_arena::ConsumedPageSource>,
-}
-
 fn hyphenated_hlist_with_projections<G>(
     stores: &mut CommandContext<'_, G>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    source: HyphenationSource,
+    source: tex_state::page_node_arena::PageListId,
     initial_context: HyphenationContext,
     tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
     fuel: &mut tex_command::CommandFuel,
     projection: &mut HyphenationProjection<'_>,
-) -> Result<
-    (
-        tex_state::page_node_arena::PageListId,
-        Option<tex_state::page_node_arena::ConsumedPageSource>,
-        HyphenationContext,
-    ),
-    ExecError,
-> {
-    let HyphenationSource {
-        root: source,
-        consumed: consumed_source,
-    } = source;
+) -> Result<(tex_state::page_node_arena::PageListId, HyphenationContext), ExecError> {
     // TeX82 §919 initializes the trie on entry to the first hyphenation pass,
     // even when this particular paragraph ultimately supplies no candidate.
     stores.close_hyphenation_patterns();
-    let source = stores
-        .admit_page_node_list(source)
-        .expect("hyphenation source crosses one live page-region boundary");
-    let operation = stores.page_node_cursor();
     let mut out = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
     stores.open_page_active_list(&mut out);
-    let mut out_segments = Vec::new();
     let (retained_start, language, left, right) = {
         let mut walk = HyphenationWalk {
             out: &mut out,
-            out_segments: &mut out_segments,
             tfm_work,
             fuel,
             projection,
@@ -266,33 +222,20 @@ fn hyphenated_hlist_with_projections<G>(
             left: initial_context.left,
             right: initial_context.right,
         };
-        if let Some(tail) = stores
-            .admitted_page_tail_chunk(source)
-            .expect("hyphenation source remains admitted")
-            && let Err(error) = walk.visit_chunk_prefix(stores, source, tail, diagnostic_effects)
-        {
+        if let Err(error) = walk.visit_source(stores, &source, diagnostic_effects) {
             if out.is_open() {
                 stores.rollback_page_active_list(&mut out);
             }
-            stores
-                .truncate_page_nodes(operation)
-                .expect("hyphenation rollback restores its page suffix");
             return Err(error);
         }
         (walk.retained_start, walk.language, walk.left, walk.right)
     };
     if retained_start < source.len() {
-        stores.append_page_active_span_range(&mut out, source.span(), retained_start..source.len());
+        stores.append_page_active_list_range(&mut out, &source, retained_start..source.len());
     }
-    let tail = stores.finalize_generated_page_active_segment(&mut out);
-    if !tail.is_empty() {
-        out_segments.push(tail);
-    }
-    let (output, consumed_source) =
-        stores.finish_generated_source_segments(consumed_source, out_segments);
+    let output = stores.finalize_page_active_list(&mut out);
     Ok((
         output,
-        consumed_source,
         HyphenationContext {
             language,
             left,
@@ -310,25 +253,20 @@ pub(crate) fn hyphenated_hlist_with_initial_context<G>(
     stores: &mut CommandContext<'_, G>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: tex_state::page_node_arena::PageListId,
-    consumed_source: Option<tex_state::page_node_arena::ConsumedPageSource>,
     initial_context: (u8, u8, u8),
     scratch: &mut crate::mode::HorizontalModeScratch,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<HyphenatedHlist, ExecError> {
-    let operation = stores.page_node_cursor();
     let mut physical_post_overrides = Vec::new();
     let mut missing_hyphens = Vec::new();
     let mut projection = HyphenationProjection {
         physical_post_overrides: &mut physical_post_overrides,
         missing_hyphens: &mut missing_hyphens,
     };
-    let (semantic, consumed_source, _) = match hyphenated_hlist_with_projections(
+    let (semantic, _) = hyphenated_hlist_with_projections(
         stores,
         diagnostic_effects,
-        HyphenationSource {
-            root: source,
-            consumed: consumed_source,
-        },
+        source,
         HyphenationContext {
             language: initial_context.0,
             left: usize::from(initial_context.1),
@@ -337,38 +275,19 @@ pub(crate) fn hyphenated_hlist_with_initial_context<G>(
         scratch.tfm_work_mut(),
         fuel,
         &mut projection,
-    ) {
-        Ok(result) => result,
-        Err(error) => {
-            stores
-                .truncate_page_nodes(operation)
-                .expect("hyphenation semantic rollback restores its page suffix");
-            return Err(error);
-        }
-    };
-    let physical = match project_physical_hlist(
+    )?;
+    let physical = project_physical_hlist(
         stores,
         diagnostic_effects,
-        semantic,
+        &semantic,
         &physical_post_overrides,
         scratch.tfm_work_mut(),
         fuel,
-    ) {
-        Ok(physical) => physical,
-        Err(error) => {
-            stores
-                .truncate_page_nodes(operation)
-                .expect("hyphenation physical rollback restores its page suffix");
-            return Err(error);
-        }
-    };
-    let reshaped = scratch.reshape_open_type_runs_list(stores, semantic);
-    let consumed_source = (reshaped == semantic).then_some(consumed_source).flatten();
-    let semantic = reshaped;
-    let physical_boundaries = compacted_physical_boundaries(stores, semantic, physical.len());
+    )?;
+    let semantic = scratch.reshape_open_type_runs_list(stores, semantic);
+    let physical_boundaries = compacted_physical_boundaries(&semantic, physical.len());
     Ok(HyphenatedHlist {
         semantic,
-        consumed_source,
         physical,
         physical_boundaries,
         missing_hyphens,
@@ -388,7 +307,6 @@ fn hyphenated_hlist_with_fuel<G>(
         stores,
         diagnostic_effects,
         source,
-        None,
         initial,
         scratch,
         fuel,
@@ -398,121 +316,26 @@ fn hyphenated_hlist_with_fuel<G>(
 fn project_physical_hlist<G>(
     stores: &mut CommandContext<'_, G>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    semantic: tex_state::page_node_arena::PageListId,
+    semantic: &tex_state::page_node_arena::PageListId,
     post_overrides: &[(usize, tex_state::page_node_arena::PageListId)],
     tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
-    let operation = stores.page_node_cursor();
-    let semantic = stores
-        .admit_page_node_list(semantic)
-        .expect("hyphenated paragraph crosses one live page-region boundary");
     let mut physical = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
     stores.open_page_active_list(&mut physical);
-    let mut physical_segments = Vec::new();
     let mut override_index = 0usize;
     let mut retained_start = 0usize;
-    let result = if let Some(tail) = stores
-        .admitted_page_tail_chunk(semantic)
-        .expect("hyphenated paragraph remains admitted")
-    {
-        project_physical_chunk_prefix(
-            stores,
-            diagnostic_effects,
-            semantic,
-            tail,
-            post_overrides,
-            &mut override_index,
-            &mut physical,
-            &mut physical_segments,
-            &mut retained_start,
-            tfm_work,
-            fuel,
-        )
-        .map(|_| ())
-    } else {
-        Ok(())
-    };
-    if let Err(error) = result {
-        if physical.is_open() {
-            stores.rollback_page_active_list(&mut physical);
-        }
-        stores
-            .truncate_page_nodes(operation)
-            .expect("physical projection rollback restores its page suffix");
-        return Err(error);
-    }
-    if retained_start < semantic.len() {
-        stores.append_page_active_span_range(
-            &mut physical,
-            semantic.span(),
-            retained_start..semantic.len(),
-        );
-    }
-    let tail = stores.finalize_page_active_list(&mut physical);
-    if !tail.is_empty() {
-        physical_segments.push(tail);
-    }
-    Ok(match physical_segments.as_slice() {
-        [] => tex_state::page_node_arena::PageListId::empty(),
-        [only] => *only,
-        segments => stores.compose_page_node_sequences(segments),
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn project_physical_chunk_prefix<G>(
-    stores: &mut CommandContext<'_, G>,
-    diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    semantic: tex_state::page_node_arena::AdmittedPageList,
-    chunk: tex_state::page_node_arena::PageListChunkCursor,
-    post_overrides: &[(usize, tex_state::page_node_arena::PageListId)],
-    override_index: &mut usize,
-    physical: &mut tex_state::page_node_arena::PageMaterialActiveListBuilder,
-    physical_segments: &mut Vec<tex_state::page_node_arena::PageListId>,
-    retained_start: &mut usize,
-    tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
-    fuel: &mut tex_command::CommandFuel,
-) -> Result<tex_state::page_node_arena::PageListChunkCursor, ExecError> {
-    let previous = stores
-        .page_node_span_previous_chunk(&chunk)
-        .expect("hyphenated paragraph source chunk remains live");
-    let previous = if let Some(previous) = previous {
-        Some(project_physical_chunk_prefix(
-            stores,
-            diagnostic_effects,
-            semantic,
-            previous,
-            post_overrides,
-            override_index,
-            physical,
-            physical_segments,
-            retained_start,
-            tfm_work,
-            fuel,
-        )?)
-    } else {
-        None
-    };
-    for offset in 0..chunk.len() {
-        let index = chunk.logical_start() + offset;
-        let post_override = (post_overrides.get(*override_index).map(|entry| entry.0)
+    let nodes = semantic.as_slice();
+    for (index, node) in nodes.iter().enumerate() {
+        let post_override = (post_overrides.get(override_index).map(|entry| entry.0)
             == Some(index))
-        .then(|| post_overrides[*override_index].1);
-        let pre_pending = physical_pre_break_pending(stores, previous.as_ref(), &chunk, offset);
-        if (post_override.is_some() || pre_pending.is_some()) && *retained_start < index {
-            stores.append_page_active_span_range(physical, semantic.span(), *retained_start..index);
+        .then(|| post_overrides[override_index].1.clone());
+        let pre_pending = physical_pre_break_pending(stores, semantic, index);
+        if (post_override.is_some() || pre_pending.is_some()) && retained_start < index {
+            stores.append_page_active_list_range(&mut physical, semantic, retained_start..index);
         }
         let pre_projection = if let Some(pending) = pre_pending {
-            // TeX82 §§914--918 builds a discretionary's child closures before
-            // linking the discretionary into the main list. Close this
-            // output suffix while the child list is published so the page
-            // arena likewise has one active construction owner at a time.
-            let segment = stores.finalize_page_active_list(physical);
-            if !segment.is_empty() {
-                physical_segments.push(segment);
-            }
-            let pre = reconstitute_branch(
+            let pre = match reconstitute_branch(
                 stores,
                 diagnostic_effects,
                 &pending,
@@ -520,53 +343,75 @@ fn project_physical_chunk_prefix<G>(
                 crate::box_runtime::hmode::LigatureRightBoundary::Font,
                 fuel,
                 tfm_work,
-            )?;
-            stores.open_page_active_list(physical);
+            ) {
+                Ok(pre) => pre,
+                Err(error) => {
+                    stores.rollback_page_active_list(&mut physical);
+                    return Err(error);
+                }
+            };
             Some(pre)
         } else {
             None
         };
         if post_override.is_some() || pre_projection.is_some() {
-            let (kind, mut pre, mut post, replace, physical_replace_count) = {
-                let (resolved, node) = stores.page_node_span_chunk_node(&chunk, offset);
-                debug_assert_eq!(resolved, index);
-                node.discretionary()
-                    .expect("physical projection targets a discretionary")
+            let tex_state::node::Node::Disc {
+                kind,
+                pre,
+                post,
+                replace,
+                physical_replace_count,
+            } = node
+            else {
+                unreachable!("physical projection targets a discretionary");
             };
+            let mut pre = pre.clone();
+            let mut post = post.clone();
+            let replace = replace.clone();
             if let Some(projected) = post_override {
                 post = projected;
-                *override_index += 1;
+                override_index += 1;
             }
             if let Some(projected) = pre_projection {
                 pre = projected;
             }
-            stores.construct_page_active_list(physical, |destination| {
-                destination.discretionary(kind, pre, post, replace, physical_replace_count);
+            stores.construct_page_active_list(&mut physical, |destination| {
+                destination.discretionary(*kind, pre, post, replace, *physical_replace_count);
             });
-            *retained_start = index + 1;
+            retained_start = index + 1;
         }
     }
-    Ok(chunk)
+    if retained_start < semantic.len() {
+        stores.append_page_active_list_range(
+            &mut physical,
+            semantic,
+            retained_start..semantic.len(),
+        );
+    }
+    Ok(stores.finalize_page_active_list(&mut physical))
 }
 
 fn physical_pre_break_pending<G>(
     stores: &CommandContext<'_, G>,
-    previous_chunk: Option<&tex_state::page_node_arena::PageListChunkCursor>,
-    chunk: &tex_state::page_node_arena::PageListChunkCursor,
-    offset: usize,
+    semantic: &tex_state::page_node_arena::PageListId,
+    index: usize,
 ) -> Option<SmallVec<[PendingHChar; 64]>> {
-    let index = chunk.logical_start() + offset;
     if index == 0 {
         return None;
     }
+    let nodes = stores.page_nodes(semantic).ok()?;
     let qualifies = {
-        let (resolved, node) = stores.page_node_span_chunk_node(chunk, offset);
-        debug_assert_eq!(resolved, index);
-        let Some((DiscKind::AutomaticHyphen, _, _, replace, 2)) = node.discretionary() else {
+        let Some(tex_state::NodeView::Disc {
+            kind: DiscKind::AutomaticHyphen,
+            replace,
+            physical_replace_count: 2,
+            ..
+        }) = nodes.get(index)
+        else {
             return None;
         };
         let replacement = stores
-            .page_node_list(replace)
+            .page_node_list(&replace)
             .expect("discretionary replacement belongs to the live page arena");
         replacement.len() == 1
             && matches!(
@@ -580,33 +425,25 @@ fn physical_pre_break_pending<G>(
     if !qualifies {
         return None;
     }
-    let (font, mut pending) = {
-        let (previous, previous_offset) = if offset == 0 {
-            let previous = previous_chunk?;
-            (previous, previous.len().checked_sub(1)?)
-        } else {
-            (chunk, offset - 1)
-        };
-        let (resolved, node) = stores.page_node_span_chunk_node(previous, previous_offset);
-        debug_assert_eq!(resolved, index - 1);
-        if let Some((font, ch, origin)) = node.character() {
-            {
-                let mut pending: SmallVec<[PendingHChar; 64]> = SmallVec::new();
-                pending.push(PendingHChar { font, ch, origin });
-                (font, pending)
-            }
-        } else {
+    let (font, mut pending) = match nodes.get(index - 1)? {
+        tex_state::NodeView::Char { font, ch, origin } => {
             let mut pending: SmallVec<[PendingHChar; 64]> = SmallVec::new();
-            let font = node.visit_ligature_source(|ch, origin| {
-                pending.push(PendingHChar {
-                    font: tex_state::font::NULL_FONT,
-                    ch,
-                    origin,
-                });
-            })?;
-            pending.iter_mut().for_each(|entry| entry.font = font);
+            pending.push(PendingHChar { font, ch, origin });
             (font, pending)
         }
+        tex_state::NodeView::Lig {
+            font,
+            orig,
+            origins,
+            ..
+        } => {
+            let mut pending: SmallVec<[PendingHChar; 64]> = SmallVec::new();
+            for (ch, origin) in orig.iter().copied().zip(origins.iter().copied()) {
+                pending.push(PendingHChar { font, ch, origin });
+            }
+            (font, pending)
+        }
+        _ => return None,
     };
     let hyphen = usable_hyphen_char(stores, font)?;
     let last_origin = pending
@@ -620,27 +457,21 @@ fn physical_pre_break_pending<G>(
     Some(pending)
 }
 
-fn compacted_physical_boundaries<G>(
-    stores: &CommandContext<'_, G>,
-    semantic: tex_state::page_node_arena::PageListId,
+fn compacted_physical_boundaries(
+    semantic: &tex_state::page_node_arena::PageListId,
     physical_len: usize,
 ) -> Vec<usize> {
-    let semantic = stores
-        .admit_page_node_list(semantic)
-        .expect("shaped paragraph crosses one live page-region boundary");
-    let nodes = stores
-        .admitted_page_nodes(semantic)
-        .expect("shaped paragraph belongs to the live page arena");
+    let nodes = semantic.as_slice();
     let mut boundary = 0usize;
     let mut boundaries = Vec::with_capacity(nodes.len() + 1);
     boundaries.push(0);
-    nodes.nodes().for_each(|node| {
+    for node in nodes {
         boundary = boundary.saturating_add(match node {
-            tex_state::NodeView::Lig { orig, .. } => orig.len().max(1),
+            tex_state::node::Node::Lig { orig, .. } => orig.len().max(1),
             _ => 1,
         });
         boundaries.push(boundary.min(physical_len));
-    });
+    }
     if let Some(last) = boundaries.last_mut() {
         *last = physical_len;
     }
@@ -669,11 +500,10 @@ fn update_hyphenation_context(
 fn hyphenate_candidate_after_glue<G>(
     stores: &mut CommandContext<'_, G>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    source: tex_state::page_node_arena::AdmittedPageList,
+    source: &tex_state::page_node_arena::PageListId,
     start: usize,
     candidate: HyphenationCandidate,
     out: &mut tex_state::page_node_arena::PageMaterialActiveListBuilder,
-    out_segments: &mut Vec<tex_state::page_node_arena::FreshGeneratedSegment>,
     tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
     output_len: &mut usize,
     fuel: &mut tex_command::CommandFuel,
@@ -692,7 +522,7 @@ fn hyphenate_candidate_after_glue<G>(
     let lowercase: String = word.iter().map(|ch| ch.lower).collect();
     let positions = stores.hyphen_positions_for_language(language, &lowercase, left, right);
     if positions.is_empty() {
-        stores.append_page_active_span_range(out, source.span(), start..index);
+        stores.append_page_active_list_range(out, source, start..index);
         *output_len += index - start;
         return Ok(index);
     }
@@ -702,7 +532,7 @@ fn hyphenate_candidate_after_glue<G>(
     // restores ligatures and kerns across punctuation at the word boundary.
     let leading = word_start.checked_sub(1).and_then(|preceding| {
         stores
-            .admitted_page_nodes(source)
+            .page_nodes(source)
             .expect("hyphenation source belongs to the live page arena")
             .get(preceding)
             .and_then(|node| prefix::preceding_glyph(node, word[0].font))
@@ -712,37 +542,25 @@ fn hyphenate_candidate_after_glue<G>(
     } else {
         word_start
     };
-    stores.append_page_active_span_range(out, source.span(), start..retained_end);
+    stores.append_page_active_list_range(out, source, start..retained_end);
     *output_len += retained_end - start;
-    let trailing_font_kern = stores
-        .admitted_page_nodes(source)
-        .expect("hyphenation source belongs to the live page arena")
-        .get(index - 1)
-        .is_some_and(|node| {
-            matches!(
-                node,
-                tex_state::node_view::NodeView::Kern {
-                    kind: KernKind::Font,
-                    ..
-                }
-            )
-        });
+    let trailing_font_kern = matches!(
+        source.as_slice().get(index - 1),
+        Some(tex_state::node::Node::Kern {
+            kind: KernKind::Font,
+            ..
+        })
+    );
     let no_left_boundary = leading.as_ref().map_or_else(
         || {
             word_start != 0
-                && stores
-                    .admitted_page_nodes(source)
-                    .expect("hyphenation source belongs to the live page arena")
-                    .get(word_start - 1)
-                    .is_some_and(|node| {
-                        matches!(
-                            node,
-                            tex_state::node_view::NodeView::Kern {
-                                kind: KernKind::Font,
-                                ..
-                            }
-                        )
+                && matches!(
+                    source.as_slice().get(word_start - 1),
+                    Some(tex_state::node::Node::Kern {
+                        kind: KernKind::Font,
+                        ..
                     })
+                )
         },
         |leading| leading.no_left_boundary,
     );
@@ -758,15 +576,6 @@ fn hyphenate_candidate_after_glue<G>(
             *position += shift;
         }
     }
-    // TeX82 §§914--918 constructs each discretionary's three child lists
-    // before it links the discretionary into the reconstituted main list.
-    // Seal the retained source segment before that nested construction, then
-    // resume a fresh main-list segment for the generated word.
-    let segment = stores.finalize_generated_page_active_segment(out);
-    if !segment.is_empty() {
-        out_segments.push(segment);
-    }
-    stores.open_page_active_list(out);
     append_hyphenated_word(
         stores,
         diagnostic_effects,
@@ -775,14 +584,13 @@ fn hyphenate_candidate_after_glue<G>(
         no_left_boundary,
         right_boundary,
         out,
-        out_segments,
         output_len,
         fuel,
         projection,
         tfm_work,
     )?;
     if trailing_font_kern && !matches!(right_boundary, HyphenationRightBoundary::Character(_)) {
-        stores.append_page_active_span_range(out, source.span(), index - 1..index);
+        stores.append_page_active_list_range(out, source, index - 1..index);
         *output_len += 1;
     }
     Ok(index)
@@ -809,11 +617,11 @@ enum HyphenationRightBoundary {
 /// potentially hyphenatable part begins through the same-font letter span.
 fn find_hyphenation_candidate<G>(
     stores: &CommandContext<'_, G>,
-    source: tex_state::page_node_arena::AdmittedPageList,
+    source: &tex_state::page_node_arena::PageListId,
     start: usize,
     context: (u8, usize, usize),
 ) -> Option<HyphenationCandidate> {
-    let nodes = stores.admitted_page_nodes(source).ok()?;
+    let nodes = stores.page_nodes(source).ok()?;
     if start > nodes.len() {
         return None;
     }
@@ -1666,7 +1474,6 @@ fn physical_projection_for_glyph<G>(
 
 struct HyphenationReconstitutionCursor<'output, 'word, 'projection, 'vectors> {
     output: &'output mut tex_state::page_node_arena::PageMaterialActiveListBuilder,
-    out_segments: &'output mut Vec<tex_state::page_node_arena::FreshGeneratedSegment>,
     word: &'word [WordChar],
     positions: &'word [usize],
     right_boundary: LigatureRightBoundary,
@@ -1688,17 +1495,6 @@ fn command_error(error: ExecError) -> tex_command::CommandError {
 impl<'output, 'word, 'projection, 'vectors>
     HyphenationReconstitutionCursor<'output, 'word, 'projection, 'vectors>
 {
-    fn suspend_main<G>(&mut self, stores: &mut CommandContext<'_, G>) {
-        let segment = stores.finalize_generated_page_active_segment(self.output);
-        if !segment.is_empty() {
-            self.out_segments.push(segment);
-        }
-    }
-
-    fn resume_main<G>(&mut self, stores: &mut CommandContext<'_, G>) {
-        stores.open_page_active_list(self.output);
-    }
-
     fn automatic_pre<G>(
         &mut self,
         stores: &mut CommandContext<'_, G>,
@@ -1788,7 +1584,6 @@ impl<'output, 'word, 'projection, 'vectors>
             self.position_index += 1;
             return Ok(());
         }
-        self.suspend_main(stores);
         let full_branch_start = replacement
             .as_ref()
             .and_then(|(glyph, _, _)| glyph.as_ref())
@@ -1797,20 +1592,14 @@ impl<'output, 'word, 'projection, 'vectors>
                     .checked_sub(glyph.provenance.len)
                     .expect("parked glyph source precedes hyphen boundary")
             });
-        let pre = match self.automatic_pre(
+        let pre = self.automatic_pre(
             stores,
             diagnostic_effects,
             position,
             full_branch_start,
             fuel,
             tfm_work,
-        ) {
-            Ok(pre) => pre,
-            Err(error) => {
-                self.resume_main(stores);
-                return Err(error);
-            }
-        };
+        )?;
         let (replace, physical_replace_count) = match replacement {
             Some((Some(glyph), amount, kind)) => {
                 (glyph_kern_branch(stores, glyph, amount, kind, tfm_work), 2)
@@ -1819,7 +1608,6 @@ impl<'output, 'word, 'projection, 'vectors>
             None => (tex_state::page_node_arena::PageListId::empty(), 0),
         };
         let empty = tex_state::page_node_arena::PageListId::empty();
-        self.resume_main(stores);
         stores.construct_page_active_list(self.output, |destination| {
             destination.discretionary(
                 DiscKind::AutomaticHyphen,
@@ -1844,24 +1632,17 @@ impl<'output, 'word, 'projection, 'vectors>
         fuel: &mut tex_command::CommandFuel,
         tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
     ) -> Result<usize, ExecError> {
-        self.suspend_main(stores);
         let position = self.positions[self.position_index];
         let end = self.char_start.saturating_add(glyph.provenance.len);
-        let pre = match self.automatic_pre(
+        let pre = self.automatic_pre(
             stores,
             diagnostic_effects,
             position,
             Some(self.char_start),
             fuel,
             tfm_work,
-        ) {
-            Ok(pre) => pre,
-            Err(error) => {
-                self.resume_main(stores);
-                return Err(error);
-            }
-        };
-        let (physical_replace_count, physical_post) = match physical_projection_for_glyph(
+        )?;
+        let (physical_replace_count, physical_post) = physical_projection_for_glyph(
             stores,
             diagnostic_effects,
             self.word,
@@ -1872,20 +1653,13 @@ impl<'output, 'word, 'projection, 'vectors>
             self.right_boundary,
             fuel,
             tfm_work,
-        ) {
-            Ok(projection) => projection,
-            Err(error) => {
-                self.resume_main(stores);
-                return Err(error);
-            }
-        };
+        )?;
         let replace = singleton_glyph_branch(stores, glyph, tfm_work);
         // TeX82 §§914--918 reconstitutes the post-break branch through the
         // next synchronization point in the whole word. A kern after its
         // final glyph can belong to this branch even though the next glyph
         // remains in the main list (for example, `ef-` / `fect`).
-        let post = physical_post;
-        self.resume_main(stores);
+        let post = physical_post.clone();
         stores.construct_page_active_list(self.output, |destination| {
             destination.discretionary(
                 DiscKind::AutomaticHyphen,
@@ -2055,7 +1829,6 @@ fn append_hyphenated_word<G>(
     no_left_boundary: bool,
     right_boundary: HyphenationRightBoundary,
     output: &mut tex_state::page_node_arena::PageMaterialActiveListBuilder,
-    out_segments: &mut Vec<tex_state::page_node_arena::FreshGeneratedSegment>,
     output_len: &mut usize,
     fuel: &mut tex_command::CommandFuel,
     projection: &mut HyphenationProjection<'_>,
@@ -2064,7 +1837,6 @@ fn append_hyphenated_word<G>(
     let pending = pending_word_range(word, 0..word.len());
     let mut cursor = HyphenationReconstitutionCursor {
         output,
-        out_segments,
         word,
         positions,
         right_boundary: right_boundary_cell(right_boundary),
@@ -2171,10 +1943,7 @@ mod tests {
         nodes: &[Node],
     ) -> Option<HyphenationCandidate> {
         let source = stores.publish_page_nodes(nodes.to_vec());
-        let source = stores
-            .admit_page_node_list(source)
-            .expect("test paragraph source remains live");
-        find_hyphenation_candidate(stores, source, 0, (0, 1, 1))
+        find_hyphenation_candidate(stores, &source, 0, (0, 1, 1))
     }
 
     fn second_font<G>(stores: &mut CommandContext<'_, G>) -> tex_state::ids::FontId {
@@ -2323,7 +2092,7 @@ mod tests {
                 fuel.fuel_mut(),
             )
             .expect("boundary reconstitution succeeds");
-            let semantic = stores.page_nodes(result.semantic).expect("semantic list");
+            let semantic = stores.page_nodes(&result.semantic).expect("semantic list");
             let disc = semantic
                 .iter()
                 .find_map(|node| match node {
@@ -2333,7 +2102,7 @@ mod tests {
                 .expect("automatic discretionary");
             assert_eq!(
                 stores
-                    .page_nodes(disc)
+                    .page_nodes(&disc)
                     .expect("replacement")
                     .iter()
                     .collect::<Vec<_>>(),
@@ -2349,7 +2118,7 @@ mod tests {
                     },
                 ]
             );
-            let physical = stores.page_nodes(result.physical).expect("physical list");
+            let physical = stores.page_nodes(&result.physical).expect("physical list");
             let pre = physical
                 .iter()
                 .find_map(|node| match node {
@@ -2359,7 +2128,7 @@ mod tests {
                 .expect("physical discretionary");
             assert!(matches!(
                 stores
-                    .page_nodes(pre)
+                    .page_nodes(&pre)
                     .expect("physical pre")
                     .iter()
                     .collect::<Vec<_>>()
@@ -2468,7 +2237,7 @@ mod tests {
             )
             .expect("automatic discretionary construction succeeds");
             let semantic = stores
-                .page_nodes(hyphenated.semantic)
+                .page_nodes(&hyphenated.semantic)
                 .expect("semantic list");
             let disc = semantic
                 .iter()
@@ -2479,7 +2248,7 @@ mod tests {
             };
             assert!(matches!(
                 stores
-                    .page_node_list(pre)
+                    .page_node_list(&pre)
                     .expect("pre-break child remains live")
                     .first(),
                 Some(tex_state::NodeView::Char { ch: '-', .. })
@@ -2539,7 +2308,7 @@ mod tests {
             )
             .expect("automatic discretionary construction succeeds");
             let semantic = stores
-                .page_nodes(hyphenated.semantic)
+                .page_nodes(&hyphenated.semantic)
                 .expect("semantic list");
             let disc = semantic
                 .iter()
@@ -2549,7 +2318,7 @@ mod tests {
                 unreachable!()
             };
             let pre = stores
-                .page_node_list(pre)
+                .page_node_list(&pre)
                 .expect("pre-break branch")
                 .iter()
                 .cloned()
@@ -2656,7 +2425,7 @@ mod tests {
             )
             .expect("ligature reconstitution");
             for list in [result.semantic, result.physical] {
-                let nodes = stores.page_nodes(list).expect("hyphenated list");
+                let nodes = stores.page_nodes(&list).expect("hyphenated list");
                 let pre = nodes
                     .iter()
                     .find_map(|node| match node {
@@ -2665,7 +2434,7 @@ mod tests {
                     })
                     .expect("automatic discretionary");
                 let pre_chars: String = stores
-                    .page_nodes(pre)
+                    .page_nodes(&pre)
                     .expect("pre-break branch")
                     .iter()
                     .flat_map(|node| match node {
@@ -2753,7 +2522,7 @@ mod tests {
                 )
                 .expect("ligature reconstitution");
                 for list in [result.semantic, result.physical] {
-                    let nodes = stores.page_nodes(list).expect("hyphenated list");
+                    let nodes = stores.page_nodes(&list).expect("hyphenated list");
                     let branches: Vec<_> = nodes
                         .iter()
                         .filter_map(|node| match node {
@@ -2763,7 +2532,7 @@ mod tests {
                         .collect();
                     assert_eq!(branches.len(), 1);
                     let pre: String = stores
-                        .page_nodes(branches[0])
+                        .page_nodes(&branches[0])
                         .expect("pre-break branch")
                         .iter()
                         .filter_map(|node| match node {
@@ -2866,7 +2635,7 @@ mod tests {
             .expect("ligature reconstitution");
             for list in [result.semantic, result.physical] {
                 let post = stores
-                    .page_nodes(list)
+                    .page_nodes(&list)
                     .expect("hyphenated list")
                     .iter()
                     .find_map(|node| match node {
@@ -2874,7 +2643,7 @@ mod tests {
                         _ => None,
                     })
                     .expect("hyphen inside ff ligature");
-                let branch = stores.page_nodes(post).expect("post-break branch");
+                let branch = stores.page_nodes(&post).expect("post-break branch");
                 assert_eq!(branch.len(), 2);
                 assert!(matches!(
                     branch.get(0),
@@ -2929,7 +2698,7 @@ mod tests {
             )
             .expect("multiple discretionary construction succeeds");
             let discs = stores
-                .page_nodes(hyphenated.semantic)
+                .page_nodes(&hyphenated.semantic)
                 .expect("semantic list")
                 .iter()
                 .filter(|node| matches!(node, tex_state::NodeView::Disc { .. }))
@@ -2973,7 +2742,7 @@ mod tests {
                 hyphenated_hlist_with_fuel(
                     &mut stores,
                     &mut effects,
-                    source,
+                    source.clone(),
                     &mut scratch,
                     exhausted.fuel_mut(),
                 )
@@ -2981,7 +2750,7 @@ mod tests {
             );
             assert_eq!(
                 stores
-                    .page_node_list(source)
+                    .page_node_list(&source)
                     .expect("source remains live")
                     .len(),
                 6,
@@ -2998,7 +2767,7 @@ mod tests {
             .expect("retry after rollback succeeds");
             assert!(
                 stores
-                    .page_nodes(retried.semantic)
+                    .page_nodes(&retried.semantic)
                     .expect("semantic list")
                     .iter()
                     .any(|node| matches!(node, tex_state::NodeView::Disc { .. }))
@@ -3027,7 +2796,7 @@ mod tests {
             .expect("word without an allowed position succeeds");
             assert!(
                 stores
-                    .page_nodes(unchanged.semantic)
+                    .page_nodes(&unchanged.semantic)
                     .expect("semantic list")
                     .iter()
                     .all(|node| !matches!(node, tex_state::NodeView::Disc { .. })),
@@ -3149,7 +2918,6 @@ mod tests {
                 &mut stores,
                 &mut effects,
                 source,
-                None,
                 (2, 1, 1),
                 &mut scratch,
                 fuel.fuel_mut(),
@@ -3158,7 +2926,7 @@ mod tests {
             let mut language = 2;
             let mut discs_by_language = Vec::new();
             stores
-                .page_nodes(result.semantic)
+                .page_nodes(&result.semantic)
                 .expect("semantic list")
                 .iter()
                 .for_each(|node| match node {
@@ -3228,14 +2996,13 @@ mod tests {
                     &mut stores,
                     &mut effects,
                     source,
-                    None,
                     (0, 2, 2),
                     &mut scratch,
                     fuel.fuel_mut(),
                 )
                 .expect("lookahead traversal succeeds");
                 let discs = stores
-                    .page_nodes(output.semantic)
+                    .page_nodes(&output.semantic)
                     .expect("semantic list")
                     .iter()
                     .filter(|node| matches!(node, tex_state::NodeView::Disc { .. }))
@@ -3303,7 +3070,7 @@ mod tests {
                 )
                 .expect("hyphenation succeeds");
                 result = stores
-                    .page_nodes(hyphenated.semantic)
+                    .page_nodes(&hyphenated.semantic)
                     .expect("semantic list")
                     .iter()
                     .cloned()
@@ -3378,20 +3145,20 @@ mod tests {
             let visited = hyphenated_hlist_with_fuel(
                 &mut stores,
                 &mut diagnostic_effects,
-                source,
+                source.clone(),
                 &mut scratch,
                 fuel.fuel_mut(),
             )
             .expect("base-whatsit visit succeeds");
 
             let semantic = stores
-                .page_nodes(visited.semantic)
+                .page_nodes(&visited.semantic)
                 .expect("semantic root")
                 .iter()
                 .cloned()
                 .collect::<Vec<_>>();
             let physical = stores
-                .page_nodes(visited.physical)
+                .page_nodes(&visited.physical)
                 .expect("physical root")
                 .iter()
                 .cloned()
@@ -3405,13 +3172,10 @@ mod tests {
                 physical_post_overrides: &mut physical_post_overrides,
                 missing_hyphens: &mut missing_hyphens,
             };
-            let (_, _, final_context) = hyphenated_hlist_with_projections(
+            let (_, final_context) = hyphenated_hlist_with_projections(
                 &mut stores,
                 &mut diagnostic_effects,
-                HyphenationSource {
-                    root: source,
-                    consumed: None,
-                },
+                source,
                 HyphenationContext {
                     language: 0,
                     left: 2,
@@ -3511,183 +3275,5 @@ mod tests {
             let found = candidate(&mut stores, &sixty_four).expect("63-letter prefix at c64");
             assert_eq!((found.word.len(), found.word_start, found.end), (63, 0, 63));
         });
-    }
-
-    #[test]
-    fn candidate_scan_is_linear_while_positional_probe_remains_explicit() {
-        fn delta(
-            after: tex_state::node_view::NodeTraversalCounters,
-            before: tex_state::node_view::NodeTraversalCounters,
-        ) -> tex_state::node_view::NodeTraversalCounters {
-            tex_state::node_view::NodeTraversalCounters {
-                index_resolutions: after
-                    .index_resolutions
-                    .saturating_sub(before.index_resolutions),
-                index_predecessor_steps: after
-                    .index_predecessor_steps
-                    .saturating_sub(before.index_predecessor_steps),
-                forward_chunk_crossings: after
-                    .forward_chunk_crossings
-                    .saturating_sub(before.forward_chunk_crossings),
-            }
-        }
-
-        for values in [1_usize, 4_096] {
-            crate::test_harness::with_nonstop_plain_universe(|universe| {
-                let mut stores = universe.command_context().expect("test state is admitted");
-                let font = stores.current_font();
-                stores
-                    .assign_int_param(
-                        IntParam::DEFAULT_HYPHEN_CHAR,
-                        i32::from(b'-'),
-                        tex_state::AssignmentScope::Global,
-                    )
-                    .expect("parameter");
-                let source = stores.publish_page_nodes(vec![character(font, 'a'); values]);
-                let source = stores
-                    .admit_page_node_list(source)
-                    .expect("test paragraph source remains live");
-                let nodes = stores
-                    .admitted_page_nodes(source)
-                    .expect("test paragraph span remains admitted");
-
-                let before = nodes.testing_traversal_counters();
-                let found = find_hyphenation_candidate(&stores, source, 0, (0, 0, 0))
-                    .expect("lowercase source is a candidate");
-                let candidate = delta(nodes.testing_traversal_counters(), before);
-                assert_eq!(candidate.index_resolutions, 0);
-                assert_eq!(candidate.index_predecessor_steps, 0);
-                assert!(
-                    !found.word.spilled(),
-                    "TeX's 63-letter word bound is inline"
-                );
-
-                let reference_before = nodes.testing_traversal_counters();
-                let mut visited = 0;
-                nodes.for_each_range(0..nodes.len(), |_, _| visited += 1);
-                let reference = delta(nodes.testing_traversal_counters(), reference_before);
-                assert_eq!(visited, values);
-                assert_eq!(
-                    candidate.forward_chunk_crossings,
-                    reference.forward_chunk_crossings
-                );
-
-                let probe_before = nodes.testing_traversal_counters();
-                assert!(nodes.get(0).is_some());
-                let positional = delta(nodes.testing_traversal_counters(), probe_before);
-                assert_eq!(positional.index_resolutions, 1);
-                if values == 4_096 {
-                    assert!(positional.index_predecessor_steps > 0);
-                }
-                eprintln!(
-                    "HYPHENATION_TRAVERSAL_SCALE values={values} sequential_index_resolutions={} sequential_predecessor_steps={} sequential_block_crossings={} positional_index_resolutions={} positional_predecessor_steps={}",
-                    candidate.index_resolutions,
-                    candidate.index_predecessor_steps,
-                    candidate.forward_chunk_crossings,
-                    positional.index_resolutions,
-                    positional.index_predecessor_steps,
-                );
-            });
-        }
-    }
-
-    #[test]
-    fn outer_hyphenation_walk_reduces_indexed_reads_to_output_block_work() {
-        fn delta(
-            after: tex_state::node_view::NodeTraversalCounters,
-            before: tex_state::node_view::NodeTraversalCounters,
-        ) -> tex_state::node_view::NodeTraversalCounters {
-            tex_state::node_view::NodeTraversalCounters {
-                index_resolutions: after
-                    .index_resolutions
-                    .saturating_sub(before.index_resolutions),
-                index_predecessor_steps: after
-                    .index_predecessor_steps
-                    .saturating_sub(before.index_predecessor_steps),
-                forward_chunk_crossings: after
-                    .forward_chunk_crossings
-                    .saturating_sub(before.forward_chunk_crossings),
-            }
-        }
-
-        for values in [1_usize, 4_096] {
-            crate::test_harness::with_nonstop_plain_universe(|universe| {
-                let mut stores = universe.command_context().expect("test state is admitted");
-                let font = stores.current_font();
-                let source = stores.publish_page_nodes(vec![character(font, 'a'); values]);
-                let span = stores
-                    .admit_page_node_span(source)
-                    .expect("test paragraph source remains live");
-                let nodes = stores
-                    .page_node_span(span)
-                    .expect("test paragraph span remains admitted");
-
-                let reference_before = nodes.testing_traversal_counters();
-                let mut reference_visits = 0;
-                nodes.for_each_range(0..nodes.len(), |_, _| reference_visits += 1);
-                let reference = delta(nodes.testing_traversal_counters(), reference_before);
-                assert_eq!(reference_visits, values);
-
-                let before = nodes.testing_traversal_counters();
-                let _ = nodes;
-                let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-                let mut post_overrides = Vec::new();
-                let mut missing_hyphens = Vec::new();
-                let mut projection = HyphenationProjection {
-                    physical_post_overrides: &mut post_overrides,
-                    missing_hyphens: &mut missing_hyphens,
-                };
-                let mut ledger =
-                    tex_command::CommandFuelLedger::new(100_000).expect("bounded fuel");
-                let mut scratch = crate::mode::HorizontalModeScratch::default();
-                let (output, _, context) = hyphenated_hlist_with_projections(
-                    &mut stores,
-                    &mut effects,
-                    HyphenationSource {
-                        root: source,
-                        consumed: None,
-                    },
-                    HyphenationContext {
-                        language: 0,
-                        left: 2,
-                        right: 3,
-                    },
-                    scratch.tfm_work_mut(),
-                    ledger.fuel_mut(),
-                    &mut projection,
-                )
-                .expect("direct outer hyphenation walk");
-                let direct = delta(
-                    stores
-                        .page_node_span(span)
-                        .expect("source remains live after traversal")
-                        .testing_traversal_counters(),
-                    before,
-                );
-
-                assert_eq!(output.len(), values);
-                assert_eq!(context.language, 0);
-                assert_eq!(
-                    direct.index_resolutions, 0,
-                    "direct shared copying performs no indexed source resolution"
-                );
-                assert_eq!(
-                    direct.index_predecessor_steps, 0,
-                    "direct shared copying follows stable chunk coordinates"
-                );
-                assert_eq!(
-                    direct.forward_chunk_crossings,
-                    reference.forward_chunk_crossings
-                );
-                assert!(post_overrides.is_empty());
-                assert!(missing_hyphens.is_empty());
-                eprintln!(
-                    "HYPHENATION_OUTER_CHUNK_SCALE values={values} index_resolutions={} index_predecessor_steps={} forward_block_crossings={}",
-                    direct.index_resolutions,
-                    direct.index_predecessor_steps,
-                    direct.forward_chunk_crossings,
-                );
-            });
-        }
     }
 }

@@ -447,9 +447,9 @@ fn deeply_nested_math_choices_use_an_explicit_work_stack() {
     let mut selected = universe.publish_page_nodes(&[]);
     for _ in 0..20_000 {
         selected = universe.publish_page_nodes(&[Node::MathChoice(MathChoice {
-            display: selected,
-            text: selected,
-            script: selected,
+            display: selected.clone(),
+            text: selected.clone(),
+            script: selected.clone(),
             script_script: selected,
         })]);
     }
@@ -542,10 +542,10 @@ fn math_choice_preserves_the_full_cramped_style() {
     scripted.superscript = MathField::MathChar(math_char('c'));
     let selected = universe.publish_page_nodes(&[Node::MathNoad(scripted)]);
     let choice = universe.publish_page_nodes(&[Node::MathChoice(MathChoice {
-        display: selected,
-        text: selected,
-        script: selected,
-        script_script: selected,
+        display: selected.clone(),
+        text: selected.clone(),
+        script: selected.clone(),
+        script_script: selected.clone(),
     })]);
     let params = MathParams::read(&universe);
     let cramped = Style::new(StyleFamily::Text, true);
@@ -572,11 +572,11 @@ fn structural_dependency_order_is_deterministic() {
         )),
     ]);
     let params = MathParams::read(&universe);
-    let expected = mlist_to_hlist(&universe, input, Style::TEXT, false, &params);
+    let expected = mlist_to_hlist(&universe, input.clone(), Style::TEXT, false, &params);
 
     for _ in 0..32 {
         assert_eq!(
-            mlist_to_hlist(&universe, input, Style::TEXT, false, &params),
+            mlist_to_hlist(&universe, input.clone(), Style::TEXT, false, &params),
             expected
         );
     }
@@ -592,8 +592,8 @@ fn delimiter_noad_ignores_structural_fields_during_planning() {
     ))]);
     let malformed = universe.publish_page_nodes(&[Node::MathNoad(MathNoad {
         kind: NoadKind::LeftDelimiter { delimiter: 0 },
-        nucleus: MathField::SubMlist(unused),
-        subscript: MathField::SubMlist(unused),
+        nucleus: MathField::SubMlist(unused.clone()),
+        subscript: MathField::SubMlist(unused.clone()),
         superscript: MathField::SubMlist(unused),
     })]);
     let params = MathParams::read(&universe);
@@ -761,7 +761,7 @@ fn paired_scripts_preserve_vertical_bar_boxes() {
                 ))]);
                 let field = |barred| {
                     if barred {
-                        MathField::SubMlist(bar)
+                        MathField::SubMlist(bar.clone())
                     } else {
                         MathField::MathChar(math_char('c'))
                     }
@@ -1391,7 +1391,7 @@ fn rebox_restores_clean_character_italic_kern_before_infinite_glue() {
     let retained = add(metrics.width, metrics.italic_correction);
     let target = add(retained, sc(7));
     let (layout, boxed) =
-        rebox::test_rebox_clean_character(&universe, &params, character, retained, target);
+        rebox::test_rebox_clean_character(&universe, &params, character.clone(), retained, target);
     assert!(matches!(
         list_nodes(&layout, boxed.list).as_slice(),
         [
@@ -1531,7 +1531,7 @@ fn fraction_preserves_vertical_numerator_until_rebox_changes_its_width() {
             .collect::<Vec<_>>();
         let denominator = universe.publish_page_nodes(&denominator);
         let input = universe.publish_page_nodes(&[Node::FractionNoad(MathFraction {
-            numerator,
+            numerator: numerator.clone(),
             denominator,
             thickness: FractionThickness::Default,
             left_delimiter: None,
@@ -1610,7 +1610,7 @@ fn fraction_reuses_single_explicit_numerator_box() {
     let field = MathField::SubBox(explicit_list);
     let numerator = universe.publish_page_nodes(&[Node::MathNoad(MathNoad::new(
         NoadKind::Normal(NoadClass::Ord),
-        field,
+        field.clone(),
     ))]);
     let denominator = universe.publish_page_nodes(&[Node::MathNoad(MathNoad::new(
         NoadKind::Normal(NoadClass::Ord),
@@ -1735,7 +1735,7 @@ fn shared_nested_sub_mlist_replays_hpack_observations_per_occurrence() {
     let input = universe.publish_page_nodes(&[
         Node::MathNoad(MathNoad::new(
             NoadKind::Normal(NoadClass::Ord),
-            MathField::SubMlist(shared),
+            MathField::SubMlist(shared.clone()),
         )),
         Node::MathNoad(MathNoad::new(
             NoadKind::Normal(NoadClass::Ord),
@@ -1767,7 +1767,7 @@ fn shared_nested_sub_mlist_replays_conversion_events_per_occurrence() {
     let input = universe.publish_page_nodes(&[
         Node::MathNoad(MathNoad::new(
             NoadKind::Normal(NoadClass::Ord),
-            MathField::SubMlist(shared),
+            MathField::SubMlist(shared.clone()),
         )),
         Node::MathNoad(MathNoad::new(
             NoadKind::Normal(NoadClass::Ord),
@@ -1819,7 +1819,7 @@ fn fraction_retains_box_around_nested_sub_mlist_nucleus() {
     let field = MathField::SubMlist(nested);
     let numerator = universe.publish_page_nodes(&[Node::MathNoad(MathNoad::new(
         NoadKind::Normal(NoadClass::Ord),
-        field,
+        field.clone(),
     ))]);
     let denominator = universe.publish_page_nodes(&[Node::MathNoad(MathNoad::new(
         NoadKind::Normal(NoadClass::Ord),
@@ -1886,10 +1886,10 @@ fn left_right_delimiters_size_to_enclosed_list() {
     let hlist = mlist_to_hlist(&universe, input, Style::TEXT, false, &params);
     let nodes = root_nodes(&hlist);
 
-    let Some(MathNode::VList(left)) = nodes.first().copied() else {
+    let Some(MathNode::VList(left)) = nodes.first() else {
         panic!("expected left delimiter")
     };
-    let Some(MathNode::VList(right)) = nodes.last().copied() else {
+    let Some(MathNode::VList(right)) = nodes.last() else {
         panic!("expected right delimiter")
     };
     assert!(list_nodes(&hlist, left.list).len() > 3);
@@ -1926,10 +1926,10 @@ fn left_right_delimiters_size_to_direct_rule_node() {
     let hlist = mlist_to_hlist(&universe, input, Style::TEXT, false, &params);
     let nodes = root_nodes(&hlist);
 
-    let Some(MathNode::VList(left)) = nodes.first().copied() else {
+    let Some(MathNode::VList(left)) = nodes.first() else {
         panic!("expected left delimiter")
     };
-    let Some(MathNode::VList(right)) = nodes.last().copied() else {
+    let Some(MathNode::VList(right)) = nodes.last() else {
         panic!("expected right delimiter")
     };
     assert!(list_nodes(&hlist, left.list).len() > 3);
@@ -1956,7 +1956,7 @@ fn middle_delimiter_uses_common_extent_and_boundary_spacing() {
         )),
         Node::MathNoad(MathNoad::new(
             NoadKind::Normal(NoadClass::Ord),
-            MathField::SubBox(tall_box),
+            MathField::SubBox(tall_box.clone()),
         )),
         Node::MathNoad(MathNoad::new(
             NoadKind::MiddleDelimiter { delimiter },
@@ -1979,7 +1979,7 @@ fn middle_delimiter_uses_common_extent_and_boundary_spacing() {
         Style::SCRIPT,
         Style::SCRIPT_SCRIPT,
     ] {
-        let hlist = mlist_to_hlist(&universe, input, style, false, &params);
+        let hlist = mlist_to_hlist(&universe, input.clone(), style, false, &params);
         let nodes = root_nodes(&hlist);
 
         assert_eq!(
@@ -2350,7 +2350,7 @@ fn radical_clearance_uses_display_and_nondisplay_formulas() {
     let input = universe.publish_page_nodes(&[Node::MathNoad(noad)]);
     let params = MathParams::read(&universe);
 
-    let display = mlist_to_hlist(&universe, input, Style::DISPLAY, false, &params);
+    let display = mlist_to_hlist(&universe, input.clone(), Style::DISPLAY, false, &params);
     let text = mlist_to_hlist(&universe, input, Style::TEXT, false, &params);
 
     assert_radical_clearance(&display, sc(14));

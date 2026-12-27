@@ -219,7 +219,6 @@ pub(crate) enum PreparedShipoutSource {
 #[derive(Debug)]
 pub(crate) struct PreparedShipout {
     pub(crate) source: PreparedShipoutSource,
-    pub(crate) region: Option<tex_state::node_region::PageClosureBuildMark>,
 }
 
 /// The exact parent-list field that TeX82 §1153 saved before `push_math`.
@@ -396,10 +395,6 @@ pub struct MainControl<G> {
     prepared_dvi_pages: PreparedDviPages,
     immediate_prints: Vec<ImmediatePrint>,
     prepared_shipout: Option<PreparedShipout>,
-    /// A detached page has committed, but a live mode still owns page-region
-    /// coordinates. Succession waits until that mode closure is consumed into
-    /// PageBuilder state; it never copies or scans the mode payload.
-    page_region_succession_pending: bool,
     /// Named safe boundaries committed by the last direct operation. The
     /// host drains these only after `advance` has committed, so a resource
     /// suspension never leaks a checkpoint from its rolled-back operation.
@@ -483,21 +478,12 @@ struct SetBoxTarget {
 #[derive(Debug)]
 struct PendingSetBox {
     target: SetBoxTarget,
-    region: tex_state::node_region::PageClosureBuildMark,
-    origin: tex_state::page_node_arena::BuiltBoxOrigin,
 }
 
 #[derive(Debug)]
 struct ActiveReplayBox {
     target: Option<PendingSetBox>,
-    shipout_region: Option<tex_state::node_region::PageClosureBuildMark>,
-    box_segment_start: Option<tex_state::node_region::PageClosureBuildMark>,
-    /// An insertion or adjustment opened inside an isolated hbox; its
-    /// completed interval belongs to the enclosing page list after hpack.
-    migration_segment_start: Option<tex_state::node_region::PageClosureBuildMark>,
-    /// Construction coordinates of migrating material in this hbox. They
-    /// remain non-owning until the original wrapper is consumed.
-    migration_segments: Vec<tex_state::node_region::PageBoxSegment>,
+    ships_out: bool,
     kind: ReplayBoxKind,
     group_kind: GroupKind,
     packing: PackSpec,
@@ -624,7 +610,7 @@ struct ActiveReplayAlignment<G> {
     /// TeX82 §786's `cur_head`/`cur_tail` holding list: the insertions, marks,
     /// and `\vadjust` contents §796's `hpack` migrated out of this row's
     /// columns, waiting for §799 `fin_row` to append them after the row.
-    row_migrations: tex_state::page_node_arena::PageListSpan,
+    row_migrations: tex_state::page_node_arena::PageListId,
     cell_span: u16,
     row_open: bool,
     cell_open: bool,
@@ -633,7 +619,7 @@ struct ActiveReplayAlignment<G> {
 #[derive(Debug)]
 struct ReplayBoxes<G> {
     pending_setbox: Option<PendingSetBox>,
-    pending_shipout: Option<tex_state::node_region::PageClosureBuildMark>,
+    pending_shipout: bool,
     pending_leader: Option<(GlueKind, LeaderPayload)>,
     active_boxes: Vec<ActiveReplayBox>,
     suspended_alignments: Vec<ActiveReplayAlignment<G>>,
@@ -647,7 +633,7 @@ impl<G> Default for ReplayBoxes<G> {
     fn default() -> Self {
         Self {
             pending_setbox: None,
-            pending_shipout: None,
+            pending_shipout: false,
             pending_leader: None,
             active_boxes: Vec::new(),
             suspended_alignments: Vec::new(),
@@ -662,7 +648,7 @@ impl<G> Default for ReplayBoxes<G> {
 impl<G> ReplayBoxes<G> {
     fn format_dump_is_quiescent(&self) -> bool {
         self.pending_setbox.is_none()
-            && self.pending_shipout.is_none()
+            && !self.pending_shipout
             && self.pending_leader.is_none()
             && self.active_boxes.is_empty()
             && self.suspended_alignments.is_empty()
@@ -675,7 +661,7 @@ impl<G> ReplayBoxes<G> {
 
 #[derive(Clone, Debug)]
 struct ActiveDiscretionary {
-    parts: Vec<tex_state::page_node_arena::PageListSpan>,
+    parts: Vec<tex_state::page_node_arena::PageListId>,
     rejected: bool,
 }
 
@@ -1312,7 +1298,6 @@ impl<G> Default for MainControl<G> {
             prepared_dvi_pages: PreparedDviPages::default(),
             immediate_prints: Vec::new(),
             prepared_shipout: None,
-            page_region_succession_pending: false,
             paragraph_checkpoint_demand: None,
             paragraph_checkpoint_cut: false,
             job_start_eligibility: Some(crate::checkpoint::CheckpointEligibility::job_start()),
@@ -1335,36 +1320,6 @@ impl<G> Default for MainControl<G> {
 }
 
 impl<G> MainControl<G> {
-    /// Preflights the executor half of production page succession. The state
-    /// half consumes the move-only receipt and carries its complete PageBuilder
-    /// owner; no raw page root crosses this aggregate boundary.
-    pub(crate) fn prepare_page_region_succession(
-        &self,
-        stores: &mut Universe<G>,
-    ) -> Result<(), tex_state::UniverseError> {
-        let modes = {
-            let context = stores.command_context()?;
-            self.modes
-                .preflight_page_region_succession(&context)
-                .ok_or(tex_state::UniverseError::State(
-                    tex_state::StateError::InvalidCursor,
-                ))?
-        };
-        stores.prepare_page_region_after_output(modes)
-    }
-
-    fn finish_pending_page_region_succession(&mut self, stores: &mut Universe<G>) {
-        if !self.page_region_succession_pending || self.modes.retains_page_node_handles() {
-            return;
-        }
-        self.prepare_page_region_succession(stores)
-            .expect("rootless mode lists admit the current page region");
-        stores
-            .commit_page_region_after_output()
-            .expect("prepared page succession commits");
-        self.page_region_succession_pending = false;
-    }
-
     pub(crate) fn from_checkpoint_fork(command: CommandState<G>, modes: ModeNest) -> Self {
         Self {
             command,
@@ -1456,7 +1411,6 @@ impl<G> MainControl<G> {
             && self.operation_observations.is_none()
             && self.operation_receipt_start.is_none()
             && self.prepared_shipout.is_none()
-            && !self.page_region_succession_pending
             && self.immediate_prints.is_empty()
             && self.pending_resource_site.is_none()
             && !self.resource_replay_required
@@ -1844,7 +1798,6 @@ impl<G> MainControl<G> {
             || self.operation_observations.is_some()
             || self.operation_receipt_start.is_some()
             || self.prepared_shipout.is_some()
-            || self.page_region_succession_pending
             || !self.prepared_dvi_pages.is_empty()
             || !self.immediate_prints.is_empty()
             || self.pending_resource_site.is_some()
@@ -2048,7 +2001,6 @@ impl<G> MainControl<G> {
         self.prepared_dvi_pages = PreparedDviPages::default();
         self.immediate_prints.clear();
         self.prepared_shipout = None;
-        self.page_region_succession_pending = false;
         self.paragraph_checkpoint_demand = None;
         self.paragraph_checkpoint_cut = false;
         self.pending_resource_site = None;
@@ -2499,7 +2451,6 @@ impl<G> MainControl<G> {
             && self.operation_observations.is_none()
             && self.operation_receipt_start.is_none()
             && self.prepared_shipout.is_none()
-            && !self.page_region_succession_pending
             && self.immediate_prints.is_empty()
             && self.pending_resource_site.is_none()
             && !self.resource_replay_required
@@ -2934,9 +2885,7 @@ impl<G> MainControl<G> {
             // operation still owns a rollback-restorable mode root. Resume
             // that builder continuation in its own journaled operation before
             // delivering another TeX command.
-            let pending_page_output = if !self.page_region_succession_pending
-                && !self.boxes.output_routine_active
-            {
+            let pending_page_output = if !self.boxes.output_routine_active {
                 PendingPageOutputFacts::capture(&stores.command_context().expect("live generation"))
             } else {
                 PendingPageOutputFacts::default()
@@ -4216,12 +4165,6 @@ impl<G> MainControl<G> {
         diagnostic_effects: &mut DiagnosticEffects,
         mut pending: PendingPageOutputFacts,
     ) -> Result<(), ExecError> {
-        self.finish_pending_page_region_succession(stores);
-        if self.page_region_succession_pending {
-            // The active operation can still restore a mode root. Its commit
-            // retries succession before this builder continuation resumes.
-            return Ok(());
-        }
         if self.boxes.output_routine_active || !pending.is_pending() {
             return Ok(());
         }
@@ -4297,18 +4240,9 @@ impl<G> MainControl<G> {
                         output_routine_active: self.boxes.output_routine_active,
                     };
                     let publication = shipout_replay_box(page, stores, &mut command, &self.modes)?;
-                    // Detached output no longer owns runtime nodes. Establish
-                    // the complete next-page owner before allowing the old
-                    // region to retire; the outer vertical mode is rootless
-                    // throughout the default output path.
                     drop(command);
-                    self.page_region_succession_pending = true;
-                    self.finish_pending_page_region_succession(stores);
                     if let Some(receipt) = publication.and_then(|publication| publication.dvi) {
                         push_prepared_dvi_page(&mut self.prepared_dvi_pages, receipt);
-                    }
-                    if self.page_region_succession_pending {
-                        break;
                     }
                     pending.resume_after_output = true;
                     continue;
@@ -4906,9 +4840,6 @@ impl<G> MainControl<G> {
                     };
                     let shift = MathShiftContext::EqNo(side);
                     self.active_math_shifts.push(shift);
-                    let display = context
-                        .admit_page_node_span(display)
-                        .expect("equation-number display belongs to the live page owner");
                     self.modes
                         .current_list_mutation()
                         .set_display_eq_no(&context, crate::mode::DisplayEqNo { side, display });
@@ -5224,10 +5155,9 @@ impl<G> MainControl<G> {
                 });
             let extended = context.int_param(IntParam::ETEX_EXTENDED_MODE) > 0;
             let prototype = if extended {
-                paragraph
-                    .last_line
-                    .as_ref()
-                    .map(|line| crate::math::display::display_line_prototype(&mut context, *line))
+                paragraph.last_line.as_ref().map(|line| {
+                    crate::math::display::display_line_prototype(&mut context, line.clone())
+                })
             } else {
                 None
             };
@@ -5308,10 +5238,9 @@ impl<G> MainControl<G> {
             insert_penalties,
             conversion_error_context,
         );
-        let nodes = context.reclaim_unique_page_list(nodes);
         self.modes
             .current_list_mutation()
-            .append_unique_list(&mut context, nodes);
+            .append_list(&mut context, nodes);
         self.modes.current_list_mutation().set_space_factor(1000);
         let aftergroup = leave_group_payloads(
             &mut context,
@@ -5795,9 +5724,8 @@ impl<G> MainControl<G> {
                             .unwrap_or(i32::MAX),
                     )?;
                     self.active_math_left_boundaries.push(true);
-                    let content = context.reclaim_unique_page_list(content);
                     let mut list = self.modes.current_list_mutation();
-                    list.append_unique_list(&mut context, content);
+                    list.append_list(&mut context, content);
                     list.push(
                         &mut context,
                         Node::MathNoad(MathNoad::new(
@@ -7631,34 +7559,18 @@ impl<G> MainControl<G> {
                     .world_mut()
                     .publish_diagnostic_effects_preserving(command.diagnostic_effects);
                 let staged = shipout_replay_box(shipout, stores, &mut command, &self.modes);
-                stores.release_shipout_source();
                 if let Some(receipt) = staged?.and_then(|publication| publication.dvi) {
                     push_prepared_dvi_page(&mut self.prepared_dvi_pages, receipt);
                 }
             }
         } else {
             command.immediate_prints.clear();
-            stores.release_shipout_source();
-            if let Some(shipout) = command.prepared_shipout.take()
-                && let Some(region) = shipout.region
-            {
-                stores
-                    .release_page_node_region(region)
-                    .expect("aborted shipout command releases its nested page region");
-            }
+            let _ = command.prepared_shipout.take();
         }
-        let completed_output_routine =
+        let _completed_output_routine =
             output_routine_was_active && !self.boxes.output_routine_active;
         operation_resource_provider = command.resource_provider.take();
         drop(command);
-        if result.is_ok() && completed_output_routine {
-            // §1026 has consumed the output mode list and established the
-            // complete held-over contribution closure. Rotate only now, after
-            // any user `\shipout` has detached its output and after box255 has
-            // either been consumed or diagnosed and cleared.
-            self.page_region_succession_pending = true;
-            self.finish_pending_page_region_succession(stores);
-        }
         if result.is_ok()
             && !redundant_glue
             && let Some((muskip, index, source_identity)) = glue_assignment
@@ -8334,7 +8246,7 @@ fn fill_math_field_target<G>(
             // TeX82 §1186's second brace simplification: when a braced
             // field contains exactly one accent noad and is the nucleus of
             // an Ord atom, replace that Ord atom by the accent itself.
-            let accent = if simplify_accent && let MathField::SubMlist(list) = field {
+            let accent = if simplify_accent && let MathField::SubMlist(ref list) = field {
                 let nodes = stores
                     .page_node_list(list)
                     .expect("math field belongs to the live page arena")
@@ -8404,7 +8316,7 @@ fn start_fraction<G>(
     if list.incomplete_fraction().is_some() {
         return false;
     }
-    let numerator = list.take_span();
+    let numerator = list.take_nodes();
     let context = stores.command_context().expect("live generation");
     list.set_incomplete_fraction(
         &context,
@@ -8433,7 +8345,7 @@ fn finish_math_list<G>(
         // only the nodes after that boundary into the numerator, then links
         // the fraction noad immediately after the boundary.
         let numerator_nodes = stores
-            .page_node_span(fraction.numerator)
+            .page_node_list(&fraction.numerator)
             .expect("fraction numerator belongs to the live page arena")
             .nodes();
         let boundary = numerator_nodes.iter().rposition(|node| {
@@ -8449,14 +8361,14 @@ fn finish_math_list<G>(
         let _ = numerator_nodes;
         let (prefix, numerator) = if let Some(boundary) = boundary {
             (
-                Some(stores.slice_page_node_span(fraction.numerator, 0..boundary + 1)),
-                stores.slice_page_node_span(fraction.numerator, boundary + 1..numerator_len),
+                Some(stores.slice_page_node_sequence(&fraction.numerator, 0..boundary + 1)),
+                stores.slice_page_node_sequence(&fraction.numerator, boundary + 1..numerator_len),
             )
         } else {
             (None, fraction.numerator)
         };
         let fraction = Node::FractionNoad(MathFraction {
-            numerator: numerator.list(),
+            numerator,
             denominator,
             thickness: fraction.thickness,
             left_delimiter: fraction.left_delimiter,
@@ -8464,7 +8376,7 @@ fn finish_math_list<G>(
         });
         if let Some(prefix) = prefix {
             let fraction = stores.publish_page_nodes(vec![fraction]);
-            return Ok(stores.compose_page_node_sequences(&[prefix.list(), fraction]));
+            return Ok(stores.compose_page_node_sequences(&[prefix, fraction]));
         }
         return Ok(stores.publish_page_nodes(vec![fraction]));
     }
@@ -8482,7 +8394,7 @@ fn collapse_singleton_math_group<G>(
     list: tex_state::page_node_arena::PageListId,
 ) -> MathField {
     let nodes = stores
-        .page_node_list(list)
+        .page_node_list(&list)
         .expect("math group belongs to the live page arena")
         .nodes();
     if nodes.len() == 1
@@ -8665,7 +8577,7 @@ fn left_group_open<G>(modes: &ModeNest, stores: &mut Universe<G>) -> bool {
             .incomplete_fraction()
             .is_some_and(|fraction| {
                 context
-                    .page_node_span(fraction.numerator)
+                    .page_node_list(&fraction.numerator)
                     .ok()
                     .and_then(|list| list.nodes().first())
                     .is_some_and(|node| starts_left_node(Some(node)))

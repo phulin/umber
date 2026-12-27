@@ -197,7 +197,7 @@ fn normalize_list<G>(
         depth,
     } = context;
     check_depth(depth)?;
-    let (active_indices, permutation) = match list {
+    let (active_indices, permutation) = match &list {
         tex_state::ShipoutListId::Page(id) => normalization_work_cursor(
             stores
                 .page_node_list(id)
@@ -207,22 +207,23 @@ fn normalize_list<G>(
         ),
         tex_state::ShipoutListId::Scratch(id) => normalization_work(
             stores
-                .shipout_scratch_nodes(id)
+                .shipout_scratch_nodes(*id)
                 .expect("shipout scratch root belongs to the active transaction"),
             box_lr,
         ),
     };
     if let Some(order) = permutation {
-        overlay
-            .directions
-            .push(DirectionPermutation { list, order });
+        overlay.directions.push(DirectionPermutation {
+            list: list.clone(),
+            order,
+        });
     }
     for index in active_indices {
         normalize_index(
             stores,
             diagnostic_effects,
             expansion,
-            list,
+            list.clone(),
             index,
             suppress_deferred_streams,
             NormalizeLocation { in_hlist, depth },
@@ -359,7 +360,7 @@ fn normalize_index<G>(
     overlay: &mut PageOverlay,
 ) -> Result<(), ExecError> {
     let NormalizeLocation { in_hlist, depth } = location;
-    let action = match list {
+    let action = match &list {
         tex_state::ShipoutListId::Page(id) => {
             let node = stores
                 .page_node_list(id)
@@ -367,15 +368,27 @@ fn normalize_index<G>(
                 .nodes()
                 .get(index)
                 .expect("normalization index belongs to the frozen list");
-            classify_page_node(node, list, index, suppress_deferred_streams, in_hlist)
+            classify_page_node(
+                node,
+                list.clone(),
+                index,
+                suppress_deferred_streams,
+                in_hlist,
+            )
         }
         tex_state::ShipoutListId::Scratch(id) => {
             let node = stores
-                .shipout_scratch_nodes(id)
+                .shipout_scratch_nodes(*id)
                 .expect("shipout scratch root belongs to the active transaction")
                 .get(index)
                 .expect("normalization index belongs to the frozen list");
-            classify_scratch_node(node, list, index, suppress_deferred_streams, in_hlist)
+            classify_scratch_node(
+                node,
+                list.clone(),
+                index,
+                suppress_deferred_streams,
+                in_hlist,
+            )
         }
     };
     match action {
@@ -455,7 +468,7 @@ fn normalize_index<G>(
             overlay.math.push(MathSubstitution {
                 list,
                 index,
-                replacement,
+                replacement: replacement.clone(),
             });
             normalize_list(
                 stores,
@@ -528,7 +541,7 @@ fn prepare_whatsit<G, Glue: Copy, Tokens: Clone>(
         match identifier {
             tex_state::node::NodePdfActionIdentifier::Name(_)
             | tex_state::node::NodePdfActionIdentifier::Raw(_) => PreparedPdfIdentifier::Tokens(
-                tex_state::ShipoutTokenSource::new(source, index, field),
+                tex_state::ShipoutTokenSource::new(source.clone(), index, field),
             ),
             tex_state::node::NodePdfActionIdentifier::Number(number) => {
                 PreparedPdfIdentifier::Number(*number)
@@ -539,7 +552,7 @@ fn prepare_whatsit<G, Glue: Copy, Tokens: Clone>(
         Whatsit::DeferredWrite { sink, .. } => PreparedWhatsit::DeferredWrite {
             sink: *sink,
             tokens: tex_state::ShipoutTokenSource::new(
-                source,
+                source.clone(),
                 index,
                 tex_state::ShipoutTokenField::DeferredWrite,
             ),
@@ -547,7 +560,7 @@ fn prepare_whatsit<G, Glue: Copy, Tokens: Clone>(
         Whatsit::DeferredSpecial { class, .. } => PreparedWhatsit::DeferredSpecial {
             class: class.clone(),
             tokens: tex_state::ShipoutTokenSource::new(
-                source,
+                source.clone(),
                 index,
                 tex_state::ShipoutTokenField::DeferredSpecial,
             ),
@@ -555,7 +568,7 @@ fn prepare_whatsit<G, Glue: Copy, Tokens: Clone>(
         Whatsit::DeferredPdfLiteral { mode, .. } => PreparedWhatsit::DeferredPdfLiteral {
             mode: *mode,
             tokens: tex_state::ShipoutTokenSource::new(
-                source,
+                source.clone(),
                 index,
                 tex_state::ShipoutTokenField::DeferredPdfLiteral,
             ),
@@ -567,7 +580,7 @@ fn prepare_whatsit<G, Glue: Copy, Tokens: Clone>(
             ),
             dimensions: thread.dimensions,
             attributes: tex_state::ShipoutTokenSource::new(
-                source,
+                source.clone(),
                 index,
                 tex_state::ShipoutTokenField::PdfThreadAttributes,
             ),
@@ -583,7 +596,7 @@ fn prepare_whatsit<G, Glue: Copy, Tokens: Clone>(
         },
         Whatsit::PdfColorStack { id, .. } => PreparedWhatsit::PdfColorStack {
             id: *id,
-            source: tex_state::ShipoutNodeSource::new(source, index),
+            source: tex_state::ShipoutNodeSource::new(source.clone(), index),
         },
         _ => {
             // Every remaining owned field (open path, immediate special/PDF
@@ -602,7 +615,7 @@ fn prepare_whatsit<G, Glue: Copy, Tokens: Clone>(
     }
 }
 
-fn classify_transient_node<G, List: Copy, Glue, Tokens>(
+fn classify_transient_node<G, List: Clone, Glue, Tokens>(
     node: &Node<List, Glue, Tokens>,
     map: impl Fn(List) -> tex_state::ShipoutListId,
     suppress_deferred_streams: bool,
@@ -610,13 +623,13 @@ fn classify_transient_node<G, List: Copy, Glue, Tokens>(
 ) -> NormalizeNode<G> {
     match node {
         Node::HList(box_node) => NormalizeNode::List(
-            map(box_node.children),
+            map(box_node.children.clone()),
             suppress_deferred_streams,
             true,
             box_node.box_lr,
         ),
         Node::VList(box_node) => NormalizeNode::List(
-            map(box_node.children),
+            map(box_node.children.clone()),
             suppress_deferred_streams,
             false,
             box_node.box_lr,
@@ -624,22 +637,22 @@ fn classify_transient_node<G, List: Copy, Glue, Tokens>(
         Node::Glue {
             leader: Some(StateLeaderPayload::HList(box_node)),
             ..
-        } => NormalizeNode::List(map(box_node.children), true, true, box_node.box_lr),
+        } => NormalizeNode::List(map(box_node.children.clone()), true, true, box_node.box_lr),
         Node::Glue {
             leader: Some(StateLeaderPayload::VList(box_node)),
             ..
-        } => NormalizeNode::List(map(box_node.children), true, false, box_node.box_lr),
+        } => NormalizeNode::List(map(box_node.children.clone()), true, false, box_node.box_lr),
         Node::Disc {
             pre, post, replace, ..
-        } => NormalizeNode::Lists([map(*pre), map(*post), map(*replace)]),
+        } => NormalizeNode::Lists([map(pre.clone()), map(post.clone()), map(replace.clone())]),
         Node::Ins { content, .. } => NormalizeNode::List(
-            map(*content),
+            map(content.clone()),
             suppress_deferred_streams,
             in_hlist,
             tex_state::node::BoxLr::Normal,
         ),
         Node::Adjust(adjust) => NormalizeNode::List(
-            map(adjust.content),
+            map(adjust.content.clone()),
             suppress_deferred_streams,
             in_hlist,
             tex_state::node::BoxLr::Normal,

@@ -145,69 +145,47 @@ struct DecodedFormat {
 
 struct FormatNodeCollector<'a, G> {
     core: &'a crate::stores::StateCore<G>,
-    page_nodes: crate::page_node_arena::PageMaterialView<'a>,
     token_lists: &'a mut Vec<Vec<u32>>,
     glue: &'a mut Vec<FormatGlue>,
     rows: Vec<FormatNodeList>,
-    durable_indices: std::collections::HashMap<
-        (
-            crate::node_region::NodeRegionId,
-            crate::page_node_arena::PageListId,
-        ),
-        u32,
-    >,
+    list_indices: std::collections::HashMap<crate::page_node_arena::PageListId, u32>,
 }
 
 impl<'a, G> FormatNodeCollector<'a, G> {
     fn new(
         core: &'a crate::stores::StateCore<G>,
-        page_nodes: crate::page_node_arena::PageMaterialView<'a>,
         token_lists: &'a mut Vec<Vec<u32>>,
         glue: &'a mut Vec<FormatGlue>,
     ) -> Self {
         Self {
             core,
-            page_nodes,
             token_lists,
             glue,
             rows: Vec::new(),
-            durable_indices: std::collections::HashMap::new(),
+            list_indices: std::collections::HashMap::new(),
         }
     }
 
-    fn capture_owner(
-        &mut self,
-        owner: &crate::page_node_arena::DurableNodeClosure,
-    ) -> Result<u32, String> {
-        self.capture_owned_list(owner, owner.root().list())
+    fn capture_owner(&mut self, root: &crate::page_node_arena::PageListId) -> Result<u32, String> {
+        self.capture_owned_list(root)
     }
 
     fn capture_owned_list(
         &mut self,
-        owner: &crate::page_node_arena::DurableNodeClosure,
-        root: crate::page_node_arena::PageListId,
+        root: &crate::page_node_arena::PageListId,
     ) -> Result<u32, String> {
         if root.is_empty() {
             return Ok(0);
         }
-        let key = (owner.region_id(), root);
-        if let Some(&row) = self.durable_indices.get(&key) {
+        if let Some(&row) = self.list_indices.get(root) {
             return Ok(row);
         }
-        let nodes = if root == owner.root().list() {
-            self.page_nodes.durable_list(owner)
-        } else {
-            self.page_nodes.durable_child_list(owner, root)
-        }
-        .map_err(|_| "format durable node root is not live".to_owned())?
-        .iter()
-        .cloned()
-        .collect::<Vec<_>>();
+        let nodes = root.as_slice().to_vec();
         for node in &nodes {
             let mut children = Vec::new();
-            node.visit_node_lists(|child| children.push(*child));
+            node.visit_node_lists(|child| children.push(child.clone()));
             for child in children {
-                self.capture_owned_list(owner, child)?;
+                self.capture_owned_list(&child)?;
             }
         }
         let encoded = nodes
@@ -219,7 +197,7 @@ impl<'a, G> FormatNodeCollector<'a, G> {
                         if child.is_empty() {
                             0
                         } else {
-                            self.durable_indices[&(owner.region_id(), child)]
+                            self.list_indices[&child]
                         }
                     })
                     .map_payloads(
@@ -253,7 +231,7 @@ impl<'a, G> FormatNodeCollector<'a, G> {
             .and_then(|row| row.checked_add(1))
             .ok_or_else(|| "too many format node rows".to_owned())?;
         self.rows.push(FormatNodeList { nodes: encoded });
-        self.durable_indices.insert(key, row);
+        self.list_indices.insert(root.clone(), row);
         Ok(row)
     }
 
@@ -341,12 +319,7 @@ impl DetachedFormatImage {
             .fonts
             .capture_format_fonts(|font| core.state().capture_format_font_runtime(font))
             .map_err(|message| FormatError::InvalidState(message.to_owned()))?;
-        let mut node_lists = FormatNodeCollector::new(
-            core,
-            universe.page_region.nodes(),
-            &mut token_lists,
-            &mut glue,
-        );
+        let mut node_lists = FormatNodeCollector::new(core, &mut token_lists, &mut glue);
         let pdf = universe
             .command_retained
             .pdf
@@ -1522,7 +1495,7 @@ pub(crate) fn materialize_retained_format<G>(
                 "format semantic-identity destination is not empty".to_owned(),
             ));
         }
-        universe.page_region.nodes_mut().enable_semantic_identity();
+        universe.page.enable_reachable_state_identity();
     }
     drop(bytes);
     let interaction_mode = decode_interaction_mode(decoded.metadata.interaction_mode)?;
@@ -1551,7 +1524,7 @@ impl<G> Universe<G> {
         if depth != 0 {
             return Err(FormatError::OpenGroups(depth));
         }
-        if !self.page_region.builder().is_format_empty() {
+        if !self.page.is_format_empty() {
             return Err(FormatError::NonEmptyPage);
         }
         Ok(())
@@ -1607,13 +1580,8 @@ impl<G> Universe<G> {
                     .checked_sub(1)
                     .and_then(|row| node_lists.get(row as usize))
                     .ok_or_else(|| "PDF node root is out of range".to_owned())?
-                    .to_owned();
-                let owner = self
-                    .page_region
-                    .nodes_mut()
-                    .copy_page_root_to_durable(root)
-                    .map_err(|_| "PDF form owner allocation failed".to_owned())?;
-                owners.push((object, owner));
+                    .clone();
+                owners.push((object, root));
                 Ok(crate::state_hash::StateHashFragment::from_exact_builder(
                     0x666d_745f_6e6f_6465,
                     |hasher| hasher.u32(row),
@@ -1723,24 +1691,12 @@ impl<G> Universe<G> {
             let FormatCell::BoxRegister(index, row) = *cell else {
                 continue;
             };
-            let root = *node_lists.get(row as usize - 1).ok_or_else(|| {
-                FormatError::InvalidState("format box row is out of range".into())
-            })?;
-            let owner = self
-                .page_region
-                .nodes_mut()
-                .copy_page_root_to_durable(root)
-                .map_err(|_| FormatError::AllocationFailed)?;
+            let root = node_lists
+                .get(row as usize - 1)
+                .ok_or_else(|| FormatError::InvalidState("format box row is out of range".into()))?
+                .clone();
             self.durable_boxes
-                .assign_with_group_position(
-                    &mut self.page_region.nodes_mut(),
-                    index,
-                    Some(owner),
-                    crate::AssignmentScope::Global,
-                    crate::env::banks::LEVEL_ONE,
-                    0,
-                )
-                .map_err(|_| FormatError::AllocationFailed)?;
+                .assign(index, Some(root), true, crate::env::banks::LEVEL_ONE, 0);
         }
         drop(cells);
         self.command_retained.hyphenation = hyphenation;
@@ -1774,7 +1730,7 @@ impl<G> Universe<G> {
                                 if child == 0 {
                                     crate::page_node_arena::PageListId::empty()
                                 } else {
-                                    installed[child as usize - 1]
+                                    installed[child as usize - 1].clone()
                                 }
                             })
                             .map_payloads(
@@ -1790,11 +1746,8 @@ impl<G> Universe<G> {
                     })
                     .collect::<Result<Vec<_>, FormatError>>()?
             };
-            let id = self
-                .page_region
-                .nodes_mut()
-                .publish_owned(nodes)
-                .map_err(|_| FormatError::AllocationFailed)?;
+            let id =
+                crate::page_node_arena::PageListId::from_vec(nodes, self.page.identity_enabled());
             installed.push(id);
         }
         Ok(installed)

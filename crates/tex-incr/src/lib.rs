@@ -561,36 +561,6 @@ impl RevisionTransaction<'_> {
         dvi_bytes(&self.completion)
     }
 
-    /// Demand-free page ownership counters on the exact current generation.
-    /// Profiling gates sample this before production settlement; it does not
-    /// traverse page payload or create a detached projection.
-    #[doc(hidden)]
-    pub fn page_material_counters(
-        &mut self,
-    ) -> Result<tex_state::fork_arena::ForkArenaCounters, SessionError> {
-        self.generation
-            .with_admitted(ReadPageMaterialCounters)
-            .map_err(SessionError::RetainedEngine)
-    }
-
-    /// Demand-free PageBuilder publication and candidate settlement work.
-    #[doc(hidden)]
-    pub fn page_candidate_settlement_counters(
-        &mut self,
-    ) -> Result<tex_state::PageCandidateSettlementCounters, SessionError> {
-        self.generation
-            .with_admitted(ReadPageCandidateSettlementCounters)
-            .map_err(SessionError::RetainedEngine)
-    }
-
-    /// Demand-free page-region lifecycle counters on the candidate.
-    #[doc(hidden)]
-    pub fn page_region_counters(&mut self) -> Result<tex_state::PageRegionCounters, SessionError> {
-        self.generation
-            .with_admitted(ReadPageRegionCounters)
-            .map_err(SessionError::RetainedEngine)
-    }
-
     /// Demand-free command ownership counters on the exact current owner.
     #[doc(hidden)]
     pub fn command_timeline_counters(
@@ -1203,45 +1173,6 @@ struct CandidateRunResult {
 struct SettleCandidateRuntime {
     key: tex_exec::RetainedEngineAttachmentKey,
     independent_job_start: bool,
-}
-
-struct ReadPageMaterialCounters;
-
-impl tex_exec::RetainedEngineOperation for ReadPageMaterialCounters {
-    type Output = tex_state::fork_arena::ForkArenaCounters;
-
-    fn run<G: 'static>(
-        self,
-        mut admitted: tex_exec::AdmittedEngineGeneration<'_, G>,
-    ) -> Self::Output {
-        admitted.universe().page_material_counters()
-    }
-}
-
-struct ReadPageCandidateSettlementCounters;
-
-impl tex_exec::RetainedEngineOperation for ReadPageCandidateSettlementCounters {
-    type Output = tex_state::PageCandidateSettlementCounters;
-
-    fn run<G: 'static>(
-        self,
-        mut admitted: tex_exec::AdmittedEngineGeneration<'_, G>,
-    ) -> Self::Output {
-        admitted.universe().page_candidate_settlement_counters()
-    }
-}
-
-struct ReadPageRegionCounters;
-
-impl tex_exec::RetainedEngineOperation for ReadPageRegionCounters {
-    type Output = tex_state::PageRegionCounters;
-
-    fn run<G: 'static>(
-        self,
-        mut admitted: tex_exec::AdmittedEngineGeneration<'_, G>,
-    ) -> Self::Output {
-        admitted.universe().page_region_counters()
-    }
 }
 
 struct ReadCommandTimelineCounters;
@@ -3031,57 +2962,6 @@ impl<'store> Session<'store> {
         self.prior_generation
             .as_ref()
             .map_or(0, |generation| generation.checkpoint_count)
-    }
-
-    /// Demand-free page ownership counters on the accepted production
-    /// generation. This is intentionally a scalar lifecycle observation, not
-    /// a page-list traversal or detached output request.
-    #[doc(hidden)]
-    pub fn page_material_counters(
-        &mut self,
-    ) -> Result<Option<tex_state::fork_arena::ForkArenaCounters>, SessionError> {
-        self.prior_generation
-            .as_mut()
-            .map(|generation| {
-                generation
-                    .generation
-                    .with_admitted(ReadPageMaterialCounters)
-                    .map_err(SessionError::RetainedEngine)
-            })
-            .transpose()
-    }
-
-    /// Demand-free page-region lifecycle counters on the accepted generation.
-    #[doc(hidden)]
-    pub fn page_region_counters(
-        &mut self,
-    ) -> Result<Option<tex_state::PageRegionCounters>, SessionError> {
-        self.prior_generation
-            .as_mut()
-            .map(|generation| {
-                generation
-                    .generation
-                    .with_admitted(ReadPageRegionCounters)
-                    .map_err(SessionError::RetainedEngine)
-            })
-            .transpose()
-    }
-
-    /// Demand-free PageBuilder candidate-settlement work on the accepted
-    /// production generation.
-    #[doc(hidden)]
-    pub fn page_candidate_settlement_counters(
-        &mut self,
-    ) -> Result<Option<tex_state::PageCandidateSettlementCounters>, SessionError> {
-        self.prior_generation
-            .as_mut()
-            .map(|generation| {
-                generation
-                    .generation
-                    .with_admitted(ReadPageCandidateSettlementCounters)
-                    .map_err(SessionError::RetainedEngine)
-            })
-            .transpose()
     }
 
     /// Demand-free command checkpoint work on the accepted production owner.

@@ -43,7 +43,7 @@ pub fn vert_break(
         let mut update_spacing = false;
         let mut penalty = None;
 
-        match node {
+        match &node {
             None => penalty = Some(EJECT_PENALTY),
             Some(NodeView::HList(box_node)) | Some(NodeView::VList(box_node)) => {
                 // Vertical breaking accounts only for the box's vertical
@@ -81,7 +81,7 @@ pub fn vert_break(
                     update_spacing_node(state, node.clone(), &mut acc, index)?;
                 }
             }
-            Some(NodeView::Penalty(value)) => penalty = Some(value),
+            Some(NodeView::Penalty(value)) => penalty = Some(*value),
             Some(
                 NodeView::Whatsit(_)
                 | NodeView::Mark { .. }
@@ -139,7 +139,7 @@ pub fn vert_break(
             acc.height = add(acc.height, sub(acc.depth, max_depth)?)?;
             acc.depth = max_depth;
         }
-        if let Some(node) = node {
+        if let Some(node) = node.clone() {
             prev_node = Some(node);
         }
     }

@@ -50,7 +50,7 @@ fn node_tokens<G>(
 
 fn page_vec<G>(context: &tex_state::CommandContext<'_, G>, root: PageListId) -> Vec<Node> {
     context
-        .page_node_list(root)
+        .page_node_list(&root)
         .expect("test list belongs to the page arena")
         .nodes()
         .iter()
@@ -427,7 +427,7 @@ fn node_dump_covers_leader_kern_math_penalty_and_adjustment_rows() {
             ..GlueSpec::ZERO
         };
         let empty = PageListId::empty();
-        let leader = LeaderPayload::HList(zero_sized_hbox(empty));
+        let leader = LeaderPayload::HList(zero_sized_hbox(empty.clone()));
         let adjustment = context.publish_page_nodes(vec![
             Node::Kern {
                 amount: Scaled::from_raw(Scaled::UNITY),
@@ -440,7 +440,7 @@ fn node_dump_covers_leader_kern_math_penalty_and_adjustment_rows() {
                 origin: tex_state::node::GlueSpecOrigin::Owned,
                 spec: leader_glue,
                 kind: GlueKind::Cleaders,
-                leader: Some(leader),
+                leader: Some(leader.clone()),
             },
             Node::Glue {
                 origin: tex_state::node::GlueSpecOrigin::Owned,
@@ -469,7 +469,7 @@ fn node_dump_covers_leader_kern_math_penalty_and_adjustment_rows() {
             Node::MathOn(Scaled::from_raw(3 * Scaled::UNITY)),
             Node::MathOff(Scaled::from_raw(-3 * Scaled::UNITY)),
             Node::Penalty(-10000),
-            Node::Adjust(AdjustNode::ordinary(adjustment)),
+            Node::Adjust(AdjustNode::ordinary(adjustment.clone())),
         ];
 
         assert_eq!(
@@ -594,7 +594,7 @@ fn glue_subtype_dump_matrix_preserves_canonical_subtype_units() {
             ..GlueSpec::ZERO
         };
         let empty = PageListId::empty();
-        let leader = LeaderPayload::HList(zero_sized_hbox(empty));
+        let leader = LeaderPayload::HList(zero_sized_hbox(empty.clone()));
         let cases = [
             (GlueKind::Normal, None, "\\glue 1.0\n"),
             (GlueKind::SpaceSkip, None, "\\glue(\\spaceskip) 1.0\n"),
@@ -630,12 +630,12 @@ fn glue_subtype_dump_matrix_preserves_canonical_subtype_units() {
             ),
             (
                 GlueKind::Leaders,
-                Some(leader),
+                Some(leader.clone()),
                 "\\leaders 1.0\n.\\hbox(0.0+0.0)x0.0\n",
             ),
             (
                 GlueKind::Cleaders,
-                Some(leader),
+                Some(leader.clone()),
                 "\\cleaders 1.0\n.\\hbox(0.0+0.0)x0.0\n",
             ),
             (
@@ -897,7 +897,7 @@ fn box_lr_projects_profile_specific_canonical_node_dump_evidence() {
                 glue_set: GlueSetRatio::ZERO,
                 glue_sign: Sign::Normal,
                 glue_order: Order::Normal,
-                children: empty,
+                children: empty.clone(),
             }))]);
             let config = DumpConfig::read(context);
             assert_eq!(
@@ -1076,18 +1076,18 @@ fn unset_box_prints_encoded_column_count_and_glue_fields() {
                 stretch_order: Order::Fil,
                 shrink: Scaled::from_raw(3 * Scaled::UNITY),
                 shrink_order: Order::Normal,
-                children,
+                children: children.clone(),
             }))
         };
         let source = [unset(0), unset(1), unset(2)];
         let list = context.publish_page_nodes(source.to_vec());
         let before_source = source.clone();
-        let before_children = page_vec(context, children);
+        let before_children = page_vec(context, children.clone());
 
         assert_eq!(
             dump_page_list(
                 context,
-                list,
+                list.clone(),
                 DumpConfig {
                     breadth: 100,
                     depth: 100,
@@ -1103,8 +1103,8 @@ fn unset_box_prints_encoded_column_count_and_glue_fields() {
                 ".\\kern 1.0\n",
             ),
         );
-        assert_eq!(page_vec(context, list), before_source);
-        assert_eq!(page_vec(context, children), before_children);
+        assert_eq!(page_vec(context, list.clone()), before_source);
+        assert_eq!(page_vec(context, children.clone()), before_children);
 
         assert_eq!(
             dump_node_slice(
@@ -1149,9 +1149,9 @@ fn showbox_depth_limits_nested_boxes_at_exact_thresholds() {
             kind: KernKind::Explicit,
         };
         let inner_children = context.publish_page_nodes(vec![kern.clone()]);
-        let inner = Node::HList(zero_sized_hbox(inner_children));
+        let inner = Node::HList(zero_sized_hbox(inner_children.clone()));
         let outer_children = context.publish_page_nodes(vec![inner.clone()]);
-        let outer = Node::HList(zero_sized_hbox(outer_children));
+        let outer = Node::HList(zero_sized_hbox(outer_children.clone()));
         let root = context.publish_page_nodes(vec![outer.clone()]);
 
         let before_root = vec![outer];
@@ -1160,7 +1160,7 @@ fn showbox_depth_limits_nested_boxes_at_exact_thresholds() {
         let render = |depth| {
             dump_page_list(
                 context,
-                root,
+                root.clone(),
                 DumpConfig {
                     breadth: 5,
                     depth,
@@ -1201,22 +1201,22 @@ fn showbox_limits_side_lists_leaders_and_discretionaries_without_mutation() {
         let empty = PageListId::empty();
         let glue = tex_state::glue::GlueSpec::ZERO;
 
-        let adjust = Node::Adjust(AdjustNode::ordinary(two_kerns));
+        let adjust = Node::Adjust(AdjustNode::ordinary(two_kerns.clone()));
         let leader = Node::Glue {
             origin: tex_state::node::GlueSpecOrigin::Owned,
             spec: glue,
             kind: GlueKind::Leaders,
-            leader: Some(LeaderPayload::HList(zero_sized_hbox(two_kerns))),
+            leader: Some(LeaderPayload::HList(zero_sized_hbox(two_kerns.clone()))),
         };
         let disc = Node::Disc {
             kind: DiscKind::Discretionary,
-            pre: two_kerns,
-            post: two_kerns,
-            replace: two_kerns,
+            pre: two_kerns.clone(),
+            post: two_kerns.clone(),
+            replace: two_kerns.clone(),
             physical_replace_count: 2,
         };
         let source = [adjust, leader, disc];
-        let before = page_vec(context, two_kerns);
+        let before = page_vec(context, two_kerns.clone());
         let render = |node: &Node| {
             dump_node_slice(
                 context,
@@ -1270,9 +1270,9 @@ fn discretionary_dump_suppresses_replacement_and_marks_post_break() {
         let replace = context.publish_page_nodes(vec![kern(3)]);
         let disc = Node::Disc {
             kind: DiscKind::Discretionary,
-            pre,
-            post,
-            replace,
+            pre: pre.clone(),
+            post: post.clone(),
+            replace: replace.clone(),
             physical_replace_count: 1,
         };
 
@@ -1288,9 +1288,9 @@ fn discretionary_dump_suppresses_replacement_and_marks_post_break() {
             ),
             "\\discretionary replacing 1\n.\\kern 1.0\n|\\kern 2.0\n|\\kern 4.0\n",
         );
-        assert_eq!(page_vec(context, pre), [kern(1)]);
-        assert_eq!(page_vec(context, post), [kern(2), kern(4)]);
-        assert_eq!(page_vec(context, replace), [kern(3)]);
+        assert_eq!(page_vec(context, pre.clone()), [kern(1)]);
+        assert_eq!(page_vec(context, post.clone()), [kern(2), kern(4)]);
+        assert_eq!(page_vec(context, replace.clone()), [kern(3)]);
         assert!(matches!(
              disc,
              Node::Disc {
@@ -1310,8 +1310,8 @@ fn discretionary_dump_uses_live_escape_character() {
         let empty = PageListId::empty();
         let disc = Node::Disc {
             kind: DiscKind::Discretionary,
-            pre: empty,
-            post: empty,
+            pre: empty.clone(),
+            post: empty.clone(),
             replace: empty,
             physical_replace_count: 0,
         };
@@ -1339,8 +1339,8 @@ fn discretionary_dump_retains_the_physical_replacement_span() {
         let nodes = [
             Node::Disc {
                 kind: DiscKind::AutomaticHyphen,
-                pre: empty,
-                post: empty,
+                pre: empty.clone(),
+                post: empty.clone(),
                 replace: structured_replace,
                 physical_replace_count: 2,
             },
@@ -1398,15 +1398,15 @@ fn diagnostic_box_reorders_boundary_disc_and_retains_multi_disc_spans() {
             Node::Disc {
                 kind: DiscKind::AutomaticHyphen,
                 pre,
-                post: empty,
+                post: empty.clone(),
                 replace: boundary_replace,
                 physical_replace_count: 2,
             },
             boundary_kern,
             Node::Disc {
                 kind: DiscKind::AutomaticHyphen,
-                pre: empty,
-                post: empty,
+                pre: empty.clone(),
+                post: empty.clone(),
                 replace: ligature_replace,
                 physical_replace_count: 3,
             },
@@ -1519,7 +1519,7 @@ fn pdftex_insertion_and_numbered_mark_dump_exact_identity_in_source_order() {
             depth: 100,
             profile: tex_command::CommandProfile::TEX82,
         };
-        assert_eq!(dump_page_list(context, source, config), expected);
+        assert_eq!(dump_page_list(context, source.clone(), config), expected);
         assert_eq!(page_vec(context, source), nodes, "dumping is immutable");
     });
 }
@@ -1567,7 +1567,7 @@ fn mark_dump_prints_token_list_once() {
         assert_eq!(
             dump_page_list(
                 context,
-                source,
+                source.clone(),
                 DumpConfig {
                     breadth: 100,
                     depth: 100,
@@ -1625,14 +1625,14 @@ fn insertion_node_dump_prints_all_web_fields() {
             split_top_skip,
             split_max_depth: Scaled::from_raw(4 * Scaled::UNITY),
             floating_penalty: 100,
-            content,
+            content: content.clone(),
         };
         let source = context.publish_page_nodes(vec![insertion.clone()]);
 
         assert_eq!(
             dump_page_list(
                 context,
-                source,
+                source.clone(),
                 DumpConfig {
                     breadth: 100,
                     depth: 100,
@@ -1647,7 +1647,7 @@ fn insertion_node_dump_prints_all_web_fields() {
         );
         let source_after = page_vec(context, source);
         assert_eq!(source_after, std::slice::from_ref(&insertion));
-        assert_eq!(page_vec(context, content), children);
+        assert_eq!(page_vec(context, content.clone()), children);
         let [
             Node::Ins {
                 content: attached_content,
@@ -1890,10 +1890,16 @@ fn subsidiary_math_field_matrix_preserves_empty_tags_and_indentation() {
             (MathField::Empty, ""),
             (MathField::MathChar(math_char(2, 'x')), "...\\fam2 x\n"),
             (MathField::MathTextChar(math_char(2, 'x')), "...\\fam2 x\n"),
-            (MathField::SubBox(empty), ""),
-            (MathField::SubBox(child), "...\\mathord\n....\\fam2 x\n"),
-            (MathField::SubMlist(empty), "...{}\n"),
-            (MathField::SubMlist(child), "...\\mathord\n....\\fam2 x\n"),
+            (MathField::SubBox(empty.clone()), ""),
+            (
+                MathField::SubBox(child.clone()),
+                "...\\mathord\n....\\fam2 x\n",
+            ),
+            (MathField::SubMlist(empty.clone()), "...{}\n"),
+            (
+                MathField::SubMlist(child.clone()),
+                "...\\mathord\n....\\fam2 x\n",
+            ),
         ] {
             let mut out = String::new();
             dump_math_field(context, &field, &config, 2, '.', &mut out);
@@ -1902,8 +1908,8 @@ fn subsidiary_math_field_matrix_preserves_empty_tags_and_indentation() {
 
         for (numerator, denominator, expected) in [
             (
-                empty,
-                child,
+                empty.clone(),
+                child.clone(),
                 "\\fraction, thickness = default\n\\{}\n/\\mathord\n/.\\fam2 x\n",
             ),
             (
@@ -1952,7 +1958,7 @@ fn subsidiary_markers_propagate_through_nested_boxes_and_adjacent_noads() {
             kind: NoadKind::Normal(NoadClass::Ord),
             nucleus: MathField::Empty,
             superscript: MathField::SubBox(sub_box),
-            subscript: MathField::SubMlist(sub_mlist),
+            subscript: MathField::SubMlist(sub_mlist.clone()),
         })]);
 
         assert_eq!(

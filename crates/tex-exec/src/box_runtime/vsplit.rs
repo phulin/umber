@@ -30,15 +30,9 @@ pub(crate) fn split_vbox_register<G>(
         .glue_param(GlueParam::SPLIT_TOP_SKIP)
         .map_or(GlueSpec::ZERO, |id| stores.glue(id));
     let split_max_depth = stores.dimen_param(DimenParam::SPLIT_MAX_DEPTH);
-    #[cfg(feature = "profiling")]
-    let copied_before = stores.page_material_counters().source_nodes_copied;
     // TeX82 §977 consumes a vbox, but a non-vbox diagnostic must leave its
-    // source intact. Borrow the kind before opening the durable-to-page loan.
-    // The unique-current gate excludes checkpoint-retained owners and the
-    // live page-output carrier; those still need an independent source copy.
-    let can_move_source = stores.box_kind(index) == Some(CommandBoxKind::Vertical)
-        && stores.can_take_unique_box_source(index);
-    let source = if can_move_source {
+    // source intact.
+    let source = if stores.box_kind(index) == Some(CommandBoxKind::Vertical) {
         stores.take_box_to_page(index)
     } else {
         stores.copy_box_to_page(index)
@@ -47,18 +41,8 @@ pub(crate) fn split_vbox_register<G>(
         clear_split_marks(stores);
         return Ok(None);
     };
-    #[cfg(feature = "profiling")]
-    {
-        let copied_nodes = stores
-            .page_material_counters()
-            .source_nodes_copied
-            .saturating_sub(copied_before);
-        if copied_nodes != 0 {
-            tex_state::measurement::record_vsplit_source_copy(copied_nodes);
-        }
-    }
     let source_node = stores
-        .page_node_list(source)
+        .page_node_list(&source)
         .expect("materialized box belongs to the live page arena")
         .get(0)
         .map(|node| node.to_owned());
@@ -83,11 +67,11 @@ pub(crate) fn split_vbox_register<G>(
         return Ok(None);
     };
 
-    let split_nodes = stores.owned_page_list(source_box.children);
+    let split_nodes = source_box.children;
     let split = vert_break(
         &crate::typeset_context::TypesetContext::new(stores),
         stores
-            .page_node_list(split_nodes)
+            .page_node_list(&split_nodes)
             .expect("vsplit source belongs to the live page arena")
             .nodes(),
         height,
@@ -103,13 +87,13 @@ pub(crate) fn split_vbox_register<G>(
     )?;
     let (split_list, remainder) = match split.break_index {
         Some(index) => (
-            stores.slice_page_node_sequence(split_nodes, 0..index),
-            stores.slice_page_node_sequence(split_nodes, index..split_nodes.len()),
+            stores.slice_page_node_sequence(&split_nodes, 0..index),
+            stores.slice_page_node_sequence(&split_nodes, index..split_nodes.len()),
         ),
         None => (split_nodes, tex_state::page_node_arena::PageListId::empty()),
     };
 
-    update_split_marks(stores, split_list);
+    update_split_marks(stores, &split_list);
     replace_split_source(
         stores,
         diagnostic_effects,
@@ -155,10 +139,10 @@ fn normalize_split_infinite_shrink<G>(
     for &index in indices {
         debug_assert!(index >= unchanged_from && index < nodes.len());
         if unchanged_from < index {
-            stores.append_page_active_list_range(&mut output, nodes, unchanged_from..index);
+            stores.append_page_active_list_range(&mut output, &nodes, unchanged_from..index);
         }
         let replacement = match stores
-            .page_node_list(nodes)
+            .page_node_list(&nodes)
             .expect("vsplit source remains live")
             .nodes()
             .get(index)
@@ -169,12 +153,12 @@ fn normalize_split_infinite_shrink<G>(
             _ => None,
         };
         let Some((mut finite, kind, leader)) = replacement else {
-            stores.append_page_active_list_range(&mut output, nodes, index..index + 1);
+            stores.append_page_active_list_range(&mut output, &nodes, index..index + 1);
             unchanged_from = index + 1;
             continue;
         };
         if finite.shrink_order == Order::Normal || finite.shrink.raw() == 0 {
-            stores.append_page_active_list_range(&mut output, nodes, index..index + 1);
+            stores.append_page_active_list_range(&mut output, &nodes, index..index + 1);
             unchanged_from = index + 1;
             continue;
         }
@@ -196,7 +180,7 @@ fn normalize_split_infinite_shrink<G>(
         unchanged_from = index + 1;
     }
     if unchanged_from < nodes.len() {
-        stores.append_page_active_list_range(&mut output, nodes, unchanged_from..nodes.len());
+        stores.append_page_active_list_range(&mut output, &nodes, unchanged_from..nodes.len());
     }
     Ok(stores.finalize_page_active_list(&mut output))
 }
@@ -234,7 +218,7 @@ fn replace_split_source<G>(
 
 fn update_split_marks<G>(
     stores: &mut CommandContext<'_, G>,
-    nodes: tex_state::page_node_arena::PageListId,
+    nodes: &tex_state::page_node_arena::PageListId,
 ) {
     clear_split_marks(stores);
     let mut classes = BTreeMap::new();

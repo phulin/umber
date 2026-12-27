@@ -5,8 +5,7 @@ mod tests;
 
 use tex_state::glue::{GlueSpec, Order};
 use tex_state::node::{BoxNode, BoxNodeFields, Node, Sign, UnsetNode};
-use tex_state::page_node_arena::PageListId;
-use tex_state::page_node_arena::{PageListSpan, PageMaterialActiveListBuilder};
+use tex_state::page_node_arena::{PageListId, PageMaterialActiveListBuilder};
 use tex_state::scaled::{GlueSetRatio, Scaled};
 
 use crate::ExecError;
@@ -48,87 +47,46 @@ pub(super) fn set_alignment_nodes<G>(
         empty,
         offset,
     };
-    let source = stores
-        .admit_page_node_span(rows)
-        .expect("consumed alignment rows belong to the page arena");
-    let mut out = PageListSpan::empty();
+    let mut out = Vec::new();
     let mut retained_start = 0;
-    for index in 0..rows.len() {
-        let action = match stores
-            .page_node_list(rows)
-            .expect("alignment rows belong to the live page arena")
-            .get(index)
-            .expect("alignment row index remains in range")
-        {
-            tex_state::node_view::NodeView::Unset(row) => RowAction::Unset(row),
-            tex_state::node_view::NodeView::Rule {
-                width,
-                height,
-                depth,
-            } => RowAction::Rule {
-                width,
-                height,
-                depth,
-            },
-            _ => RowAction::Retain,
-        };
-        let replacement = match action {
-            RowAction::Unset(row) => Some(set_row(&config, &row, stores)?),
-            RowAction::Rule {
+    for (index, node) in rows.as_slice().iter().enumerate() {
+        let replacement = match node {
+            Node::Unset(row) => Some(set_row(&config, row, stores)?),
+            Node::Rule {
                 width,
                 height,
                 depth,
             } => Some(set_running_rule(
                 &config,
-                width,
-                height,
-                depth,
+                *width,
+                *height,
+                *depth,
                 stores,
                 diagnostic_effects,
                 geometry,
                 diagnostic_context,
             )),
-            RowAction::Retain => None,
+            _ => None,
         };
         let Some(replacement) = replacement else {
             continue;
         };
-        if out.is_empty() && retained_start == 0 && index != 0 {
-            out = stores.slice_page_node_span(source, 0..index);
-        } else if retained_start != index {
-            let mut retained = PageMaterialActiveListBuilder::vacant();
-            stores.open_page_active_list(&mut retained);
-            stores.append_page_active_list_range(&mut retained, rows, retained_start..index);
-            let retained = stores.finalize_unique_page_active_list(&mut retained);
-            out = stores.append_unique_page_nodes(out, retained);
+        if out.is_empty() {
+            out.reserve(rows.len());
         }
-        let replacement = stores.publish_unique_page_nodes(vec![replacement]);
-        out = stores.append_unique_page_nodes(out, replacement);
+        if retained_start < index {
+            out.extend_from_slice(&rows.as_slice()[retained_start..index]);
+        }
+        out.push(replacement);
         retained_start = index + 1;
     }
     if retained_start == 0 {
         return Ok(rows);
     }
     if retained_start < rows.len() {
-        // The retained prefix and suffix share the source block. The prefix
-        // already anchors the replacement chain, so copy only this edge.
-        let mut suffix = PageMaterialActiveListBuilder::vacant();
-        stores.open_page_active_list(&mut suffix);
-        stores.append_page_active_list_range(&mut suffix, rows, retained_start..rows.len());
-        let suffix = stores.finalize_unique_page_active_list(&mut suffix);
-        out = stores.append_unique_page_nodes(out, suffix);
+        out.extend_from_slice(&rows.as_slice()[retained_start..]);
     }
-    Ok(out.list())
-}
-
-enum RowAction {
-    Retain,
-    Unset(UnsetNode<PageListId>),
-    Rule {
-        width: Option<Scaled>,
-        height: Option<Scaled>,
-        depth: Option<Scaled>,
-    },
+    Ok(stores.publish_page_nodes(out))
 }
 
 fn single_node_list<G>(stores: &mut CommandContext<'_, G>, node: Node) -> PageListId {
@@ -227,64 +185,42 @@ fn set_row_children<G>(
     row: &UnsetNode,
     stores: &mut CommandContext<'_, G>,
 ) -> Result<PageListId, ExecError> {
-    let source_len = row.children.len();
-    let source = stores
-        .admit_page_node_span(row.children)
-        .expect("consumed unset-row children belong to the page arena");
-    let mut result = PageListSpan::empty();
+    let source = row.children.as_slice();
+    let mut result = Vec::new();
     let mut retained_start = 0;
     let mut column = 0usize;
-    for index in 0..source_len {
-        let cell = match stores
-            .page_node_list(row.children)
-            .expect("alignment row belongs to the live page arena")
-            .get(index)
-            .expect("alignment child index remains in range")
-        {
-            tex_state::node_view::NodeView::Unset(cell) => cell,
-            _ => continue,
+    for (index, node) in source.iter().enumerate() {
+        let Node::Unset(cell) = node else {
+            continue;
         };
         let span = usize::from(cell.span_count) + 1;
-        let set = set_cell(config, row, &cell, column, span, stores)?;
-        if result.is_empty() && retained_start == 0 && index != 0 {
-            result = stores.slice_page_node_span(source, 0..index);
-        } else if retained_start != index {
-            let mut retained = PageMaterialActiveListBuilder::vacant();
-            stores.open_page_active_list(&mut retained);
-            stores.append_page_active_list_range(
-                &mut retained,
-                row.children,
-                retained_start..index,
-            );
-            let retained = stores.finalize_unique_page_active_list(&mut retained);
-            result = stores.append_unique_page_nodes(result, retained);
+        let set = set_cell(config, row, cell, column, span, stores)?;
+        if result.is_empty() {
+            result.reserve(source.len());
         }
-        let mut generated = vec![set];
+        if retained_start < index {
+            result.extend_from_slice(&source[retained_start..index]);
+        }
+        result.push(set);
         for offset in 1..span {
             let spanned_column = column + offset;
-            generated.push(tabskip_node(config.resolved.tabskips[spanned_column]));
-            generated.push(empty_column_box(
+            result.push(tabskip_node(config.resolved.tabskips[spanned_column]));
+            result.push(empty_column_box(
                 config.kind,
                 config.resolved.columns[spanned_column],
-                config.empty,
+                config.empty.clone(),
             ));
         }
-        let generated = stores.publish_unique_page_nodes(generated);
-        result = stores.append_unique_page_nodes(result, generated);
         column += span;
         retained_start = index + 1;
     }
     if retained_start == 0 {
-        return Ok(row.children);
+        return Ok(row.children.clone());
     }
-    if retained_start < source_len {
-        let mut suffix = PageMaterialActiveListBuilder::vacant();
-        stores.open_page_active_list(&mut suffix);
-        stores.append_page_active_list_range(&mut suffix, row.children, retained_start..source_len);
-        let suffix = stores.finalize_unique_page_active_list(&mut suffix);
-        result = stores.append_unique_page_nodes(result, suffix);
+    if retained_start < source.len() {
+        result.extend_from_slice(&source[retained_start..]);
     }
-    Ok(result.list())
+    Ok(stores.publish_page_nodes(result))
 }
 
 fn set_cell<G>(
@@ -308,7 +244,7 @@ fn set_cell<G>(
             glue_set: glue.ratio,
             glue_sign: glue.sign,
             glue_order: glue.order,
-            children: cell.children,
+            children: cell.children.clone(),
         },
         AlignmentKind::VAlign => BoxNodeFields {
             width: row.width,
@@ -319,7 +255,7 @@ fn set_cell<G>(
             glue_set: glue.ratio,
             glue_sign: glue.sign,
             glue_order: glue.order,
-            children: cell.children,
+            children: cell.children.clone(),
         },
     };
     Ok(match config.kind {

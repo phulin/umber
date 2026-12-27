@@ -1339,7 +1339,7 @@ fn logical_roundtrip_preserves_font_node_box_and_pdf_roots() {
             origin: crate::token::OriginId::UNKNOWN,
         }]);
         universe
-            .assign_page_box(12, Some(page_root), AssignmentScope::Global)
+            .assign_page_box(12, Some(page_root.clone()), AssignmentScope::Global)
             .expect("box promotion");
         let tokens = universe
             .allocate_token_list(&[TokenWord::pack(Token::Char {
@@ -1401,7 +1401,7 @@ fn logical_roundtrip_preserves_font_node_box_and_pdf_roots() {
             );
             let root = universe.copy_box_to_page(12).expect("box root");
             let context = universe.command_context().expect("node admission");
-            let nodes = context.page_node_list(root).expect("node list").nodes();
+            let nodes = context.page_node_list(&root).expect("node list").nodes();
             assert!(matches!(
                 nodes.get(0),
                 Some(crate::NodeView::Char { font: node_font, ch: 'X', .. })

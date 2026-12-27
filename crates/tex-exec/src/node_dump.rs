@@ -57,7 +57,7 @@ pub(crate) fn dump_page_list<G>(
 ) -> String {
     let mut out = String::new();
     let list = stores
-        .page_node_list(owner)
+        .page_node_list(&owner)
         .expect("diagnostic root belongs to the live page arena");
     let nodes = list.nodes();
     dump_nodes::<_, _, _, _, PageDumpStorage>(
@@ -149,7 +149,7 @@ trait DumpListProjection<G, Storage> {
 
 impl<G> DumpListProjection<G, PageDumpStorage> for PageListId {
     fn is_empty(&self, _stores: &CommandContext<'_, G>) -> bool {
-        PageListId::is_empty(*self)
+        PageListId::is_empty(self)
     }
 
     fn dump(
@@ -162,38 +162,8 @@ impl<G> DumpListProjection<G, PageDumpStorage> for PageListId {
         out: &mut String,
     ) {
         let list = stores
-            .page_node_list(*self)
+            .page_node_list(self)
             .expect("diagnostic child belongs to the live page arena");
-        let nodes = list.nodes();
-        dump_nodes::<_, _, _, _, PageDumpStorage>(
-            stores,
-            &nodes,
-            config,
-            depth,
-            context,
-            physical_replacement_spans,
-            out,
-        );
-    }
-}
-
-impl<G> DumpListProjection<G, PageDumpStorage> for tex_state::page_node_arena::PageListSpan {
-    fn is_empty(&self, _stores: &CommandContext<'_, G>) -> bool {
-        tex_state::page_node_arena::PageListSpan::is_empty(*self)
-    }
-
-    fn dump(
-        &self,
-        stores: &CommandContext<'_, G>,
-        config: &DumpConfig,
-        depth: i32,
-        context: ListContext,
-        physical_replacement_spans: bool,
-        out: &mut String,
-    ) {
-        let list = stores
-            .page_node_span(*self)
-            .expect("diagnostic root span belongs to the live page arena");
         let nodes = list.nodes();
         dump_nodes::<_, _, _, _, PageDumpStorage>(
             stores,
@@ -263,12 +233,12 @@ fn dump_projected_list<G, List: DumpListProjection<G, Storage>, Storage>(
     list.dump(stores, config, depth, context, false, out);
 }
 
-trait DumpNodeCollection<List: Copy, Glue: Copy, Tokens> {
+trait DumpNodeCollection<List: Clone, Glue: Copy, Tokens> {
     fn len(&self) -> usize;
     fn get(&self, index: usize) -> Option<NodeView<'_, List, Glue, Tokens>>;
 }
 
-impl<List: Copy, Glue: Copy, Tokens: Clone> DumpNodeCollection<List, Glue, Tokens>
+impl<List: Clone, Glue: Copy, Tokens: Clone> DumpNodeCollection<List, Glue, Tokens>
     for &[Node<List, Glue, Tokens>]
 {
     fn len(&self) -> usize {
@@ -301,7 +271,7 @@ fn dump_nodes<G, List, Glue, Tokens, Storage>(
     physical_replacement_spans: bool,
     out: &mut String,
 ) where
-    List: DumpListProjection<G, Storage> + Copy,
+    List: DumpListProjection<G, Storage> + Clone,
     Glue: DumpGlueProjection<G>,
     Tokens: DumpTokensProjection<G>,
 {
@@ -379,7 +349,7 @@ fn dump_node<G, List, Glue, Tokens, Storage>(
     context: ListContext,
     out: &mut String,
 ) where
-    List: DumpListProjection<G, Storage> + Copy,
+    List: DumpListProjection<G, Storage> + Clone,
     Glue: DumpGlueProjection<G>,
     Tokens: DumpTokensProjection<G>,
 {
@@ -1819,9 +1789,9 @@ mod unset_diagnostic_tests {
                 }),
             ))]);
             let list = context.publish_page_nodes(vec![Node::MathChoice(MathChoice {
-                display: arm,
-                text: arm,
-                script: arm,
+                display: arm.clone(),
+                text: arm.clone(),
+                script: arm.clone(),
                 script_script: arm,
             })]);
 
@@ -1854,15 +1824,15 @@ mod unset_diagnostic_tests {
             set_escape(context, i32::from(b'|'));
             let empty = PageListId::empty();
             let fraction = context.publish_page_nodes(vec![Node::FractionNoad(MathFraction {
-                numerator: empty,
-                denominator: empty,
+                numerator: empty.clone(),
+                denominator: empty.clone(),
                 thickness: FractionThickness::Default,
                 left_delimiter: None,
                 right_delimiter: None,
             })]);
             let list = context.publish_page_nodes(vec![Node::MathChoice(MathChoice {
-                display: empty,
-                text: empty,
+                display: empty.clone(),
+                text: empty.clone(),
                 script: fraction,
                 script_script: empty,
             })]);

@@ -130,7 +130,7 @@ pub(crate) fn report_lr_problems<G>(
     let mut headline = format!("\n\\endL or \\endR problem ({missing} missing, {extra} extra");
     headline.push_str(&origin_text(context));
     headline.push('\n');
-    headline.push_str(&short_display(stores, boxed.children, list_layout));
+    headline.push_str(&short_display(stores, boxed.children.clone(), list_layout));
     headline.push('\n');
     stores.publish_diagnostic_effects_before_synchronous_print(diagnostic_effects);
     stores.printer().print_rendered(&headline);
@@ -155,7 +155,7 @@ fn report_one<G>(
     list_layout: DiagnosticListLayout,
 ) {
     let children = match packed {
-        Node::HList(node) | Node::VList(node) => node.children,
+        Node::HList(node) | Node::VList(node) => node.children.clone(),
         _ => unreachable!("hpack and vpack produce an hlist or a vlist"),
     };
     // §660 and §674 both open with `print_ln`, closing whatever partial line
@@ -349,7 +349,7 @@ fn append_short_display<G>(
     out: &mut String,
 ) {
     let nodes = stores
-        .page_node_list(list)
+        .page_node_list(&list)
         .expect("diagnostic list belongs to the live page arena")
         .nodes();
     append_short_display_cursor(
@@ -467,7 +467,7 @@ fn append_short_display_cursor<G>(
                 let replacement_count = match disc_layout {
                     #[cfg(test)]
                     DiscReplacementLayout::DetachedProjection => stores
-                        .page_node_list(replace)
+                        .page_node_list(&replace)
                         .expect("discretionary replacement belongs to the live page arena")
                         .len(),
                     DiscReplacementLayout::FrozenList => usize::from(physical_replace_count),

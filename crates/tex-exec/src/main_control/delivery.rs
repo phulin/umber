@@ -357,7 +357,6 @@ impl<G> MainControl<G> {
                     && self.active_alignment.is_none()
                     && self.operation_observations.is_none()
                     && !tracked_region_is_active
-                    && !self.page_region_succession_pending
                 {
                     let etex_extended = self.command_profile() == CommandProfile::ETEX26;
                     let mut forbidden_host_facts = CommandMachineHostFacts::Forbidden;
@@ -489,8 +488,7 @@ impl<G> MainControl<G> {
                         raw_main_loop_delivery,
                         observing,
                         tracked_region_is_active,
-                        host_boundary_pending: self.page_region_succession_pending
-                            || self.paragraph_checkpoint_cut,
+                        host_boundary_pending: self.paragraph_checkpoint_cut,
                         leader_pending: self.boxes.pending_leader.is_some(),
                         characters_pending: self.modes.current_list().pending_hchars().is_some(),
                     };
@@ -811,7 +809,6 @@ impl<G> MainControl<G> {
                                 && diagnostic_effects.is_empty()
                                 && !diagnostic_effects.has_first_recoverable()
                                 && !self.paragraph_checkpoint_cut
-                                && !self.page_region_succession_pending
                                 && context.artifact_commit_count() == output_start.artifact_count
                                 && context.effect_record_count() == output_start.effect_count
                                 && *operations + 1 < max_operations
@@ -2443,7 +2440,7 @@ pub(super) fn dispatch_main_control_command_inner<G>(
     if let Some((kind, payload)) = boxes.pending_leader.as_ref() {
         let result = LeaderGlueResult::Payload {
             kind: *kind,
-            payload: *payload,
+            payload: payload.clone(),
         };
         let scanned = scan_leader_glue_command(cold, processor, &mut command.command, mode, result);
         if !scanned? {
@@ -2815,7 +2812,7 @@ pub(super) fn report_main_control_command_trace<G>(
                 ..
             })
         );
-    let shipout_box_constructor = boxes.pending_shipout.is_some()
+    let shipout_box_constructor = boxes.pending_shipout
         && matches!(
             command.meaning(),
             ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
@@ -3369,7 +3366,7 @@ pub(super) fn scan_command<G>(
             command,
             cold,
             ColdOperation::<G>::BoxEndGroup {
-                ships_out: box_state.shipout_region.is_some(),
+                ships_out: box_state.ships_out,
                 current_line: i32::try_from(processor.current_file_line_number())
                     .unwrap_or(i32::MAX),
             },

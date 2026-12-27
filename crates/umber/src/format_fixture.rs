@@ -825,7 +825,7 @@ fn push_detached_node_outline<G>(
     output: &mut Vec<DetachedNodeOutlineEntry>,
 ) -> Result<(), FormatFixtureError> {
     let list = universe
-        .page_node_list(root)
+        .page_node_list(&root)
         .map_err(|error| FormatFixtureError::Format(format!("box outline root: {error:?}")))?;
     push_detached_node_children(universe, list.nodes(), path, depth, output)
 }
@@ -847,7 +847,7 @@ fn push_detached_node_children<G>(
             && let tex_state::NodeView::HList(boxed) | tex_state::NodeView::VList(boxed) = node
         {
             let children = universe
-                .durable_child_node_list(boxed.children)
+                .durable_child_node_list(&boxed.children)
                 .map_err(|error| {
                     FormatFixtureError::Format(format!("box outline child: {error:?}"))
                 })?;

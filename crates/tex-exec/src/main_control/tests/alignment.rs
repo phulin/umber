@@ -180,7 +180,7 @@ fn alignment_v_template_continues_the_pending_ligkern_run() {
             found: &mut Vec<Vec<char>>,
         ) {
             for node in stores
-                .page_node_list(root)
+                .page_node_list(&root)
                 .expect("test list belongs to the page arena")
                 .nodes()
             {
@@ -663,7 +663,7 @@ fn init_row_halign_valign_leading_tabskip_template_span_and_aux_matrix() {
                 .collect::<Vec<_>>();
             assert_eq!(boxed_rows.len(), 2, "register {register}: {rows:?}");
             for row in boxed_rows {
-                let first = page_vec(stores, row.children).into_iter().next();
+                let first = page_vec(stores, &row.children).into_iter().next();
                 let Some(Node::Glue { spec, kind, .. }) = first else {
                     panic!("row begins with tabskip glue: {rows:?}");
                 };

@@ -915,7 +915,14 @@ impl FinalHNodeSink for PageNodeSink<'_> {
 
     fn explicit_hyphen_disc<G>(&mut self, stores: &mut CommandContext<'_, G>) {
         let empty = tex_state::page_node_arena::PageListId::empty();
-        self.discretionary(stores, DiscKind::ExplicitHyphen, empty, empty, empty, 0);
+        self.discretionary(
+            stores,
+            DiscKind::ExplicitHyphen,
+            empty.clone(),
+            empty.clone(),
+            empty,
+            0,
+        );
     }
 
     fn discretionary<G>(
@@ -1162,13 +1169,18 @@ enum OpenTypeSourceNode {
 }
 
 impl OpenTypeSourceNode {
-    fn from_node(node: tex_state::page_node_arena::PageMaterialNodeRef<'_>) -> Self {
-        if let Some((font, ch, origin)) = node.character() {
-            Self::Character { font, ch, origin }
-        } else if node.is_font_kern() {
-            Self::FontKern
-        } else {
-            Self::Other
+    fn from_node(node: &Node) -> Self {
+        match node {
+            Node::Char { font, ch, origin } => Self::Character {
+                font: *font,
+                ch: *ch,
+                origin: *origin,
+            },
+            Node::Kern {
+                kind: KernKind::Font,
+                ..
+            } => Self::FontKern,
+            _ => Self::Other,
         }
     }
 }
@@ -1183,28 +1195,10 @@ struct OpenTypeSourceWalk<'a> {
 }
 
 impl OpenTypeSourceWalk<'_> {
-    fn visit_chunk_prefix<G>(
-        &mut self,
-        stores: &mut CommandContext<'_, G>,
-        source: tex_state::page_node_arena::PageListSpan,
-        mut chunk: tex_state::page_node_arena::PageListChunkCursor,
-    ) {
-        if let Some(previous) = stores
-            .page_node_span_previous_chunk(&chunk)
-            .expect("OpenType source chunk remains live")
-        {
-            self.visit_chunk_prefix(stores, source, previous);
-        }
-        while let Some((index, node)) = stores.page_node_span_next_chunk_node(&mut chunk) {
-            let observed = { OpenTypeSourceNode::from_node(node) };
-            self.visit_node(stores, source, index, observed);
-        }
-    }
-
     fn visit_node<G>(
         &mut self,
         stores: &mut CommandContext<'_, G>,
-        source: tex_state::page_node_arena::PageListSpan,
+        source: &tex_state::page_node_arena::PageListId,
         index: usize,
         observed: OpenTypeSourceNode,
     ) {
@@ -1240,7 +1234,7 @@ impl OpenTypeSourceWalk<'_> {
                 self.saw_run = true;
             }
             if self.retained_start < index {
-                stores.append_page_active_span_range(
+                stores.append_page_active_list_range(
                     self.output,
                     source,
                     self.retained_start..index,
@@ -1284,9 +1278,6 @@ pub(crate) fn reshape_open_type_runs_list<G>(
     shaping: &mut OpenTypeShapingScratch,
 ) -> tex_state::page_node_arena::PageListId {
     shaping.clear();
-    let source = stores
-        .admit_page_node_span(source)
-        .expect("OpenType source crosses one live page-region boundary");
     let mut output = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
     let mut walk = OpenTypeSourceWalk {
         output: &mut output,
@@ -1296,18 +1287,16 @@ pub(crate) fn reshape_open_type_runs_list<G>(
         run_font: None,
         run_script: tex_fonts::Script::Common,
     };
-    if let Some(tail) = stores
-        .page_node_span_tail_chunk(source)
-        .expect("OpenType source remains admitted")
-    {
-        walk.visit_chunk_prefix(stores, source, tail);
+    for (index, node) in source.as_slice().iter().enumerate() {
+        let observed = OpenTypeSourceNode::from_node(node);
+        walk.visit_node(stores, &source, index, observed);
     }
     if walk.run_font.is_some() {
         walk.flush_run(stores, source.len());
     } else if walk.saw_run && walk.retained_start < source.len() {
-        stores.append_page_active_span_range(
+        stores.append_page_active_list_range(
             walk.output,
-            source,
+            &source,
             walk.retained_start..source.len(),
         );
     }
@@ -1316,7 +1305,7 @@ pub(crate) fn reshape_open_type_runs_list<G>(
     if saw_run {
         stores.finalize_page_active_list(&mut output)
     } else {
-        source.list()
+        source
     }
 }
 

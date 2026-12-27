@@ -37,7 +37,7 @@ pub(crate) fn finish_alignment<G>(
     let resolved = resolution::resolve_widths(
         state,
         stores
-            .page_node_list(rows)
+            .page_node_list(&rows)
             .expect("alignment rows belong to the live page arena")
             .nodes(),
         stores,
@@ -64,7 +64,7 @@ pub(crate) fn finish_alignment<G>(
         geometry,
         diagnostic_context,
     )?;
-    debug::debug_assert_no_unset_nodes(stores, finished);
+    debug::debug_assert_no_unset_nodes(stores, &finished);
     Ok(finished)
 }
 
@@ -129,7 +129,7 @@ fn prototype_nodes<G>(
     stores.open_page_active_list(&mut builder);
     stores.push_page_active_list(&mut builder, tabskip_node(resolved.tabskips[0]));
     for (column, width) in resolved.columns.iter().copied().enumerate() {
-        stores.push_page_active_list(&mut builder, prototype_column(kind, width, *empty));
+        stores.push_page_active_list(&mut builder, prototype_column(kind, width, empty.clone()));
         stores.push_page_active_list(&mut builder, tabskip_node(resolved.tabskips[column + 1]));
     }
     stores.finalize_page_active_list(&mut builder)

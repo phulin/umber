@@ -84,14 +84,14 @@ fn fire_up_recovers_hbox_insertion_register_before_distribution() {
 
         assert!(matches!(
             stores
-                .page_node_list(distributed.page_nodes)
+                .page_node_list(&distributed.page_nodes)
                 .expect("distributed page list remains live")
                 .nodes()
                 .first(),
             Some(tex_state::NodeView::Penalty(29))
         ));
         let heldover = stores
-            .page_node_list(distributed.heldover)
+            .page_node_list(&distributed.heldover)
             .expect("held-over list remains live")
             .nodes()
             .iter()
@@ -103,7 +103,7 @@ fn fire_up_recovers_hbox_insertion_register_before_distribution() {
             .copy_box_to_page(class)
             .expect("accepted inserts are repackaged");
         let tex_state::NodeView::VList(box_node) = stores
-            .page_node_list(register)
+            .page_node_list(&register)
             .expect("register belongs to the page arena")
             .nodes()
             .first()
@@ -112,7 +112,7 @@ fn fire_up_recovers_hbox_insertion_register_before_distribution() {
             panic!("insertion register must become a vbox");
         };
         let register_children = stores
-            .page_node_list(box_node.children)
+            .page_node_list(&box_node.children)
             .expect("register children belong to the page arena")
             .nodes()
             .iter()
@@ -206,7 +206,7 @@ fn fire_up_preserves_void_and_vbox_insertion_queues() {
         .expect("vbox is valid");
         assert_eq!(
             stores
-                .page_node_list(insertion_nodes)
+                .page_node_list(&insertion_nodes)
                 .expect("insertion children remain live")
                 .nodes()
                 .iter()
@@ -219,7 +219,7 @@ fn fire_up_preserves_void_and_vbox_insertion_queues() {
             .expect("vbox register remains populated");
         assert!(matches!(
             stores
-                .page_node_list(retained)
+                .page_node_list(&retained)
                 .expect("retained register belongs to the page arena")
                 .nodes()
                 .first(),
@@ -254,7 +254,7 @@ fn earlier_break_preserves_unrelated_pending_penalty() {
         assert_eq!(penalty, INF_PENALTY);
         assert_eq!(
             stores
-                .page_node_list(after_break)
+                .page_node_list(&after_break)
                 .expect("unchosen break remains live")
                 .nodes()
                 .first()
@@ -282,7 +282,7 @@ fn chosen_pending_penalty_is_rewritten() {
         assert_eq!(penalty, EJECT_PENALTY);
         assert!(matches!(
             stores
-                .page_node_list(after_break)
+                .page_node_list(&after_break)
                 .expect("rewritten break remains live")
                 .nodes()
                 .first(),

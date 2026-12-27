@@ -645,18 +645,11 @@ pub(in crate::main_control) fn apply_pdf_form_request<G>(
             let identity = stores
                 .reserve_pdf_form()
                 .map_err(|_| ExecError::PdfObjectCapacity)?;
-            let form_build = stores.begin_page_node_region();
-            let list = match stores.take_box_to_page(*box_register) {
-                Some(list) => list,
-                None => {
-                    stores
-                        .release_page_node_region(form_build)
-                        .expect("void PDF form source releases its empty suffix");
-                    return Err(ExecError::PdfXFormVoidBox);
-                }
+            let Some(list) = stores.take_box_to_page(*box_register) else {
+                return Err(ExecError::PdfXFormVoidBox);
             };
             let dimensions = match stores
-                .page_node_list(list)
+                .page_node_list(&list)
                 .expect("form source belongs to the live page arena")
                 .nodes()
                 .first()
@@ -666,16 +659,13 @@ pub(in crate::main_control) fn apply_pdf_form_request<G>(
                     | tex_state::node_view::NodeView::VList(node),
                 ) => (node.width, node.height, node.depth),
                 _ => {
-                    stores
-                        .release_page_node_region(form_build)
-                        .expect("invalid PDF form source releases its suffix");
                     return Err(ExecError::PdfXFormVoidBox);
                 }
             };
             let form = stores
-                .initialize_built_pdf_form(
+                .initialize_pdf_form(
                     identity,
-                    (list, form_build),
+                    list,
                     dimensions,
                     attr.as_mut().map(|text| text.tokens.take_prepared()),
                     resources.as_mut().map(|text| text.tokens.take_prepared()),
@@ -1461,7 +1451,7 @@ impl DetachedArtifactSourceResolver {
                 _ => {}
             }
             node.visit_semantic_node_lists(|child| {
-                if let Ok(list) = stores.page_node_list(*child) {
+                if let Ok(list) = stores.page_node_list(child) {
                     list.nodes().for_each(|node| visit(node, stores, recipes));
                 }
             });
@@ -1481,7 +1471,7 @@ impl DetachedArtifactSourceResolver {
         if !demand.rendered_source() {
             return Self { recipes };
         }
-        if let Ok(list) = stores.page_node_list(list) {
+        if let Ok(list) = stores.page_node_list(&list) {
             list.nodes().for_each(|node| {
                 recipes.extend(Self::capture(node, stores, demand).recipes);
             });
@@ -1507,7 +1497,7 @@ pub(in crate::main_control) fn shipout_replay_box<G>(
     command: &mut CommandMachine<'_, '_, G>,
     modes: &ModeNest,
 ) -> Result<Option<crate::dispatch::CommittedPagePublication>, ExecError> {
-    let PreparedShipout { source, region } = shipout;
+    let PreparedShipout { source } = shipout;
     // §638's `[` marker reports the page's `\count0`..`\count9` and, under
     // `\tracingoutput`, dumps the shipped box. Both are read before the page
     // is replayed, because replaying it is what changes them.
@@ -1763,7 +1753,6 @@ pub(in crate::main_control) fn shipout_replay_box<G>(
     };
     let mut receipt = transaction.stage_page(
         source,
-        region,
         crate::shipout::ShipoutOrigin {
             output_open_context,
             // Web2C's `[53.1374]` notice belongs to the compiled engine,

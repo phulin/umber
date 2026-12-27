@@ -255,16 +255,7 @@ impl<'a, G> CommandContext<'a, G> {
         resources: Option<TokenListId<G>>,
         immediate: bool,
     ) -> Result<crate::PdfFormRecord<G>, crate::PdfObjectCapacityError> {
-        let semantic_id = page_list_semantic_id(
-            &self.page_nodes,
-            &self.resident.fonts,
-            &self.admitted,
-            box_list,
-        );
-        let owner = self
-            .page_nodes
-            .copy_page_root_to_durable(box_list)
-            .map_err(|_| crate::PdfObjectCapacityError)?;
+        let semantic_id = page_list_semantic_id(&self.resident.fonts, &self.admitted, &box_list);
         let attr = attr.map(|tokens| self.pdf_token_parameter(tokens));
         let resources = resources.map(|tokens| self.pdf_token_parameter(tokens));
         let record = self.resident.pdf.initialize_form(
@@ -273,77 +264,13 @@ impl<'a, G> CommandContext<'a, G> {
             dimensions,
             (attr, resources),
             immediate,
-        );
-        match record {
-            Ok(record) => {
-                self.durable_forms.insert(record.object(), owner);
-                Ok(record)
-            }
-            Err(error) => {
-                self.page_nodes
-                    .retire_durable(owner)
-                    .expect("rejected PDF form owner remains live");
-                Err(error)
-            }
-        }
-    }
-
-    /// Initializes a PDF form by consuming the exact suffix opened before
-    /// the source box left its durable register. A unique register therefore
-    /// moves durable -> page -> form ownership without copying or relocating
-    /// node payload; retained history pays only its already-counted copy.
-    pub fn initialize_built_pdf_form(
-        &mut self,
-        identity: (u32, u32),
-        source: (PageListId, crate::node_region::PageClosureBuildMark),
-        dimensions: (Scaled, Scaled, Scaled),
-        attr: Option<TokenListId<G>>,
-        resources: Option<TokenListId<G>>,
-        immediate: bool,
-    ) -> Result<crate::PdfFormRecord<G>, crate::PdfObjectCapacityError> {
-        let (box_list, build) = source;
-        let semantic_id = page_list_semantic_id(
-            &self.page_nodes,
-            &self.resident.fonts,
-            &self.admitted,
-            box_list,
-        );
-        let owner = self
-            .page_nodes
-            .finish_built_page_root_to_durable_preserving_roots(
-                build,
-                box_list,
-                self.page.payload_root_lists(),
-                crate::page_node_arena::BuiltBoxOrigin::PdfForm,
-            )
-            .map_err(|_| crate::PdfObjectCapacityError)?;
-        let attr = attr.map(|tokens| self.pdf_token_parameter(tokens));
-        let resources = resources.map(|tokens| self.pdf_token_parameter(tokens));
-        let record = self.resident.pdf.initialize_form(
-            identity,
-            semantic_id,
-            dimensions,
-            (attr, resources),
-            immediate,
-        );
-        match record {
-            Ok(record) => {
-                self.durable_forms.insert(record.object(), owner);
-                Ok(record)
-            }
-            Err(error) => {
-                self.page_nodes
-                    .retire_durable(owner)
-                    .expect("rejected PDF form owner remains live");
-                Err(error)
-            }
-        }
+        )?;
+        self.durable_forms.insert(record.object(), box_list);
+        Ok(record)
     }
 
     pub fn copy_pdf_form_to_page(&mut self, object: u32) -> Option<PageListId> {
-        self.durable_forms
-            .copy_to_page(&mut self.page_nodes, object)
-            .expect("PDF form copy must succeed")
+        self.durable_forms.copy_to_page(object)
     }
 
     pub fn append_pdf_document_fragment(
@@ -545,7 +472,7 @@ impl<'a, G> CommandContext<'a, G> {
         match source.list {
             crate::ShipoutListId::Page(list) => {
                 let action = action(
-                    self.page_node_list(list)
+                    self.page_node_list(&list)
                         .expect("page shipout color row is live")
                         .get(source.index)
                         .expect("page shipout color index is live"),

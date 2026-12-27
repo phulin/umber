@@ -270,8 +270,8 @@ fn active_list_order_matches_tex_for_equal_demerit_discretionary_routes() {
     let disc = |pre| Node::Disc {
         kind: DiscKind::ExplicitHyphen,
         pre,
-        post: empty,
-        replace: empty,
+        post: empty.clone(),
+        replace: empty.clone(),
         physical_replace_count: 0,
     };
     // This is the equal-demerit shape used by TRIP's line-breaking test.
@@ -279,18 +279,18 @@ fn active_list_order_matches_tex_for_equal_demerit_discretionary_routes() {
     // position, selecting the early (2, 6) route rather than (6, 13).
     let nodes = vec![
         kern(0),
-        disc(nonempty),
+        disc(nonempty.clone()),
         kern(0),
         rule(0),
-        disc(empty),
-        disc(nonempty),
+        disc(empty.clone()),
+        disc(nonempty.clone()),
         kern(0),
         rule(0),
         rule(0),
-        disc(empty),
+        disc(empty.clone()),
         kern(0),
         rule(0),
-        disc(nonempty),
+        disc(nonempty.clone()),
         Node::Penalty(10_000),
         Node::Glue {
             origin: tex_state::node::GlueSpecOrigin::Owned,

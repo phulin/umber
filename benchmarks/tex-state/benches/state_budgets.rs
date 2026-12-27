@@ -174,36 +174,9 @@ fn node_graph_transfer(c: &mut Criterion) {
             let nodes = (0..WARM_WRITES)
                 .map(|index| Node::Penalty(index as i32))
                 .collect();
-            let nodes = context.publish_unique_page_nodes(nodes);
-            context.append_unique_page_contributions(nodes);
+            let nodes = context.publish_page_nodes(nodes);
+            context.append_page_contributions(nodes);
         }
-
-        let counters_before = universe.page_material_counters();
-        {
-            let mut transaction = universe.begin_shipout();
-            let mut context = transaction.command_context().expect("page context");
-            let nodes = (0..WARM_WRITES)
-                .map(|index| Node::Penalty(index as i32))
-                .collect();
-            let nodes = context.publish_unique_page_nodes(nodes);
-            context.append_unique_page_contributions(nodes);
-            black_box(context.page_contribution_front());
-        }
-        let counters_after = universe.page_material_counters();
-        assert_eq!(
-            counters_after
-                .new_semantic_nodes
-                .saturating_sub(counters_before.new_semantic_nodes),
-            WARM_WRITES as u64,
-            "the unique PageBuilder root publishes every new semantic node once"
-        );
-        assert_eq!(
-            counters_after
-                .source_nodes_copied
-                .saturating_sub(counters_before.source_nodes_copied),
-            0,
-            "same-region move-only PageBuilder appends do not copy node payload"
-        );
 
         let mut group = c.benchmark_group("node_graph");
         group.throughput(Throughput::Elements(WARM_WRITES as u64));
@@ -217,8 +190,8 @@ fn node_graph_transfer(c: &mut Criterion) {
                 |nodes| {
                     let mut transaction = universe.begin_shipout();
                     let mut context = transaction.command_context().expect("page context");
-                    let nodes = context.publish_unique_page_nodes(nodes);
-                    context.append_unique_page_contributions(nodes);
+                    let nodes = context.publish_page_nodes(nodes);
+                    context.append_page_contributions(nodes);
                     black_box(context.page_contribution_front());
                 },
                 BatchSize::SmallInput,

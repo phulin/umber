@@ -334,7 +334,7 @@ fn generation_store_owns_node_words_and_releases_accounting_at_retirement() {
 
 #[test]
 fn token_coordinate_cutover_preserves_the_resident_node_stage_boundary() {
-    assert_eq!(core::mem::size_of::<crate::node::Node>(), 168);
+    assert_eq!(core::mem::size_of::<crate::node::Node>(), 120);
     assert!(core::mem::needs_drop::<crate::node::Node>());
     assert_eq!(core::mem::size_of::<crate::node::Whatsit>(), 56);
     assert_eq!(core::mem::size_of::<crate::node::PdfDestinationNode>(), 60);

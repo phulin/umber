@@ -269,7 +269,7 @@ fn classify_last_node<G>(
         // intentionally distinct from §1105 deletion, which refuses to
         // remove a discretionary replacement suffix.
         tex_state::node_view::NodeView::Disc { replace, .. } => stores
-            .page_node_list(replace)
+            .page_node_list(&replace)
             .expect("discretionary replacement belongs to the live page arena")
             .nodes()
             .last()

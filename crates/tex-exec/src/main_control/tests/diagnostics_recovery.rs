@@ -1054,10 +1054,7 @@ fn etex_showgroups_detaches_nested_save_and_mode_diagnostics() {
             .expect("test mode push");
         boxes.active_boxes.push(ActiveReplayBox {
             target: None,
-            shipout_region: None,
-            box_segment_start: None,
-            migration_segment_start: None,
-            migration_segments: Vec::new(),
+            ships_out: false,
             kind: ReplayBoxKind::HBox,
             group_kind: GroupKind::AdjustedHBox,
             packing: PackSpec::Exactly(Scaled::from_raw(20 * 65_536)),
@@ -2077,7 +2074,7 @@ fn setlanguage_illegal_mode_recovers_without_scan_or_append() {
             panic!("box 0 holds a vlist");
         };
         assert!(
-            !page_vec(stores, boxed.children)
+            !page_vec(stores, &boxed.children)
                 .iter()
                 .any(|node| matches!(node, Node::Whatsit(_))),
             "no whatsit is appended when the mode test fails"

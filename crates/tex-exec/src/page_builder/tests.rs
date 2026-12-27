@@ -172,7 +172,7 @@ fn pdftex_page_top_discards_snapy_but_preserves_other_whatsits() {
         let discards = stores.take_page_discards();
         assert_eq!(
             stores
-                .page_node_list(discards)
+                .page_node_list(&discards)
                 .expect("saved page discards remain live")
                 .nodes()
                 .first()
@@ -628,13 +628,13 @@ fn page_builder_rejects_impossible_contribution_nodes_with_page_confusion() {
             stretch_order: Order::Normal,
             shrink: s(0),
             shrink_order: Order::Normal,
-            children: empty,
+            children: empty.clone(),
         })),
         Node::Disc {
             kind: DiscKind::Discretionary,
-            pre: empty,
-            post: empty,
-            replace: empty,
+            pre: empty.clone(),
+            post: empty.clone(),
+            replace: empty.clone(),
             physical_replace_count: 0,
         },
         Node::MathOn(s(1)),
@@ -645,22 +645,22 @@ fn page_builder_rejects_impossible_contribution_nodes_with_page_confusion() {
             MathField::Empty,
         )),
         Node::FractionNoad(MathFraction {
-            numerator: empty,
-            denominator: empty,
+            numerator: empty.clone(),
+            denominator: empty.clone(),
             thickness: FractionThickness::Default,
             left_delimiter: None,
             right_delimiter: None,
         }),
         Node::MathStyle(MathStyle::Text),
         Node::MathChoice(MathChoice {
-            display: empty,
-            text: empty,
-            script: empty,
-            script_script: empty,
+            display: empty.clone(),
+            text: empty.clone(),
+            script: empty.clone(),
+            script_script: empty.clone(),
         }),
         Node::MathList(MathListNode {
             display: false,
-            content: empty,
+            content: empty.clone(),
         }),
         Node::Nonscript,
         Node::Adjust(tex_state::node::AdjustNode {

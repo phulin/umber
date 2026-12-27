@@ -454,7 +454,7 @@ fn base_whatsit_construction_projects_fields_display_size_and_ownership() {
             for (register, vertical) in [(1, false), (2, true)] {
                 let list = context.copy_box_to_page(register).expect("box exists");
                 let root = context
-                    .page_node_list(list)
+                    .page_node_list(&list)
                     .expect("box list belongs to the page arena")
                     .nodes()
                     .first()

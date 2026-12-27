@@ -30,7 +30,7 @@ pub(super) enum PreflightCommandPhase {
     ImmediatePdfRetry(UnexpandablePrimitive),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum LeaderGlueResult {
     Payload {
         kind: GlueKind,

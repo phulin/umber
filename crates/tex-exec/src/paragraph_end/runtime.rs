@@ -14,7 +14,6 @@ impl ParagraphBreakResult {
 
 struct ArenaPostLineMaterializer {
     semantic: ArenaPostLineChannel,
-    consumed_source: Option<tex_state::page_node_arena::ConsumedPageSource>,
     diagnostic: Option<ArenaPostLineChannel>,
     diagnostic_boundaries: Option<Vec<usize>>,
     actions: Vec<tex_typeset::linebreak::MaterializationAction>,
@@ -27,7 +26,7 @@ struct ArenaPostLineMaterializer {
 }
 
 struct ArenaPostLineChannel {
-    source: tex_state::page_node_arena::AdmittedPageList,
+    source: tex_state::page_node_arena::PageListId,
     position: usize,
     lineages: Vec<tex_state::node_sequence::DirectHighCellLineages>,
     pending_post: tex_state::page_node_arena::PageListId,
@@ -40,12 +39,10 @@ struct PostLineSelection<'a> {
     params: &'a PostLineBreakParams,
     actions: Option<&'a [tex_typeset::linebreak::MaterializationAction]>,
     par_fill_override: Option<GlueSpec>,
-    source_window: Option<tex_state::page_node_arena::ConsumedPageWindow>,
 }
 
 struct ArenaBrokenLine {
     nodes: tex_state::page_node_arena::PageListId,
-    body_receipt: Option<tex_state::page_node_arena::GeneratedLineBody>,
     material_start: usize,
     diagnostic_nodes: Option<tex_state::page_node_arena::PageListId>,
     allocator_high_cell_overlap: u32,
@@ -54,33 +51,18 @@ struct ArenaBrokenLine {
 }
 
 impl ArenaPostLineMaterializer {
-    fn new<G>(
-        stores: &mut CommandContext<'_, G>,
+    fn new(
         tape: ParagraphTape<'static>,
-        consumed_source: Option<tex_state::page_node_arena::ConsumedPageSource>,
         breaks: Vec<tex_typeset::linebreak::BreakDecision>,
         params: PostLineBreakParams,
     ) -> Self {
         let arena = tape
             .into_arena_materialization()
             .expect("production paragraph tape remains arena-backed");
-        let mut consumed_source =
-            consumed_source.filter(|source| source.source() == arena.semantic);
-        if let Some(source) = &mut consumed_source {
-            stores.index_consumed_page_source(source);
-        }
-        let semantic = stores
-            .admit_page_node_list(arena.semantic)
-            .expect("semantic paragraph crosses one live page-region boundary");
-        let diagnostic = arena.diagnostic.map(|diagnostic| {
-            stores
-                .admit_page_node_list(diagnostic)
-                .expect("diagnostic paragraph crosses one live page-region boundary")
-        });
         Self {
-            semantic: ArenaPostLineChannel::new(semantic, arena.semantic_high_cell_lineages),
-            consumed_source,
-            diagnostic: diagnostic
+            semantic: ArenaPostLineChannel::new(arena.semantic, arena.semantic_high_cell_lineages),
+            diagnostic: arena
+                .diagnostic
                 .zip(arena.diagnostic_high_cell_lineages)
                 .map(|(source, lineages)| ArenaPostLineChannel::new(source, lineages)),
             diagnostic_boundaries: arena.diagnostic_boundaries,
@@ -111,37 +93,29 @@ impl ArenaPostLineMaterializer {
         let dimensions = self.params.shape.dimensions(self.line_no + 1);
         let material_start = usize::from(self.params.left_skip != GlueSpec::ZERO)
             + self.semantic.active_directions.len();
-        let source_start = self.semantic.position;
-        let source_window = self.consumed_source.as_mut().and_then(|source| {
-            source.partition_window(source_start..decision.position.min(self.semantic.source.len()))
-        });
-        let (nodes, body_receipt) = self.semantic.materialize(
+        let nodes = self.semantic.materialize(
             stores,
             PostLineSelection {
                 decision,
                 params: &self.params,
                 actions: Some(&self.actions),
                 par_fill_override: self.par_fill_override,
-                source_window,
             },
             &mut self.semantic_lineage_scratch,
         );
         let diagnostic = self.diagnostic.as_mut().map(|diagnostic| {
-            diagnostic
-                .materialize(
-                    stores,
-                    PostLineSelection {
-                        decision: diagnostic_decision,
-                        params: &self.params,
-                        actions: None,
-                        par_fill_override: self.par_fill_override,
-                        source_window: None,
-                    },
-                    &mut self.diagnostic_lineage_scratch,
-                )
-                .0
+            diagnostic.materialize(
+                stores,
+                PostLineSelection {
+                    decision: diagnostic_decision,
+                    params: &self.params,
+                    actions: None,
+                    par_fill_override: self.par_fill_override,
+                },
+                &mut self.diagnostic_lineage_scratch,
+            )
         });
-        let allocator_high_cell_overlap = diagnostic.map_or(0, |_| {
+        let allocator_high_cell_overlap = diagnostic.as_ref().map_or(0, |_| {
             tex_state::node_sequence::direct_high_cell_overlap(
                 &self.semantic_lineage_scratch,
                 &self.diagnostic_lineage_scratch,
@@ -156,7 +130,6 @@ impl ArenaPostLineMaterializer {
         self.line_no += 1;
         Some(ArenaBrokenLine {
             nodes,
-            body_receipt,
             material_start,
             diagnostic_nodes: diagnostic,
             allocator_high_cell_overlap,
@@ -168,7 +141,7 @@ impl ArenaPostLineMaterializer {
 
 impl ArenaPostLineChannel {
     fn new(
-        source: tex_state::page_node_arena::AdmittedPageList,
+        source: tex_state::page_node_arena::PageListId,
         lineages: Vec<tex_state::node_sequence::DirectHighCellLineages>,
     ) -> Self {
         assert_eq!(source.len(), lineages.len());
@@ -187,16 +160,12 @@ impl ArenaPostLineChannel {
         stores: &mut CommandContext<'_, G>,
         selection: PostLineSelection<'_>,
         output_lineages: &mut Vec<tex_state::node_sequence::DirectHighCellLineage>,
-    ) -> (
-        tex_state::page_node_arena::PageListId,
-        Option<tex_state::page_node_arena::GeneratedLineBody>,
-    ) {
+    ) -> tex_state::page_node_arena::PageListId {
         let PostLineSelection {
             decision,
             params,
             actions,
             par_fill_override,
-            source_window,
         } = selection;
         let source_start = self.position;
         let end = decision.position.min(self.source.len());
@@ -205,16 +174,13 @@ impl ArenaPostLineChannel {
             && self.pending_post.is_empty()
             && par_fill_override.is_none()
             && {
-                let nodes = stores
-                    .admitted_page_nodes(self.source)
-                    .expect("paragraph source remains live")
-                    .nodes();
+                let nodes = self.source.cursor();
                 nodes
                     .try_for_each_direct_range(self.position..end, |absolute, node| {
                         let node_action = classify_post_line_node_value(node);
                         let action = actions.and_then(|actions| actions.get(absolute)).copied();
                         if post_line_event_is_exceptional(
-                            node_action,
+                            &node_action,
                             absolute,
                             end,
                             self.source.len(),
@@ -234,43 +200,16 @@ impl ArenaPostLineChannel {
                 output_lineages.extend(self.lineages[absolute].iter().cloned());
             }
             self.position = end;
-            let (output, receipt) = if let Some(window) = source_window {
-                let mut suffix =
-                    tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-                stores.open_page_active_list(&mut suffix);
-                stores.construct_page_active_list(&mut suffix, |destination| {
-                    destination.glue(
-                        params.right_skip,
-                        GlueKind::RightSkip,
-                        tex_state::node::GlueSpecOrigin::from_trapped_parameter(params.right_skip),
-                        None,
-                    );
-                });
-                let suffix = stores.finalize_generated_page_active_segment(&mut suffix);
-                let (output, receipt) = stores.append_generated_line_body(window, suffix);
-                (output, Some(receipt))
-            } else {
-                let retained = stores.slice_page_node_span(self.source.span(), source_start..end);
-                let suffix = stores.publish_unique_page_nodes(vec![Node::Glue {
-                    origin: tex_state::node::GlueSpecOrigin::from_trapped_parameter(
-                        params.right_skip,
-                    ),
-                    spec: params.right_skip,
-                    kind: GlueKind::RightSkip,
-                    leader: None,
-                }]);
-                (
-                    stores.append_unique_page_nodes(retained, suffix).list(),
-                    None,
-                )
-            };
-            self.position = skip_post_line_discardable(
-                stores
-                    .admitted_page_nodes(self.source)
-                    .expect("paragraph source remains live"),
-                self.position,
-            );
-            return (output, receipt);
+            let retained = stores.slice_page_node_sequence(&self.source, source_start..end);
+            let suffix = stores.publish_page_nodes(vec![Node::Glue {
+                origin: tex_state::node::GlueSpecOrigin::from_trapped_parameter(params.right_skip),
+                spec: params.right_skip,
+                kind: GlueKind::RightSkip,
+                leader: None,
+            }]);
+            let output = stores.append_page_nodes(retained, suffix);
+            self.position = skip_post_line_discardable(self.source.cursor(), self.position);
+            return output;
         }
         let mut output = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
         stores.open_page_active_list(&mut output);
@@ -291,36 +230,22 @@ impl ArenaPostLineChannel {
             });
         }
         if !self.pending_post.is_empty() {
-            let pending_post = stores
-                .admit_page_node_list(self.pending_post)
-                .expect("pending discretionary post list remains live");
-            append_direction_evidence(
-                stores
-                    .admitted_page_nodes(pending_post)
-                    .expect("pending discretionary post list remains live"),
-                &mut self.active_directions,
-            );
-            stores.append_page_active_span(&mut output, pending_post.span());
+            append_direction_evidence(self.pending_post.cursor(), &mut self.active_directions);
+            stores.append_page_active_list(&mut output, &self.pending_post);
             output_lineages.append(&mut self.pending_post_lineages);
             self.pending_post = tex_state::page_node_arena::PageListId::empty();
         }
 
         while self.position < end {
             let run_start = self.position;
-            let source_nodes = stores
-                .admitted_page_nodes(self.source)
-                .expect("paragraph source remains live");
+            let source_nodes = self.source.cursor();
             let Some((absolute, node_action, action)) = next_post_line_event(
                 source_nodes,
                 self.position..end,
                 actions,
                 par_fill_override.is_some(),
             ) else {
-                stores.append_page_active_span_range(
-                    &mut output,
-                    self.source.span(),
-                    run_start..end,
-                );
+                stores.append_page_active_list_range(&mut output, &self.source, run_start..end);
                 for index in run_start..end {
                     output_lineages.extend(self.lineages[index].iter().cloned());
                 }
@@ -334,9 +259,9 @@ impl ArenaPostLineChannel {
             ) || matches!(node_action, PostLineNode::Direction(_));
             let retained_end = absolute + usize::from(retains_event);
             if run_start < retained_end {
-                stores.append_page_active_span_range(
+                stores.append_page_active_list_range(
                     &mut output,
-                    self.source.span(),
+                    &self.source,
                     run_start..retained_end,
                 );
             }
@@ -345,62 +270,51 @@ impl ArenaPostLineChannel {
             }
             self.position = absolute + 1;
             match node_action {
-                PostLineNode::Discretionary { kind, pre, post, replace, physical_replace_count }
-                    if decision.hyphenated && absolute + 1 == end =>
-                {
+                PostLineNode::Discretionary {
+                    kind,
+                    pre,
+                    post,
+                    replace,
+                    physical_replace_count,
+                } if decision.hyphenated && absolute + 1 == end => {
                     stores.construct_page_active_list(&mut output, |destination| {
                         destination.discretionary(
                             kind,
-                            params.empty_list,
-                            params.empty_list,
-                            params.empty_list,
+                            params.empty_list.clone(),
+                            params.empty_list.clone(),
+                            params.empty_list.clone(),
                             0,
                         );
                     });
-                    let pre_span = stores
-                        .admit_page_node_list(pre)
-                        .expect("discretionary pre list remains live");
-                    let pre_nodes = stores
-                        .admitted_page_nodes(pre_span)
-                        .expect("discretionary pre list remains live");
+                    let pre_nodes = pre.cursor();
                     append_direction_evidence(pre_nodes, &mut self.active_directions);
                     extend_frozen_lineages(
-                        pre_span.list(),
+                        &pre,
                         pre_nodes,
                         tex_state::node_sequence::FrozenListRole::Pre,
                         output_lineages,
                     );
-                    stores.append_page_active_span(&mut output, pre_span.span());
+                    stores.append_page_active_list(&mut output, &pre);
                     self.pending_post = post;
                     self.pending_post_lineages.clear();
-                    let post_span = stores
-                        .admit_page_node_list(post)
-                        .expect("discretionary post list remains live");
                     extend_frozen_lineages(
-                        post_span.list(),
-                        stores
-                            .admitted_page_nodes(post_span)
-                            .expect("discretionary post list remains live"),
+                        &self.pending_post,
+                        self.pending_post.cursor(),
                         tex_state::node_sequence::FrozenListRole::Post,
                         &mut self.pending_post_lineages,
                     );
                     let _ = (replace, physical_replace_count);
                 }
                 PostLineNode::Discretionary { replace, .. } => {
-                    let replace_span = stores
-                        .admit_page_node_list(replace)
-                        .expect("discretionary replacement list remains live");
-                    let replace_nodes = stores
-                        .admitted_page_nodes(replace_span)
-                        .expect("discretionary replacement list remains live");
+                    let replace_nodes = replace.cursor();
                     append_direction_evidence(replace_nodes, &mut self.active_directions);
                     extend_frozen_lineages(
-                        replace_span.list(),
+                        &replace,
                         replace_nodes,
                         tex_state::node_sequence::FrozenListRole::Replace,
                         output_lineages,
                     );
-                    stores.append_page_active_span(&mut output, replace_span.span());
+                    stores.append_page_active_list(&mut output, &replace);
                 }
                 PostLineNode::ParFillGlue if par_fill_override.is_some() => {
                     stores.construct_page_active_list(&mut output, |destination| {
@@ -454,17 +368,12 @@ impl ArenaPostLineChannel {
                 None,
             );
         });
-        self.position = skip_post_line_discardable(
-            stores
-                .admitted_page_nodes(self.source)
-                .expect("paragraph source remains live"),
-            self.position,
-        );
-        (stores.finalize_page_active_list(&mut output), None)
+        self.position = skip_post_line_discardable(self.source.cursor(), self.position);
+        stores.finalize_page_active_list(&mut output)
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum PostLineNode {
     Discretionary {
         kind: tex_state::node::DiscKind,
@@ -497,7 +406,7 @@ fn next_post_line_event(
         let node_action = classify_post_line_node_value(node);
         let action = actions.and_then(|actions| actions.get(absolute)).copied();
         if post_line_event_is_exceptional(
-            node_action,
+            &node_action,
             absolute,
             end,
             source_len,
@@ -514,7 +423,7 @@ fn next_post_line_event(
 }
 
 fn post_line_event_is_exceptional(
-    node_action: PostLineNode,
+    node_action: &PostLineNode,
     absolute: usize,
     end: usize,
     source_len: usize,
@@ -617,7 +526,7 @@ const fn matching_direction_end(direction: Direction) -> Direction {
 }
 
 fn extend_frozen_lineages(
-    list: tex_state::page_node_arena::PageListId,
+    list: &tex_state::page_node_arena::PageListId,
     nodes: tex_state::node_view::NodeCursor<'_>,
     role: tex_state::node_sequence::FrozenListRole,
     output: &mut Vec<tex_state::node_sequence::DirectHighCellLineage>,
@@ -627,7 +536,7 @@ fn extend_frozen_lineages(
         let count = node.lineage_cell_count();
         for unit in 0..count {
             output.push(tex_state::node_sequence::DirectHighCellLineage::Frozen {
-                list,
+                list: list.clone(),
                 row: u32::try_from(row).expect("frozen list exceeds u32 rows"),
                 unit: u32::try_from(unit).expect("ligature source exceeds u32 cells"),
                 role,
@@ -728,7 +637,7 @@ pub(crate) fn break_current_paragraph<G>(
     let mut level = commit_current_list(nest, stores, diagnostic_effects, fuel)?;
     let initial_hyphen_context = level.list().initial_hyphen_context();
     let paragraph_diagnostic_context = diagnostic_context.with_pack_begin_line(level.entry_line());
-    let (original_source, consumed_source) = level.list_mutation().take_generated_source(stores);
+    let original_source = level.list_mutation().take_nodes();
     let hlist = crate::math::finish_math_lists_owned(
         stores,
         diagnostic_effects,
@@ -736,7 +645,6 @@ pub(crate) fn break_current_paragraph<G>(
         original_source,
         true,
     );
-    let mut consumed_source = consumed_source.filter(|_| hlist == original_source);
     let tracing = stores.int_param(IntParam::TRACING_PARAGRAPHS) > 0;
     let hlist = normalize_paragraph_infinite_shrink(
         stores,
@@ -746,15 +654,12 @@ pub(crate) fn break_current_paragraph<G>(
         &diagnostic_context,
         diagnostic_effects,
     )?;
-    if hlist != original_source {
-        consumed_source = None;
-    }
     let mut line_params = line_break_params(stores, &params);
     if line_params.pdf_adjust_spacing > 1 {
         line_params.expansion_steps = tex_typeset::linebreak::validate_paragraph_expansion(
             &crate::typeset_context::TypesetContext::new(stores),
             stores
-                .page_node_list(hlist)
+                .page_node_list(&hlist)
                 .expect("paragraph belongs to the live page arena")
                 .nodes(),
         )?;
@@ -763,13 +668,11 @@ pub(crate) fn break_current_paragraph<G>(
         mut decisions,
         trace,
         missing_hyphens,
-        consumed_source,
     } = break_hlist_with_trace(
         nest,
         stores,
         diagnostic_effects,
         hlist,
-        consumed_source,
         line_params,
         initial_hyphen_context,
         fuel,
@@ -798,23 +701,15 @@ pub(crate) fn break_current_paragraph<G>(
         decisions.tape.replace_last_par_fill(spec);
     }
     let empty_list = tex_state::page_node_arena::PageListId::empty();
-    let post_params = post_line_break_params(&params, widow_penalty_selector, empty_list);
+    let post_params = post_line_break_params(&params, widow_penalty_selector, empty_list.clone());
     let mut line_count = 0i32;
     let mut last_line = None;
     let total_lines = decisions.breaks.len();
     let pdf_line_dimensions = pdf_line_dimensions(stores);
     let protrudes_chars = stores.pdf_font_configuration().protrudes_chars();
     let adjusts_spacing = stores.pdf_font_configuration().adjusts_spacing();
-    // §804 labels every line packed by `post_line_break` with the horizontal
-    // mode level's entry line. The value is detached before the packing loop,
-    // so reporting never reaches into command or input state.
-    let mut materializer = ArenaPostLineMaterializer::new(
-        stores,
-        decisions.tape,
-        consumed_source,
-        decisions.breaks,
-        post_params,
-    );
+    let mut materializer =
+        ArenaPostLineMaterializer::new(decisions.tape, decisions.breaks, post_params);
     let mut packing_direction_scratch = Vec::new();
     while let Some(mut broken) = materializer.materialize_next(stores) {
         broken.nodes = nest.reshape_open_type_runs_list(stores, broken.nodes);
@@ -829,23 +724,18 @@ pub(crate) fn break_current_paragraph<G>(
         let (line_nodes, pre_migrated, migrated) =
             extract_migrating_material_list(stores, broken.nodes);
         broken.nodes = line_nodes;
-        // TeX82 §§174/879--882 keeps `replace_count` on an unchosen disc
-        // while `short_display` examines the just-packed line, then the line
-        // itself contains only the already materialized replacement nodes.
-        // Retain the count in the diagnostic view and clear the immutable
-        // production view so later packing and shipout cannot replay it.
         let diagnostic_nodes = broken
             .diagnostic_nodes
             .map(|nodes| filter_migrating_material_list(stores, nodes));
-        let needs_physical_diagnostic = diagnostic_nodes.is_some_and(|diagnostic| {
-            discretionary_diagnostics_differ_list(stores, diagnostic, broken.nodes)
+        let needs_physical_diagnostic = diagnostic_nodes.as_ref().is_some_and(|diagnostic| {
+            discretionary_diagnostics_differ_list(stores, diagnostic, &broken.nodes)
         });
         let allocator_high_cell_overlap = if needs_physical_diagnostic {
             broken.allocator_high_cell_overlap
         } else {
             0
         };
-        broken.nodes = clear_discretionary_replacements(stores, broken.nodes, empty_list);
+        broken.nodes = clear_discretionary_replacements(stores, broken.nodes, &empty_list);
         let line = crate::box_runtime::hpack_page_list_with_diagnostics(
             stores,
             diagnostic_effects,
@@ -867,21 +757,10 @@ pub(crate) fn break_current_paragraph<G>(
         line_count = line_count
             .checked_add(1)
             .expect("paragraph line count exceeds i32");
-        last_line = Some(line);
+        last_line = Some(line.clone());
         append_migrated_contributions(nest, stores, pre_migrated);
         let line_node = Node::HList(line);
-        if let Some(body_receipt) = broken.body_receipt {
-            crate::box_runtime::append_generated_inline_box(
-                nest,
-                stores,
-                diagnostic_effects,
-                line_node,
-                body_receipt,
-                fuel,
-            )?;
-        } else {
-            append_node_to_current_list(nest, stores, diagnostic_effects, line_node, fuel)?;
-        }
+        append_node_to_current_list(nest, stores, diagnostic_effects, line_node, fuel)?;
         append_migrated_contributions(nest, stores, migrated);
         if let Some(penalty) = broken.penalty_after {
             let penalty = Node::Penalty(penalty);
@@ -911,8 +790,8 @@ pub(crate) fn break_current_paragraph<G>(
 
 fn discretionary_diagnostics_differ_list<G>(
     stores: &CommandContext<'_, G>,
-    physical: tex_state::page_node_arena::PageListId,
-    semantic: tex_state::page_node_arena::PageListId,
+    physical: &tex_state::page_node_arena::PageListId,
+    semantic: &tex_state::page_node_arena::PageListId,
 ) -> bool {
     let mut semantic_index = 0;
     for physical_index in 0..physical.len() {
@@ -956,11 +835,7 @@ fn discretionary_diagnostics_differ_list<G>(
                 break;
             }
         }
-        if usize::from(physical_disc.4)
-            != stores
-                .page_node_list(physical_disc.3)
-                .expect("discretionary replacement remains live")
-                .len()
+        if usize::from(physical_disc.4) != physical_disc.3.len()
             || semantic_disc != Some(physical_disc)
         {
             return true;
@@ -981,77 +856,49 @@ fn discretionary_diagnostics_differ_list<G>(
 fn clear_discretionary_replacements<G>(
     stores: &mut CommandContext<'_, G>,
     source: tex_state::page_node_arena::PageListId,
-    empty: tex_state::page_node_arena::PageListId,
+    empty: &tex_state::page_node_arena::PageListId,
 ) -> tex_state::page_node_arena::PageListId {
-    let needs_replacement_clear = stores
-        .page_node_list(source)
-        .expect("semantic line remains live")
-        .nodes()
+    let needs_replacement_clear = source
+        .as_slice()
         .iter()
-        .any(|node| matches!(node, tex_state::NodeView::Disc { replace, .. } if replace != empty));
+        .any(|node| matches!(node, Node::Disc { replace, .. } if replace != empty));
     if !needs_replacement_clear {
         return source;
     }
-    let mut output = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-    stores.open_page_active_list(&mut output);
-    for index in 0..source.len() {
-        let disc = stores
-            .page_node_list(source)
-            .expect("semantic line remains live")
-            .nodes()
-            .get(index)
-            .and_then(|node| match node {
-                tex_state::node_view::NodeView::Disc {
-                    kind,
-                    pre,
-                    post,
-                    replace,
-                    physical_replace_count,
-                } if replace != empty => Some((kind, pre, post, physical_replace_count)),
-                _ => None,
-            });
-        if let Some((kind, pre, post, physical_replace_count)) = disc {
-            stores.push_page_active_list(
-                &mut output,
-                Node::Disc {
-                    kind,
-                    pre,
-                    post,
-                    replace: empty,
-                    physical_replace_count,
-                },
-            );
-        } else {
-            stores.append_page_active_list_range(&mut output, source, index..index + 1);
-        }
-    }
-    stores.finalize_page_active_list(&mut output)
+    let nodes = source
+        .as_slice()
+        .iter()
+        .map(|node| match node {
+            Node::Disc {
+                kind,
+                pre,
+                post,
+                replace,
+                physical_replace_count,
+            } if replace != empty => Node::Disc {
+                kind: *kind,
+                pre: pre.clone(),
+                post: post.clone(),
+                replace: empty.clone(),
+                physical_replace_count: *physical_replace_count,
+            },
+            other => other.clone(),
+        })
+        .collect();
+    stores.publish_page_nodes(nodes)
 }
 
 fn filter_migrating_material_list<G>(
     stores: &mut CommandContext<'_, G>,
     source: tex_state::page_node_arena::PageListId,
 ) -> tex_state::page_node_arena::PageListId {
-    let mut output = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-    stores.open_page_active_list(&mut output);
-    for index in 0..source.len() {
-        let migrating = matches!(
-            stores
-                .page_node_list(source)
-                .expect("physical line remains live")
-                .nodes()
-                .get(index),
-            Some(
-                tex_state::node_view::NodeView::Mark { .. }
-                    | tex_state::node_view::NodeView::Ins { .. }
-                    | tex_state::node_view::NodeView::Adjust(_)
-            )
-        );
-        if !migrating {
-            stores.append_page_active_list_range(&mut output, source, index..index + 1);
-        }
-    }
-    stores.finalize_page_active_list(&mut output)
+    let nodes = source
+        .as_slice()
+        .iter()
+        .filter(|node| !matches!(node, Node::Mark { .. } | Node::Ins { .. } | Node::Adjust(_)))
+        .cloned()
+        .collect();
+    stores.publish_page_nodes(nodes)
 }
 
 fn extract_migrating_material_list<G>(
@@ -1062,19 +909,10 @@ fn extract_migrating_material_list<G>(
     tex_state::page_node_arena::PageListId,
     tex_state::page_node_arena::PageListId,
 ) {
-    let has_migrating_material = stores
-        .page_node_list(source)
-        .expect("line remains live")
-        .nodes()
+    let has_migrating_material = source
+        .as_slice()
         .iter()
-        .any(|node| {
-            matches!(
-                node,
-                tex_state::NodeView::Mark { .. }
-                    | tex_state::NodeView::Ins { .. }
-                    | tex_state::NodeView::Adjust(_)
-            )
-        });
+        .any(|node| matches!(node, Node::Mark { .. } | Node::Ins { .. } | Node::Adjust(_)));
     if !has_migrating_material {
         return (
             source,
@@ -1082,82 +920,7 @@ fn extract_migrating_material_list<G>(
             tex_state::page_node_arena::PageListId::empty(),
         );
     }
-    let mut retained = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-    stores.open_page_active_list(&mut retained);
-    for index in 0..source.len() {
-        let migrating = matches!(
-            stores
-                .page_node_list(source)
-                .expect("line remains live")
-                .nodes()
-                .get(index),
-            Some(
-                tex_state::node_view::NodeView::Mark { .. }
-                    | tex_state::node_view::NodeView::Ins { .. }
-                    | tex_state::node_view::NodeView::Adjust(_)
-            )
-        );
-        if !migrating {
-            stores.append_page_active_list_range(&mut retained, source, index..index + 1);
-        }
-    }
-    let retained = stores.finalize_page_active_list(&mut retained);
-
-    let mut pre = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-    stores.open_page_active_list(&mut pre);
-    for index in 0..source.len() {
-        let content = stores
-            .page_node_list(source)
-            .expect("line remains live")
-            .nodes()
-            .get(index)
-            .and_then(|node| match node {
-                tex_state::node_view::NodeView::Adjust(adjust) if adjust.pre => {
-                    Some(adjust.content)
-                }
-                _ => None,
-            });
-        if let Some(content) = content {
-            stores.append_page_active_list(&mut pre, content);
-        }
-    }
-    let pre = stores.finalize_page_active_list(&mut pre);
-
-    let mut post = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-    stores.open_page_active_list(&mut post);
-    for index in 0..source.len() {
-        enum PostMigration {
-            Direct,
-            Content(tex_state::page_node_arena::PageListId),
-            None,
-        }
-        let migration = match stores
-            .page_node_list(source)
-            .expect("line remains live")
-            .nodes()
-            .get(index)
-        {
-            Some(
-                tex_state::node_view::NodeView::Mark { .. }
-                | tex_state::node_view::NodeView::Ins { .. },
-            ) => PostMigration::Direct,
-            Some(tex_state::node_view::NodeView::Adjust(adjust)) if !adjust.pre => {
-                PostMigration::Content(adjust.content)
-            }
-            _ => PostMigration::None,
-        };
-        match migration {
-            PostMigration::Direct => {
-                stores.append_page_active_list_range(&mut post, source, index..index + 1);
-            }
-            PostMigration::Content(content) => {
-                stores.append_page_active_list(&mut post, content);
-            }
-            PostMigration::None => {}
-        }
-    }
-    let post = stores.finalize_page_active_list(&mut post);
-    (retained, pre, post)
+    crate::box_runtime::split_hpack_migrations(stores, source)
 }
 
 fn append_migrated_contributions<G>(
@@ -1168,12 +931,10 @@ fn append_migrated_contributions<G>(
     if nodes.is_empty() {
         return;
     }
-    let nodes = stores.reclaim_unique_page_list(nodes);
     if crate::vertical::is_outer_vertical(nest) {
-        stores.append_unique_page_contributions(nodes);
+        stores.append_page_contributions(nodes);
     } else {
-        nest.current_list_mutation()
-            .append_unique_list(stores, nodes);
+        nest.current_list_mutation().append_list(stores, nodes);
     }
 }
 
@@ -1188,10 +949,7 @@ fn materialize_pdf_line_list<G>(
     if protrudes_chars {
         let plan = tex_typeset::protrusion::plan_margin_kerns(
             &crate::typeset_context::TypesetContext::new(stores),
-            stores
-                .page_node_list(nodes)
-                .expect("finalized line belongs to the live page arena")
-                .nodes(),
+            nodes.cursor(),
             material_start,
         );
         if plan.left.is_some() || plan.right.is_some() {
@@ -1209,7 +967,7 @@ fn materialize_pdf_line_list<G>(
                     stores.push_page_active_list(&mut output, node);
                 }
                 if index < nodes.len() {
-                    stores.append_page_active_list_range(&mut output, nodes, index..index + 1);
+                    stores.append_page_active_list_range(&mut output, &nodes, index..index + 1);
                 }
             }
             nodes = stores.finalize_page_active_list(&mut output);
@@ -1228,10 +986,7 @@ fn apply_line_expansion_list<G>(
 ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
     let line_ratio = tex_typeset::linebreak::plan_line_expansion_cursor(
         &crate::typeset_context::TypesetContext::new(stores),
-        stores
-            .page_node_list(nodes)
-            .expect("line expansion source belongs to the live page arena")
-            .nodes(),
+        nodes.cursor(),
         target,
     );
     if line_ratio == 0 {
@@ -1240,11 +995,11 @@ fn apply_line_expansion_list<G>(
     let mut output = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
     stores.open_page_active_list(&mut output);
     for index in 0..nodes.len() {
-        let replacement = expanded_line_node(stores, nodes, index, line_ratio)?;
+        let replacement = expanded_line_node(stores, &nodes, index, line_ratio)?;
         if let Some(replacement) = replacement {
             stores.push_page_active_list(&mut output, replacement);
         } else {
-            stores.append_page_active_list_range(&mut output, nodes, index..index + 1);
+            stores.append_page_active_list_range(&mut output, &nodes, index..index + 1);
         }
     }
     Ok(stores.finalize_page_active_list(&mut output))
@@ -1252,23 +1007,18 @@ fn apply_line_expansion_list<G>(
 
 fn expanded_line_node<G>(
     stores: &mut CommandContext<'_, G>,
-    nodes: tex_state::page_node_arena::PageListId,
+    nodes: &tex_state::page_node_arena::PageListId,
     index: usize,
     line_ratio: i32,
 ) -> Result<Option<Node>, ExecError> {
-    let expandable = stores
-        .page_node_list(nodes)
-        .expect("line expansion source belongs to the live page arena")
-        .nodes()
-        .get(index)
-        .and_then(|node| match node {
-            tex_state::node_view::NodeView::Char { font, ch, .. }
-            | tex_state::node_view::NodeView::Lig { font, ch, .. } => {
-                u8::try_from(u32::from(ch)).ok().map(|code| (font, code))
-            }
-            tex_state::node_view::NodeView::MarginKern { font, ch, .. } => Some((font, ch)),
-            _ => None,
-        });
+    let expandable = nodes.cursor().get(index).and_then(|node| match node {
+        tex_state::node_view::NodeView::Char { font, ch, .. }
+        | tex_state::node_view::NodeView::Lig { font, ch, .. } => {
+            u8::try_from(u32::from(ch)).ok().map(|code| (font, code))
+        }
+        tex_state::node_view::NodeView::MarginKern { font, ch, .. } => Some((font, ch)),
+        _ => None,
+    });
     if let Some((font, code)) = expandable {
         let Some(configured) = stores.font_expansion(font) else {
             return Ok(None);
@@ -1288,10 +1038,8 @@ fn expanded_line_node<G>(
         if expanded == font {
             return Ok(None);
         }
-        let replacement = match stores
-            .page_node_list(nodes)
-            .expect("expanded glyph source remains live")
-            .nodes()
+        let replacement = match nodes
+            .cursor()
             .get(index)
             .expect("expanded glyph index remains in bounds")
         {
@@ -1331,11 +1079,7 @@ fn expanded_line_node<G>(
         return Ok(None);
     }
     let is_font_kern = matches!(
-        stores
-            .page_node_list(nodes)
-            .expect("line expansion source belongs to the live page arena")
-            .nodes()
-            .get(index),
+        nodes.cursor().get(index),
         Some(tex_state::node_view::NodeView::Kern {
             kind: KernKind::Font,
             ..
@@ -1344,14 +1088,7 @@ fn expanded_line_node<G>(
     if !is_font_kern {
         return Ok(None);
     }
-    let glyph_at = |index| {
-        stores
-            .page_node_list(nodes)
-            .expect("line expansion source belongs to the live page arena")
-            .nodes()
-            .get(index)
-            .and_then(glyph_identity)
-    };
+    let glyph_at = |index| nodes.cursor().get(index).and_then(glyph_identity);
     let (Some((left_font, left)), Some((right_font, right))) =
         (glyph_at(index - 1), glyph_at(index + 1))
     else {
@@ -1403,89 +1140,31 @@ fn normalize_paragraph_infinite_shrink<G>(
         diagnostic_effects,
         &mut reported,
     )?;
-    let source = stores
-        .admit_page_node_list(nodes)
-        .expect("paragraph belongs to the live page arena");
-    let mut output = None;
+    let mut output: Option<tex_state::page_node_arena::PageMaterialActiveListBuilder> = None;
     let mut retained_start = 0;
-    if let Some(tail) = stores
-        .admitted_page_tail_chunk(source)
-        .expect("paragraph source remains admitted")
-    {
-        normalize_paragraph_chunk_prefix(
-            stores,
-            source,
-            tail,
-            tracing,
-            diagnostic_context,
-            diagnostic_effects,
-            &mut reported,
-            &mut output,
-            &mut retained_start,
-        )?;
-    }
-    let Some(mut output) = output else {
-        return Ok(nodes);
-    };
-    if retained_start < source.len() {
-        stores.append_page_active_span_range(
-            &mut output,
-            source.span(),
-            retained_start..source.len(),
-        );
-    }
-    Ok(stores.finalize_page_active_list(&mut output))
-}
-
-#[allow(clippy::too_many_arguments)] // The direct walk keeps diagnostic and output ownership explicit.
-fn normalize_paragraph_chunk_prefix<G>(
-    stores: &mut CommandContext<'_, G>,
-    source: tex_state::page_node_arena::AdmittedPageList,
-    mut chunk: tex_state::page_node_arena::PageListChunkCursor,
-    tracing: bool,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
-    diagnostic_effects: &mut DiagnosticEffects,
-    reported: &mut bool,
-    output: &mut Option<tex_state::page_node_arena::PageMaterialActiveListBuilder>,
-    retained_start: &mut usize,
-) -> Result<(), ExecError> {
-    if let Some(previous) = stores
-        .page_node_span_previous_chunk(&chunk)
-        .expect("paragraph source chunk remains live")
-    {
-        normalize_paragraph_chunk_prefix(
-            stores,
-            source,
-            previous,
-            tracing,
-            diagnostic_context,
-            diagnostic_effects,
-            reported,
-            output,
-            retained_start,
-        )?;
-    }
-    while let Some((index, node)) = stores.page_node_span_next_chunk_node(&mut chunk) {
-        let (index, replacement) = {
-            let replacement = node.glue_spec_kind().and_then(|(spec, kind)| {
-                (spec.shrink.raw() != 0 && spec.shrink_order != Order::Normal)
-                    .then(|| (spec, kind, node.glue_leader().flatten()))
-            });
-            (index, replacement)
-        };
-        let Some((mut spec, kind, leader)) = replacement else {
+    for (index, node) in nodes.as_slice().iter().enumerate() {
+        let Node::Glue {
+            spec, kind, leader, ..
+        } = node
+        else {
             continue;
         };
+        if spec.shrink.raw() == 0 || spec.shrink_order == Order::Normal {
+            continue;
+        }
+        let mut spec = *spec;
+        let kind = *kind;
+        let leader = leader.clone();
         if output.is_none() {
             let mut builder = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
             stores.open_page_active_list(&mut builder);
-            *output = Some(builder);
+            output = Some(builder);
         }
         let output = output
             .as_mut()
             .expect("offending glue opens the normalized paragraph builder");
-        if *retained_start < index {
-            stores.append_page_active_span_range(output, source.span(), *retained_start..index);
+        if retained_start < index {
+            stores.append_page_active_list_range(output, &nodes, retained_start..index);
         }
         normalize_paragraph_glue(
             stores,
@@ -1493,7 +1172,7 @@ fn normalize_paragraph_chunk_prefix<G>(
             tracing,
             diagnostic_context,
             diagnostic_effects,
-            reported,
+            &mut reported,
         )?;
         stores.push_page_active_list(
             output,
@@ -1504,9 +1183,15 @@ fn normalize_paragraph_chunk_prefix<G>(
                 leader,
             },
         );
-        *retained_start = index + 1;
+        retained_start = index + 1;
     }
-    Ok(())
+    let Some(mut output) = output else {
+        return Ok(nodes);
+    };
+    if retained_start < nodes.len() {
+        stores.append_page_active_list_range(&mut output, &nodes, retained_start..nodes.len());
+    }
+    Ok(stores.finalize_page_active_list(&mut output))
 }
 
 fn normalize_paragraph_glue<G>(
@@ -1605,7 +1290,6 @@ struct BrokenParagraphPlan {
     decisions: LineBreakResult,
     trace: Vec<LineBreakTrace>,
     missing_hyphens: Vec<super::hyphenation::MissingHyphenDiagnostic>,
-    consumed_source: Option<tex_state::page_node_arena::ConsumedPageSource>,
 }
 
 #[allow(clippy::too_many_arguments)] // Paragraph entry context must accompany the list through both line-break passes.
@@ -1614,22 +1298,17 @@ fn break_hlist_with_trace<G>(
     stores: &mut CommandContext<'_, G>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     hlist: tex_state::page_node_arena::PageListId,
-    consumed_source: Option<tex_state::page_node_arena::ConsumedPageSource>,
     line_params: LineBreakParams,
     initial_hyphen_context: (u8, u8, u8),
     fuel: &mut tex_command::CommandFuel,
     tracing: bool,
 ) -> Result<BrokenParagraphPlan, ExecError> {
-    // TeX82 §815 skips the pretolerance pass when `pretolerance<0` and
-    // enters the hyphenating second pass directly. §919 initializes the trie
-    // at that boundary, even if Umber's pure non-hyphenating planner can
-    // already find a layout for the same paragraph.
     if line_params.pretolerance < 0 {
         stores.close_hyphenation_patterns();
     }
     let tape = ParagraphTape::analyze_arena_id(
         &crate::typeset_context::TypesetContext::new(stores),
-        hlist,
+        hlist.clone(),
         &line_params,
     );
     let (first, trace) = if tracing {
@@ -1649,7 +1328,6 @@ fn break_hlist_with_trace<G>(
             decisions: tex_typeset::linebreak::plan_with_tape(first, tape),
             trace,
             missing_hyphens: Vec::new(),
-            consumed_source,
         })
     } else {
         drop(tape);
@@ -1657,7 +1335,6 @@ fn break_hlist_with_trace<G>(
             stores,
             diagnostic_effects,
             hlist,
-            consumed_source,
             initial_hyphen_context,
             nest.horizontal_mode_scratch_mut(),
             fuel,
@@ -1690,7 +1367,6 @@ fn break_hlist_with_trace<G>(
             decisions: tex_typeset::linebreak::plan_with_tape(plan, tape),
             trace,
             missing_hyphens: hyphenated.missing_hyphens,
-            consumed_source: hyphenated.consumed_source,
         })
     }
 }

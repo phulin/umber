@@ -46,9 +46,9 @@ fn tex82_prune_page_top_prefix_and_split_skip_matrix() {
             box_node,
         ]);
         let (pruned, discarded) = prune_page_top_list_with_discards(&mut stores, source, top);
-        let discarded = stores.page_nodes(discarded).expect("discard root");
+        let discarded = stores.page_nodes(&discarded).expect("discard root");
         assert_eq!(discarded.len(), 3);
-        let pruned = stores.page_nodes(pruned).expect("retained root");
+        let pruned = stores.page_nodes(&pruned).expect("retained root");
         let tex_state::NodeView::Glue {
             spec,
             kind: GlueKind::SplitTopSkip,
@@ -97,7 +97,7 @@ fn pdftex_prune_page_top_discards_snapy_but_preserves_other_whatsits() {
 
         assert_eq!(
             stores
-                .page_nodes(discarded)
+                .page_nodes(&discarded)
                 .expect("discard root")
                 .iter()
                 .cloned()
@@ -108,7 +108,7 @@ fn pdftex_prune_page_top_discards_snapy_but_preserves_other_whatsits() {
         );
         assert_eq!(
             stores
-                .page_nodes(pruned)
+                .page_nodes(&pruned)
                 .expect("retained root")
                 .iter()
                 .cloned()
@@ -187,7 +187,7 @@ fn split_prune_keeps_interleaved_marks_and_whatsits_in_order() {
         };
         assert_eq!(
             stores
-                .page_nodes(retained)
+                .page_nodes(&retained)
                 .expect("retained projection")
                 .iter()
                 .cloned()
@@ -204,7 +204,7 @@ fn split_prune_keeps_interleaved_marks_and_whatsits_in_order() {
         );
         assert_eq!(
             stores
-                .page_nodes(discarded)
+                .page_nodes(&discarded)
                 .expect("discarded projection")
                 .iter()
                 .cloned()

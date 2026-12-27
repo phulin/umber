@@ -2,8 +2,7 @@ use tex_state::CommandContext;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::math::{MathField, MathNoad, NoadClass, NoadKind};
 use tex_state::meaning::UnexpandablePrimitive;
-use tex_state::node::{KernKind, Node};
-use tex_state::node_region::{PageBoxSegment, PageClosureBuildMark};
+use tex_state::node::Node;
 use tex_state::scaled::Scaled;
 
 use crate::vertical::is_outer_vertical;
@@ -83,7 +82,10 @@ where
         stores.copy_box_to_page(index)
     }
     .expect("admitted box register remains live");
-    let children = stores.consumed_box_children(register);
+    let children = match register.as_slice().first() {
+        Some(Node::HList(box_node) | Node::VList(box_node)) => box_node.children.clone(),
+        _ => tex_state::page_node_arena::PageListId::empty(),
+    };
     append_unboxed(nest, stores, diagnostic_effects, children, fuel)
 }
 
@@ -106,12 +108,10 @@ pub(crate) fn execute_scanned_saved_vertical_discards<G>(
         _ => unreachable!("caller restricts saved vertical-discard primitives"),
     };
     flush_pending_hchars(nest, stores, diagnostic_effects, fuel)?;
-    let nodes = stores.reclaim_unique_page_list(nodes);
     if is_outer_vertical(nest) {
-        stores.append_unique_page_contributions(nodes);
+        stores.append_page_contributions(nodes);
     } else {
-        nest.current_list_mutation()
-            .append_unique_list(stores, nodes);
+        nest.current_list_mutation().append_list(stores, nodes);
     }
     Ok(())
 }
@@ -274,29 +274,21 @@ pub(crate) struct PreparedBoxAppend {
     node: Option<Node>,
     pre_migrated: tex_state::page_node_arena::PageListId,
     migrated: tex_state::page_node_arena::PageListId,
-    obsolete_input_positions: Vec<usize>,
-    migrated_projection_segment: Option<PageBoxSegment>,
 }
 
-/// Materializes hpack's three list projections before a caller seals the
-/// final wrapper chunk. A split can copy partial boundary records; those
-/// copies must remain in the body interval, not in the wrapper's chunk.
 pub(crate) fn prepare_box_append<G>(
     mode: Mode,
     stores: &mut CommandContext<'_, G>,
     mut node: Node,
 ) -> PreparedBoxAppend {
-    let (pre_migrated, migrated, obsolete_input_positions, migrated_projection_segment) =
-        if matches!(mode, Mode::Vertical | Mode::InternalVertical) {
-            extract_box_migrations(stores, &mut node)
-        } else {
-            (
-                tex_state::page_node_arena::PageListId::empty(),
-                tex_state::page_node_arena::PageListId::empty(),
-                Vec::new(),
-                None,
-            )
-        };
+    let (pre_migrated, migrated) = if matches!(mode, Mode::Vertical | Mode::InternalVertical) {
+        extract_box_migrations(stores, &mut node)
+    } else {
+        (
+            tex_state::page_node_arena::PageListId::empty(),
+            tex_state::page_node_arena::PageListId::empty(),
+        )
+    };
     let node = if matches!(mode, Mode::Math | Mode::DisplayMath) {
         let nucleus = stores.publish_page_nodes(vec![node]);
         Node::MathNoad(MathNoad::new(
@@ -310,8 +302,6 @@ pub(crate) fn prepare_box_append<G>(
         node: Some(node),
         pre_migrated,
         migrated,
-        obsolete_input_positions,
-        migrated_projection_segment,
     }
 }
 
@@ -321,21 +311,6 @@ pub(crate) fn append_prepared_box_pre_migrations<G>(
     prepared: &mut PreparedBoxAppend,
 ) {
     append_migration_list(nest, stores, std::mem::take(&mut prepared.pre_migrated));
-}
-
-pub(crate) fn append_prepared_box_baseline_glue<G>(
-    nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
-    prepared: &PreparedBoxAppend,
-) -> Result<(), ExecError> {
-    crate::vertical::append_vertical_baseline_glue(
-        nest,
-        stores,
-        prepared
-            .node
-            .as_ref()
-            .expect("prepared wrapper remains live"),
-    )
 }
 
 pub(crate) fn append_prepared_box_wrapper<G>(
@@ -355,9 +330,6 @@ pub(crate) fn append_prepared_box_wrapper<G>(
     } else {
         append_node_to_current_list(nest, stores, diagnostic_effects, node, fuel)?;
     }
-    // Pre-adjustments precede this wrapper, whereas insertions and ordinary
-    // adjustments follow it. Capture the wrapper before appending that
-    // trailing material: the list tail afterward need not be the box.
     let wrapper = (!is_outer_vertical(nest))
         .then(|| nest.current_list().last_node_root(stores))
         .flatten();
@@ -393,157 +365,35 @@ pub(crate) fn append_box_node_to_current_list<G>(
     Ok(wrapper)
 }
 
-/// Publishes the final direct child chain of a consumed generated line as an
-/// authenticated positive selection. The narrow inline case has no nested
-/// child or annex closure; richer generated records use the ordinary append
-/// until their construction receipts are carried through materialization.
-pub(crate) fn append_generated_inline_box<G>(
-    nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
-    diagnostic_effects: &mut DiagnosticEffects,
-    node: Node,
-    body_receipt: tex_state::page_node_arena::GeneratedLineBody,
-    fuel: &mut tex_command::CommandFuel,
-) -> Result<(), ExecError> {
-    let mut prepared = prepare_box_append(nest.current_mode(), stores, node);
-    let vertical = matches!(nest.current_mode(), Mode::Vertical | Mode::InternalVertical);
-    append_prepared_box_pre_migrations(nest, stores, &mut prepared);
-    if vertical {
-        append_prepared_box_baseline_glue(nest, stores, &prepared)?;
-    }
-    let key = if !is_outer_vertical(nest) {
-        match prepared.node.as_ref() {
-            Some(Node::HList(boxed) | Node::VList(boxed)) => {
-                stores.publish_generated_line_body_descriptor(body_receipt, boxed.children)
-            }
-            _ => None,
-        }
-    } else {
-        None
-    };
-    if key.is_some() {
-        stores.rotate_page_box_wrapper_tail();
-    }
-    let root = append_prepared_box_wrapper(
-        nest,
-        stores,
-        diagnostic_effects,
-        &mut prepared,
-        vertical,
-        fuel,
-    )?;
-    if let (Some(root), Some(key)) = (root, key) {
-        stores.stamp_generated_box_body(root, key);
-    }
-    append_prepared_box_post_migrations(nest, stores, prepared);
-    Ok(())
-}
-
-/// Publishes a uniquely constructed box and its page-owned splices as
-/// separate sealed intervals. The wrapper is last in the stamped envelope;
-/// earlier baseline glue and pre-adjustments stay with the parent list.
-pub(crate) fn append_box_node_with_segment<G>(
-    nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
-    diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
-    node: Node,
-    start: PageClosureBuildMark,
-    mut exclusions: Vec<PageBoxSegment>,
-) -> Result<(), ExecError> {
-    let mut prepared = prepare_box_append(nest.current_mode(), stores, node);
-    let vertical = matches!(nest.current_mode(), Mode::Vertical | Mode::InternalVertical);
-    if let Some(segment) = prepared.migrated_projection_segment
-        && !segment.is_empty()
-    {
-        exclusions.push(segment);
-    }
-    let pre_append_start = vertical.then(|| stores.begin_page_node_region());
-    append_prepared_box_pre_migrations(nest, stores, &mut prepared);
-    if vertical {
-        append_prepared_box_baseline_glue(nest, stores, &prepared)?;
-    }
-    if let Some(mark) = pre_append_start {
-        let segment = stores.close_page_box_segment(mark);
-        if !segment.is_empty() {
-            exclusions.push(segment);
-        }
-    }
-    let migration_key =
-        stores.publish_page_box_migration_segments(&exclusions, &prepared.obsolete_input_positions);
-    stores.rotate_page_box_wrapper_tail();
-    let root = append_prepared_box_wrapper(
-        nest,
-        stores,
-        diagnostic_effects,
-        &mut prepared,
-        vertical,
-        fuel,
-    )?
-    .expect("constructed box appended one original wrapper");
-    let stamped = stores.stamp_page_box_segment(&start, root, migration_key);
-    let sealed = stores.close_page_box_segment(start);
-    assert_eq!(stamped, sealed, "wrapper stamp matches sealed bounds");
-    append_prepared_box_post_migrations(nest, stores, prepared);
-    Ok(())
-}
-
 fn extract_box_migrations<G>(
     stores: &mut CommandContext<'_, G>,
     node: &mut Node,
 ) -> (
     tex_state::page_node_arena::PageListId,
     tex_state::page_node_arena::PageListId,
-    Vec<usize>,
-    Option<PageBoxSegment>,
 ) {
     let Node::HList(boxed) = node else {
         return (
             tex_state::page_node_arena::PageListId::empty(),
             tex_state::page_node_arena::PageListId::empty(),
-            Vec::new(),
-            None,
         );
     };
-    let children = boxed.children;
-    let migrates = stores
-        .page_node_list(children)
-        .expect("hpack source belongs to the live page arena")
-        .nodes()
+    let migrates = boxed
+        .children
+        .as_slice()
         .iter()
-        .any(|node| {
-            matches!(
-                node,
-                tex_state::node_view::NodeView::Mark { .. }
-                    | tex_state::node_view::NodeView::Ins { .. }
-                    | tex_state::node_view::NodeView::Adjust(_)
-            )
-        });
+        .any(|node| matches!(node, Node::Mark { .. } | Node::Ins { .. } | Node::Adjust(_)));
     if !migrates {
         return (
             tex_state::page_node_arena::PageListId::empty(),
             tex_state::page_node_arena::PageListId::empty(),
-            Vec::new(),
-            None,
         );
     }
-    // The split rebuilds the children in the page arena, so a body shared
-    // from a frozen box register is first materialized there.
-    let children = stores.owned_page_list(children);
-    let obsolete_input_positions = stores
-        .page_list_chunk_positions(children)
-        .expect("consumed hpack input list has exact chunk positions");
-    stores.rotate_page_box_wrapper_tail();
-    let (retained, pre_migrated, migrated, projection) = split_hpack_migrations(stores, children);
+    let (retained, pre_migrated, migrated) = split_hpack_migrations(stores, boxed.children.clone());
     if !pre_migrated.is_empty() || !migrated.is_empty() {
         boxed.children = retained;
     }
-    (
-        pre_migrated,
-        migrated,
-        obsolete_input_positions,
-        Some(projection),
-    )
+    (pre_migrated, migrated)
 }
 
 fn append_migration_list<G>(
@@ -554,12 +404,10 @@ fn append_migration_list<G>(
     if nodes.is_empty() {
         return;
     }
-    let nodes = stores.reclaim_unique_page_list(nodes);
     if is_outer_vertical(nest) {
-        stores.append_unique_page_contributions(nodes);
+        stores.append_page_contributions(nodes);
     } else {
-        nest.current_list_mutation()
-            .append_unique_list(stores, nodes);
+        nest.current_list_mutation().append_list(stores, nodes);
     }
 }
 
@@ -579,100 +427,47 @@ pub(crate) fn split_hpack_migrations<G>(
     tex_state::page_node_arena::PageListId,
     tex_state::page_node_arena::PageListId,
     tex_state::page_node_arena::PageListId,
-    PageBoxSegment,
 ) {
-    fn select<G>(
-        stores: &mut CommandContext<'_, G>,
-        nodes: tex_state::page_node_arena::PageListId,
-        selected_class: usize,
-    ) -> tex_state::page_node_arena::PageListId {
-        let mut output = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-        stores.open_page_active_list(&mut output);
-        for index in 0..nodes.len() {
-            let (class, adjustment) = match stores
-                .page_node_list(nodes)
-                .expect("hpack source belongs to the live page arena")
-                .nodes()
-                .get(index)
-                .expect("hpack source index remains in range")
-            {
-                tex_state::node_view::NodeView::Mark { .. }
-                | tex_state::node_view::NodeView::Ins { .. } => (2, None),
-                tex_state::node_view::NodeView::Adjust(adjust) => {
-                    (usize::from(!adjust.pre) + 1, Some(adjust.content))
+    let mut retained = Vec::new();
+    let mut pre_migrated = Vec::new();
+    let mut migrated = Vec::new();
+    for node in nodes.as_slice() {
+        match node {
+            Node::Mark { .. } | Node::Ins { .. } => migrated.push(node.clone()),
+            Node::Adjust(adjust) => {
+                if adjust.pre {
+                    pre_migrated.extend_from_slice(adjust.content.as_slice());
+                } else {
+                    migrated.extend_from_slice(adjust.content.as_slice());
                 }
-                _ => (0, None),
-            };
-            if class != selected_class {
-                continue;
             }
-            if let Some(content) = adjustment {
-                stores.append_page_active_list(&mut output, content);
-            } else {
-                stores.append_page_active_list_range(&mut output, nodes, index..index + 1);
-            }
+            _ => retained.push(node.clone()),
         }
-        stores.finalize_page_active_list(&mut output)
     }
-
-    // A ForkArena lane admits exactly one persistent builder. Build the three
-    // disjoint zero-copy projections sequentially so no partial operation
-    // coordinates overlap.
-    let retained = select(stores, nodes, 0);
-    let migration_projection_start = stores.begin_page_node_region();
-    let pre_migrated = select(stores, nodes, 1);
-    let migrated = select(stores, nodes, 2);
-    let projection = stores.close_page_box_segment(migration_projection_start);
-    (retained, pre_migrated, migrated, projection)
+    (
+        stores.publish_page_nodes(retained),
+        stores.publish_page_nodes(pre_migrated),
+        stores.publish_page_nodes(migrated),
+    )
 }
 
 fn append_unboxed<G>(
     nest: &mut ModeNest,
     stores: &mut CommandContext<'_, G>,
     diagnostic_effects: &mut DiagnosticEffects,
-    source: tex_state::page_node_arena::ConsumedBoxChildren,
+    children: tex_state::page_node_arena::PageListId,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
-    let children = source.list();
     flush_pending_hchars(nest, stores, diagnostic_effects, fuel)?;
     // pdfTeX's margin-kern nodes are line-breaking annotations owned by the
     // containing packed line. Copying the box preserves them, but either
     // unboxing primitive removes them while splicing the remaining children;
     // the frozen source list itself must remain immutable for `\unhcopy`.
-    let has_margin_kern = stores
-        .page_node_list(children)
-        .expect("unboxed children belong to the live page arena")
-        .nodes()
-        .iter()
-        .any(|node| {
-            matches!(
-                node,
-                tex_state::node_view::NodeView::MarginKern { .. }
-                    | tex_state::node_view::NodeView::Kern {
-                        kind: KernKind::LeftMargin | KernKind::RightMargin,
-                        ..
-                    }
-            )
-        });
-    if !has_margin_kern
-        && let Some(retained) = stores
-            .reclaim_unlinked_page_list(children)
-            .expect("unboxed children belong to the admitted page owner")
-    {
-        if is_outer_vertical(nest) {
-            stores.append_unique_page_contributions(retained);
-        } else {
-            nest.current_list_mutation()
-                .append_unique_list(stores, retained);
-        }
-        return Ok(());
-    }
-    let retained = stores.project_consumed_box_children(source, has_margin_kern);
+    let retained = stores.project_unboxed_children(children, true);
     if is_outer_vertical(nest) {
-        stores.append_unique_page_contributions(retained);
+        stores.append_page_contributions(retained);
     } else {
-        nest.current_list_mutation()
-            .append_unique_list(stores, retained);
+        nest.current_list_mutation().append_list(stores, retained);
     }
     Ok(())
 }

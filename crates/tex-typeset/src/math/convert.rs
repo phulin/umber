@@ -71,7 +71,7 @@ fn build_math_layout(
         recovered: Cell::new(false),
         scratch: ConversionScratch::default(),
     };
-    prepare_nested_mlists(&mut ctx, input, style);
+    prepare_nested_mlists(&mut ctx, input.clone(), style);
     let root = convert_mlist_uncached(&mut ctx, input, style, penalties);
     let recovered = ctx.recovered.get();
     let root = if recovered { ctx.layout.empty() } else { root };
@@ -527,7 +527,7 @@ impl ExpandedMathView {
 
     fn source(&self, index: usize) -> Option<(PageListId, usize)> {
         match self.nodes.get(index)? {
-            ExpandedMathNode::Source { list, index } => Some((*list, *index)),
+            ExpandedMathNode::Source { list, index } => Some((list.clone(), *index)),
             ExpandedMathNode::Owned(_) => None,
         }
     }
@@ -538,7 +538,7 @@ impl ExpandedMathView {
         index: usize,
     ) -> Option<tex_state::node_view::NodeView<'a>> {
         match self.nodes.get(index)? {
-            ExpandedMathNode::Source { list, index } => state.page_nodes(*list).get(*index),
+            ExpandedMathNode::Source { list, index } => state.page_nodes(list).get(*index),
             ExpandedMathNode::Owned(node) => Some(tex_state::node_view::NodeView::from(node)),
         }
     }
@@ -551,11 +551,11 @@ impl ExpandedMathView {
         if let ExpandedMathNode::Source {
             list,
             index: source_index,
-        } = self.nodes[index]
+        } = &self.nodes[index]
         {
             let tex_state::node_view::NodeView::MathNoad(noad) = state
                 .page_nodes(list)
-                .get(source_index)
+                .get(*source_index)
                 .expect("expanded math source remains live")
             else {
                 return None;
@@ -607,11 +607,11 @@ fn expand_math_choices_into(
         index: 0,
     });
     while let Some(frame) = view.stack.last_mut() {
-        let Some(node) = state.page_nodes(frame.list).get(frame.index) else {
+        let Some(node) = state.page_nodes(&frame.list).get(frame.index) else {
             view.stack.pop();
             continue;
         };
-        let source_list = frame.list;
+        let source_list = frame.list.clone();
         let source_index = frame.index;
         frame.index += 1;
         match node {
@@ -677,7 +677,7 @@ fn prepare_nested_mlists<S: MathTypesetState>(
     let root = (root, root_style);
     let mut visiting = AHashSet::new();
     let mut completed = AHashSet::new();
-    let mut stack = vec![(root, false)];
+    let mut stack = vec![(root.clone(), false)];
     let mut postorder = Vec::new();
     let mut requests = Vec::new();
     let mut request_seen = AHashSet::new();
@@ -685,7 +685,7 @@ fn prepare_nested_mlists<S: MathTypesetState>(
     while let Some((list, expanded)) = stack.pop() {
         if expanded {
             visiting.remove(&list);
-            completed.insert(list);
+            completed.insert(list.clone());
             postorder.push(list);
             continue;
         }
@@ -693,10 +693,10 @@ fn prepare_nested_mlists<S: MathTypesetState>(
             continue;
         }
         assert!(
-            visiting.insert(list),
+            visiting.insert(list.clone()),
             "math source lists must not contain structural cycles"
         );
-        stack.push((list, true));
+        stack.push((list.clone(), true));
         nested_mlist_requests(
             ctx.state,
             list.0,
@@ -706,7 +706,7 @@ fn prepare_nested_mlists<S: MathTypesetState>(
             &mut request_seen,
         );
         for dependency in requests.iter().rev() {
-            stack.push((*dependency, false));
+            stack.push((dependency.clone(), false));
         }
     }
     request_view.clear();
@@ -718,7 +718,7 @@ fn prepare_nested_mlists<S: MathTypesetState>(
         ctx.capture_replay = true;
         debug_assert!(ctx.pack_replays.is_empty());
         debug_assert!(ctx.event_replays.borrow().is_empty());
-        let converted = convert_mlist_uncached(ctx, list, style, false);
+        let converted = convert_mlist_uncached(ctx, list.clone(), style, false);
         ctx.capture_replay = false;
         let direct_pack_observations = ctx.layout.take_pack_observations_since(observation_start);
         let pack_observations = captured_replay(
@@ -758,8 +758,8 @@ fn nested_mlist_requests(
         seen: &mut AHashSet<(PageListId, Style)>,
     ) {
         if let MathField::SubMlist(list) = field {
-            let request = (*list, style);
-            if seen.insert(request) {
+            let request = (list.clone(), style);
+            if seen.insert(request.clone()) {
                 out.push(request);
             }
         }
@@ -873,13 +873,13 @@ fn translate_noad<S: MathTypesetState>(
             // The source box crossed TeX82 §1086's package seam when it was
             // built. Appendix G reuses that completed box here; it does not
             // publish the historical hpack a second time.
-            source_list(ctx, *list)
+            source_list(ctx, list.clone())
         }
         (_, MathField::SubMlist(list)) => {
             // TeX82's mlist2 branch always hpacks a sub-mlist nucleus. This
             // structural box is distinct from clean_box's later reuse of a
             // sole unshifted box around the completed field.
-            let list = convert_mlist(ctx, *list, ctx.style, false);
+            let list = convert_mlist(ctx, list.clone(), ctx.style, false);
             let boxed = ctx.layout.hpack(list);
             ctx.layout.hlist([MathNode::HList(boxed)])
         }
@@ -1060,11 +1060,11 @@ pub(crate) fn clean_box(
             }
         }
         MathField::SubBox(list) => {
-            let list = source_list(ctx, *list);
+            let list = source_list(ctx, list.clone());
             clean_hlist(ctx, list)
         }
         MathField::SubMlist(list) => {
-            let list = convert_mlist(ctx, *list, style, false);
+            let list = convert_mlist(ctx, list.clone(), style, false);
             clean_hlist(ctx, list)
         }
     }
@@ -1072,7 +1072,9 @@ pub(crate) fn clean_box(
 
 fn clean_hlist(ctx: &mut Context<'_, impl MathTypesetState>, list: FrozenHList) -> MathBox {
     let mut boxed = match ctx.layout.single_node(list) {
-        Some(MathNode::HList(boxed) | MathNode::VList(boxed)) if boxed.shift.raw() == 0 => *boxed,
+        Some(MathNode::HList(boxed) | MathNode::VList(boxed)) if boxed.shift.raw() == 0 => {
+            boxed.clone()
+        }
         _ => ctx.layout.hpack(list),
     };
     // TeX82 §720's "Simplify a trivial box" physically unlinks the kern in
@@ -1220,14 +1222,14 @@ fn convert_source_list(
     list: PageListId,
     role: SourceListRole,
 ) -> FrozenHList {
-    if let Some(converted) = ctx.source_lists.get(&(list, role)) {
+    if let Some(converted) = ctx.source_lists.get(&(list.clone(), role)) {
         return *converted;
     }
 
-    let mut stack = vec![(list, role, false)];
+    let mut stack = vec![(list.clone(), role, false)];
     let mut visiting = AHashSet::new();
     while let Some((current, current_role, expanded)) = stack.pop() {
-        let key = (current, current_role);
+        let key = (current.clone(), current_role);
         if ctx.source_lists.contains_key(&key) {
             continue;
         }
@@ -1237,12 +1239,12 @@ fn convert_source_list(
             let state = ctx.state;
             let source_lists = &ctx.source_lists;
             let layout = &mut ctx.layout;
-            let nodes = state.page_nodes(current);
+            let nodes = state.page_nodes(&current);
             nodes.for_each_range(0..nodes.len(), |index, node| {
                 layout.push_direct_node(source_node(
                     state,
                     source_lists,
-                    Some((current, index)),
+                    Some((current.clone(), index)),
                     node,
                 ));
             });
@@ -1257,9 +1259,9 @@ fn convert_source_list(
             visiting.insert(key),
             "source box lists must not contain structural cycles"
         );
-        stack.push((current, current_role, true));
+        stack.push((current.clone(), current_role, true));
         let children_start = stack.len();
-        let nodes = ctx.state.page_nodes(current);
+        let nodes = ctx.state.page_nodes(&current);
         nodes.for_each(|node| {
             if let NodeView::HList(boxed) | NodeView::VList(boxed) = node {
                 stack.push((boxed.children, SourceListRole::BoxPayload, false));

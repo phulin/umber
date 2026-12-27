@@ -139,7 +139,7 @@ pub(crate) fn prepare_box255<G>(
         diagnostic_context,
         page_nodes,
     )?;
-    update_page_marks_at_fire_up(stores, distributed.page_nodes);
+    update_page_marks_at_fire_up(stores, &distributed.page_nodes);
 
     let packed = vpack(
         stores,
@@ -164,16 +164,12 @@ pub(crate) fn prepare_box255<G>(
         PageInteger::InsertPenalties,
         i32::try_from(distributed.heldover_count).map_err(|_| ExecError::ArithmeticOverflow)?,
     );
-    // Every later node belongs to the next-page/output closure. Succession
-    // moves that suffix when it is self-contained and otherwise performs the
-    // exact interleaved-prefix copy during its existing root traversal.
-    stores.arm_page_region_successor();
     Ok(())
 }
 
 fn update_page_marks_at_fire_up<G>(
     stores: &mut CommandContext<'_, G>,
-    page_nodes: tex_state::page_node_arena::PageListId,
+    page_nodes: &tex_state::page_node_arena::PageListId,
 ) {
     let mut classes = stores.page_mark_classes().collect::<BTreeSet<_>>();
     classes.insert(0);
@@ -306,7 +302,7 @@ fn distribute_insertions<G>(
     let mut heldover_count = 0usize;
     for index in 0..page_nodes.len() {
         let insertion = match stores
-            .page_node_list(page_nodes)
+            .page_node_list(&page_nodes)
             .expect("fire-up page belongs to the live arena")
             .nodes()
             .get(index)
@@ -336,7 +332,8 @@ fn distribute_insertions<G>(
                 {
                     wait = false;
                     let start = queue.nodes.len();
-                    queue.nodes = stores.compose_page_node_sequences(&[queue.nodes, content]);
+                    queue.nodes =
+                        stores.compose_page_node_sequences(&[queue.nodes.clone(), content]);
                     if queue.best_ins_index == index {
                         if let Some(remainder) = split_insertion_remainder(
                             stores,
@@ -362,17 +359,17 @@ fn distribute_insertions<G>(
                             geometry,
                             diagnostic_context,
                             class,
-                            queue.nodes,
+                            queue.nodes.clone(),
                         );
                         queue.accepting = false;
                     }
                 }
                 if wait {
-                    heldover.push(stores.slice_page_node_sequence(page_nodes, index..index + 1));
+                    heldover.push(stores.slice_page_node_sequence(&page_nodes, index..index + 1));
                     heldover_count += 1;
                 }
             }
-            None => retained.push(stores.slice_page_node_sequence(page_nodes, index..index + 1)),
+            None => retained.push(stores.slice_page_node_sequence(&page_nodes, index..index + 1)),
         }
     }
 
@@ -401,7 +398,7 @@ fn insertion_box_nodes<G>(
         return Ok(tex_state::page_node_arena::PageListId::empty());
     };
     let Some(node) = stores
-        .page_node_list(list)
+        .page_node_list(&list)
         .expect("insertion box belongs to the live page arena")
         .nodes()
         .first()
@@ -415,8 +412,7 @@ fn insertion_box_nodes<G>(
         }
         _ => return Ok(tex_state::page_node_arena::PageListId::empty()),
     };
-    // §1018 splices insertions onto this body, so it must be page-owned.
-    Ok(stores.owned_page_list(children))
+    Ok(children)
 }
 
 fn split_insertion_remainder<G>(
@@ -443,8 +439,8 @@ fn split_insertion_remainder<G>(
         .checked_add(broken_at)
         .ok_or(ExecError::ArithmeticOverflow)?
         .min(queue.nodes.len());
-    let remainder = stores.slice_page_node_sequence(queue.nodes, split_at..queue.nodes.len());
-    queue.nodes = stores.slice_page_node_sequence(queue.nodes, 0..split_at);
+    let remainder = stores.slice_page_node_sequence(&queue.nodes, split_at..queue.nodes.len());
+    queue.nodes = stores.slice_page_node_sequence(&queue.nodes, 0..split_at);
     let pruned = crate::splitting::prune_page_top_list(stores, remainder, context.split_top_skip);
     if pruned.is_empty() {
         return Ok(None);
@@ -455,7 +451,7 @@ fn split_insertion_remainder<G>(
         diagnostic_effects,
         geometry,
         diagnostic_context,
-        content,
+        content.clone(),
     )?;
     Ok(Some(Node::Ins {
         class: context.class,
@@ -507,7 +503,7 @@ pub(crate) fn prepend_output_heldover<G>(
         let heldover_is_rewritten_break = heldover.len() == 1
             && matches!(
                 stores
-                    .page_node_list(heldover)
+                    .page_node_list(&heldover)
                     .expect("heldover list belongs to the live page arena")
                     .nodes()
                     .first(),
@@ -540,7 +536,7 @@ fn output_penalty_and_rewrite_break<G>(
     fire_up: PageFireUp,
 ) -> (i32, tex_state::page_node_arena::PageListId) {
     let first_penalty = match stores
-        .page_node_list(after_break)
+        .page_node_list(&after_break)
         .expect("page-break suffix belongs to the live arena")
         .nodes()
         .first()
@@ -551,7 +547,7 @@ fn output_penalty_and_rewrite_break<G>(
     if let Some(penalty) = first_penalty {
         let replacement =
             stores.construct_page_node(|destination| destination.penalty(INF_PENALTY));
-        let tail = stores.slice_page_node_sequence(after_break, 1..after_break.len());
+        let tail = stores.slice_page_node_sequence(&after_break, 1..after_break.len());
         return (
             penalty,
             stores.compose_page_node_sequences(&[replacement, tail]),
@@ -681,7 +677,7 @@ pub(crate) fn take_box255_node<G>(
         return Err(ExecError::MissingToken { context: "box" });
     };
     let root = stores
-        .page_node_list(owner)
+        .page_node_list(&owner)
         .expect("consumed box 255 belongs to the live page region")
         .nodes()
         .first()
@@ -697,7 +693,6 @@ pub(crate) fn take_box255_node<G>(
     };
     Ok(crate::main_control::PreparedShipout {
         source: crate::main_control::PreparedShipoutSource::Page(root),
-        region: None,
     })
 }
 

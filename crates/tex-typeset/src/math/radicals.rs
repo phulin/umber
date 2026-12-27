@@ -84,7 +84,7 @@ pub(super) fn make_vcenter(
 
 fn clean_vcenter_box(ctx: &mut Context<'_, impl MathTypesetState>, nucleus: &MathField) -> MathBox {
     if let MathField::SubBox(list) = nucleus
-        && let nodes = ctx.state.page_nodes(*list)
+        && let nodes = ctx.state.page_nodes(list)
         && nodes.len() == 1
         && let Some(tex_state::node_view::NodeView::VList(boxed)) = nodes.first()
     {
@@ -111,7 +111,7 @@ fn unwrap_single_vlist(ctx: &Context<'_, impl MathTypesetState>, boxed: MathBox)
         && boxed.shift.raw() == 0
         && let Some(MathNode::VList(inner)) = ctx.layout.single_node(boxed.list)
     {
-        return *inner;
+        return inner.clone();
     }
     boxed
 }
@@ -251,7 +251,7 @@ pub(super) fn make_math_accent(
     });
     let mut accent_box = selected_variant
         .as_ref()
-        .map(|(boxed, _)| *boxed)
+        .map(|(boxed, _)| boxed.clone())
         .unwrap_or_else(|| char_box(ctx, accent_fetched, accent.origin));
     accent_box.shift = match (selected_variant, base_attachment, accent_attachment) {
         (None, Some(base), Some(accent)) => sub(base, accent),

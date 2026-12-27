@@ -207,7 +207,7 @@ fn restoration_text<G>(
             let page = stores.copy_box_to_page(index);
             (
                 escaped(&format!("box{index}")),
-                stores.box_assignment_trace_text(page),
+                stores.box_assignment_trace_text(page.as_ref()),
                 true,
             )
         }
@@ -630,10 +630,8 @@ pub(crate) fn trace_box_write<G>(
         return;
     }
     let old = stores.copy_box_to_page(index);
-    let old_text = stores.box_assignment_trace_text(old);
-    // A construction write may move the exact page closure into durable
-    // ownership. Render while the page handle is still admitted.
-    let new_text = stores.box_assignment_trace_text(new.cloned());
+    let old_text = stores.box_assignment_trace_text(old.as_ref());
+    let new_text = stores.box_assignment_trace_text(new);
     let changed = old.as_ref() != new;
     trace_box_write_rendered(
         stores,
@@ -648,25 +646,6 @@ pub(crate) fn trace_box_write<G>(
         },
     )
     .unwrap_or_else(|never| match never {});
-}
-
-/// The output-carrier source is formatted from its borrowed live page root
-/// before consumption. Its destination's old value is formatted after TeX's
-/// conceptual source clear, without promoting box 255 into durable storage.
-pub(crate) fn trace_output_carrier_write<G>(
-    stores: &mut CommandContext<'_, G>,
-    diagnostic_effects: &mut DiagnosticEffects,
-    index: u16,
-    global: bool,
-    write: impl FnOnce(
-        &mut CommandContext<'_, G>,
-    ) -> Result<(), tex_state::page_node_arena::OutputCarrierTakeError>,
-) -> Result<(), tex_state::page_node_arena::OutputCarrierTakeError> {
-    if stores.int_param(IntParam::TRACING_ASSIGNS) <= 0 {
-        return write(stores);
-    }
-    let text = stores.output_carrier_assignment_trace_text(index);
-    trace_box_write_rendered(stores, diagnostic_effects, index, global, text, true, write)
 }
 
 fn trace_box_write_rendered<G, E>(

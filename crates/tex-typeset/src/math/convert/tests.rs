@@ -71,10 +71,10 @@ fn mlist_passes_cover_all_styles_bins_nonscript_spacing_and_penalties() {
     let arms = ['a', 'b', 'c', '+']
         .map(|ch| stores.publish_page_nodes(&[Node::MathNoad(noad(NoadClass::Ord, ch))]));
     let choice = stores.publish_page_nodes(&[Node::MathChoice(MathChoice {
-        display: arms[0],
-        text: arms[1],
-        script: arms[2],
-        script_script: arms[3],
+        display: arms[0].clone(),
+        text: arms[1].clone(),
+        script: arms[2].clone(),
+        script_script: arms[3].clone(),
     })]);
     let params = MathParams::read(&stores);
     for (style, expected) in [
@@ -87,7 +87,7 @@ fn mlist_passes_cover_all_styles_bins_nonscript_spacing_and_penalties() {
         (Style::SCRIPT_SCRIPT, '+'),
         (Style::SCRIPT_SCRIPT.cramped_style(), '+'),
     ] {
-        let layout = mlist_to_hlist(&stores, choice, style, false, &params);
+        let layout = mlist_to_hlist(&stores, choice.clone(), style, false, &params);
         let selected = root_nodes(&layout).into_iter().find_map(|node| match node {
             MathNode::Char { ch, .. } => Some(*ch),
             _ => None,
@@ -138,7 +138,7 @@ fn mlist_passes_cover_all_styles_bins_nonscript_spacing_and_penalties() {
         Style::SCRIPT_SCRIPT,
         Style::SCRIPT_SCRIPT.cramped_style(),
     ] {
-        let layout = mlist_to_hlist(&stores, nonscript, style, false, &params);
+        let layout = mlist_to_hlist(&stores, nonscript.clone(), style, false, &params);
         let has_kern = root_nodes(&layout).iter().any(|node| {
             matches!(
                 node,
@@ -197,7 +197,7 @@ fn nonscript_suppression_retains_marker_source_not_removed_node() {
     ]);
     let params = MathParams::read(&stores);
 
-    let layout = mlist_to_hlist(&stores, input, Style::SCRIPT, false, &params);
+    let layout = mlist_to_hlist(&stores, input.clone(), Style::SCRIPT, false, &params);
     let nodes = root_nodes(&layout);
 
     assert_eq!(nodes.len(), 1);
@@ -219,10 +219,10 @@ fn middle_and_right_restore_base_style_before_nested_math_choices() {
     let arms = ['a', 'b', 'c', '+']
         .map(|ch| stores.publish_page_nodes(&[Node::MathNoad(noad(NoadClass::Ord, ch))]));
     let choice = MathChoice {
-        display: arms[0],
-        text: arms[1],
-        script: arms[2],
-        script_script: arms[3],
+        display: arms[0].clone(),
+        text: arms[1].clone(),
+        script: arms[2].clone(),
+        script_script: arms[3].clone(),
     };
     let params = MathParams::read(&stores);
     let selected_char = |layout: &MathLayout| {
@@ -252,7 +252,7 @@ fn middle_and_right_restore_base_style_before_nested_math_choices() {
             let nested = stores.publish_page_nodes(&[
                 Node::MathStyle(tex_state::math::MathStyle::ScriptScript),
                 Node::MathNoad(MathNoad::new(boundary.clone(), MathField::Empty)),
-                Node::MathChoice(choice),
+                Node::MathChoice(choice.clone()),
             ]);
             let input = stores.publish_page_nodes(&[Node::MathNoad(MathNoad::new(
                 NoadKind::Normal(NoadClass::Ord),

@@ -6,7 +6,6 @@ use super::{
     GroupRestorationEntry, GroupRestorationValue, GroupRestorations, JournalEntry, Mutation,
     StateError, is_extended_register_cell,
 };
-use crate::page_node_arena::PageMaterialArena;
 
 fn scalar_key(index: usize) -> u64 {
     ((index as u64) << 32) | u64::from(u32::MAX)
@@ -39,11 +38,9 @@ impl<G> DenseState<G> {
         &mut self,
         expected: GroupKind,
         owners: &mut DurableBoxState,
-        arena: &mut PageMaterialArena,
     ) -> Result<GroupRestorations<G>, StateError> {
         let frame = self.closing_group(expected)?;
-        let mut boxes = owners.begin_unsave(arena, frame.level)?;
-        // Ordinary groups never enter the mixed-store walk.
+        let mut boxes = owners.begin_unsave(frame.level)?;
         let result = if boxes.len() == 0 {
             self.unsave::<false>(frame, None)
         } else {
@@ -56,7 +53,7 @@ impl<G> DenseState<G> {
     fn unsave<const BOXES: bool>(
         &mut self,
         frame: GroupFrame,
-        mut boxes: Option<&mut BoxUnsave<'_, '_>>,
+        mut boxes: Option<&mut BoxUnsave<'_>>,
     ) -> Result<GroupRestorations<G>, StateError> {
         let end = self.journal().len();
         let mut entries = Vec::new();
@@ -126,7 +123,7 @@ impl<G> DenseState<G> {
     fn restore_boxes_above(
         &mut self,
         limit: u64,
-        boxes: &mut BoxUnsave<'_, '_>,
+        boxes: &mut BoxUnsave<'_>,
         boundary: &mut Option<u64>,
         sparse: &mut Vec<(usize, Mutation<G>)>,
         entries: &mut Vec<GroupRestorationEntry<G>>,
@@ -144,7 +141,7 @@ impl<G> DenseState<G> {
     fn restore_sparse(
         &mut self,
         sparse: &mut Vec<(usize, Mutation<G>)>,
-        mut boxes: Option<&mut BoxUnsave<'_, '_>>,
+        mut boxes: Option<&mut BoxUnsave<'_>>,
         entries: &mut Vec<GroupRestorationEntry<G>>,
     ) -> Result<(), StateError> {
         for (index, saved) in sparse.drain(..) {
@@ -168,7 +165,7 @@ impl<G> DenseState<G> {
 
     fn restore_box(
         &mut self,
-        boxes: &mut BoxUnsave<'_, '_>,
+        boxes: &mut BoxUnsave<'_>,
         sparse: bool,
         entries: &mut Vec<GroupRestorationEntry<G>>,
     ) -> Result<(), StateError> {

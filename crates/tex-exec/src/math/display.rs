@@ -114,9 +114,9 @@ pub(crate) fn finish_display_math<G>(
     // adjustments before §663's `short_display` examines an overfull
     // formula. Keep the migrated material beside the display instead of
     // leaving zero-dimensional wrappers inside its packed hlist.
-    let (display_list, pre_migrated, migrated, _) = split_hpack_migrations(stores, display_nodes);
+    let (display_list, pre_migrated, migrated) = split_hpack_migrations(stores, display_nodes);
     let display_view = stores
-        .page_node_list(display_list)
+        .page_node_list(&display_list)
         .expect("display list belongs to the live page arena")
         .nodes();
     let shrink = hlist_shrink(display_view);
@@ -128,7 +128,7 @@ pub(crate) fn finish_display_math<G>(
         diagnostic_effects,
         geometry,
         &diagnostic_context.packing(),
-        display_list,
+        display_list.clone(),
         PackSpec::Natural,
         hpack_params(stores),
     )
@@ -338,59 +338,31 @@ pub(crate) fn finish_display_alignment<G>(
     // `append_vertical_contribution` is that direct tail/page-contribution
     // router; unlike `append_node_to_vertical_list`, it inserts no baseline
     // glue around the rows §799 already separated.
-    let source = stores
-        .admit_page_node_span(finished.nodes)
-        .expect("consumed display alignment belongs to the live page arena");
-    let mut aligned = tex_state::page_node_arena::PageListSpan::empty();
+    let source = finished.nodes.as_slice();
+    let mut aligned = Vec::new();
     let mut unchanged_start = 0;
-    for index in 0..finished.nodes.len() {
-        let replacement = {
-            let node = stores
-                .page_node_list(finished.nodes)
-                .expect("display alignment belongs to the live page arena")
-                .nodes()
-                .get(index)
-                .expect("display alignment index remains in range");
-            display_alignment_replacement(node)
-        };
-        let Some(replacement) = replacement else {
+    for (index, node) in source.iter().enumerate() {
+        let Some(replacement) = display_alignment_replacement(node) else {
             continue;
         };
-        if aligned.is_empty() && unchanged_start == 0 && index != 0 {
-            aligned = stores.slice_page_node_span(source, 0..index);
-        } else if unchanged_start != index {
-            let mut unchanged =
-                tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-            stores.open_page_active_list(&mut unchanged);
-            stores.append_page_active_list_range(
-                &mut unchanged,
-                finished.nodes,
-                unchanged_start..index,
-            );
-            let unchanged = stores.finalize_unique_page_active_list(&mut unchanged);
-            aligned = stores.append_unique_page_nodes(aligned, unchanged);
+        if aligned.is_empty() {
+            aligned.reserve(source.len());
         }
-        let replacement = stores.publish_unique_page_nodes(vec![replacement]);
-        aligned = stores.append_unique_page_nodes(aligned, replacement);
+        if unchanged_start < index {
+            aligned.extend_from_slice(&source[unchanged_start..index]);
+        }
+        aligned.push(replacement);
         unchanged_start = index + 1;
     }
     let aligned = if unchanged_start == 0 {
-        stores.reclaim_unique_page_list(finished.nodes)
+        finished.nodes
     } else {
-        if unchanged_start != finished.nodes.len() {
-            let mut suffix = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-            stores.open_page_active_list(&mut suffix);
-            stores.append_page_active_list_range(
-                &mut suffix,
-                finished.nodes,
-                unchanged_start..finished.nodes.len(),
-            );
-            let suffix = stores.finalize_unique_page_active_list(&mut suffix);
-            aligned = stores.append_unique_page_nodes(aligned, suffix);
+        if unchanged_start < source.len() {
+            aligned.extend_from_slice(&source[unchanged_start..]);
         }
-        stores.reclaim_unique_page_nodes(aligned)
+        stores.publish_page_nodes(aligned)
     };
-    append_unique_display_list(nest, stores, aligned);
+    append_display_list(nest, stores, aligned);
     if let Some(prev_depth) = finished.aux_prev_depth {
         nest.current_list_mutation().set_prev_depth(prev_depth);
     }
@@ -421,19 +393,15 @@ pub(crate) fn finish_display_alignment<G>(
 /// once as `o` and §806/§807 apply it while the unset boxes and running rules
 /// are being set, which is the only place a rule -- a node with no
 /// `shift_amount` field -- can receive it at all.
-fn display_alignment_replacement(node: tex_state::node_view::NodeView<'_>) -> Option<Node> {
+fn display_alignment_replacement(node: &Node) -> Option<Node> {
     match node {
-        tex_state::node_view::NodeView::HList(boxed)
-            if boxed.box_lr != tex_state::node::BoxLr::DList =>
-        {
-            let mut boxed = boxed;
+        Node::HList(boxed) if boxed.box_lr != tex_state::node::BoxLr::DList => {
+            let mut boxed = boxed.clone();
             boxed.box_lr = tex_state::node::BoxLr::DList;
             Some(Node::HList(boxed))
         }
-        tex_state::node_view::NodeView::VList(boxed)
-            if boxed.box_lr != tex_state::node::BoxLr::DList =>
-        {
-            let mut boxed = boxed;
+        Node::VList(boxed) if boxed.box_lr != tex_state::node::BoxLr::DList => {
+            let mut boxed = boxed.clone();
             boxed.box_lr = tex_state::node::BoxLr::DList;
             Some(Node::VList(boxed))
         }
@@ -532,25 +500,10 @@ fn append_display_list<G>(
     stores: &mut CommandContext<'_, G>,
     nodes: tex_state::page_node_arena::PageListId,
 ) {
-    let nodes = stores.reclaim_unique_page_list(nodes);
     if crate::vertical::is_outer_vertical(nest) {
-        stores.append_unique_page_contributions(nodes);
+        stores.append_page_contributions(nodes);
     } else {
-        nest.current_list_mutation()
-            .append_unique_list(stores, nodes);
-    }
-}
-
-fn append_unique_display_list<G>(
-    nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
-    nodes: tex_state::page_node_arena::UniquePageList,
-) {
-    if crate::vertical::is_outer_vertical(nest) {
-        stores.append_unique_page_contributions(nodes);
-    } else {
-        nest.current_list_mutation()
-            .append_unique_list(stores, nodes);
+        nest.current_list_mutation().append_list(stores, nodes);
     }
 }
 
@@ -559,7 +512,7 @@ pub(crate) fn pre_display_size<G>(stores: &CommandContext<'_, G>, line: &BoxNode
     let mut v = line.shift + quad + quad;
     let mut w = Scaled::from_raw(-Scaled::MAX_DIMEN.raw());
     for node in stores
-        .page_node_list(line.children)
+        .page_node_list(&line.children)
         .expect("display line belongs to the live page arena")
         .iter()
     {

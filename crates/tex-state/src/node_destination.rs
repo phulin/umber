@@ -1,4 +1,4 @@
-//! Variant-directed construction into one final resident node slot.
+//! Variant-directed construction into one final node slot.
 
 use crate::glue::GlueSpec;
 use crate::ids::FontId;
@@ -13,70 +13,23 @@ use crate::scaled::Scaled;
 use crate::token::OriginId;
 use crate::world::{PrintSink, StreamSlot};
 
-/// A one-use capability for initializing a reserved resident node slot.
-///
-/// This is not a draft or a stored representation. Each method writes one
-/// variant directly into the arena-owned vacancy and consumes the capability.
+/// A one-use capability for initializing a node slot.
 pub struct NodeDestination<'a> {
-    slot: NodeDestinationSlot<'a>,
-}
-
-enum NodeDestinationSlot<'a> {
-    #[cfg(test)]
-    Owned(&'a mut Option<Node>),
-    Record {
-        slot: &'a mut Option<crate::node_record::NodeRecord>,
-        encoder: &'a mut dyn crate::node_record::NodeRecordEncoder,
-    },
+    slot: &'a mut Option<Node>,
 }
 
 impl<'a> NodeDestination<'a> {
-    #[cfg(test)]
     pub(crate) fn new(slot: &'a mut Option<Node>) -> Self {
         assert!(slot.is_none(), "node destination is vacant");
-        Self {
-            slot: NodeDestinationSlot::Owned(slot),
-        }
-    }
-
-    pub(crate) fn new_record(
-        slot: &'a mut Option<crate::node_record::NodeRecord>,
-        encoder: &'a mut dyn crate::node_record::NodeRecordEncoder,
-    ) -> Self {
-        assert!(slot.is_none(), "node-record destination is vacant");
-        Self {
-            slot: NodeDestinationSlot::Record { slot, encoder },
-        }
+        Self { slot }
     }
 
     fn store(self, node: Node) {
-        match self.slot {
-            #[cfg(test)]
-            NodeDestinationSlot::Owned(slot) => *slot = Some(node),
-            NodeDestinationSlot::Record { slot, encoder } => {
-                *slot = Some(encoder.encode_node(node));
-            }
-        }
-    }
-
-    /// Moves one already-owned node into the reserved slot.
-    ///
-    /// Ordinary producers should prefer the variant methods below so their
-    /// final shape is explicit at the destination boundary.  The move helper
-    /// is retained for callers that already have an owned node (for example,
-    /// compatibility append paths); it still consumes the value exactly once.
-    pub(crate) fn owned(self, node: Node) {
-        self.store(node);
+        *self.slot = Some(node);
     }
 
     pub fn char(self, font: FontId, ch: char, origin: OriginId) {
-        match self.slot {
-            #[cfg(test)]
-            NodeDestinationSlot::Owned(slot) => *slot = Some(Node::Char { font, ch, origin }),
-            NodeDestinationSlot::Record { slot, encoder } => {
-                *slot = Some(encoder.encode_char(font, ch, origin));
-            }
-        }
+        self.store(Node::Char { font, ch, origin });
     }
 
     pub fn ligature(
@@ -92,29 +45,16 @@ impl<'a> NodeDestination<'a> {
             origins.is_empty() || origins.len() == orig.len(),
             "ligature origin rows are empty or parallel to source characters"
         );
-        let origins_empty = origins.is_empty();
-        self.ligature_iter_with_origin_mode(
+        self.store(Node::Lig {
             font,
             ch,
+            orig,
             left_hit,
             right_hit,
-            origins_empty,
-            orig.into_iter().enumerate().map(move |(index, ch)| {
-                (
-                    ch,
-                    if origins_empty {
-                        OriginId::UNKNOWN
-                    } else {
-                        origins[index]
-                    },
-                )
-            }),
-        );
+            origins,
+        });
     }
 
-    /// Initializes a ligature record from an exact, caller-owned source
-    /// iterator. Production destinations append the source words and fixed
-    /// payload directly; only the `cfg(test)` adapter materializes a `Node`.
     pub fn ligature_iter<I>(
         self,
         font: FontId,
@@ -141,53 +81,30 @@ impl<'a> NodeDestination<'a> {
         I: ExactSizeIterator<Item = (char, OriginId)>,
     {
         let source_len = source.len();
-        match self.slot {
-            #[cfg(test)]
-            NodeDestinationSlot::Owned(slot) => {
-                let mut orig = Vec::with_capacity(source_len);
-                let mut origins = if origins_empty {
-                    Vec::new()
-                } else {
-                    Vec::with_capacity(source_len)
-                };
-                for (ch, origin) in source {
-                    orig.push(ch);
-                    if !origins_empty {
-                        origins.push(origin);
-                    }
-                }
-                *slot = Some(Node::Lig {
-                    font,
-                    ch,
-                    orig,
-                    left_hit,
-                    right_hit,
-                    origins,
-                });
-            }
-            NodeDestinationSlot::Record { slot, encoder } => {
-                let mut source = source;
-                *slot = Some(encoder.encode_ligature(
-                    font,
-                    ch,
-                    source_len,
-                    origins_empty,
-                    left_hit,
-                    right_hit,
-                    &mut source,
-                ));
+        let mut orig = Vec::with_capacity(source_len);
+        let mut origins = if origins_empty {
+            Vec::new()
+        } else {
+            Vec::with_capacity(source_len)
+        };
+        for (ch, origin) in source {
+            orig.push(ch);
+            if !origins_empty {
+                origins.push(origin);
             }
         }
+        self.store(Node::Lig {
+            font,
+            ch,
+            orig,
+            left_hit,
+            right_hit,
+            origins,
+        });
     }
 
     pub fn kern(self, amount: Scaled, kind: KernKind) {
-        match self.slot {
-            #[cfg(test)]
-            NodeDestinationSlot::Owned(slot) => *slot = Some(Node::Kern { amount, kind }),
-            NodeDestinationSlot::Record { slot, encoder } => {
-                *slot = Some(encoder.encode_kern(amount, kind));
-            }
-        }
+        self.store(Node::Kern { amount, kind });
     }
 
     pub fn margin_kern(self, amount: Scaled, side: MarginKernSide, font: FontId, ch: u8) {
@@ -462,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn ligature_view_borrows_builder_owned_annex_storage() {
+    fn ligature_view_borrows_slice_storage() {
         let mut slot = None;
         NodeDestination::new(&mut slot).ligature(
             crate::font::NULL_FONT,

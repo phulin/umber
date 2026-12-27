@@ -139,26 +139,16 @@ struct HotCoreProfilingReport {
     hot_core_before: tex_state::measurement::HotCoreCensus,
     retained_generations_before: tex_state::measurement::RetainedGenerationCensus,
     node_graph_before: tex_state::measurement::NodeGraphCensus,
-    box_fallback_before: tex_state::measurement::BoxFallbackCensus,
-    output_carrier_before: tex_state::measurement::OutputCarrierTransferCensus,
-    node_copy_eligibility_before: tex_state::measurement::NodeCopyEligibilityCensus,
 }
 
 #[cfg(feature = "profiling")]
 impl HotCoreProfilingReport {
     fn new(enabled: bool) -> Self {
-        if enabled {
-            tex_state::measurement::enable_node_pool_owner_census();
-            tex_state::measurement::enable_box_fallback_census();
-        }
         Self {
             enabled,
             hot_core_before: tex_state::measurement::hot_core_census(),
             retained_generations_before: tex_state::measurement::retained_generation_census(),
             node_graph_before: tex_state::measurement::node_graph_census(),
-            box_fallback_before: tex_state::measurement::box_fallback_census(),
-            output_carrier_before: tex_state::measurement::output_carrier_transfer_census(),
-            node_copy_eligibility_before: tex_state::measurement::node_copy_eligibility_census(),
         }
     }
 }
@@ -172,50 +162,6 @@ impl Drop for HotCoreProfilingReport {
         let hot_core =
             tex_state::measurement::hot_core_census().saturating_sub(self.hot_core_before);
         eprintln!("HOT_CORE_CENSUS {}", hot_core_census_json(&hot_core));
-        let fallback =
-            tex_state::measurement::box_fallback_census().saturating_sub(self.box_fallback_before);
-        use std::fmt::Write as _;
-        let mut fallback_json = String::from("{\"rows\":[");
-        let mut first_row = true;
-        for (origin_index, origin) in tex_state::measurement::BoxFallbackCensus::ORIGIN_NAMES
-            .into_iter()
-            .enumerate()
-        {
-            for (shape_index, shape) in tex_state::measurement::BoxFallbackCensus::SHAPE_NAMES
-                .into_iter()
-                .enumerate()
-            {
-                let index = origin_index
-                    * tex_state::measurement::BoxFallbackCensus::SHAPE_NAMES.len()
-                    + shape_index;
-                if fallback.events[index] != 0 {
-                    if !first_row {
-                        fallback_json.push(',');
-                    }
-                    first_row = false;
-                    write!(
-                        fallback_json,
-                        "{{\"origin\":\"{origin}\",\"shape\":\"{shape}\",\"events\":{},\"copied_nodes\":{}}}",
-                        fallback.events[index], fallback.copied_nodes[index],
-                    )
-                    .expect("writing to a String cannot fail");
-                }
-            }
-        }
-        fallback_json.push_str("]}");
-        eprintln!("BOX_FALLBACK_CENSUS {fallback_json}");
-        let carrier = tex_state::measurement::output_carrier_transfer_census()
-            .saturating_sub(self.output_carrier_before);
-        eprintln!(
-            "OUTPUT_CARRIER_TRANSFER_CENSUS moves={} output_semantic_nodes={} all_roots_semantic_nodes={} moved_envelope_nodes={} moved_envelope_annex_words={} survivor_nodes_copied={} observation_failures={}",
-            carrier.moves,
-            carrier.output_semantic_nodes,
-            carrier.all_roots_semantic_nodes,
-            carrier.moved_envelope_nodes,
-            carrier.moved_envelope_annex_words,
-            carrier.survivor_nodes_copied,
-            carrier.observation_failures,
-        );
         let generations = tex_state::measurement::retained_generation_census()
             .saturating_sub(self.retained_generations_before);
         eprintln!(
@@ -302,100 +248,6 @@ impl Drop for HotCoreProfilingReport {
             nodes.checkpoint_sidecar_rows,
             nodes.checkpoint_sidecar_nodes,
             nodes.checkpoint_shared_rows,
-        );
-        let copy = tex_state::measurement::node_copy_eligibility_census()
-            .saturating_sub(self.node_copy_eligibility_before);
-        eprintln!(
-            "NODE_COPY_PROVENANCE_CENSUS all_region_calls={} all_region_nodes={} explicit_calls={} explicit_nodes={} explicit_marked_calls={} explicit_marked_nodes={} history_calls={} history_nodes={} history_marked_calls={} history_marked_nodes={} durable_owner_calls={} durable_owner_nodes={} durable_owner_marked_calls={} durable_owner_marked_nodes={} vsplit_source_calls={} vsplit_source_nodes={}",
-            copy.all_region_calls,
-            copy.all_region_nodes,
-            copy.explicit_to_page.calls,
-            copy.explicit_to_page.nodes,
-            copy.explicit_to_page.marked_calls,
-            copy.explicit_to_page.marked_nodes,
-            copy.history_to_page.calls,
-            copy.history_to_page.nodes,
-            copy.history_to_page.marked_calls,
-            copy.history_to_page.marked_nodes,
-            copy.durable_owner.calls,
-            copy.durable_owner.nodes,
-            copy.durable_owner.marked_calls,
-            copy.durable_owner.marked_nodes,
-            copy.vsplit_source_calls,
-            copy.vsplit_source_nodes,
-        );
-        let storage = tex_state::measurement::node_pool_storage_census();
-        eprintln!(
-            "NODE_POOL_STORAGE_CENSUS node_fresh_allocations={} node_reuse_allocations={} node_releases={} node_live_blocks={} node_peak_live_blocks={} node_vacant_slots={} node_peak_vacant_slots={} node_live_payload_bytes={} node_peak_live_payload_bytes={} node_vacant_payload_bytes={} node_peak_vacant_payload_bytes={} annex_fresh_allocations={} annex_reuse_allocations={} annex_releases={} annex_live_blocks={} annex_peak_live_blocks={} annex_vacant_slots={} annex_peak_vacant_slots={} annex_live_payload_bytes={} annex_peak_live_payload_bytes={} annex_vacant_payload_bytes={} annex_peak_vacant_payload_bytes={}",
-            storage.nodes.fresh_allocations,
-            storage.nodes.reuse_allocations,
-            storage.nodes.releases,
-            storage.nodes.live_blocks,
-            storage.nodes.peak_live_blocks,
-            storage.nodes.vacant_slots,
-            storage.nodes.peak_vacant_slots,
-            storage.nodes.live_payload_bytes,
-            storage.nodes.peak_live_payload_bytes,
-            storage.nodes.vacant_payload_bytes,
-            storage.nodes.peak_vacant_payload_bytes,
-            storage.annexes.fresh_allocations,
-            storage.annexes.reuse_allocations,
-            storage.annexes.releases,
-            storage.annexes.live_blocks,
-            storage.annexes.peak_live_blocks,
-            storage.annexes.vacant_slots,
-            storage.annexes.peak_vacant_slots,
-            storage.annexes.live_payload_bytes,
-            storage.annexes.peak_live_payload_bytes,
-            storage.annexes.vacant_payload_bytes,
-            storage.annexes.peak_vacant_payload_bytes,
-        );
-        let owners = tex_state::measurement::node_pool_owner_census();
-        eprintln!(
-            "NODE_POOL_OWNER_CENSUS samples={} page_regions={} retained_page_regions={} checkpoint_rows={} node_live_blocks={} node_current_generation_blocks={} node_prior_generation_blocks={} node_checkpoint_history_blocks={} node_current_prior_shared_blocks={} node_current_checkpoint_shared_blocks={} node_prior_checkpoint_shared_blocks={} node_page_owner_union_blocks={} node_durable_or_other_blocks={} node_output_blocks=0 node_accepted_artifact_blocks=0 annex_live_blocks={} annex_current_generation_blocks={} annex_prior_generation_blocks={} annex_checkpoint_history_blocks={} annex_current_prior_shared_blocks={} annex_current_checkpoint_shared_blocks={} annex_prior_checkpoint_shared_blocks={} annex_page_owner_union_blocks={} annex_durable_or_other_blocks={} annex_output_blocks=0 annex_accepted_artifact_blocks=0",
-            owners.samples,
-            owners.page_regions,
-            owners.retained_page_regions,
-            owners.checkpoint_rows,
-            owners.nodes.live_blocks,
-            owners.nodes.current_generation_blocks,
-            owners.nodes.prior_generation_blocks,
-            owners.nodes.checkpoint_history_blocks,
-            owners.nodes.current_prior_shared_blocks,
-            owners.nodes.current_checkpoint_shared_blocks,
-            owners.nodes.prior_checkpoint_shared_blocks,
-            owners.nodes.page_owner_union_blocks,
-            owners.nodes.durable_or_other_blocks,
-            owners.annexes.live_blocks,
-            owners.annexes.current_generation_blocks,
-            owners.annexes.prior_generation_blocks,
-            owners.annexes.checkpoint_history_blocks,
-            owners.annexes.current_prior_shared_blocks,
-            owners.annexes.current_checkpoint_shared_blocks,
-            owners.annexes.prior_checkpoint_shared_blocks,
-            owners.annexes.page_owner_union_blocks,
-            owners.annexes.durable_or_other_blocks,
-        );
-        let output = tex_state::measurement::page_output_pool_census();
-        eprintln!(
-            "PAGE_OUTPUT_POOL_CENSUS installations={} zero_copy_takes={} on_demand_promotions={} node_live_blocks={} node_used_records={} node_stranded_records={} node_partial_blocks={} node_physically_shared_blocks={} node_output_region_blocks={} node_durable_or_other_blocks={} annex_live_blocks={} annex_used_records={} annex_stranded_records={} annex_partial_blocks={} annex_physically_shared_blocks={} annex_output_region_blocks={} annex_durable_or_other_blocks={}",
-            output.installations,
-            output.zero_copy_takes,
-            output.on_demand_promotions,
-            output.nodes.live_blocks,
-            output.nodes.used_records,
-            output.nodes.stranded_records,
-            output.nodes.partial_blocks,
-            output.nodes.physically_shared_blocks,
-            output.nodes.output_region_blocks,
-            output.nodes.durable_or_other_blocks,
-            output.annexes.live_blocks,
-            output.annexes.used_records,
-            output.annexes.stranded_records,
-            output.annexes.partial_blocks,
-            output.annexes.physically_shared_blocks,
-            output.annexes.output_region_blocks,
-            output.annexes.durable_or_other_blocks,
         );
     }
 }

@@ -121,13 +121,13 @@ mod tests {
             self.context(|context| {
                 let root = context.copy_box_to_page(index).expect("setbox result");
                 let root = context
-                    .page_node_list(root)
+                    .page_node_list(&root)
                     .expect("box-register node list");
                 let Some(tex_state::NodeView::VList(vbox)) = root.nodes().first() else {
                     panic!("box register is not a vbox");
                 };
                 context
-                    .page_node_list(vbox.children)
+                    .page_node_list(&vbox.children)
                     .expect("vbox child list")
                     .nodes()
                     .iter()

@@ -76,16 +76,12 @@ impl<'a, G> CommandContext<'a, G> {
         self.page.fire_up()
     }
 
-    /// Begins TeX82 §1054's next end-job ejection at a page-builder
-    /// position different from the preceding attempt.
     pub fn begin_end_job_ejection(
         &mut self,
     ) -> Result<crate::page::PageBuilderProgressToken, crate::page::PageBuilderProgressToken> {
         self.page.begin_end_job_ejection()
     }
 
-    /// Reports whether the bracketed §994 builder invocation changed the
-    /// canonical page-builder position.
     #[must_use]
     pub fn complete_end_job_ejection(
         &mut self,
@@ -94,7 +90,6 @@ impl<'a, G> CommandContext<'a, G> {
         self.page.complete_end_job_ejection(started)
     }
 
-    /// Retires the page-owned replay fence once §1054 accepts the final stop.
     pub fn finish_end_job(&mut self) {
         self.page.finish_end_job();
     }
@@ -104,80 +99,60 @@ impl<'a, G> CommandContext<'a, G> {
         self.page.resume_after_output_pending()
     }
 
-    /// Consumes TeX82 §1012's continuation back into the same §994
-    /// `build_page` invocation.
     pub fn take_page_builder_resume_after_output(&mut self) -> bool {
         self.page.take_resume_after_output()
     }
 
     pub fn start_page_after_output(&mut self) {
-        self.page.start_page_after_output(&self.page_nodes);
-    }
-
-    /// Opens the production next-page closure after box255 has settled.
-    pub fn arm_page_region_successor(&mut self) {
-        let mark = self
-            .page_nodes
-            .begin_closure_build()
-            .expect("page output successor boundary is available");
-        self.page.arm_output_successor_build(mark);
+        self.page.start_page_after_output();
     }
 
     pub fn start_new_page(&mut self) {
-        self.page.start_new_page(&self.page_nodes);
+        self.page.start_new_page();
     }
 
     #[must_use]
     pub fn page_contributions(&self) -> crate::page::PageContributionView<'_> {
-        self.page.contribution(&self.page_nodes)
+        self.page.contribution()
     }
 
     pub fn append_page_contribution(&mut self, node: crate::node::Node) {
         self.assert_live_node_font_roots(&node);
-        self.page.push_contribution(&mut self.page_nodes, node);
+        self.page.push_contribution(node);
     }
 
     pub fn prepend_page_contribution(&mut self, node: crate::node::Node) {
         self.assert_live_node_font_roots(&node);
-        self.page.prepend_contribution(&mut self.page_nodes, node);
+        self.page.prepend_contribution(node);
     }
 
     pub fn prepend_page_contributions(&mut self, nodes: PageListId) {
-        self.page.prepend_contributions(&mut self.page_nodes, nodes);
+        self.page.prepend_contributions(nodes);
     }
 
     pub fn append_page_contributions(&mut self, nodes: PageListId) {
-        self.page.append_contributions(&mut self.page_nodes, nodes);
-    }
-
-    pub fn append_unique_page_contributions(
-        &mut self,
-        nodes: crate::page_node_arena::UniquePageList,
-    ) {
-        self.page
-            .append_unique_contributions(&mut self.page_nodes, nodes);
+        self.page.append_contributions(nodes);
     }
 
     pub fn remove_page_contribution_range(
         &mut self,
         range: std::ops::RangeInclusive<usize>,
     ) -> crate::page::PageNodeCarrier {
-        self.page
-            .remove_contribution_range(&mut self.page_nodes, range)
+        self.page.remove_contribution_range(range)
     }
 
     #[must_use]
     pub fn page_contribution_front(&self) -> Option<crate::NodeView<'_>> {
-        self.page.contribution_front(&self.page_nodes)
+        self.page.contribution_front()
     }
 
     #[must_use]
     pub fn page_contribution_second(&self) -> Option<crate::NodeView<'_>> {
-        self.page.contribution_second(&self.page_nodes)
+        self.page.contribution_second()
     }
 
     pub fn pop_page_contribution_front(&mut self) -> Option<crate::page::PageNodeCarrier> {
-        self.page.pop_contribution_front(&mut self.page_nodes)
+        self.page.pop_contribution_front()
     }
 
     pub fn discard_page_node(&mut self, carrier: crate::page::PageNodeCarrier) {
@@ -186,14 +161,10 @@ impl<'a, G> CommandContext<'a, G> {
 
     #[must_use]
     pub fn page_carrier_node<'b>(
-        &'b self,
-        carrier: &crate::page::PageNodeCarrier,
+        &self,
+        carrier: &'b crate::page::PageNodeCarrier,
     ) -> crate::NodeView<'b> {
-        self.page_nodes
-            .node_cursor(carrier.list())
-            .expect("page carrier belongs to the live arena")
-            .get(0)
-            .expect("page carrier contains one node")
+        carrier.node()
     }
 
     #[must_use]
@@ -203,31 +174,22 @@ impl<'a, G> CommandContext<'a, G> {
 
     #[must_use]
     pub fn current_page_tail(&self) -> Option<crate::node_view::NodeView<'_>> {
-        self.page.current_page_tail(&self.page_nodes)
+        self.page.current_page_tail()
     }
 
     pub fn push_current_page_node(&mut self, node: crate::node::Node) {
         self.assert_live_node_font_roots(&node);
-        self.page.push_current_page(&mut self.page_nodes, node);
+        self.page.push_current_page(node);
     }
 
     pub fn push_current_page_carrier(&mut self, carrier: crate::page::PageNodeCarrier) {
-        {
-            let node = self
-                .page_nodes
-                .node_cursor(carrier.list())
-                .expect("page carrier belongs to the live arena")
-                .get(0)
-                .expect("page carrier contains one node");
-            let node = node.to_owned();
-            self.assert_live_node_font_roots(&node);
-        }
-        self.page
-            .push_current_page_carrier(&mut self.page_nodes, carrier);
+        let node = carrier.node().to_owned();
+        self.assert_live_node_font_roots(&node);
+        self.page.push_current_page_carrier(carrier);
     }
 
     pub fn push_current_page_list(&mut self, list: PageListId) {
-        self.page.push_current_page_list(&mut self.page_nodes, list);
+        self.page.push_current_page_list(list);
     }
 
     pub fn push_current_page_replacement(
@@ -237,12 +199,11 @@ impl<'a, G> CommandContext<'a, G> {
     ) {
         self.assert_live_node_font_roots(&replacement);
         self.page
-            .push_current_page_replacement(&mut self.page_nodes, carrier, replacement);
+            .push_current_page_replacement(carrier, replacement);
     }
 
     pub fn take_current_page_prefix(&mut self, split_index: usize) -> (PageListId, PageListId) {
-        self.page
-            .take_current_page_prefix(&mut self.page_nodes, split_index)
+        self.page.take_current_page_prefix(split_index)
     }
 
     pub fn update_page_last_from_node(&mut self, node: &crate::node::Node) {
@@ -281,42 +242,33 @@ impl<'a, G> CommandContext<'a, G> {
 
     pub fn push_page_discard(&mut self, node: crate::node::Node) {
         self.assert_live_node_font_roots(&node);
-        self.page.push_page_discard(&mut self.page_nodes, node);
+        self.page.push_page_discard(node);
     }
 
     pub fn push_page_discard_carrier(&mut self, carrier: crate::page::PageNodeCarrier) {
-        {
-            let node = self
-                .page_nodes
-                .node_cursor(carrier.list())
-                .expect("page carrier belongs to the live arena")
-                .get(0)
-                .expect("page carrier contains one node");
-            let node = node.to_owned();
-            self.assert_live_node_font_roots(&node);
-        }
-        self.page
-            .push_page_discard_carrier(&mut self.page_nodes, carrier);
+        let node = carrier.node().to_owned();
+        self.assert_live_node_font_roots(&node);
+        self.page.push_page_discard_carrier(carrier);
     }
 
     pub fn take_page_discards(&mut self) -> PageListId {
-        self.page.take_page_discards(&self.page_nodes)
+        self.page.take_page_discards()
     }
 
     pub fn clear_page_discards(&mut self) {
-        self.page.clear_page_discards(&self.page_nodes);
+        self.page.clear_page_discards();
     }
 
     pub fn set_split_discards(&mut self, nodes: PageListId) {
-        self.page.set_split_discards(&self.page_nodes, nodes);
+        self.page.set_split_discards(nodes);
     }
 
     pub fn take_split_discards(&mut self) -> PageListId {
-        self.page.take_split_discards(&self.page_nodes)
+        self.page.take_split_discards()
     }
 
     pub fn clear_split_discards(&mut self) {
-        self.page.clear_split_discards(&self.page_nodes);
+        self.page.clear_split_discards();
     }
 
     #[must_use]

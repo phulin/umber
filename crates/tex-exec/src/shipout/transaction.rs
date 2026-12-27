@@ -74,7 +74,6 @@ pub fn retry_unavailable_stream_open<G>(
 #[allow(clippy::too_many_arguments)] // Shipout is the explicit join of transaction capabilities and page policy.
 pub(crate) fn shipout_node<G>(
     source: direct::ShipoutRoot,
-    region: Option<tex_state::node_region::PageClosureBuildMark>,
     origin: ShipoutOrigin,
     pending_effect_end: usize,
     stores: &mut Universe<G>,
@@ -87,12 +86,7 @@ pub(crate) fn shipout_node<G>(
     write_expander: &mut direct::WriteExpander<'_, G>,
     replay_expander: &mut direct::ReplayTextExpander<'_, G>,
 ) -> Result<Option<CommittedPagePublication>, ExecError> {
-    if let Err(error) =
-        prepare_pdf_output_policy(stores, diagnostic_effects, &origin.output_open_context)
-    {
-        retain_failed_page(stores, region);
-        return Err(error);
-    }
+    prepare_pdf_output_policy(stores, diagnostic_effects, &origin.output_open_context)?;
     let geometry = shipout_geometry(&source, stores);
     if huge_shipout_box(&source, stores) {
         // TeX.web §641 drops the page rather than emitting it, so the report
@@ -101,7 +95,7 @@ pub(crate) fn shipout_node<G>(
         // captured §82's display from the command-owned stack before
         // releasing that borrow.
         let context = origin.output_open_context.clone();
-        let reported = {
+        {
             let mut command = stores.command_context().expect("live generation");
             crate::error_report::report_error(
                 &mut command,
@@ -112,11 +106,7 @@ pub(crate) fn shipout_node<G>(
                     "more than 18 feet wide, so I suspect something went wrong.",
                 ],
                 context,
-            )
-        };
-        if let Err(error) = reported {
-            retain_failed_page(stores, region);
-            return Err(error);
+            )?;
         }
         report_huge_page_deleted_box(
             stores,
@@ -124,7 +114,6 @@ pub(crate) fn shipout_node<G>(
             &source,
             stores.int_param(IntParam::TRACING_OUTPUT),
         );
-        release_published_page(stores, region);
         return Ok(None);
     }
     let memo_enabled = stores
@@ -166,14 +155,8 @@ pub(crate) fn shipout_node<G>(
         let detached = entry.artifact(MemoValueLimits::default());
         if let Ok(detached) = detached {
             let imported_bytes = entry.retained_bytes();
-            let replayed = stores.commit_replayed_artifact(detached.payload, None);
-            let (hash, artifact, publication) = match replayed {
-                Ok(replayed) => replayed,
-                Err(error) => {
-                    retain_failed_page(stores, region);
-                    return Err(error.into());
-                }
-            };
+            let (hash, artifact, publication) =
+                stores.commit_replayed_artifact(detached.payload, None)?;
             stores.with_pure_memo(|memo| {
                 memo.record_timing(
                     PureMemoLayer::Shipout,
@@ -189,7 +172,6 @@ pub(crate) fn shipout_node<G>(
             if let Some(geometry) = geometry {
                 geometry_sink.committed_shipout_geometry(geometry);
             }
-            release_published_page(stores, region);
             let plan = direct::compile_dvi_plan(
                 stores
                     .world()
@@ -227,7 +209,7 @@ pub(crate) fn shipout_node<G>(
     // answer "did staging this page produce an effect of its own?" below.
     let effect_pos_start = stores.world().effect_pos();
     let mut transaction = stores.begin_shipout();
-    let staged = direct::stage_shipout(
+    let mut staged = direct::stage_shipout(
         source,
         origin,
         pending_effect_end,
@@ -239,15 +221,7 @@ pub(crate) fn shipout_node<G>(
         emit_dvi,
         write_expander,
         replay_expander,
-    );
-    let mut staged = match staged {
-        Ok(staged) => staged,
-        Err(error) => {
-            drop(transaction);
-            retain_failed_page(stores, region);
-            return Err(error);
-        }
-    };
+    )?;
     // Deferred command expansion happens while the aggregate shipout
     // transaction is live. Its detached diagnostics are part of the same
     // ordered TeX print program as the surrounding `[` marker and the page
@@ -268,15 +242,8 @@ pub(crate) fn shipout_node<G>(
         .reserve_active_artifact_publication_at(effect_start, None);
     let effect_end = transaction.world().effect_records().len();
     let staged_effect_pos = transaction.world().effect_pos();
-    let committed = transaction.commit(staged.artifact, staged_effect_pos, reservation);
-    let (hash, publication) = match committed {
-        Ok(committed) => committed,
-        Err(error) => {
-            retain_failed_page(stores, region);
-            return Err(error.into());
-        }
-    };
-    release_published_page(stores, region);
+    let (hash, publication) =
+        transaction.commit(staged.artifact, staged_effect_pos, reservation)?;
     let effect_publication = stores.world_mut().reserve_effect_publication();
     stores
         .world_mut()
@@ -316,36 +283,6 @@ pub(crate) fn shipout_node<G>(
     }))
 }
 
-/// Drops the complete execution-scoped page suffix at its terminal boundary.
-fn release_published_page<G>(
-    stores: &mut Universe<G>,
-    region: Option<tex_state::node_region::PageClosureBuildMark>,
-) {
-    if let Some(region) = region {
-        stores
-            .release_page_node_region(region)
-            .expect("terminal shipout owns its complete nested page suffix");
-    }
-}
-
-/// Returns a failed operand suffix to the enclosing direct operation.
-///
-/// Aggregate shipout rollback has restored its own owners before this call,
-/// but the enclosing command rollback may still reopen the operand's box mode.
-/// Retaining the rows is therefore required until that command commits or its
-/// complete page arena is disposed.
-fn retain_failed_page<G>(
-    _stores: &mut Universe<G>,
-    region: Option<tex_state::node_region::PageClosureBuildMark>,
-) {
-    if let Some(region) = region {
-        // The enclosing command operation already owns the rollback cursor
-        // for these rows. Consuming the narrower construction capability
-        // leaves that aggregate owner authoritative until commit or rollback.
-        let _region = region;
-    }
-}
-
 /// TeX82 §641's huge-page recovery tail.
 ///
 /// Positive `\tracingoutput` has already displayed the page at §638. At
@@ -378,7 +315,6 @@ fn report_huge_page_deleted_box<G>(
 #[allow(clippy::too_many_arguments)] // Staging retains the same explicit capabilities at the replay boundary.
 pub(crate) fn stage_page<G>(
     source: direct::ShipoutRoot,
-    region: Option<tex_state::node_region::PageClosureBuildMark>,
     origin: ShipoutOrigin,
     pending_effect_end: usize,
     stores: &mut Universe<G>,
@@ -393,7 +329,6 @@ pub(crate) fn stage_page<G>(
 ) -> Result<Option<CommittedPagePublication>, ExecError> {
     shipout_node(
         source,
-        region,
         origin,
         pending_effect_end,
         stores,
@@ -607,7 +542,7 @@ fn effect_free_shipout_graph<G>(stores: &Universe<G>, root: &Node) -> bool {
             if effect_free.get() {
                 effect_free.set(
                     stores
-                        .page_node_list(*children)
+                        .page_node_list(children)
                         .expect("shipout child belongs to the live page arena")
                         .nodes()
                         .iter()

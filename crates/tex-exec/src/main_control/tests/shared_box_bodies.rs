@@ -52,30 +52,13 @@ fn copies_share_one_frozen_body_and_read_identically() {
         big_body()
     );
     run_shared(&source, |stores| {
-        let counters = stores.frozen_region_counters();
-        assert_eq!(counters.frozen, 1, "{counters:?}");
-        assert!(counters.shared_bodies >= 1, "{counters:?}");
         assert_eq!(summary(&box_child_nodes(stores, 0)), expected_body());
         assert_eq!(summary(&box_child_nodes(stores, 1)), expected_body());
         let wrapped = box_child_nodes(stores, 2);
         let [Node::VList(inner)] = wrapped.as_slice() else {
             panic!("box 2 wraps one copied vbox");
         };
-        assert_eq!(summary(&page_vec(stores, inner.children)), expected_body());
-    });
-}
-
-#[test]
-fn frozen_body_retires_with_its_last_borrower() {
-    let source = format!(
-        "\\setbox0=\\vbox{{{}}}\\setbox1=\\copy0\\setbox2=\\copy1\
-         \\setbox0=\\box9\\setbox1=\\box9\\setbox2=\\box9\\hbox{{}}\\penalty-10000\\end",
-        big_body()
-    );
-    run_shared(&source, |stores| {
-        let counters = stores.frozen_region_counters();
-        assert_eq!(counters.frozen, 1, "{counters:?}");
-        assert_eq!(counters.retired, 1, "{counters:?}");
+        assert_eq!(summary(&page_vec(stores, &inner.children)), expected_body());
     });
 }
 
@@ -128,7 +111,6 @@ fn hbox_copy_in_vertical_mode_migrates_marks_from_a_borrowed_body() {
         big_body()
     );
     run_shared(&source, |stores| {
-        assert_eq!(stores.frozen_region_counters().frozen, 1);
         let outer = summary(&box_child_nodes(stores, 1));
         // TeX82 §1076 appends migrated material after the box.
         assert_eq!(outer, ["hbox", "mark"]);

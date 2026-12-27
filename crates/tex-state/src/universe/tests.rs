@@ -2,7 +2,6 @@ use super::{UniverseError, with_universe};
 use crate::command_context::BoxDimension;
 use crate::env::AssignmentScope;
 use crate::env::banks::IntParam;
-use crate::fork_arena::ForkArenaError;
 use crate::hyphenation::{ExceptionSpec, PatternSpec};
 use crate::interner::InternerBudget;
 use crate::meaning::{Meaning, MeaningFlags, MeaningWord, ResolvedMeaning};
@@ -45,10 +44,9 @@ fn output_box_node(children: crate::page_node_arena::PageListId, width: i32) -> 
 }
 
 #[test]
-fn command_operation_restores_page_owned_box_dimension_without_promotion() {
+fn command_operation_restores_page_owned_box_dimension() {
     with_universe(budget(), |universe| {
         universe.enable_reachable_state_identity();
-        let before = universe.page_region_counters();
         let mut context = universe.command_context().expect("command context");
         let child = context.publish_page_nodes(vec![Node::Penalty(47)]);
         let root = context.publish_page_nodes(vec![output_box_node(child, 10)]);
@@ -71,204 +69,6 @@ fn command_operation_restores_page_owned_box_dimension_without_promotion() {
             context.box_dimension(255, BoxDimension::Width),
             Some(Scaled::from_raw(10))
         );
-        drop(context);
-        let after = universe.page_region_counters();
-        assert_eq!(
-            after.page_to_durable_nodes_copied,
-            before.page_to_durable_nodes_copied
-        );
-        assert_eq!(
-            after.history_preservation_nodes_copied,
-            before.history_preservation_nodes_copied
-        );
-    })
-    .expect("universe allocation");
-}
-
-#[test]
-fn consumed_output_carrier_restores_page_owner_before_command_rollback() {
-    with_universe(budget(), |universe| {
-        let mut context = universe.command_context().expect("command context");
-        let child = context.publish_page_nodes(vec![Node::Penalty(47)]);
-        let root = context.publish_page_nodes(vec![output_box_node(child, 10)]);
-        context
-            .install_page_output_box(root)
-            .expect("page-owned output wrapper");
-        let original = context.box_register(255).expect("output metadata");
-        let operation = context.begin_state_operation();
-        let modes = context.seal_mode_list_region_preflight();
-        context
-            .assign_output_carrier_take(modes, 7, AssignmentScope::Global)
-            .expect("unretained page owner moves");
-        assert!(context.box_register(255).is_none());
-        assert!(context.box_register(7).is_some());
-        context
-            .restore_state_operation(operation)
-            .expect("durable loan reverses before page state");
-        assert_eq!(context.box_register(255), Some(original));
-        assert!(context.box_register(7).is_none());
-        assert_eq!(
-            context.box_dimension(255, BoxDimension::Width),
-            Some(Scaled::from_raw(10))
-        );
-        let retry = context.begin_state_operation();
-        let modes = context.seal_mode_list_region_preflight();
-        context
-            .assign_output_carrier_take(modes, 7, AssignmentScope::Global)
-            .expect("rollback returns the one-use page owner permit");
-        context.commit_state_operation(retry);
-        assert!(context.box_register(255).is_none());
-        assert!(context.box_register(7).is_some());
-    })
-    .expect("universe allocation");
-}
-
-#[test]
-fn committed_output_carrier_keeps_exclusive_durable_root() {
-    with_universe(budget(), |universe| {
-        let mut context = universe.command_context().expect("command context");
-        let child = context.publish_page_nodes(vec![Node::Penalty(47)]);
-        let root = context.publish_page_nodes(vec![output_box_node(child, 10)]);
-        context
-            .install_page_output_box(root)
-            .expect("page-owned output wrapper");
-        let operation = context.begin_state_operation();
-        let modes = context.seal_mode_list_region_preflight();
-        context
-            .assign_output_carrier_take(modes, 7, AssignmentScope::Global)
-            .expect("unretained page owner moves");
-        context.commit_state_operation(operation);
-        assert!(context.box_register(255).is_none());
-        assert!(context.box_register(7).is_some());
-        assert_eq!(
-            context.box_dimension(7, BoxDimension::Width),
-            Some(Scaled::from_raw(10))
-        );
-    })
-    .expect("universe allocation");
-}
-
-#[test]
-fn shipout_rollback_restores_output_carrier_after_region_swap() {
-    with_universe(budget(), |universe| {
-        let original = {
-            let mut context = universe.command_context().expect("command context");
-            let child = context.publish_page_nodes(vec![Node::Penalty(47)]);
-            let root = context.publish_page_nodes(vec![output_box_node(child, 10)]);
-            context
-                .install_page_output_box(root)
-                .expect("page-owned output wrapper");
-            let sibling = context.publish_page_nodes(vec![Node::Penalty(91)]);
-            context.push_current_page_list(sibling);
-            context.box_register(255).expect("output metadata")
-        };
-        {
-            let mut shipout = universe.begin_shipout();
-            let mut context = shipout.command_context().expect("shipout context");
-            let operation = context.begin_state_operation();
-            let modes = context.seal_mode_list_region_preflight();
-            context
-                .assign_output_carrier_take(modes, 7, AssignmentScope::Global)
-                .expect("output carrier moves before shipout rollback");
-            context.commit_state_operation(operation);
-            assert!(context.box_register(255).is_none());
-            assert!(context.box_register(7).is_some());
-            assert_eq!(context.current_page_nodes().count(), 1);
-        }
-        let context = universe.command_context().expect("restored context");
-        assert_eq!(context.box_register(255), Some(original));
-        assert!(context.box_register(7).is_none());
-        assert_eq!(context.current_page_nodes().count(), 1);
-        assert!(matches!(
-            context.current_page_nodes().next(),
-            Some(crate::NodeView::Penalty(91))
-        ));
-    })
-    .expect("universe allocation");
-}
-
-#[test]
-fn rejected_output_transfer_after_seal_keeps_source_and_survivor_owned() {
-    with_universe(budget(), |universe| {
-        let mut context = universe.command_context().expect("command context");
-        let child = context.publish_page_nodes(vec![Node::Penalty(47)]);
-        let root = context.publish_page_nodes(vec![output_box_node(child, 10)]);
-        context
-            .install_page_output_box(root)
-            .expect("page-owned output wrapper");
-        let heldover = context.publish_page_nodes(vec![Node::Penalty(91)]);
-        context.push_current_page_list(heldover);
-        let original = context.box_register(255).expect("output metadata");
-        let operation = context.begin_state_operation();
-        context.testing_reject_output_carrier_after_seal();
-        let modes = context.seal_mode_list_region_preflight();
-        assert!(matches!(
-            context.assign_output_carrier_take(modes, 7, AssignmentScope::Global),
-            Err(crate::page_node_arena::OutputCarrierTakeError::UnsupportedGeometry)
-        ));
-        assert_eq!(context.box_register(255), Some(original));
-        assert!(context.box_register(7).is_none());
-        assert_eq!(context.current_page_nodes().count(), 1);
-        let fallback = context
-            .take_box_to_page(255)
-            .expect("source remains consumable");
-        context
-            .assign_page_box(7, Some(fallback), AssignmentScope::Global)
-            .expect("ordinary independent copy follows rejected transfer");
-        assert!(context.box_register(255).is_none());
-        assert_eq!(
-            context.box_dimension(7, BoxDimension::Width),
-            Some(Scaled::from_raw(10))
-        );
-        context
-            .restore_state_operation(operation)
-            .expect("copy and rejected transfer leave operation reversible");
-        // The ordinary `\box255` path consumes the page slot outside the
-        // destination binding journal; its existing rollback leaves it void.
-        assert!(context.box_register(255).is_none());
-        assert!(context.box_register(7).is_none());
-        assert_eq!(context.current_page_nodes().count(), 1);
-    })
-    .expect("universe allocation");
-}
-
-#[test]
-fn rejected_output_destination_history_returns_exclusive_page_owner() {
-    with_universe(budget(), |universe| {
-        let mut context = universe.command_context().expect("command context");
-        let destination = context.publish_page_nodes(vec![output_box_node(
-            crate::page_node_arena::PageListId::empty(),
-            22,
-        )]);
-        context
-            .assign_page_box(7, Some(destination), AssignmentScope::Global)
-            .expect("old destination");
-        let old_destination = context.box_register(7).expect("destination metadata");
-        let child = context.publish_page_nodes(vec![Node::Penalty(47)]);
-        let root = context.publish_page_nodes(vec![output_box_node(child, 10)]);
-        context
-            .install_page_output_box(root)
-            .expect("page-owned output wrapper");
-        let old_output = context.box_register(255).expect("output metadata");
-        context
-            .begin_group(GroupKind::Simple, 1)
-            .expect("local group");
-        let operation = context.begin_state_operation();
-        context.testing_fail_next_box_history_copy();
-        let modes = context.seal_mode_list_region_preflight();
-        assert!(matches!(
-            context.assign_output_carrier_take(modes, 7, AssignmentScope::Local),
-            Err(crate::page_node_arena::OutputCarrierTakeError::Promotion(
-                crate::NodePromotionError::Values(_)
-            ))
-        ));
-        assert_eq!(context.box_register(255), Some(old_output));
-        assert_eq!(context.box_register(7), Some(old_destination));
-        context
-            .restore_state_operation(operation)
-            .expect("failed assignment retained its operation journal");
-        assert_eq!(context.box_register(255), Some(old_output));
-        assert_eq!(context.box_register(7), Some(old_destination));
     })
     .expect("universe allocation");
 }
@@ -283,39 +83,33 @@ fn shipout_rollback_restores_edited_output_box_after_take_or_replacement() {
                 let child = context.publish_page_nodes(vec![Node::Penalty(47)]);
                 let root = context.publish_page_nodes(vec![output_box_node(child, 10)]);
                 context
-                    .install_page_output_box(root)
+                    .install_page_output_box(root.clone())
                     .expect("output wrapper");
                 root
             };
-            let original = universe.page_region.builder().output_box();
-            let before = universe.page_region_counters();
+            let original = universe.durable_boxes.metadata(255);
             {
                 let mut transaction = universe.begin_shipout();
                 let mut context = transaction.command_context().expect("shipout context");
                 assert!(context.set_box_dimension(255, BoxDimension::Width, Scaled::from_raw(40),));
                 let taken = context.take_box_to_page(255).expect("consumed output box");
-                assert_eq!(taken.coordinate(), root.coordinate());
+                assert_ne!(taken.semantic_identity(), root.semantic_identity());
                 if replace {
-                    let replacement = context.publish_page_nodes(vec![output_box_node(root, 80)]);
+                    let replacement =
+                        context.publish_page_nodes(vec![output_box_node(root.clone(), 80)]);
                     context
                         .install_page_output_box(replacement)
                         .expect("replacement output wrapper");
                 }
             }
-            let restored = universe.page_region.builder().output_box();
-            assert_eq!(restored.coordinate(), original.coordinate());
-            assert_eq!(restored.semantic_identity(), original.semantic_identity());
+            let restored = universe.durable_boxes.metadata(255);
+            assert_eq!(restored, original);
             assert_eq!(
                 universe
                     .command_context()
                     .expect("restored context")
                     .box_dimension(255, BoxDimension::Width),
                 Some(Scaled::from_raw(10))
-            );
-            let after = universe.page_region_counters();
-            assert_eq!(
-                after.page_to_durable_nodes_copied,
-                before.page_to_durable_nodes_copied
             );
         })
         .expect("universe allocation");
@@ -641,14 +435,10 @@ fn rejected_checkpoint_loan_invalidates_candidate_coordinates_before_retry() {
             .fork_runtime_checkpoint(&checkpoint)
             .expect("reloan returned checkpoint bank");
         let retry_node = retry.publish_page_nodes(&[Node::Penalty(91)]);
-        assert_ne!(
-            retry_node, first_node,
-            "released chunks advance their generation before retry"
-        );
-        assert!(retry.page_node_list(first_node).is_err());
+        assert_ne!(retry_node, first_node);
         assert_eq!(
             retry
-                .page_node_list(retry_node)
+                .page_node_list(&retry_node)
                 .expect("retry coordinate is live")
                 .get(0),
             Some(crate::NodeView::Penalty(91))
@@ -1353,13 +1143,13 @@ fn foreign_session_symbols_are_rejected_before_dense_access() {
 }
 
 #[test]
-fn retained_state_checkpoint_restores_dense_roots_before_arena_suffixes() {
+fn retained_state_checkpoint_restores_dense_roots() {
     with_universe(budget(), |universe| {
         universe
             .assign_count(0, 10, AssignmentScope::Global)
             .expect("baseline count");
         let checkpoint = universe.state_checkpoint().expect("checkpoint");
-        let rejected = universe.publish_page_nodes(&[Node::Penalty(99)]);
+        let _rejected = universe.publish_page_nodes(&[Node::Penalty(99)]);
         universe
             .assign_count(0, 20, AssignmentScope::Global)
             .expect("candidate count");
@@ -1377,12 +1167,6 @@ fn retained_state_checkpoint_restores_dense_roots_before_arena_suffixes() {
             10
         );
         assert_eq!(
-            universe
-                .page_node_list(rejected)
-                .expect_err("invalid test fixture is rejected"),
-            ForkArenaError::InvalidRange
-        );
-        assert_eq!(
             universe.retire(),
             Err(UniverseError::State(crate::StateError::GenerationInUse))
         );
@@ -1393,108 +1177,7 @@ fn retained_state_checkpoint_restores_dense_roots_before_arena_suffixes() {
 }
 
 #[test]
-fn rootless_runtime_checkpoint_releases_only_the_unreachable_suffix() {
-    with_universe(budget(), |universe| {
-        let retained = universe.publish_page_nodes(&[Node::Penalty(3)]);
-        universe
-            .command_context()
-            .expect("context")
-            .append_page_contribution(Node::HList(BoxNode::new(BoxNodeFields {
-                width: Scaled::from_raw(0),
-                height: Scaled::from_raw(0),
-                depth: Scaled::from_raw(0),
-                shift: Scaled::from_raw(0),
-                box_lr: BoxLr::Normal,
-                glue_set: GlueSetRatio::ZERO,
-                glue_sign: Sign::Normal,
-                glue_order: crate::glue::Order::Normal,
-                children: retained,
-            })));
-        let partial = universe.runtime_checkpoint().expect("partial checkpoint");
-        assert_eq!(
-            universe.page_node_rows(),
-            2,
-            "the child and enclosing contribution are distinct canonical payloads"
-        );
-
-        let detached = universe
-            .command_context()
-            .expect("context")
-            .pop_page_contribution_front()
-            .expect("page contribution");
-        universe
-            .command_context()
-            .expect("context")
-            .discard_page_node(detached);
-        let discarded_a = universe.publish_page_nodes(&[Node::Penalty(7)]);
-        let discarded_b = universe.publish_page_nodes(&[Node::Penalty(9)]);
-        assert_eq!(universe.page_node_rows(), 4);
-        let rootless = universe.runtime_checkpoint().expect("rootless checkpoint");
-        assert_eq!(
-            universe.page_node_rows(),
-            2,
-            "the retained checkpoint prefix survives while incidental suffix rows retire"
-        );
-        assert!(universe.page_node_list(discarded_a).is_err());
-        assert!(universe.page_node_list(discarded_b).is_err());
-
-        for checkpoint in [&partial, &rootless, &partial, &rootless] {
-            let mut candidate = universe
-                .fork_runtime_checkpoint(checkpoint)
-                .expect("either sibling mark can seed a candidate");
-            universe.reject_checkpoint_candidate(&mut candidate);
-        }
-        universe
-            .restore_runtime_checkpoint_with_roots(&partial, || {})
-            .expect("accepted restore keeps the retained prefix exact");
-        assert!(universe.page_node_list(retained).is_ok());
-        assert!(universe.page_node_list(discarded_a).is_err());
-        assert!(universe.page_node_list(discarded_b).is_err());
-        assert_eq!(
-            universe
-                .command_context()
-                .expect("context")
-                .page_contributions()
-                .len(),
-            1,
-            "the partial-page checkpoint remains restorable after rootless siblings"
-        );
-    })
-    .expect("universe allocation");
-}
-
-#[test]
-fn external_mode_roots_block_rootless_page_suffix_release() {
-    with_universe(budget(), |universe| {
-        let unreachable = universe.publish_page_nodes(&[Node::Penalty(7), Node::Penalty(9)]);
-        let before = universe.page_material_counters();
-
-        assert!(
-            !universe
-                .release_page_suffix_if_rootless(true)
-                .expect("external root check is nonmutating")
-        );
-        assert!(universe.page_node_list(unreachable).is_ok());
-        assert_eq!(universe.page_material_counters(), before);
-
-        assert!(
-            universe
-                .release_page_suffix_if_rootless(false)
-                .expect("fully rootless boundary releases")
-        );
-        assert!(universe.page_node_list(unreachable).is_err());
-        assert!(
-            universe
-                .page_material_counters()
-                .rootless_suffix_chunks_released
-                > before.rootless_suffix_chunks_released
-        );
-    })
-    .expect("universe allocation");
-}
-
-#[test]
-fn page_checkpoint_fork_loans_one_timeline_and_rejection_restores_the_source_head() {
+fn page_checkpoint_fork_isolates_candidate_and_rejection_preserves_source_head() {
     with_universe(budget(), |universe| {
         universe
             .command_context()
@@ -1510,18 +1193,9 @@ fn page_checkpoint_fork_loans_one_timeline_and_rejection_restores_the_source_hea
         let mut candidate = universe
             .fork_runtime_checkpoint(&first)
             .expect("older page mark forks");
-        let candidate_root = candidate.page_region.builder().contribution_root();
-        assert_eq!(
-            candidate
-                .page_region
-                .nodes()
-                .node_cursor(candidate_root)
-                .expect("candidate contribution root")
-                .len(),
-            1
-        );
-        let (mut nodes, page) = candidate.page_region.parts_mut();
-        page.push_contribution(&mut nodes, Node::Penalty(3));
+        let candidate_root = candidate.page.contribution();
+        assert_eq!(candidate_root.len(), 1);
+        candidate.page.push_contribution(Node::Penalty(3));
         universe.reject_checkpoint_candidate(&mut candidate);
 
         assert_eq!(
@@ -1688,52 +1362,10 @@ fn restore_checkpoint_inside_a_group_is_rejected_before_mutation() {
 }
 
 #[test]
-fn malformed_aggregate_restore_does_not_touch_dense_state() {
-    with_universe(budget(), |universe| {
-        let before_page = universe.page_node_cursor();
-        let _ = universe.publish_page_nodes(&[Node::Penalty(7)]);
-        let boundary = universe
-            .page_region
-            .nodes_mut()
-            .seal_boundary()
-            .expect("sealed page tail");
-        let page = universe
-            .page_region
-            .nodes()
-            .checkpoint_mark(boundary)
-            .expect("page checkpoint");
-        let malformed = universe
-            .state_checkpoint_at(page)
-            .expect("future page cursor");
-        universe
-            .assign_count(0, 41, AssignmentScope::Global)
-            .expect("candidate count");
-        universe
-            .truncate_page_nodes(before_page)
-            .expect("discard page suffix before restore");
-
-        assert_eq!(
-            universe.restore_state_checkpoint(&malformed),
-            Err(UniverseError::State(StateError::InvalidCursor))
-        );
-        assert_eq!(
-            universe
-                .command_context()
-                .expect("test fixture is valid")
-                .count(0)
-                .expect("test fixture is valid"),
-            41,
-            "page-cursor rejection must precede dense-state mutation"
-        );
-    })
-    .expect("universe allocation");
-}
-
-#[test]
-fn runtime_checkpoint_transfers_external_roots_before_suffix_truncation() {
+fn runtime_checkpoint_transfers_external_roots() {
     with_universe(budget(), |universe| {
         let checkpoint = universe.runtime_checkpoint().expect("runtime checkpoint");
-        let suffix = universe.publish_page_nodes(&[Node::Penalty(99)]);
+        let _suffix = universe.publish_page_nodes(&[Node::Penalty(99)]);
         let transferred = std::cell::Cell::new(false);
         universe
             .restore_runtime_checkpoint_with_roots(&checkpoint, || {
@@ -1741,12 +1373,6 @@ fn runtime_checkpoint_transfers_external_roots_before_suffix_truncation() {
             })
             .expect("restore runtime checkpoint");
         assert!(transferred.get(), "external roots transferred");
-        assert_eq!(
-            universe
-                .page_node_list(suffix)
-                .expect_err("runtime suffix was truncated"),
-            ForkArenaError::InvalidRange
-        );
     })
     .expect("universe allocation");
 }
@@ -2081,7 +1707,7 @@ fn admitted_assignment_rendering_never_reopens_the_universe() {
             children,
         }))]);
         assert_eq!(
-            context.box_assignment_trace_text(Some(root)),
+            context.box_assignment_trace_text(Some(&root)),
             "\\hbox(0.0+0.0)x0.0"
         );
 
@@ -2098,7 +1724,7 @@ fn admitted_assignment_rendering_never_reopens_the_universe() {
             children,
         }))]);
         assert_eq!(
-            context.box_assignment_trace_text(Some(root)),
+            context.box_assignment_trace_text(Some(&root)),
             "\\hbox(0.0+0.0)x0.0 []"
         );
 
@@ -2115,7 +1741,7 @@ fn admitted_assignment_rendering_never_reopens_the_universe() {
             children,
         }))]);
         assert_eq!(
-            context.box_assignment_trace_text(Some(root)),
+            context.box_assignment_trace_text(Some(&root)),
             "\\vbox(0.0+0.0)x0.0, glue set - 0.5fill, shifted 1.0, reversed []"
         );
     })
@@ -2123,7 +1749,7 @@ fn admitted_assignment_rendering_never_reopens_the_universe() {
 }
 
 #[test]
-fn dropped_shipout_restores_aggregate_roots_before_page_suffix_truncation() {
+fn dropped_shipout_restores_aggregate_roots() {
     with_universe(budget(), |universe| {
         universe
             .assign_count(0, 7, AssignmentScope::Global)
@@ -2141,11 +1767,9 @@ fn dropped_shipout_restores_aggregate_roots_before_page_suffix_truncation() {
                 glue_set: GlueSetRatio::ZERO,
                 glue_sign: Sign::Normal,
                 glue_order: crate::glue::Order::Normal,
-                children: retained_root,
+                children: retained_root.clone(),
             })));
-        let failed_region = universe.begin_page_node_region();
-        let failed_operand = universe.publish_page_nodes(&[Node::Penalty(11)]);
-        let speculative_root = {
+        {
             let mut transaction = universe.begin_shipout();
             transaction
                 .assign_count(0, 99, AssignmentScope::Global)
@@ -2166,27 +1790,11 @@ fn dropped_shipout_restores_aggregate_roots_before_page_suffix_truncation() {
                 glue_order: crate::glue::Order::Normal,
                 children,
             })));
-            children
-        };
+        }
 
         assert_eq!(universe.count(0).expect("count"), 7);
-        assert!(universe.page_node_list(speculative_root).is_err());
-        assert!(universe.page_node_list(failed_operand).is_ok());
         assert!(universe.world().effect_records().is_empty());
-        assert_eq!(
-            universe
-                .command_context()
-                .expect("context")
-                .page_contributions()
-                .len(),
-            1
-        );
-
-        universe
-            .release_page_node_region(failed_region)
-            .expect("failed shipout releases only its operand region");
-        assert!(universe.page_node_list(failed_operand).is_err());
-        assert!(universe.page_node_list(retained_root).is_ok());
+        assert!(universe.page_node_list(&retained_root).is_ok());
         assert_eq!(
             universe
                 .command_context()
@@ -2336,14 +1944,14 @@ fn page_sequence_slices_and_composition_preserve_order() {
         let left = context.publish_page_nodes(vec![Node::Penalty(1), Node::Penalty(2)]);
         let right = context.publish_page_nodes(vec![Node::Penalty(3), Node::Penalty(4)]);
         let source = context.compose_page_node_sequences(&[left, right]);
-        let first = context.slice_page_node_sequence(source, 0..1);
+        let first = context.slice_page_node_sequence(&source, 0..1);
         let generated = context.publish_page_nodes(vec![Node::Penalty(9)]);
-        let last = context.slice_page_node_sequence(source, 3..4);
+        let last = context.slice_page_node_sequence(&source, 3..4);
         let transformed = context.compose_page_node_sequences(&[first, generated, last]);
 
         assert_eq!(
             context
-                .page_node_sequence(transformed)
+                .page_node_sequence(&transformed)
                 .expect("transformed sequence resolves")
                 .iter()
                 .map(|node| node.to_owned())

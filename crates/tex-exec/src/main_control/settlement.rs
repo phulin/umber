@@ -35,7 +35,6 @@ pub(super) struct DirectOperationMark<G> {
     pub(super) state: tex_state::StateOperation<G>,
     pub(super) mode: crate::mode::ModeJournalCursor,
     pub(super) attempt: tex_command::CommandAttemptOperation,
-    pub(super) page: tex_state::fork_arena::OperationMark<tex_state::fork_arena::PageMaterialLane>,
     pub(super) active_box_len: usize,
 }
 
@@ -394,7 +393,6 @@ impl<G> MainControl<G> {
                 .expect("live generation has a state operation journal"),
             mode: self.modes.begin_journal(),
             attempt: attempt.unwrap_or_else(|| self.command.begin_attempt_operation()),
-            page: stores.page_node_cursor(),
             active_box_len: self.boxes.active_boxes.len(),
         }
     }
@@ -409,15 +407,12 @@ impl<G> MainControl<G> {
             state: stores.begin_state_operation(),
             mode: self.modes.begin_journal(),
             attempt: self.command.begin_attempt_operation(),
-            page: stores.page_node_cursor(),
             active_box_len: self.boxes.active_boxes.len(),
         }
     }
 
     /// Settles an ordinary operation without releasing and reconstructing the
-    /// command context.  Page-region succession is intentionally absent: a
-    /// command which requests it is an enclosing-Universe boundary and never
-    /// reaches this continuation seam.
+    /// command context.
     pub(super) fn commit_admitted_direct_operation(
         &mut self,
         stores: &mut CommandContext<'_, G>,
@@ -436,10 +431,6 @@ impl<G> MainControl<G> {
         self.command
             .commit_attempt_operation(attempt)
             .expect("committed operation owns a valid command-attempt scope");
-        debug_assert!(
-            !self.page_region_succession_pending,
-            "page-region succession ends an admitted command run"
-        );
     }
 
     /// Settles an ordinary admitted operation and opens the next one in
@@ -451,10 +442,6 @@ impl<G> MainControl<G> {
         stores: &mut CommandContext<'_, G>,
         mark: &mut DirectOperationMark<G>,
     ) {
-        debug_assert!(
-            !self.page_region_succession_pending,
-            "page-region succession ends an admitted command run"
-        );
         stores.roll_state_operation(&mut mark.state);
         self.modes
             .roll_journal(&mut mark.mode)
@@ -462,7 +449,6 @@ impl<G> MainControl<G> {
         self.command
             .roll_attempt_operation(&mark.attempt)
             .expect("committed operation owns a valid command-attempt scope");
-        mark.page = stores.page_node_cursor();
         mark.active_box_len = self.boxes.active_boxes.len();
     }
 
@@ -488,7 +474,6 @@ impl<G> MainControl<G> {
         self.command
             .commit_attempt_operation(attempt)
             .expect("committed operation owns a valid command-attempt scope");
-        self.finish_pending_page_region_succession(stores);
     }
 
     /// Finishes a failed prepared-resource preflight while the operation
@@ -563,9 +548,6 @@ impl<G> MainControl<G> {
         self.command
             .rollback_attempt_operation(mark.attempt)
             .expect("rollback owns valid command-attempt coordinates");
-        stores
-            .truncate_page_nodes(mark.page)
-            .expect("direct operation page cursor belongs to the live page arena");
     }
 
     /// Closes the observed receipt before committing a direct operation that

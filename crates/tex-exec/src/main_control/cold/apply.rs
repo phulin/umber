@@ -2466,56 +2466,23 @@ pub(in crate::main_control) fn apply<G>(
                 path
             {
                 let state = &*command.state;
-                let removed: Option<crate::box_runtime::RemovedLastBox> =
-                    crate::box_runtime::take_last_box_with_segment(
-                        modes,
-                        stores,
-                        command.diagnostic_effects,
-                        command.fuel,
-                        |stores| render_diagnostic_context(state, stores, **error_context),
-                    )?;
-                if let Some(removed) = &removed
-                    && let (Some(root), Some(metadata)) =
-                        (removed.root, removed.migration_metadata.as_ref())
-                    && stores.can_transfer_interleaved_page_box(root, metadata, removed.shift_reset)
-                {
-                    commit_interleaved_set_box_target(
-                        PendingSetBox {
-                            target: *target,
-                            region: stores.begin_page_node_region(),
-                            origin: tex_state::page_node_arena::BuiltBoxOrigin::LastBox,
-                        },
-                        root,
-                        metadata.clone(),
-                        removed.shift_reset,
-                        stores,
-                        command,
-                    );
-                    return Ok(ReplayStep::Continue);
-                }
-                let node = removed.map(|removed| removed.node);
-                boxes.pending_setbox = Some(PendingSetBox {
-                    target: *target,
-                    region: stores.begin_page_node_region(),
-                    origin: tex_state::page_node_arena::BuiltBoxOrigin::LastBox,
-                });
+                let node = crate::box_runtime::take_last_box(
+                    modes,
+                    stores,
+                    command.diagnostic_effects,
+                    command.fuel,
+                    |stores| render_diagnostic_context(state, stores, **error_context),
+                )?;
+                boxes.pending_setbox = Some(PendingSetBox { target: *target });
                 let context = boxes.take_box_context(false);
                 box_end(context, node, modes, stores, prepared_dvi_pages, command)?;
                 return Ok(ReplayStep::Continue);
             }
 
-            boxes.pending_setbox = Some(PendingSetBox {
-                target: *target,
-                region: stores.begin_page_node_region(),
-                origin: tex_state::page_node_arena::BuiltBoxOrigin::SetBoxConstruction,
-            });
+            boxes.pending_setbox = Some(PendingSetBox { target: *target });
             match path {
                 ScannedSetBoxPath::Forbidden { error_context } => {
-                    if let BoxContext::SetBox(pending) = boxes.take_box_context(false) {
-                        stores
-                            .release_page_node_region(pending.region)
-                            .expect("rejected setbox releases its empty page region");
-                    }
+                    let _ = boxes.take_box_context(false);
                     report_improper_setbox(
                         std::mem::take(error_context),
                         stores,
@@ -2524,88 +2491,11 @@ pub(in crate::main_control) fn apply<G>(
                 }
                 ScannedSetBoxPath::Payload(payload) => match payload {
                     ScannedBoxShiftPayload::Missing => {
-                        if let BoxContext::SetBox(pending) = boxes.take_box_context(false) {
-                            stores
-                                .release_page_node_region(pending.region)
-                                .expect("missing setbox payload releases its page region");
-                        }
+                        let _ = boxes.take_box_context(false);
                         let context = command.state.output_open_context(&**stores);
                         report_improper_setbox(context, stores, command.diagnostic_effects)?;
                     }
                     ScannedBoxShiftPayload::BoxRegister { index, copy } => {
-                        let moves = if *copy {
-                            let target = &boxes
-                                .pending_setbox
-                                .as_ref()
-                                .expect("setbox target remains pending")
-                                .target;
-                            target.index == *index
-                                && stores.self_copy_moves_box_register(
-                                    *index,
-                                    assignment_scope(target.global),
-                                )
-                        } else {
-                            stores.can_take_unique_box_source(*index)
-                        };
-                        if moves {
-                            let pending = boxes
-                                .pending_setbox
-                                .take()
-                                .expect("setbox target remains pending");
-                            commit_unique_register_take_target(pending, *index, stores, command);
-                            return Ok(ReplayStep::Continue);
-                        }
-                        if !*copy
-                            && stores.can_assign_output_carrier_take(*index)
-                            && boxes.active_boxes.is_empty()
-                            && active_alignment.is_none()
-                            && active_discretionaries.is_empty()
-                            && active_math_choices.is_empty()
-                            && active_math_fields.is_empty()
-                            && let Some(modes) = modes.preflight_page_region_succession(stores)
-                        {
-                            let pending = boxes
-                                .pending_setbox
-                                .take()
-                                .expect("setbox target remains pending");
-                            match commit_output_carrier_take_target(
-                                pending, modes, stores, command,
-                            ) {
-                                Ok(()) => return Ok(ReplayStep::Continue),
-                                Err(declined) => match *declined {
-                                    (pending, tex_state::page_node_arena::OutputCarrierTakeError::UnsupportedGeometry) => {
-                                        boxes.pending_setbox = Some(pending);
-                                    }
-                                    (_pending, tex_state::page_node_arena::OutputCarrierTakeError::Promotion(_error)) => {
-                                        return Err(ExecError::Fatal(FatalError::confusion(
-                                            "output carrier transfer",
-                                        )));
-                                    }
-                                },
-                            }
-                        }
-                        boxes
-                            .pending_setbox
-                            .as_mut()
-                            .expect("setbox target remains pending")
-                            .origin = if *copy {
-                            tex_state::page_node_arena::BuiltBoxOrigin::SetBoxRegisterCopy
-                        } else {
-                            #[cfg(feature = "profiling")]
-                            {
-                                let mode_roots_clear =
-                                    modes.preflight_page_region_succession(stores).is_some();
-                                stores.profile_box_register_take_decline(
-                                    *index,
-                                    mode_roots_clear,
-                                    boxes.active_boxes.is_empty(),
-                                )
-                            }
-                            #[cfg(not(feature = "profiling"))]
-                            {
-                                tex_state::page_node_arena::BuiltBoxOrigin::SetBoxRegisterTake
-                            }
-                        };
                         let id = read_box_register(*index, *copy, stores, command);
                         let node = crate::box_runtime::first_box_node(stores, id);
                         let context = boxes.take_box_context(false);
@@ -2615,11 +2505,6 @@ pub(in crate::main_control) fn apply<G>(
                         unreachable!("setbox lastbox is ordered before its destination suffix")
                     }
                     ScannedBoxShiftPayload::VSplit(split) => {
-                        boxes
-                            .pending_setbox
-                            .as_mut()
-                            .expect("setbox target remains pending")
-                            .origin = tex_state::page_node_arena::BuiltBoxOrigin::SetBoxVSplit;
                         if let Some(context) = &split.missing_to_context {
                             report_missing_vsplit_to(context, command.diagnostic_effects, stores)?;
                         }
@@ -2643,7 +2528,7 @@ pub(in crate::main_control) fn apply<G>(
                     ScannedBoxShiftPayload::Construction(construction) => begin_replay_box(
                         *construction,
                         boxes.pending_setbox.take(),
-                        None,
+                        false,
                         modes,
                         stores,
                         boxes,
@@ -2657,21 +2542,6 @@ pub(in crate::main_control) fn apply<G>(
             if let Some(context) = &split.missing_to_context {
                 report_missing_vsplit_to(context, command.diagnostic_effects, stores)?;
             }
-            let isolated_append = boxes.pending_setbox.is_none()
-                && matches!(
-                    modes.current_mode(),
-                    Mode::Horizontal | Mode::RestrictedHorizontal | Mode::InternalVertical
-                )
-                && stores.box_register(split.index).is_some();
-            if isolated_append {
-                crate::box_runtime::flush_pending_hchars_with_fuel(
-                    modes,
-                    stores,
-                    command.diagnostic_effects,
-                    command.fuel,
-                )?;
-            }
-            let start = isolated_append.then(|| stores.begin_page_node_region());
             let diagnostic_context =
                 command_diagnostic_context(command.state, command.output_routine_active);
             let mut geometry = pack_geometry_sink(command.state, command.observations);
@@ -2685,29 +2555,7 @@ pub(in crate::main_control) fn apply<G>(
                 &split.split_context,
             )?;
             let context = boxes.take_box_context(false);
-            match (start, node) {
-                (Some(start), Some(node)) => {
-                    debug_assert!(matches!(context, BoxContext::Append(_)));
-                    crate::box_runtime::append_box_node_with_segment(
-                        modes,
-                        stores,
-                        command.diagnostic_effects,
-                        command.fuel,
-                        node,
-                        start,
-                        Vec::new(),
-                    )?;
-                }
-                (Some(start), None) => {
-                    stores
-                        .release_page_node_region(start)
-                        .expect("void split releases its construction boundary");
-                    box_end(context, None, modes, stores, prepared_dvi_pages, command)?;
-                }
-                (None, node) => {
-                    box_end(context, node, modes, stores, prepared_dvi_pages, command)?;
-                }
-            }
+            box_end(context, node, modes, stores, prepared_dvi_pages, command)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::BoxRegister {
@@ -2715,22 +2563,6 @@ pub(in crate::main_control) fn apply<G>(
             copy,
             ships_out,
         } => {
-            let isolated_append = !*ships_out
-                && boxes.pending_setbox.is_none()
-                && matches!(
-                    modes.current_mode(),
-                    Mode::Horizontal | Mode::RestrictedHorizontal | Mode::InternalVertical
-                )
-                && stores.box_register(*index).is_some();
-            if isolated_append {
-                crate::box_runtime::flush_pending_hchars_with_fuel(
-                    modes,
-                    stores,
-                    command.diagnostic_effects,
-                    command.fuel,
-                )?;
-            }
-            let start = isolated_append.then(|| stores.begin_page_node_region());
             // `\shipout\copy` reads the register in place: shipout only
             // expands deferred token lists, so the register cannot change
             // before the staged page is released.
@@ -2745,26 +2577,7 @@ pub(in crate::main_control) fn apply<G>(
                 }
             };
             let context = boxes.take_box_context(*ships_out);
-            if let Some(start) = start {
-                debug_assert!(matches!(context, BoxContext::Append(_)));
-                crate::box_runtime::append_box_node_with_segment(
-                    modes,
-                    stores,
-                    command.diagnostic_effects,
-                    command.fuel,
-                    node.expect("nonvoid box register retains its wrapper"),
-                    start,
-                    Vec::new(),
-                )?;
-                crate::vertical::build_page_if_outer_vertical(
-                    modes,
-                    stores,
-                    command.diagnostic_effects,
-                    command.state,
-                )?;
-            } else {
-                box_end(context, node, modes, stores, prepared_dvi_pages, command)?;
-            }
+            box_end(context, node, modes, stores, prepared_dvi_pages, command)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::Unbox {
@@ -2827,7 +2640,7 @@ pub(in crate::main_control) fn apply<G>(
                 stores,
                 command.diagnostic_effects,
                 *kind,
-                *payload,
+                payload.clone(),
                 *glue,
                 if *shared_zero_glue {
                     tex_state::node::GlueSpecOrigin::SharedZero
@@ -2902,16 +2715,16 @@ pub(in crate::main_control) fn apply<G>(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::BeginShipout => {
-            boxes.pending_shipout = Some(stores.begin_page_node_region());
+            boxes.pending_shipout = true;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::BeginBox(construction) => {
             let target = boxes.pending_setbox.take();
-            let shipout_region = boxes.pending_shipout.take();
+            let ships_out = std::mem::take(&mut boxes.pending_shipout);
             begin_replay_box(
                 *construction,
                 target,
-                shipout_region,
+                ships_out,
                 modes,
                 stores,
                 boxes,
@@ -2942,24 +2755,6 @@ pub(in crate::main_control) fn apply<G>(
                 class = 0;
             }
             let class = class as u16;
-            let migration_segment_start = if boxes.active_boxes.last().is_some_and(|box_state| {
-                box_state.kind == ReplayBoxKind::HBox && box_state.box_segment_start.is_some()
-            }) && modes.current_mode()
-                == Mode::RestrictedHorizontal
-            {
-                // Material before the insertion remains in the box body.
-                // Finish its pending character run before opening the page
-                // interval that hpack will migrate out of this box.
-                crate::box_runtime::flush_pending_hchars_with_fuel(
-                    modes,
-                    stores,
-                    command.diagnostic_effects,
-                    command.fuel,
-                )?;
-                Some(stores.begin_page_node_region())
-            } else {
-                None
-            };
             enter_group(
                 stores,
                 command.state,
@@ -2976,10 +2771,7 @@ pub(in crate::main_control) fn apply<G>(
             crate::paragraph_end::normal_paragraph(modes, stores, command.diagnostic_effects);
             boxes.active_boxes.push(ActiveReplayBox {
                 target: None,
-                shipout_region: None,
-                box_segment_start: None,
-                migration_segment_start,
-                migration_segments: Vec::new(),
+                ships_out: false,
                 kind: ReplayBoxKind::Insert(class, construction.pre),
                 group_kind: GroupKind::Insert,
                 packing: PackSpec::Natural,
@@ -3086,11 +2878,6 @@ pub(in crate::main_control) fn apply<G>(
                 command.diagnostic_effects,
                 command.fuel,
             )?;
-            let migration_segment_start = (modes.current_mode() == Mode::RestrictedHorizontal
-                && boxes.active_boxes.last().is_some_and(|box_state| {
-                    box_state.kind == ReplayBoxKind::HBox && box_state.box_segment_start.is_some()
-                }))
-            .then(|| stores.begin_page_node_region());
             let tokens = stores.node_token_list(tokens.prepared());
             crate::vertical::append_vertical_contribution(
                 modes,
@@ -3100,17 +2887,6 @@ pub(in crate::main_control) fn apply<G>(
                     tokens,
                 },
             );
-            if let Some(start) = migration_segment_start {
-                let segment = stores.close_page_box_segment(start);
-                if !segment.is_empty() {
-                    boxes
-                        .active_boxes
-                        .last_mut()
-                        .expect("mark remains inside its enclosing hbox")
-                        .migration_segments
-                        .push(segment);
-                }
-            }
             Ok(ReplayStep::Continue)
         }
         ColdOperation::BeginLeaderBox {
@@ -3142,10 +2918,7 @@ pub(in crate::main_control) fn apply<G>(
             }
             boxes.active_boxes.push(ActiveReplayBox {
                 target: None,
-                shipout_region: None,
-                box_segment_start: None,
-                migration_segment_start: None,
-                migration_segments: Vec::new(),
+                ships_out: false,
                 kind,
                 group_kind: kind.group_kind(),
                 packing,
@@ -3477,21 +3250,10 @@ pub(in crate::main_control) fn apply<G>(
                 })?;
             if let ReplayBoxKind::Insert(class, pre) = box_kind {
                 let step = finish_insert_or_adjust_group(class, pre, modes, stores, command)?;
-                let inserted = boxes
+                boxes
                     .active_boxes
                     .pop()
                     .expect("successful insert completion retains its active owner");
-                if let Some(start) = inserted.migration_segment_start {
-                    let segment = stores.close_page_box_segment(start);
-                    if !segment.is_empty() {
-                        boxes
-                            .active_boxes
-                            .last_mut()
-                            .expect("isolated insertion has an enclosing hbox")
-                            .migration_segments
-                            .push(segment);
-                    }
-                }
                 return Ok(step);
             }
             // TeX82 §1085's `handle_right_brace` runs `end_graf` (§1096) for
@@ -3662,17 +3424,13 @@ pub(in crate::main_control) fn apply<G>(
                     .pop()
                     .expect("successful leader completion retains its active owner");
             } else if *ships_out {
-                let box_state = boxes
+                boxes
                     .active_boxes
                     .pop()
                     .expect("successful shipout packaging retains its active owner");
-                let region = box_state
-                    .shipout_region
-                    .expect("constructed shipout retains its page region");
                 debug_assert!(command.prepared_shipout.is_none());
                 *command.prepared_shipout = Some(PreparedShipout {
                     source: PreparedShipoutSource::Page(node),
-                    region: Some(region),
                 });
             } else if has_target {
                 let target = boxes
@@ -3708,29 +3466,17 @@ pub(in crate::main_control) fn apply<G>(
                 if let Some(shift) = shift {
                     crate::box_runtime::apply_box_shift_delta(&mut node, shift.delta)?;
                 }
-                let box_state = boxes
+                boxes
                     .active_boxes
                     .pop()
                     .expect("successful box append retains its active owner");
-                if let Some(start) = box_state.box_segment_start {
-                    crate::box_runtime::append_box_node_with_segment(
-                        modes,
-                        stores,
-                        command.diagnostic_effects,
-                        command.fuel,
-                        node,
-                        start,
-                        box_state.migration_segments,
-                    )?;
-                } else {
-                    crate::box_runtime::append_box_node_to_current_list(
-                        modes,
-                        stores,
-                        command.diagnostic_effects,
-                        node,
-                        command.fuel,
-                    )?;
-                }
+                crate::box_runtime::append_box_node_to_current_list(
+                    modes,
+                    stores,
+                    command.diagnostic_effects,
+                    node,
+                    command.fuel,
+                )?;
                 crate::vertical::build_page_if_outer_vertical(
                     modes,
                     stores,
@@ -3814,7 +3560,7 @@ pub(in crate::main_control) fn apply<G>(
                 captured_cell_count: 0,
                 tabskips: vec![default_tabskip],
                 default_tabskip,
-                row_migrations: tex_state::page_node_arena::PageListSpan::empty(),
+                row_migrations: tex_state::page_node_arena::PageListId::empty(),
                 cell_span: 1,
                 row_open: false,
                 cell_open: false,

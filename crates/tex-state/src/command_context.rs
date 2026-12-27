@@ -7,19 +7,15 @@ use crate::durable_arena::{
     DurableAllocationError, GlueId, ProvenanceId, TokenListBuilder, TokenListId, TokenListView,
 };
 use crate::env::banks::IntParam;
-use crate::env::{
-    AssignmentScope, CodeTableKind, DurableNodeMetadata, StateError, UniqueBoxRegisterTake,
-};
-use crate::env::{DurableBoxState, DurableFormState, OutputCarrierTarget};
+use crate::env::{AssignmentScope, CodeTableKind, DurableNodeMetadata, StateError};
+use crate::env::{DurableBoxState, DurableFormState};
 use crate::font::FontStore;
-use crate::fork_arena::ForkArenaError;
 use crate::glue::GlueSpec;
 use crate::hyphenation::{ExceptionSpec, PatternSpec};
 use crate::interner::{ControlSequenceKind, InternerAccessError, Symbol, SymbolId};
 use crate::meaning::{Meaning, MeaningWord, ResolvedMeaning};
 use crate::page::PageBuilderState;
 use crate::page_node_arena::PageListId;
-use crate::page_node_arena::PageMaterialArena;
 use crate::provenance::OriginRecord;
 use crate::scaled::Scaled;
 use crate::shipout_scratch::ShipoutScratchArena;
@@ -688,7 +684,6 @@ pub struct CommandContext<'a, G> {
     durable_forms: &'a mut DurableFormState,
     shipout_scratch: &'a mut ShipoutScratchArena<G>,
     admitted: AdmittedStateMut<'a, G>,
-    page_nodes: PageMaterialArena<'a>,
     page: &'a mut PageBuilderState,
 }
 
@@ -696,7 +691,6 @@ impl<'a, G> CommandContext<'a, G> {
     pub(super) fn new(
         owners: CommandLifetimeOwners<'a, G>,
         admitted: AdmittedStateMut<'a, G>,
-        page_nodes: PageMaterialArena<'a>,
         page: &'a mut PageBuilderState,
     ) -> Self {
         let CommandLifetimeOwners {
@@ -713,27 +707,16 @@ impl<'a, G> CommandContext<'a, G> {
             durable_forms,
             shipout_scratch,
             admitted,
-            page_nodes,
             page,
         }
     }
 
-    /// Opens one rollback suffix without ending the admitted command run.
-    ///
-    /// Main control uses this between adjacent ordinary commands.  Both the
-    /// dense state journal and durable-box owner are already borrowed by this
-    /// context, so rebuilding a [`crate::Universe`] admission here would add
-    /// no ownership proof.
     pub fn begin_state_operation(&mut self) -> crate::StateOperation<G> {
         let mut operation = self.admitted.state().begin_state_transaction();
         operation.attach_durable_box(self.durable_boxes.begin_operation());
         operation
     }
 
-    /// Reborrows the operation's World through the narrow input-resource
-    /// capability. The provider call must finish before this closure returns;
-    /// no World or input-state borrow can therefore survive a checkpoint or
-    /// enter command state.
     pub fn with_input_read_state<T>(
         &mut self,
         operation: impl FnOnce(&mut dyn crate::InputReadState) -> T,
@@ -741,52 +724,27 @@ impl<'a, G> CommandContext<'a, G> {
         operation(&mut self.resident.world.input_open_context())
     }
 
-    /// Commits an operation opened by [`Self::begin_state_operation`].
     pub fn commit_state_operation(&mut self, mut operation: crate::StateOperation<G>) {
         let durable = operation.take_durable_box();
-        self.durable_boxes
-            .commit_operation(&mut self.page_nodes, durable);
+        self.durable_boxes.commit_operation(durable);
         self.admitted
             .state()
             .commit_state_transaction(operation.transaction_position());
     }
 
-    /// Commits an operation opened by [`Self::begin_state_operation`] and
-    /// opens its successor in the same slot.
-    ///
-    /// The roll keeps the enclosing transaction open and updates the
-    /// operation in place; see `docs/positional_journal_marks.md`.
     pub fn roll_state_operation(&mut self, operation: &mut crate::StateOperation<G>) {
         self.durable_boxes
-            .roll_operation(&mut self.page_nodes, operation.durable_box_mut());
+            .roll_operation(operation.durable_box_mut());
         self.admitted.state().roll_state_transaction(operation);
     }
 
-    /// Restores an operation opened by [`Self::begin_state_operation`].
     pub fn restore_state_operation(
         &mut self,
         mut operation: crate::StateOperation<G>,
     ) -> Result<(), StateError> {
         let durable = operation.take_durable_box();
-        self.durable_boxes
-            .rollback_operation(&mut self.page_nodes, self.page, durable);
+        self.durable_boxes.rollback_operation(durable);
         self.admitted.state().rollback_state_transaction(&operation)
-    }
-
-    /// Captures the current page suffix inside an admitted command run.
-    #[must_use]
-    pub fn page_node_cursor(
-        &self,
-    ) -> crate::fork_arena::OperationMark<crate::fork_arena::PageMaterialLane> {
-        self.page_nodes.operation_mark()
-    }
-
-    /// Truncates a rejected admitted-run page suffix after roots are restored.
-    pub fn truncate_page_nodes(
-        &mut self,
-        cursor: crate::fork_arena::OperationMark<crate::fork_arena::PageMaterialLane>,
-    ) -> Result<(), ForkArenaError> {
-        self.page_nodes.restore_operation(cursor)
     }
 
     /// Records scanner-owned one-word nodes while their owners coexist.
@@ -1621,42 +1579,7 @@ impl<'a, G> CommandContext<'a, G> {
 
     #[inline(always)]
     pub fn box_register(&self, index: u16) -> Option<DurableNodeMetadata> {
-        if index == u16::from(u8::MAX) {
-            let root = self.page.output_box();
-            if !root.is_empty() {
-                return Some(DurableNodeMetadata::from_page_root(
-                    self.page_nodes.region_id(),
-                    root,
-                ));
-            }
-        }
         self.durable_boxes.metadata(index)
-    }
-
-    fn promote_output_box_if_needed(
-        &mut self,
-        index: u16,
-    ) -> Result<(), crate::NodePromotionError> {
-        if index != u16::from(u8::MAX) {
-            return Ok(());
-        }
-        let root = self.page.output_box();
-        if root.is_empty() {
-            return Ok(());
-        }
-        let durable = self
-            .page_nodes
-            .copy_page_root_to_durable(root)
-            .map_err(crate::NodePromotionError::Nodes)?;
-        self.durable_boxes
-            .replace(&mut self.page_nodes, index, Some(durable))
-            .map_err(|_| {
-                crate::NodePromotionError::Values(crate::PromotionError::AllocationFailed)
-            })?;
-        self.page.clear_output_box();
-        #[cfg(feature = "profiling")]
-        crate::measurement::record_page_output_on_demand_promotion();
-        Ok(())
     }
 
     pub fn assign_page_box(
@@ -1665,108 +1588,16 @@ impl<'a, G> CommandContext<'a, G> {
         value: Option<PageListId>,
         scope: AssignmentScope,
     ) -> Result<(), crate::NodePromotionError> {
-        self.promote_output_box_if_needed(index)?;
-        let durable = value
-            .map(|root| self.page_nodes.copy_page_root_to_durable(root))
-            .transpose()
-            .map_err(crate::NodePromotionError::Nodes)?;
         let current_level = self.admitted.state_ref().current_level();
         let group_save_position = self.admitted.state_ref().save_stack_order_position();
-        self.durable_boxes
-            .assign_with_group_position(
-                &mut self.page_nodes,
-                index,
-                durable,
-                scope,
-                current_level,
-                group_save_position,
-            )
-            .map_err(|_| crate::NodePromotionError::Values(crate::PromotionError::AllocationFailed))
-    }
-
-    /// Publishes an ordinary box/form construction as a durable owner.
-    ///
-    /// The construction mark proves that a self-contained suffix may be
-    /// detached and rebranded without changing node addresses. An
-    /// interleaved prefix child takes the one explicit structural-copy
-    /// fallback in [`PageMaterialArena`].
-    pub fn assign_built_page_box(
-        &mut self,
-        index: u16,
-        value: Option<PageListId>,
-        build: crate::node_region::PageClosureBuildMark,
-        scope: AssignmentScope,
-        origin: crate::page_node_arena::BuiltBoxOrigin,
-    ) -> Result<(), crate::NodePromotionError> {
-        // TeX82 §977 plus e-TeX change [44.977] lets `\vsplit` update the
-        // split-discard root while constructing the box returned to `\setbox`.
-        // That side effect remains page-owned when the result becomes durable.
-        let durable = match value {
-            Some(root) => Some(
-                self.page_nodes
-                    .finish_built_page_root_to_durable_preserving_roots(
-                        build,
-                        root,
-                        self.page.payload_root_lists(),
-                        origin,
-                    )
-                    .map_err(crate::NodePromotionError::Nodes)?,
-            ),
-            None => {
-                self.page_nodes
-                    .cancel_closure_build(build)
-                    .map_err(crate::NodePromotionError::Nodes)?;
-                None
-            }
-        };
-        let current_level = self.admitted.state_ref().current_level();
-        let group_save_position = self.admitted.state_ref().save_stack_order_position();
-        self.durable_boxes
-            .assign_with_group_position(
-                &mut self.page_nodes,
-                index,
-                durable,
-                scope,
-                current_level,
-                group_save_position,
-            )
-            .map_err(|_| crate::NodePromotionError::Values(crate::PromotionError::AllocationFailed))
-    }
-
-    /// Assigns a box whose original wrapper was consumed from an older
-    /// isolated page interval. The operation journal owns the reverse loan
-    /// until the command commits.
-    pub fn assign_interleaved_page_box(
-        &mut self,
-        index: u16,
-        root: crate::page_node_arena::PageListId,
-        metadata: crate::page_node_arena::PageBoxMigrationMetadata,
-        reset_shift: bool,
-        build: crate::node_region::PageClosureBuildMark,
-        scope: AssignmentScope,
-    ) -> Result<(), crate::NodePromotionError> {
-        self.page_nodes
-            .cancel_closure_build(build)
-            .map_err(crate::NodePromotionError::Nodes)?;
-        let (durable, loan) = self
-            .page_nodes
-            .finish_interleaved_page_box(root, metadata, reset_shift)
-            .map_err(crate::NodePromotionError::Nodes)?;
-        let current_level = self.admitted.state_ref().current_level();
-        let group_save_position = self.admitted.state_ref().save_stack_order_position();
-        self.durable_boxes
-            .assign_with_page_loan(
-                &mut self.page_nodes,
-                index,
-                crate::env::PageBoxAssignment {
-                    closure: durable,
-                    loan,
-                },
-                scope,
-                current_level,
-                group_save_position,
-            )
-            .map_err(|_| crate::NodePromotionError::Values(crate::PromotionError::AllocationFailed))
+        self.durable_boxes.assign(
+            index,
+            value,
+            matches!(scope, AssignmentScope::Global),
+            current_level,
+            group_save_position,
+        );
+        Ok(())
     }
 
     pub fn assign_page_box_global(
@@ -1777,19 +1608,12 @@ impl<'a, G> CommandContext<'a, G> {
         self.assign_page_box(index, Some(value), AssignmentScope::Global)
     }
 
-    /// Installs TeX82 §1016's automatically packaged box 255 as a root of
-    /// its already-owning page region. Ordinary register assignment remains
-    /// durable; only the page-output handoff uses this zero-copy seam.
     pub fn install_page_output_box(
         &mut self,
         value: PageListId,
     ) -> Result<(), crate::NodePromotionError> {
         debug_assert!(self.durable_boxes.metadata(u16::from(u8::MAX)).is_none());
-        self.page
-            .install_output_box(&self.page_nodes, value)
-            .map_err(crate::NodePromotionError::Nodes)?;
-        #[cfg(feature = "profiling")]
-        self.page_nodes.record_page_output_pool_census();
+        self.durable_boxes.replace(u16::from(u8::MAX), Some(value));
         Ok(())
     }
 
@@ -1798,231 +1622,20 @@ impl<'a, G> CommandContext<'a, G> {
         index: u16,
         value: PageListId,
     ) -> Result<(), crate::NodePromotionError> {
-        self.promote_output_box_if_needed(index)?;
-        let durable = self
-            .page_nodes
-            .copy_page_root_to_durable(value)
-            .map_err(crate::NodePromotionError::Nodes)?;
-        self.durable_boxes
-            .replace(&mut self.page_nodes, index, Some(durable))
-            .map_err(|_| crate::NodePromotionError::Values(crate::PromotionError::AllocationFailed))
+        self.durable_boxes.replace(index, Some(value));
+        Ok(())
     }
 
-    /// Obtains TeX's logical box copy as a page coordinate.
-    ///
-    /// The durable owner stays in eqtb and the shared recursive walker builds
-    /// TeX's independent page-lifetime copy.
     pub fn copy_box_to_page(&mut self, index: u16) -> Option<PageListId> {
-        if index == u16::from(u8::MAX) && !self.page.output_box().is_empty() {
-            self.promote_output_box_if_needed(index)
-                .expect("output-box copy promotion");
-        }
-        self.durable_boxes
-            .copy_to_page(&mut self.page_nodes, index)
-            .expect("box copy allocation")
+        self.durable_boxes.copy_to_page(index)
     }
 
     pub fn take_box_to_page(&mut self, index: u16) -> Option<PageListId> {
-        if index == u16::from(u8::MAX) {
-            let root = self.page.take_output_box();
-            if !root.is_empty() {
-                #[cfg(feature = "profiling")]
-                crate::measurement::record_page_output_zero_copy_take();
-                return Some(root);
-            }
-        }
-        self.durable_boxes
-            .take_to_page(&mut self.page_nodes, index)
-            .expect("box transfer allocation")
-    }
-
-    /// Transfers an exclusively current register box straight to another
-    /// register's binding. The output-box page carrier and checkpoint-retained
-    /// source keep their existing paths.
-    pub fn begin_unique_box_register_take(
-        &mut self,
-        source: u16,
-        destination: u16,
-    ) -> Result<Option<UniqueBoxRegisterTake>, crate::NodePromotionError> {
-        if !self.can_take_unique_box_source(source) {
-            return Ok(None);
-        }
-        self.promote_output_box_if_needed(destination)?;
-        Ok(self
-            .durable_boxes
-            .begin_unique_register_take(source, destination))
-    }
-
-    pub fn finish_unique_box_register_take(
-        &mut self,
-        take: UniqueBoxRegisterTake,
-        destination: u16,
-        scope: AssignmentScope,
-    ) -> Result<(), crate::NodePromotionError> {
-        let current_level = self.admitted.state_ref().current_level();
-        let group_save_position = self.admitted.state_ref().save_stack_order_position();
-        self.durable_boxes
-            .finish_unique_register_take(
-                &mut self.page_nodes,
-                take,
-                destination,
-                scope,
-                current_level,
-                group_save_position,
-            )
-            .map_err(|_| crate::NodePromotionError::Values(crate::PromotionError::AllocationFailed))
-    }
-
-    /// Whether the current durable box can be consumed without preserving it
-    /// for checkpoint history or a live page-output carrier.
-    #[must_use]
-    pub fn can_take_unique_box_source(&self, source: u16) -> bool {
-        (source != u16::from(u8::MAX) || self.page.output_box().is_empty())
-            && self.durable_boxes.has_unique_current(source)
-    }
-
-    /// Whether `\setbox<index>=\copy<index>` in `scope` can move the
-    /// register's closure instead of copying it.
-    ///
-    /// TeX82 §1077 assigns the copy with `eq_define` or `geq_define`. When
-    /// that assignment destroys rather than saves the old binding, the old
-    /// box is unobservable afterwards, so moving the source into its own
-    /// binding leaves exactly the state the copy would. `\tracingassigns`
-    /// reports the old value before the change and keeps the copying path.
-    #[must_use]
-    pub fn self_copy_moves_box_register(&self, index: u16, scope: AssignmentScope) -> bool {
-        self.int_param(IntParam::TRACING_ASSIGNS) <= 0
-            && self.durable_boxes.assignment_destroys_binding(
-                index,
-                scope,
-                self.admitted.state_ref().current_level(),
-            )
-            && self.can_take_unique_box_source(index)
-    }
-
-    /// A live box 255 carrier can consume its unretained page region only
-    /// through the actual PageBuilder slot and a mode-root preflight.
-    #[must_use]
-    pub fn can_assign_output_carrier_take(&self, source: u16) -> bool {
-        source == u16::from(u8::MAX)
-            && !self.page.output_box().is_empty()
-            && self.page_nodes.can_take_output_carrier()
-            && !self.durable_boxes.has_pending_page_region_loan()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn testing_reject_output_carrier_after_seal(&mut self) {
-        self.page_nodes.testing_reject_output_after_seal();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn testing_fail_next_box_history_copy(&mut self) {
-        self.durable_boxes.testing_fail_next_history_copy();
-    }
-
-    /// Formats the source and destination before the page carrier moves.
-    /// The destination's diagnostic is deliberately read from the durable
-    /// shadow for box 255, because TeX clears that page source first.
-    pub fn output_carrier_assignment_trace_text(&mut self, destination: u16) -> (String, String) {
-        let source = self.page.output_box();
-        assert!(!source.is_empty(), "output carrier trace has a live source");
-        let new_text = self.box_assignment_trace_text(Some(source));
-        let old = if destination == u16::from(u8::MAX) {
-            self.durable_boxes
-                .copy_to_page(&mut self.page_nodes, destination)
-                .expect("box trace copy allocation")
-        } else {
-            self.copy_box_to_page(destination)
-        };
-        (self.box_assignment_trace_text(old), new_text)
-    }
-
-    pub fn assign_output_carrier_take(
-        &mut self,
-        modes: crate::page::ModeListRegionPreflight,
-        destination: u16,
-        scope: AssignmentScope,
-    ) -> Result<(), crate::page_node_arena::OutputCarrierTakeError> {
-        if !self.can_assign_output_carrier_take(u16::from(u8::MAX)) {
-            return Err(crate::page_node_arena::OutputCarrierTakeError::Promotion(
-                crate::NodePromotionError::Nodes(ForkArenaError::InvalidRegion),
-            ));
-        }
-        let assignment = self
-            .page_nodes
-            .take_output_carrier_to_durable(self.page, modes)?;
-        let current_level = self.admitted.state_ref().current_level();
-        let group_save_position = self.admitted.state_ref().save_stack_order_position();
-        self.durable_boxes
-            .assign_output_carrier(
-                &mut self.page_nodes,
-                self.page,
-                OutputCarrierTarget {
-                    index: destination,
-                    scope,
-                    current_level,
-                    group_save_position,
-                },
-                assignment,
-            )
-            .map_err(|_| {
-                crate::page_node_arena::OutputCarrierTakeError::Promotion(
-                    crate::NodePromotionError::Values(crate::PromotionError::AllocationFailed),
-                )
-            })
-    }
-
-    /// Classifies a declined direct take at the same scanner boundary that
-    /// supplies the built-box origin. The label is carried to the eventual
-    /// structural fallback, so unrelated empty-register probes are excluded.
-    #[cfg(feature = "profiling")]
-    pub fn profile_box_register_take_decline(
-        &self,
-        source: u16,
-        mode_roots_clear: bool,
-        replay_boxes_clear: bool,
-    ) -> crate::page_node_arena::BuiltBoxOrigin {
-        use crate::page_node_arena::BuiltBoxOrigin;
-        if source == u16::from(u8::MAX) && !self.page.output_box().is_empty() {
-            match self.page_nodes.output_history_probe() {
-                crate::page_node_arena::PageOutputHistoryProbe::RetainedPage => {
-                    BuiltBoxOrigin::SetBoxRegisterTakeOutputRetainedPage
-                }
-                crate::page_node_arena::PageOutputHistoryProbe::PendingSuccessor => {
-                    BuiltBoxOrigin::SetBoxRegisterTakeOutputPendingSuccessor
-                }
-                crate::page_node_arena::PageOutputHistoryProbe::Unavailable => {
-                    BuiltBoxOrigin::SetBoxRegisterTakeOutputCarrier
-                }
-                crate::page_node_arena::PageOutputHistoryProbe::Ready => {
-                    if !mode_roots_clear {
-                        BuiltBoxOrigin::SetBoxRegisterTakeOutputModeRoots
-                    } else if !replay_boxes_clear {
-                        BuiltBoxOrigin::SetBoxRegisterTakeOutputActiveBox
-                    } else if self.durable_boxes.has_pending_page_region_loan() {
-                        BuiltBoxOrigin::SetBoxRegisterTakeOutputPendingLoan
-                    } else if self.page.has_output_successor_build() {
-                        BuiltBoxOrigin::SetBoxRegisterTakeOutputReadyArmed
-                    } else {
-                        BuiltBoxOrigin::SetBoxRegisterTakeOutputReadyUnarmed
-                    }
-                }
-            }
-        } else if self.durable_boxes.value(source).is_some() {
-            BuiltBoxOrigin::SetBoxRegisterTakeRetainedDurable
-        } else {
-            BuiltBoxOrigin::SetBoxRegisterTakeMissingSource
-        }
+        self.durable_boxes.take_to_page(index)
     }
 
     pub fn clear_box_preserving_level(&mut self, index: u16) {
-        if index == u16::from(u8::MAX) && !self.page.output_box().is_empty() {
-            self.page.clear_output_box();
-            return;
-        }
-        self.durable_boxes
-            .replace(&mut self.page_nodes, index, None)
-            .expect("void box replacement cannot allocate");
+        self.durable_boxes.replace(index, None);
     }
 
     #[inline(always)]
@@ -2242,11 +1855,10 @@ impl<'a, G> CommandContext<'a, G> {
         &mut self,
         kind: crate::GroupKind,
     ) -> Result<crate::GroupRestorations<G>, StateError> {
-        let restored = self.admitted.state().end_group_with_boxes(
-            kind,
-            self.durable_boxes,
-            &mut self.page_nodes,
-        )?;
+        let restored = self
+            .admitted
+            .state()
+            .end_group_with_boxes(kind, self.durable_boxes)?;
         self.admitted.end_definition_group();
         // Closing a save level replays an ordered environment-journal suffix.
         // That timeline mutation cannot be validated from the individual live
@@ -2278,21 +1890,14 @@ impl<'a, G> CommandContext<'a, G> {
         )
     }
 
+    fn box_list_root(&self, index: u16) -> Option<PageListId> {
+        self.durable_boxes.value(index).cloned()
+    }
+
     #[must_use]
     pub fn box_kind(&self, index: u16) -> Option<CommandBoxKind> {
-        if index == u16::from(u8::MAX) {
-            let root = self.page.output_box();
-            if !root.is_empty() {
-                let list = self.page_nodes.node_cursor(root).ok()?;
-                return match (list.len(), list.get(0)) {
-                    (1, Some(crate::NodeView::HList(_))) => Some(CommandBoxKind::Horizontal),
-                    (1, Some(crate::NodeView::VList(_))) => Some(CommandBoxKind::Vertical),
-                    _ => None,
-                };
-            }
-        }
-        let owner = self.durable_boxes.value(index)?;
-        let list = self.page_nodes.durable_list(owner).ok()?;
+        let root = self.box_list_root(index)?;
+        let list = root.cursor();
         match (list.len(), list.get(0)) {
             (1, Some(crate::NodeView::HList(_))) => Some(CommandBoxKind::Horizontal),
             (1, Some(crate::NodeView::VList(_))) => Some(CommandBoxKind::Vertical),
@@ -2302,26 +1907,17 @@ impl<'a, G> CommandContext<'a, G> {
 
     /// Renders TeX82 §252's compact box-register assignment value.
     #[must_use]
-    pub fn box_assignment_trace_text(&self, value: Option<PageListId>) -> String {
+    pub fn box_assignment_trace_text(&self, value: Option<&PageListId>) -> String {
         let Some(value) = value else {
             return "void".to_owned();
         };
-        let list = self
-            .page_node_list(value)
-            .expect("box assignment root belongs to the admitted page arena");
-        let (kind, node) = match (list.len(), list.nodes().first()) {
+        let list = value.cursor();
+        let (kind, node) = match (list.len(), list.first()) {
             (1, Some(crate::node_view::NodeView::HList(node))) => ("hbox", node),
             (1, Some(crate::node_view::NodeView::VList(node))) => ("vbox", node),
             _ => return "void".to_owned(),
         };
-        let abbreviated_children = if self
-            .page_node_list(node.children)
-            .is_ok_and(|children| !children.is_empty())
-        {
-            " []"
-        } else {
-            ""
-        };
+        let abbreviated_children = if !node.children.is_empty() { " []" } else { "" };
         let glue_setting = box_glue_setting_text(&node);
         let shift = if node.shift.raw() != 0 {
             format!(", shifted {}", crate::scaled::print_scaled(node.shift))
@@ -2350,23 +1946,8 @@ impl<'a, G> CommandContext<'a, G> {
 
     #[must_use]
     pub fn box_dimension(&self, index: u16, dimension: BoxDimension) -> Option<Scaled> {
-        if index == u16::from(u8::MAX) {
-            let root = self.page.output_box();
-            if !root.is_empty() {
-                let list = self.page_nodes.node_cursor(root).ok()?;
-                let node = match (list.len(), list.get(0)) {
-                    (1, Some(crate::NodeView::HList(node) | crate::NodeView::VList(node))) => node,
-                    _ => return None,
-                };
-                return Some(match dimension {
-                    BoxDimension::Width => node.width,
-                    BoxDimension::Height => node.height,
-                    BoxDimension::Depth => node.depth,
-                });
-            }
-        }
-        let owner = self.durable_boxes.value(index)?;
-        let list = self.page_nodes.durable_list(owner).ok()?;
+        let root = self.box_list_root(index)?;
+        let list = root.cursor();
         let node = match (list.len(), list.get(0)) {
             (1, Some(crate::NodeView::HList(node) | crate::NodeView::VList(node))) => node,
             _ => return None,
@@ -2378,43 +1959,25 @@ impl<'a, G> CommandContext<'a, G> {
         })
     }
 
-    /// TeX82 §1055 changes the current box node itself, without assigning a
-    /// new register binding or recursively copying its child closure.
     pub fn set_box_dimension(
         &mut self,
         index: u16,
         dimension: BoxDimension,
         value: Scaled,
     ) -> bool {
-        if index == u16::from(u8::MAX) && !self.page.output_box().is_empty() {
-            let inverse = self
-                .page
-                .set_output_box_dimension(&mut self.page_nodes, dimension, value)
-                .expect("page-owned output box has an exclusive root wrapper");
-            if let Some(inverse) = inverse {
-                self.durable_boxes.record_page_output_box_dimension(inverse);
-            }
-            return true;
-        }
         self.durable_boxes
-            .set_box_dimension(&mut self.page_nodes, index, dimension, value)
-            .expect("durable box root dimension mutation")
+            .set_box_dimension(index, dimension, value)
     }
 
     #[must_use]
     pub fn box_margin_kern(&self, index: u16, side: crate::node::MarginKernSide) -> Option<Scaled> {
-        if index == u16::from(u8::MAX) && !self.page.output_box().is_empty() {
-            return self.page_output_box_margin_kern(side);
-        }
-        let owner = self.durable_boxes.value(index)?;
-        let list = self.page_nodes.durable_list(owner).ok()?;
-        let children = match (list.len(), list.get(0)) {
-            (1, Some(crate::NodeView::HList(node))) => self
-                .page_nodes
-                .durable_child_list(owner, node.children)
-                .ok()?,
+        let root = self.box_list_root(index)?;
+        let list = root.cursor();
+        let children_list = match (list.len(), list.get(0)) {
+            (1, Some(crate::NodeView::HList(node))) => node.children,
             _ => return None,
         };
+        let children = children_list.cursor();
         let skippable = |node: crate::NodeView<'_>| match node {
             // pdftex.web's `left_margin_kern_code` and
             // `right_margin_kern_code` walk past `cp_skipable` nodes and the
@@ -3155,51 +2718,6 @@ impl<'a, G> CommandContext<'a, G> {
                     crate::font::CharTag::Extensible(_) => 4,
                 }),
             _ => 0,
-        }
-    }
-
-    fn page_output_box_margin_kern(&self, side: crate::node::MarginKernSide) -> Option<Scaled> {
-        let root = self.page.output_box();
-        let list = self.page_node_list(root).ok()?;
-        let children = match (list.len(), list.nodes().first()) {
-            (1, Some(crate::NodeView::HList(node))) => self.page_node_list(node.children).ok()?,
-            _ => return None,
-        };
-        let skippable = |node: crate::NodeView<'_>| match node {
-            crate::NodeView::Glue { spec, kind, .. } => {
-                spec == crate::glue::GlueSpec::ZERO
-                    || matches!(
-                        (side, kind),
-                        (
-                            crate::node::MarginKernSide::Left,
-                            crate::node::GlueKind::LeftSkip
-                        ) | (
-                            crate::node::MarginKernSide::Right,
-                            crate::node::GlueKind::RightSkip
-                        )
-                    )
-            }
-            crate::NodeView::Penalty(_) | crate::NodeView::Direction(_) => true,
-            _ => false,
-        };
-        let selected = match side {
-            crate::node::MarginKernSide::Left => children
-                .nodes()
-                .iter()
-                .find(|node| !skippable((*node).clone())),
-            crate::node::MarginKernSide::Right => children
-                .nodes()
-                .iter()
-                .rev()
-                .find(|node| !skippable((*node).clone())),
-        }?;
-        match selected {
-            crate::NodeView::MarginKern {
-                amount,
-                side: node_side,
-                ..
-            } if node_side == side => Some(amount),
-            _ => None,
         }
     }
 
@@ -4270,24 +3788,19 @@ fn box_glue_setting_text<List>(node: &crate::node::BoxNode<List>) -> String {
 }
 
 fn page_list_semantic_id<G>(
-    page_nodes: &PageMaterialArena<'_>,
     fonts: &FontStore,
     admitted: &crate::stores::AdmittedStateMut<'_, G>,
-    root: PageListId,
+    root: &PageListId,
 ) -> crate::state_hash::StateHashFragment {
     struct PageSemanticHasher<'a, G> {
-        page_nodes: &'a PageMaterialArena<'a>,
         fonts: &'a FontStore,
         admitted: &'a crate::stores::AdmittedStateMut<'a, G>,
         hasher: crate::state_hash::StateHasher,
     }
 
     impl<G> PageSemanticHasher<'_, G> {
-        fn list(&mut self, root: PageListId) {
-            let list = self
-                .page_nodes
-                .node_cursor(root)
-                .expect("PDF form root belongs to the live page arena");
+        fn list(&mut self, root: &PageListId) {
+            let list = root.cursor();
             self.hasher.usize(list.len());
             list.for_each(|node| self.node(node));
         }
@@ -4304,7 +3817,7 @@ fn page_list_semantic_id<G>(
         fn node(&mut self, node: crate::NodeView<'_>) {
             node.visit_semantic_node_lists(|child| {
                 self.hasher.tag(0xf0);
-                self.list(*child);
+                self.list(child);
             });
             let mut value = node.to_owned();
             value.visit_node_lists_mut(|child| *child = PageListId::empty());
@@ -4332,7 +3845,6 @@ fn page_list_semantic_id<G>(
     }
 
     let mut projection = PageSemanticHasher {
-        page_nodes,
         fonts,
         admitted,
         hasher: crate::state_hash::StateHasher::new_exact(0x7064_665f_666f_726d),

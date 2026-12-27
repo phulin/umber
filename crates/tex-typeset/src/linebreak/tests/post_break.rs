@@ -42,7 +42,7 @@ fn chosen_discretionary_transplants_nonempty_pre_and_post_lists() {
         &nodes,
         &breaks,
         PostLineBreakParams {
-            empty_list: empty,
+            empty_list: empty.clone(),
             left_skip: zero,
             right_skip: zero,
             interline_penalty: 0,
@@ -320,9 +320,9 @@ fn post_line_break_retains_materialized_unbroken_discretionary_replacement_count
         rule(3),
         Node::Disc {
             kind: DiscKind::AutomaticHyphen,
-            pre: empty,
-            post: empty,
-            replace: replacement,
+            pre: empty.clone(),
+            post: empty.clone(),
+            replace: replacement.clone(),
             physical_replace_count: 1,
         },
         Node::Penalty(10_000),
@@ -442,7 +442,7 @@ fn post_line_break_omits_only_zero_leftskip() {
         &nodes,
         &breaks,
         PostLineBreakParams {
-            empty_list: empty,
+            empty_list: empty.clone(),
             left_skip: zero,
             right_skip: zero,
             interline_penalty: 0,

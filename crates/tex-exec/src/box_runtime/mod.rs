@@ -10,8 +10,7 @@ mod packaging;
 mod vsplit;
 
 pub(crate) use packaging::{
-    RemovedLastBox, first_box_node, hpack_page_list_with_diagnostics, hpack_with_overfull_rule,
-    take_last_box, take_last_box_with_segment,
+    first_box_node, hpack_page_list_with_diagnostics, hpack_with_overfull_rule, take_last_box,
 };
 pub(crate) use vsplit::split_vbox_register;
 
@@ -25,9 +24,9 @@ pub(crate) use leaders::{
     append_leader_contribution, leader_glue_kind, payload_from_node, take_register_payload,
 };
 pub(crate) use material::{
-    append_box_node_to_current_list, append_box_node_with_segment, append_generated_inline_box,
-    apply_box_shift_delta, execute_delete_last, execute_scanned_saved_vertical_discards,
-    execute_scanned_unbox_with_error_context, split_hpack_migrations,
+    append_box_node_to_current_list, apply_box_shift_delta, execute_delete_last,
+    execute_scanned_saved_vertical_discards, execute_scanned_unbox_with_error_context,
+    split_hpack_migrations,
 };
 
 pub(crate) use hmode::{indent_in_hmode, norm_min};

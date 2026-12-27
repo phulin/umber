@@ -91,7 +91,7 @@ fn recover_frozen_texxet_directions<G>(
         return (list, None);
     }
     let nodes = stores
-        .page_node_list(list)
+        .page_node_list(&list)
         .expect("packing input belongs to the live page arena")
         .nodes();
     let mut expected = Vec::new();
@@ -126,7 +126,7 @@ fn recover_frozen_texxet_directions<G>(
     let mut start = 0;
     for index in extra_indices {
         if start < index {
-            pieces.push(stores.slice_page_node_sequence(list, start..index));
+            pieces.push(stores.slice_page_node_sequence(&list, start..index));
         }
         pieces.push(stores.construct_page_node(|destination| {
             destination.kern(Scaled::from_raw(0), KernKind::Explicit);
@@ -134,7 +134,7 @@ fn recover_frozen_texxet_directions<G>(
         start = index + 1;
     }
     if start < source_len {
-        pieces.push(stores.slice_page_node_sequence(list, start..source_len));
+        pieces.push(stores.slice_page_node_sequence(&list, start..source_len));
     }
     if missing != 0 {
         let mut directions = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
@@ -165,7 +165,7 @@ pub(crate) fn report_hpack<G>(
         context,
         PackedDirection::Horizontal,
         &packed.diagnostics,
-        &tex_state::node::Node::HList(packed.node),
+        &tex_state::node::Node::HList(packed.node.clone()),
         DiagnosticListLayout::FrozenList,
     );
     if let Some((missing, extra)) = lr_problems {
@@ -175,7 +175,7 @@ pub(crate) fn report_hpack<G>(
             context,
             missing,
             extra,
-            &Node::HList(packed.node),
+            &Node::HList(packed.node.clone()),
             DiagnosticListLayout::FrozenList,
         );
     }
@@ -204,7 +204,7 @@ pub(crate) fn vpack<G>(
         context,
         PackedDirection::Vertical,
         &packed.diagnostics,
-        &tex_state::node::Node::VList(packed.node),
+        &tex_state::node::Node::VList(packed.node.clone()),
         DiagnosticListLayout::FrozenList,
     );
     packed
@@ -230,7 +230,7 @@ pub(crate) fn vtop<G>(
         spec,
         params,
     );
-    let children = packed.node.children;
+    let children = packed.node.children.clone();
     tex_typeset::readjust_vtop(
         &crate::typeset_context::TypesetContext::new(stores),
         &children,

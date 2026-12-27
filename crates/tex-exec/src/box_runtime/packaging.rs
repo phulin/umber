@@ -3,22 +3,13 @@
 use tex_state::CommandContext;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::node::Node;
-use tex_state::page_node_arena::{PageBoxMigrationMetadata, PageListId};
+use tex_state::page_node_arena::PageListId;
 use tex_typeset::{PackDiagnostic, PackSpec};
 
 use crate::packing_params::hpack_params;
 use crate::{ExecError, Mode, ModeNest};
 
 use super::hmode::flush_pending_hchars;
-
-/// A box removed by TeX's `\lastbox`, with its original page root only when
-/// the mode-list owner consumed one directly.
-pub(crate) struct RemovedLastBox {
-    pub(crate) node: Node,
-    pub(crate) root: Option<PageListId>,
-    pub(crate) migration_metadata: Option<PageBoxMigrationMetadata>,
-    pub(crate) shift_reset: bool,
-}
 
 pub(crate) fn take_last_box<G, F>(
     nest: &mut ModeNest,
@@ -27,22 +18,6 @@ pub(crate) fn take_last_box<G, F>(
     fuel: &mut tex_command::CommandFuel,
     error_context: F,
 ) -> Result<Option<Node>, ExecError>
-where
-    F: FnOnce(&CommandContext<'_, G>) -> Result<String, ExecError>,
-{
-    take_last_box_with_segment(nest, stores, diagnostic_effects, fuel, error_context)
-        .map(|removed| removed.map(|removed| removed.node))
-}
-
-/// Returns an exclusively removed tail's original root and construction
-/// segment when the mode-list owner can prove that both describe this box.
-pub(crate) fn take_last_box_with_segment<G, F>(
-    nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
-    diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
-    error_context: F,
-) -> Result<Option<RemovedLastBox>, ExecError>
 where
     F: FnOnce(&CommandContext<'_, G>) -> Result<String, ExecError>,
 {
@@ -88,22 +63,9 @@ where
                 return Ok(None);
             }
             let removed = stores.remove_page_contribution_range(tail.removal_range());
-            let root = removed.list();
-            let original = stores.page_carrier_node(&removed).to_owned();
-            let shift_reset = matches!(
-                original,
-                Node::HList(ref boxed) | Node::VList(ref boxed)
-                    if boxed.shift != tex_state::scaled::Scaled::from_raw(0)
-            );
-            let migration_metadata = stores.page_box_migration_metadata(root);
             let result = reset_removed_box_shift(stores.page_carrier_node(&removed));
             stores.discard_page_node(removed);
-            Ok(result.map(|node| RemovedLastBox {
-                node,
-                root: Some(root),
-                migration_metadata,
-                shift_reset,
-            }))
+            Ok(result)
         }
         Mode::InternalVertical | Mode::Horizontal | Mode::RestrictedHorizontal => {
             let current_list = nest.current_list();
@@ -123,25 +85,11 @@ where
             let removed = nest
                 .current_list_mutation()
                 .remove_node_range(stores, range);
-            let migration_metadata = stores.page_box_migration_metadata(removed);
-            let node = stores
-                .page_node_list(removed)
-                .expect("removed last-box range belongs to the live page arena")
-                .nodes()
+            let node = removed
+                .cursor()
                 .first()
                 .expect("effective-tail removal contains its box node");
-            let zero_shift = match node.to_owned() {
-                Node::HList(box_node) | Node::VList(box_node) => {
-                    box_node.shift == tex_state::scaled::Scaled::from_raw(0)
-                }
-                _ => false,
-            };
-            Ok(reset_removed_box_shift(node).map(|node| RemovedLastBox {
-                node,
-                root: Some(removed),
-                migration_metadata,
-                shift_reset: !zero_shift,
-            }))
+            Ok(reset_removed_box_shift(node))
         }
     }
 }
@@ -199,14 +147,14 @@ pub(crate) fn hpack_with_overfull_rule<G>(
             destination.rule(Some(params.overfull_rule), None, None);
         });
         packed.node.children = stores
-            .compose_page_node_sequences(&[packed.node.children, overfull_rule]);
+            .compose_page_node_sequences(&[packed.node.children.clone(), overfull_rule]);
     }
     // TeX82 §§115/162 stores a discretionary's replacement as the
     // physical nodes immediately following the disc node. Umber keeps that
     // material in `replace` so semantic list traversal cannot count it twice;
     // retain the physical projection separately for §182's diagnostic walk.
     if let Some(diagnostic_children) =
-        physical_discretionary_projection(stores, packed.node.children)
+        physical_discretionary_projection(stores, &packed.node.children)
     {
         packed.node.diagnostic_children = Some(diagnostic_children);
     }
@@ -232,40 +180,33 @@ pub(crate) fn hpack_page_list_with_diagnostics<G>(
     let (mut diagnostic_children, _) = diagnostic_children
         .map(|nodes| recover_texxet_directions_list(stores, nodes, direction_scratch))
         .unzip();
-    let mut packed =
-        crate::packing_params::hpack_prepared_unreported(stores, geometry, children, spec, params);
+    let mut packed = crate::packing_params::hpack_prepared_unreported(
+        stores,
+        geometry,
+        children.clone(),
+        spec,
+        params,
+    );
     if !packed.node.children.is_empty()
         && params.overfull_rule.raw() > 0
         && packed.diagnostics.iter().any(|diagnostic| {
             matches!(diagnostic, PackDiagnostic::Overfull { excess } if *excess > params.hfuzz)
         })
     {
-        let mut generated = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-        stores.open_page_active_list(&mut generated);
-        stores.push_page_active_list(
-            &mut generated,
-            Node::Rule {
-                width: Some(params.overfull_rule),
-                height: None,
-                depth: None,
-            },
-        );
-        let generated = stores.finalize_page_active_list(&mut generated);
-        let mut output = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-        stores.open_page_active_list(&mut output);
-        stores.append_page_active_list(&mut output, packed.node.children);
-        stores.append_page_active_list(&mut output, generated);
-        packed.node.children = stores.finalize_page_active_list(&mut output);
+        let generated = stores.publish_page_nodes(vec![Node::Rule {
+            width: Some(params.overfull_rule),
+            height: None,
+            depth: None,
+        }]);
+        let prev = std::mem::take(&mut packed.node.children);
+        packed.node.children = stores.append_page_nodes(prev, generated.clone());
         if let Some(physical) = diagnostic_children {
-            let mut output = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-            stores.open_page_active_list(&mut output);
-            stores.append_page_active_list(&mut output, physical);
-            stores.append_page_active_list(&mut output, generated);
-            diagnostic_children = Some(stores.finalize_page_active_list(&mut output));
+            diagnostic_children = Some(stores.append_page_nodes(physical, generated));
         }
     }
     let short_diagnostic_children = diagnostic_children
-        .map(|physical| project_short_diagnostic_discs_list(stores, physical, children));
+        .as_ref()
+        .map(|physical| project_short_diagnostic_discs_list(stores, physical, &children));
     let diagnostic_list_layout = crate::pack_report::DiagnosticListLayout::FrozenList;
     packed.node.allocator_high_cell_overlap = if diagnostic_children.is_some() {
         allocator_high_cell_overlap
@@ -275,8 +216,8 @@ pub(crate) fn hpack_page_list_with_diagnostics<G>(
     packed.node.diagnostic_children = diagnostic_children;
     stores.set_last_badness(packed.badness);
     let diagnostic_box = tex_state::node::BoxNode {
-        children: short_diagnostic_children.unwrap_or(packed.node.children),
-        ..packed.node
+        children: short_diagnostic_children.unwrap_or_else(|| packed.node.children.clone()),
+        ..packed.node.clone()
     };
     crate::pack_report::report_pack_diagnostics(
         stores,
@@ -284,7 +225,7 @@ pub(crate) fn hpack_page_list_with_diagnostics<G>(
         context,
         crate::pack_report::PackedDirection::Horizontal,
         &packed.diagnostics,
-        &Node::HList(diagnostic_box),
+        &Node::HList(diagnostic_box.clone()),
         diagnostic_list_layout,
     );
     if let Some((missing, extra)) = lr_problems {
@@ -315,7 +256,7 @@ fn recover_texxet_directions_list<G>(
     let mut extra = 0usize;
     for index in 0..source.len() {
         let direction = stores
-            .page_node_list(source)
+            .page_node_list(&source)
             .expect("direction source belongs to the live page arena")
             .nodes()
             .get(index)
@@ -349,7 +290,7 @@ fn recover_texxet_directions_list<G>(
         if let Some(replacement) = replacement {
             stores.push_page_active_list(&mut output, replacement);
         } else {
-            stores.append_page_active_list_range(&mut output, source, index..index + 1);
+            stores.append_page_active_list_range(&mut output, &source, index..index + 1);
         }
     }
     let missing = expected.len();
@@ -364,8 +305,8 @@ fn recover_texxet_directions_list<G>(
 
 fn project_short_diagnostic_discs_list<G>(
     stores: &mut CommandContext<'_, G>,
-    physical: PageListId,
-    semantic: PageListId,
+    physical: &PageListId,
+    semantic: &PageListId,
 ) -> PageListId {
     let mut semantic_index = 0;
     let mut output = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
@@ -430,7 +371,7 @@ fn project_short_diagnostic_discs_list<G>(
 
 fn physical_discretionary_projection<G>(
     stores: &mut CommandContext<'_, G>,
-    children: tex_state::page_node_arena::PageListId,
+    children: &tex_state::page_node_arena::PageListId,
 ) -> Option<tex_state::page_node_arena::PageListId> {
     let nodes = stores
         .page_node_list(children)
@@ -470,8 +411,9 @@ pub(crate) fn first_box_node<G>(
     stores: &CommandContext<'_, G>,
     owner: Option<PageListId>,
 ) -> Option<Node> {
+    let owner = owner?;
     stores
-        .page_node_list(owner?)
+        .page_node_list(&owner)
         .ok()?
         .get(0)
         .map(|node| node.to_owned())

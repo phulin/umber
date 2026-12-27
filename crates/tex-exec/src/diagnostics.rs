@@ -781,7 +781,7 @@ enum ShowlistsNodes<'a> {
 
 fn showlists_level_nodes<'a, G>(
     stores: &'a CommandContext<'_, G>,
-    levels: &[crate::mode::ModeLevelSummary],
+    levels: &'a [crate::mode::ModeLevelSummary],
     index: usize,
 ) -> Option<ShowlistsNodes<'a>> {
     let level = &levels[index];

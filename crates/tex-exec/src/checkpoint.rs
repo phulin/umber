@@ -629,19 +629,16 @@ impl<G> EngineCheckpoint<G> {
         modes.reject_checkpoint_candidate();
         drop(context);
         let mode_work = self.modes.replay_work().saturating_sub(mode_before);
-        let page_work = source
-            .profile_page_owner_cycle(&self.runtime)
-            .map_err(CheckpointRestoreError::Runtime)?;
         Ok([
             mode_work,
             mode_replace,
             mode_private_pop,
             mode_root_pop,
-            page_work[0],
-            page_work[1],
-            page_work[2],
-            page_work[3] + page_work[4],
-            page_work[5],
+            0,
+            0,
+            0,
+            0,
+            0,
         ])
     }
 

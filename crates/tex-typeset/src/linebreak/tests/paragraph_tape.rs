@@ -10,8 +10,8 @@ fn paragraph_tape_analyzes_twenty_thousand_nested_replacements_iteratively() {
     for _ in 0..20_000 {
         replacement = universe.publish_page_nodes(&[Node::Disc {
             kind: DiscKind::Discretionary,
-            pre: empty,
-            post: empty,
+            pre: empty.clone(),
+            post: empty.clone(),
             replace: replacement,
             physical_replace_count: 0,
         }]);
@@ -19,8 +19,8 @@ fn paragraph_tape_analyzes_twenty_thousand_nested_replacements_iteratively() {
     let nodes = vec![
         Node::Disc {
             kind: DiscKind::Discretionary,
-            pre: empty,
-            post: empty,
+            pre: empty.clone(),
+            post: empty.clone(),
             replace: replacement,
             physical_replace_count: 0,
         },
@@ -184,7 +184,7 @@ fn owned_slice_and_composite_arena_paragraphs_agree() {
         .collect::<Vec<_>>();
     let sequence = universe.compose_page_node_sequences(&pieces);
     let arena_view = universe
-        .page_node_sequence(sequence)
+        .page_node_sequence(&sequence)
         .expect("paragraph resolves");
     let source_nodes = arena_view
         .iter()
@@ -226,7 +226,7 @@ fn owned_slice_and_composite_arena_paragraphs_agree() {
     }
     assert_eq!(
         universe
-            .page_node_sequence(sequence)
+            .page_node_sequence(&sequence)
             .expect("source remains live")
             .iter()
             .map(|node| node.to_owned())
@@ -257,7 +257,7 @@ fn coordinate_paragraph_tape_reborrows_arena_between_execution_steps() {
     ]);
     let sequence = universe.compose_page_node_sequences(&[left, right]);
     let line_params = params(12);
-    let tape = ParagraphTape::analyze_arena_id(&universe, sequence, &line_params);
+    let tape = ParagraphTape::analyze_arena_id(&universe, sequence.clone(), &line_params);
     let plan = break_hyphenated_tape(&universe, &tape, &line_params);
 
     // The tape owns only a coordinate and compact analysis scratch. The page
@@ -285,7 +285,7 @@ fn coordinate_paragraph_tape_reborrows_arena_between_execution_steps() {
     assert!(!lines.is_empty());
     assert_eq!(
         universe
-            .page_node_sequence(sequence)
+            .page_node_sequence(&sequence)
             .expect("coordinate source remains live")
             .iter()
             .map(|node| node.to_owned())
@@ -379,8 +379,8 @@ fn materialized_final_line_preserves_two_direct_and_four_frozen_lig_ptr_cells() 
     };
     let disc = |replace| Node::Disc {
         kind: DiscKind::AutomaticHyphen,
-        pre: empty,
-        post: empty,
+        pre: empty.clone(),
+        post: empty.clone(),
         replace,
         physical_replace_count: 1,
     };

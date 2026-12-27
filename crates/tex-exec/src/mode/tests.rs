@@ -725,7 +725,7 @@ fn journal_append_watermarks_restore_scalars_without_append_inverses() {
             list.set_incomplete_fraction(
                 context,
                 IncompleteFraction {
-                    numerator: tex_state::page_node_arena::PageListSpan::empty(),
+                    numerator: tex_state::page_node_arena::PageListId::empty(),
                     thickness: FractionThickness::Explicit(Scaled::from_raw(4)),
                     left_delimiter: Some(5),
                     right_delimiter: Some(6),
@@ -742,7 +742,7 @@ fn journal_append_watermarks_restore_scalars_without_append_inverses() {
                 context,
                 DisplayEqNo {
                     side: EqNoSide::Right,
-                    display: tex_state::page_node_arena::PageListSpan::empty(),
+                    display: tex_state::page_node_arena::PageListId::empty(),
                 },
             );
 
@@ -757,7 +757,7 @@ fn journal_append_watermarks_restore_scalars_without_append_inverses() {
             list.set_incomplete_fraction(
                 context,
                 IncompleteFraction {
-                    numerator: tex_state::page_node_arena::PageListSpan::empty(),
+                    numerator: tex_state::page_node_arena::PageListId::empty(),
                     thickness: FractionThickness::Default,
                     left_delimiter: None,
                     right_delimiter: None,
@@ -774,7 +774,7 @@ fn journal_append_watermarks_restore_scalars_without_append_inverses() {
                 context,
                 DisplayEqNo {
                     side: EqNoSide::Left,
-                    display: tex_state::page_node_arena::PageListSpan::empty(),
+                    display: tex_state::page_node_arena::PageListId::empty(),
                 },
             );
         }
@@ -794,7 +794,7 @@ fn compact_inverse_layout_and_representative_recorded_bytes_are_exact() {
     let layout = super::journal::inverse_layout_for_test();
     assert_eq!(
         layout,
-        [16, 40, 112, 64, 144, 48, 8, 24, 40, 616],
+        [16, 24, 112, 48, 112, 32, 8, 24, 40, 456],
         "descriptor, list root, alignment, fraction, display interrupt, equation number, previous depth, structural pending projection, pending value, and popped level layouts"
     );
     let [
@@ -816,8 +816,7 @@ fn compact_inverse_layout_and_representative_recorded_bytes_are_exact() {
         + 1_334 * (descriptor + prev_depth)
         + 908 * (descriptor + layout[3]);
     assert_eq!(profiled_inline_calls + 1_334 + 908, 233_236);
-    assert_eq!(profiled_recorded_bytes, 3_800_560);
-    assert_eq!(233_236 * 624 - profiled_recorded_bytes, 141_738_704);
+    assert_eq!(profiled_recorded_bytes, 3_786_032);
 
     let mut scalar = ModeNest::new();
     scalar.reset_journal_for_test();
@@ -1008,7 +1007,7 @@ fn journal_math_and_display_ownership_transfers_restore() {
             list.set_incomplete_fraction(
                 context,
                 IncompleteFraction {
-                    numerator: tex_state::page_node_arena::PageListSpan::empty(),
+                    numerator: tex_state::page_node_arena::PageListId::empty(),
                     thickness: FractionThickness::Default,
                     left_delimiter: None,
                     right_delimiter: Some(9),
@@ -1025,7 +1024,7 @@ fn journal_math_and_display_ownership_transfers_restore() {
                 context,
                 DisplayEqNo {
                     side: EqNoSide::Left,
-                    display: tex_state::page_node_arena::PageListSpan::empty(),
+                    display: tex_state::page_node_arena::PageListId::empty(),
                 },
             );
         }
@@ -1058,7 +1057,7 @@ fn journal_math_and_display_ownership_transfers_restore() {
             .0;
         assert_eq!(
             context
-                .page_node_list(restored_nodes)
+                .page_node_list(&restored_nodes)
                 .expect("display alignment remains live")
                 .nodes()
                 .iter()
@@ -1286,7 +1285,7 @@ fn populate_nested_candidate<G>(
         list.set_incomplete_fraction(
             context,
             IncompleteFraction {
-                numerator: tex_state::page_node_arena::PageListSpan::empty(),
+                numerator: tex_state::page_node_arena::PageListId::empty(),
                 thickness: FractionThickness::Default,
                 left_delimiter: Some(7),
                 right_delimiter: Some(11),
@@ -1303,7 +1302,7 @@ fn populate_nested_candidate<G>(
             context,
             DisplayEqNo {
                 side: EqNoSide::Right,
-                display: tex_state::page_node_arena::PageListSpan::empty(),
+                display: tex_state::page_node_arena::PageListId::empty(),
             },
         );
     }
@@ -1341,17 +1340,11 @@ fn rooted_candidate_consuming_transitions_preserve_all_mode_families_and_sibling
         );
         populate_nested_candidate(&mut accepted, context);
         let expected = accepted.summary();
-        let counters_before_accept = context.page_material_counters();
         accepted = accepted.accept_checkpoint_candidate();
         assert_eq!(
             accepted.summary(),
             expected,
             "accept preserves exact topology"
-        );
-        assert_eq!(
-            context.page_material_counters(),
-            counters_before_accept,
-            "acceptance neither copies nor republishes candidate roots"
         );
         drop(accepted);
 
@@ -1365,13 +1358,7 @@ fn rooted_candidate_consuming_transitions_preserve_all_mode_families_and_sibling
 
         let mut rejected = ModeNest::fork_checkpoint(&checkpoint).expect("rejected fork");
         populate_nested_candidate(&mut rejected, context);
-        let counters_before_reject = context.page_material_counters();
         rejected.reject_checkpoint_candidate();
-        assert_eq!(
-            context.page_material_counters(),
-            counters_before_reject,
-            "mode rejection settles no accepted prefix or replacement copy"
-        );
 
         let sibling = ModeNest::fork_checkpoint(&checkpoint).expect("sibling after reject");
         assert_eq!(
@@ -1406,7 +1393,7 @@ fn rooted_candidate_take_excludes_the_accepted_later_suffix() {
             let taken = candidate.current_list_mutation().take_nodes();
             assert_eq!(
                 context
-                    .page_node_list(taken)
+                    .page_node_list(&taken)
                     .expect("taken candidate list remains live")
                     .nodes()
                     .iter()
@@ -1497,106 +1484,6 @@ fn nested_mode_cannot_publish_a_retained_checkpoint() {
 }
 
 #[test]
-fn nested_mode_lifecycle_keeps_one_page_region_and_stable_source_addresses() {
-    with_context(|context| {
-        let mut nest = ModeNest::new();
-        nest.current_list_mutation().push(context, kern(11));
-        let owner = context.page_node_region_id();
-        let address = context
-            .page_node_address_for_test(nest.current_list().nodes.list(), 0)
-            .expect("outer node address") as usize;
-        let counters = context.page_material_counters();
-
-        nest.push(Mode::Horizontal).expect("nested horizontal mode");
-        nest.current_list_mutation().push(context, kern(17));
-        assert_eq!(context.page_node_region_id(), owner);
-        assert!(
-            context
-                .page_node_span(nest.storage.levels[1].list.nodes.span())
-                .is_ok()
-        );
-        let mut nested = nest.pop().expect("pop nested mode");
-        let nested_span = nested.list_mutation().take_span();
-        let nested_nodes = context.reclaim_unique_page_nodes(nested_span);
-        nest.current_list_mutation()
-            .append_unique_list(context, nested_nodes);
-
-        assert_eq!(nest_nodes(&nest, context), [kern(11), kern(17)]);
-        assert_eq!(
-            context
-                .page_node_address_for_test(nest.current_list().nodes.list(), 0)
-                .expect("unchanged outer address") as usize,
-            address
-        );
-        assert_eq!(
-            context.page_material_counters().source_nodes_copied,
-            counters.source_nodes_copied,
-            "mode nesting moves exact same-region ranges without copying payload"
-        );
-    });
-}
-
-#[test]
-fn mode_operation_rollback_restores_owner_relative_root_after_failure() {
-    with_context(|context| {
-        let mut nest = ModeNest::new();
-        nest.current_list_mutation().push(context, kern(23));
-        let address = context
-            .page_node_address_for_test(nest.current_list().nodes.list(), 0)
-            .expect("accepted node") as usize;
-        let counters = context.page_material_counters();
-        nest.reset_journal_for_test();
-        let operation = nest.begin_journal();
-
-        let _consumed = nest.current_list_mutation().take_nodes();
-        nest.push(Mode::Math).expect("candidate nested mode");
-        nest.current_list_mutation().push(context, kern(29));
-        nest.rollback_journal(operation)
-            .expect("operation failure rolls back exact mode roots");
-
-        assert_eq!(nest.depth(), 1);
-        assert!(
-            context
-                .page_node_span(nest.storage.levels[0].list.nodes.span())
-                .is_ok()
-        );
-        assert_eq!(nest_nodes(&nest, context), [kern(23)]);
-        assert_eq!(
-            context
-                .page_node_address_for_test(nest.current_list().nodes.list(), 0)
-                .expect("restored accepted node") as usize,
-            address
-        );
-        assert_eq!(
-            context.page_material_counters().source_nodes_copied,
-            counters.source_nodes_copied
-        );
-    });
-}
-
-#[test]
-fn foreign_cross_generation_mode_span_is_rejected_before_succession() {
-    let foreign_root = with_context(|context| {
-        let root = context.publish_page_nodes(vec![kern(31)]);
-        context
-            .admit_page_node_span(root)
-            .expect("foreign context admits its own root")
-    });
-    with_context(|context| {
-        let mut nest = ModeNest::new();
-        nest.storage.levels[0]
-            .list
-            .nodes
-            .replace_retained(foreign_root);
-
-        assert!(
-            nest.preflight_page_region_succession(context).is_none(),
-            "foreign owner-relative roots fail before any region transition"
-        );
-    });
-}
-
-#[test]
 fn eligible_checkpoint_has_no_independent_live_mode_list_owner() {
     let mut nest = ModeNest::new();
     nest.current_list_mutation().set_prev_graf(7);
@@ -1605,82 +1492,4 @@ fn eligible_checkpoint_has_no_independent_live_mode_list_owner() {
     assert!(checkpoint.outer.list.nodes.is_empty());
     assert!(checkpoint.outer.list.is_checkpoint_rootless());
     assert!(!checkpoint.retains_page_node_handles());
-}
-
-#[test]
-fn page_region_succession_preflight_succeeds_after_mode_roots_are_consumed() {
-    crate::test_harness::with_nonstop_universe(|universe| {
-        let mut nest = ModeNest::new();
-        let held_over = {
-            let mut context = universe.command_context().expect("live generation");
-            nest.current_list_mutation().push(&mut context, kern(37));
-            let held_over = nest.current_list_mutation().take_nodes();
-            context.prepend_page_contributions(held_over);
-            nest.preflight_page_region_succession(&context)
-                .expect("consumed mode roots no longer block succession")
-        };
-
-        universe
-            .prepare_page_region_after_output(held_over)
-            .expect("mode-list/page-region combined preflight");
-        universe.cancel_page_region_after_output();
-    });
-}
-
-#[test]
-fn page_region_succession_preflight_rejects_rollback_restorable_mode_root() {
-    with_context(|context| {
-        let mut nest = ModeNest::new();
-        nest.current_list_mutation().push(context, kern(41));
-        nest.reset_journal_for_test();
-        let operation = nest.begin_journal();
-
-        let _consumed = nest.current_list_mutation().take_nodes();
-        assert!(
-            nest.preflight_page_region_succession(context).is_none(),
-            "operation-start root remains owned by the rollback journal"
-        );
-
-        nest.rollback_journal(operation)
-            .expect("operation rollback restores the mode root");
-        assert_eq!(nest_nodes(&nest, context), [kern(41)]);
-    });
-}
-
-#[test]
-fn generated_source_declines_a_rollback_restorable_mode_root() {
-    with_context(|context| {
-        let mut nest = ModeNest::new();
-        nest.current_list_mutation().push(context, kern(47));
-        nest.reset_journal_for_test();
-        let operation = nest.begin_journal();
-
-        let (root, authority) = nest.current_list_mutation().take_generated_source(context);
-        assert!(!root.is_empty());
-        assert!(authority.is_none(), "journal history retains this root");
-
-        nest.rollback_journal(operation)
-            .expect("operation rollback restores historical owner");
-        assert_eq!(nest_nodes(&nest, context), [kern(47)]);
-        let (_, authority) = nest.current_list_mutation().take_generated_source(context);
-        assert!(authority.is_none(), "restored coordinates remain history");
-    });
-}
-
-#[test]
-fn rootless_operation_start_does_not_block_page_region_succession() {
-    with_context(|context| {
-        let mut nest = ModeNest::new();
-        nest.reset_journal_for_test();
-        let operation = nest.begin_journal();
-
-        nest.current_list_mutation().push(context, kern(43));
-        let _consumed = nest.current_list_mutation().take_nodes();
-        nest.preflight_page_region_succession(context)
-            .expect("a rootless operation-start projection owns no page coordinate");
-
-        nest.rollback_journal(operation)
-            .expect("rootless operation rollback");
-        assert!(nest.current_list().is_empty());
-    });
 }

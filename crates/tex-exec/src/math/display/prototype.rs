@@ -90,148 +90,85 @@ pub(super) fn package_directed_display_line<G>(
         end
     };
 
+    let display_height = display_line.height;
+    let display_depth = display_line.depth;
     let payload = if display_line.box_lr == BoxLr::DList {
-        let mut payload = tex_state::page_node_arena::PageMaterialActiveListBuilder::vacant();
-        stores.open_page_active_list(&mut payload);
-        stores.push_page_active_list(&mut payload, Node::HList(display_line));
-        stores.finalize_unique_page_active_list(&mut payload)
+        stores.publish_page_nodes(vec![Node::HList(display_line)])
+    } else if pre_display_direction >= 0 {
+        display_line.children
     } else {
-        let children = stores
-            .page_node_list(display_line.children)
-            .expect("display line belongs to the live page arena")
-            .nodes();
-        let len = children.len();
-        if pre_display_direction >= 0 {
-            stores.reclaim_unique_page_list(display_line.children)
-        } else {
-            let mut reversed = tex_state::page_node_arena::PageMaterialActiveListBuilder::vacant();
-            stores.open_page_active_list(&mut reversed);
-            for index in (0..len).rev() {
-                stores.append_page_active_list_range(
-                    &mut reversed,
-                    display_line.children,
-                    index..index + 1,
-                );
-            }
-            stores.finalize_unique_page_active_list(&mut reversed)
-        }
+        let mut reversed = display_line.children.as_slice().to_vec();
+        reversed.reverse();
+        stores.publish_page_nodes(reversed)
     };
     if let Some(mut prototype) = prototype {
         // e-TeX §1479 copies the prototype and adjusts the two edge
         // displacements against its retained shift and width. Section 1480
         // then replaces its list directly: unlike the no-prototype branch,
         // this path does not call `hpack` a second time.
-        prototype.height = display_line.height;
-        prototype.depth = display_line.depth;
+        prototype.height = display_height;
+        prototype.depth = display_depth;
         display_indent = scaled_sub(display_indent, prototype.shift);
         displacement = scaled_add(displacement, display_indent);
         end_displacement = scaled_add(
             end_displacement,
             scaled_sub(scaled_sub(prototype.width, display_width), display_indent),
         );
-        let boundaries = stores
-            .page_node_list(prototype.children)
-            .expect("display prototype belongs to the live page arena")
-            .nodes();
+        let boundaries = prototype.children.as_slice();
         assert_eq!(
             boundaries.len(),
             2,
             "e-TeX display prototype has exactly two boundaries"
         );
-        let left = match boundaries
-            .get(0)
-            .expect("display prototype has a left boundary")
-        {
-            tex_state::node_view::NodeView::Glue {
+        let left = match &boundaries[0] {
+            Node::Glue {
                 spec,
                 kind,
                 leader: None,
                 ..
-            } => PrototypeBoundary::Glue(spec, kind),
-            tex_state::node_view::NodeView::Kern { kind, .. } => PrototypeBoundary::Kern(kind),
+            } => PrototypeBoundary::Glue(*spec, *kind),
+            Node::Kern { kind, .. } => PrototypeBoundary::Kern(*kind),
             _ => panic!("e-TeX display prototype left boundary is glue or kern"),
         };
-        let right = match boundaries
-            .get(1)
-            .expect("display prototype has a right boundary")
-        {
-            tex_state::node_view::NodeView::Glue {
+        let right = match &boundaries[1] {
+            Node::Glue {
                 spec,
                 kind,
                 leader: None,
                 ..
-            } => PrototypeBoundary::Glue(spec, kind),
-            tex_state::node_view::NodeView::Kern { kind, .. } => PrototypeBoundary::Kern(kind),
+            } => PrototypeBoundary::Glue(*spec, *kind),
+            Node::Kern { kind, .. } => PrototypeBoundary::Kern(*kind),
             _ => panic!("e-TeX display prototype right boundary is glue or kern"),
         };
 
-        let prototype_span = stores
-            .admit_page_node_span(prototype.children)
-            .expect("consumed display prototype belongs to the live page arena");
-        let mut generated = tex_state::page_node_arena::PageMaterialActiveListBuilder::vacant();
-        stores.open_page_active_list(&mut generated);
-        let retained_left = matches!(left, PrototypeBoundary::Glue(_, _));
-        if let PrototypeBoundary::Glue(spec, kind) = left {
-            stores.push_page_active_list(
-                &mut generated,
-                Node::Direction(tex_state::node::Direction::BeginM),
-            );
-            let cancelled = cancel_display_skip(stores, &spec, kind, displacement);
-            stores.push_page_active_list(&mut generated, cancelled);
-        } else if let PrototypeBoundary::Kern(kind) = left {
-            stores.push_page_active_list(
-                &mut generated,
-                Node::Direction(tex_state::node::Direction::BeginM),
-            );
-            stores.push_page_active_list(
-                &mut generated,
-                Node::Kern {
-                    amount: displacement,
-                    kind,
-                },
-            );
+        let mut replacement = Vec::with_capacity(payload.len() + 6);
+        if matches!(left, PrototypeBoundary::Glue(_, _)) {
+            replacement.push(boundaries[0].clone());
         }
-        stores.append_unique_page_active_list(&mut generated, payload);
+        if let PrototypeBoundary::Glue(spec, kind) = left {
+            replacement.push(Node::Direction(tex_state::node::Direction::BeginM));
+            replacement.push(cancel_display_skip(stores, &spec, kind, displacement));
+        } else if let PrototypeBoundary::Kern(kind) = left {
+            replacement.push(Node::Direction(tex_state::node::Direction::BeginM));
+            replacement.push(Node::Kern {
+                amount: displacement,
+                kind,
+            });
+        }
+        replacement.extend_from_slice(payload.as_slice());
 
         if let PrototypeBoundary::Glue(spec, kind) = right {
-            let cancelled = cancel_display_skip(stores, &spec, kind, end_displacement);
-            stores.push_page_active_list(&mut generated, cancelled);
-            stores.push_page_active_list(
-                &mut generated,
-                Node::Direction(tex_state::node::Direction::EndM),
-            );
+            replacement.push(cancel_display_skip(stores, &spec, kind, end_displacement));
+            replacement.push(Node::Direction(tex_state::node::Direction::EndM));
+            replacement.push(boundaries[1].clone());
         } else if let PrototypeBoundary::Kern(kind) = right {
-            stores.push_page_active_list(
-                &mut generated,
-                Node::Kern {
-                    amount: end_displacement,
-                    kind,
-                },
-            );
-            stores.push_page_active_list(
-                &mut generated,
-                Node::Direction(tex_state::node::Direction::EndM),
-            );
+            replacement.push(Node::Kern {
+                amount: end_displacement,
+                kind,
+            });
+            replacement.push(Node::Direction(tex_state::node::Direction::EndM));
         }
-        let generated = stores.finalize_unique_page_active_list(&mut generated);
-        let left = if retained_left {
-            stores.slice_page_node_span(prototype_span, 0..1)
-        } else {
-            tex_state::page_node_arena::PageListSpan::empty()
-        };
-        let mut replacement = stores.append_unique_page_nodes(left, generated);
-        if matches!(right, PrototypeBoundary::Glue(_, _)) {
-            // The two prototype boundaries share one original logical block.
-            // Its left edge is already part of `replacement`, so the right
-            // edge cannot donate the block's predecessor a second time.
-            let mut right_edge =
-                tex_state::page_node_arena::PageMaterialActiveListBuilder::vacant();
-            stores.open_page_active_list(&mut right_edge);
-            stores.append_page_active_list_range(&mut right_edge, prototype.children, 1..2);
-            let right_edge = stores.finalize_unique_page_active_list(&mut right_edge);
-            replacement = stores.append_unique_page_nodes(replacement, right_edge);
-        }
-        prototype.children = replacement.list();
+        prototype.children = stores.publish_page_nodes(replacement);
         return prototype;
     }
 
@@ -248,7 +185,7 @@ pub(super) fn package_directed_display_line<G>(
             kind: KernKind::Font,
         },
     );
-    stores.append_unique_page_active_list(&mut list, payload);
+    stores.append_page_active_list(&mut list, &payload);
     stores.push_page_active_list(
         &mut list,
         Node::Kern {

@@ -77,7 +77,7 @@ fn register_source<G>(control: &mut MainControl<G>, bytes: &[u8]) {
         .expect("root source registers and opens");
 }
 
-fn page_vec<G>(stores: &Universe<G>, root: tex_state::page_node_arena::PageListId) -> Vec<Node> {
+fn page_vec<G>(stores: &Universe<G>, root: &tex_state::page_node_arena::PageListId) -> Vec<Node> {
     stores
         .page_node_list(root)
         .expect("test list belongs to the page arena")
@@ -305,7 +305,7 @@ fn box_child_nodes<G>(stores: &mut Universe<G>, register: u16) -> Vec<Node> {
     let list = stores
         .copy_box_to_page(register)
         .unwrap_or_else(|| panic!("box register {register} is nonvoid"));
-    let boxed = page_vec(stores, list)
+    let boxed = page_vec(stores, &list)
         .into_iter()
         .next()
         .unwrap_or_else(|| panic!("box register {register} has a root node"));
@@ -313,14 +313,14 @@ fn box_child_nodes<G>(stores: &mut Universe<G>, register: u16) -> Vec<Node> {
         Node::HList(boxed) | Node::VList(boxed) => boxed.children,
         other => panic!("box register {register} has a box root: {other:?}"),
     };
-    page_vec(stores, children)
+    page_vec(stores, &children)
 }
 
 fn first_published_node<G>(
     stores: &Universe<G>,
     list: tex_state::page_node_arena::PageListId,
 ) -> Option<Node> {
-    page_vec(stores, list).into_iter().next()
+    page_vec(stores, &list).into_iter().next()
 }
 
 fn tabskip_widths<G>(stores: &Universe<G>, nodes: &[Node], widths: &mut Vec<i32>) {
@@ -332,7 +332,7 @@ fn tabskip_widths<G>(stores: &Universe<G>, nodes: &[Node], widths: &mut Vec<i32>
                 ..
             } => widths.push(spec.width.raw()),
             Node::HList(boxed) | Node::VList(boxed) => {
-                tabskip_widths(stores, &page_vec(stores, boxed.children), widths);
+                tabskip_widths(stores, &page_vec(stores, &boxed.children), widths);
             }
             _ => {}
         }
@@ -432,7 +432,7 @@ fn packaged_row_projection<G>(stores: &Universe<G>, row: &Node) -> Vec<PackagedR
         nodes: &tex_state::page_node_arena::PageListId,
     ) -> Vec<i32> {
         let mut widths = Vec::new();
-        for node in page_vec(stores, *nodes) {
+        for node in page_vec(stores, nodes) {
             match node {
                 Node::Kern { amount, .. } => widths.push(amount.raw()),
                 Node::Glue {
@@ -450,7 +450,7 @@ fn packaged_row_projection<G>(stores: &Universe<G>, row: &Node) -> Vec<PackagedR
     }
 
     let children = match row {
-        Node::HList(boxed) | Node::VList(boxed) => page_vec(stores, boxed.children),
+        Node::HList(boxed) | Node::VList(boxed) => page_vec(stores, &boxed.children),
         other => panic!("alignment outcome is a packaged row: {other:?}"),
     };
     children
@@ -480,7 +480,7 @@ fn alignment_node_projection<G>(
 ) -> Vec<AlignmentNodeProjection> {
     fn kerns<G>(stores: &Universe<G>, nodes: tex_state::page_node_arena::PageListId) -> Vec<i32> {
         let mut out = Vec::new();
-        for node in page_vec(stores, nodes) {
+        for node in page_vec(stores, &nodes) {
             match node {
                 Node::Kern { amount, .. } => out.push(amount.raw()),
                 Node::HList(boxed) | Node::VList(boxed) => {
@@ -520,7 +520,7 @@ fn alignment_node_projection<G>(
             }),
             Node::HList(boxed) | Node::VList(boxed) => Some(AlignmentNodeProjection::Box {
                 shift: boxed.shift.raw(),
-                kerns: kerns(stores, boxed.children),
+                kerns: kerns(stores, boxed.children.clone()),
             }),
             Node::Penalty(value) => Some(AlignmentNodeProjection::Penalty(*value)),
             Node::Kern { amount, .. } => Some(AlignmentNodeProjection::Kern(amount.raw())),
@@ -1024,7 +1024,7 @@ fn recursive_test_box<G>(stores: &mut Universe<G>) -> tex_state::page_node_arena
                 origin: tex_state::node::GlueSpecOrigin::Owned,
                 spec: glue,
                 kind: GlueKind::Leaders,
-                leader: Some(LeaderPayload::HList(box_node(leaf))),
+                leader: Some(LeaderPayload::HList(box_node(leaf.clone()))),
             },
             Node::Ins {
                 class: 7,
@@ -1036,7 +1036,7 @@ fn recursive_test_box<G>(stores: &mut Universe<G>) -> tex_state::page_node_arena
             },
             Node::Mark { class: 9, tokens },
             Node::Adjust(AdjustNode {
-                content: post,
+                content: post.clone(),
                 pre: true,
             }),
             Node::MathOn(Scaled::from_raw(601)),
@@ -1052,9 +1052,9 @@ fn recursive_test_box<G>(stores: &mut Universe<G>) -> tex_state::page_node_arena
             },
             Node::Disc {
                 kind: DiscKind::Discretionary,
-                pre,
-                post,
-                replace,
+                pre: pre.clone(),
+                post: post.clone(),
+                replace: replace.clone(),
                 physical_replace_count: 1,
             },
             Node::HList(box_node(pre)),
@@ -1089,7 +1089,7 @@ fn recursive_owned_node_signature<G>(
 ) -> String {
     use tex_state::node::{LeaderPayload, Node};
 
-    page_vec(stores, *list)
+    page_vec(stores, list)
         .iter()
         .map(|node| match node {
             Node::HList(box_node) | Node::VList(box_node) => format!(
@@ -1486,7 +1486,7 @@ fn language_whatsits<G>(stores: &mut Universe<G>) -> Vec<(u8, u8, u8)> {
     let Some(Node::HList(boxed)) = first_published_node(stores, outer) else {
         panic!("box 0 holds an hlist");
     };
-    page_vec(stores, boxed.children)
+    page_vec(stores, &boxed.children)
         .iter()
         .filter_map(|node| match node {
             Node::Whatsit(tex_state::node::Whatsit::Language {

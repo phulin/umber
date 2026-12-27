@@ -432,7 +432,7 @@ fn search_node(
             })
         }
         tex_state::node_view::NodeView::HList(box_node) => {
-            let children = state.page_nodes(box_node.children);
+            let children = state.page_nodes(&box_node.children);
             if children.is_empty() {
                 if box_node.width.raw() == 0
                     && box_node.height.raw() == 0
@@ -458,7 +458,7 @@ fn search_node(
                 Edge::Right if !pre.is_empty() => pre,
                 _ => replace,
             };
-            let children = state.page_nodes(list);
+            let children = state.page_nodes(&list);
             edge_glyph_cursor(state, children, 0, children.len(), edge)
                 .map_or(Search::Skip, Search::Glyph)
         }

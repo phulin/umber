@@ -168,7 +168,7 @@ fn alignment_prototype_diagnostic_retains_unset_columns() {
             );
 
             let prototype_nodes = stores
-                .page_node_list(prototype.box_node.children)
+                .page_node_list(&prototype.box_node.children)
                 .expect("prototype children belong to the page arena")
                 .nodes()
                 .iter()
@@ -243,7 +243,7 @@ fn fin_align_orders_groups_packing_pop_and_insertion() {
         .expect("the complete width, prototype, and setting pipeline succeeds");
 
         let finished = stores
-            .page_node_list(finished)
+            .page_node_list(&finished)
             .expect("finished alignment belongs to the page arena")
             .iter()
             .cloned()
@@ -254,7 +254,7 @@ fn fin_align_orders_groups_packing_pop_and_insertion() {
         assert_eq!(row.width, sp(12));
         assert!(
             stores
-                .page_node_list(row.children)
+                .page_node_list(&row.children)
                 .expect("row children belong to the page arena")
                 .nodes()
                 .iter()

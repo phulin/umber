@@ -54,36 +54,6 @@ fn pending_text<G>(stores: &Universe<G>) -> String {
         .collect()
 }
 
-#[test]
-fn completed_page_release_drops_exact_nested_region() {
-    tex_state::with_universe(budget(), |stores| {
-        let older = crate::test_harness::publish_page_nodes(stores, [Node::Penalty(1)]);
-        let region = stores.begin_page_node_region();
-        let child = crate::test_harness::publish_page_nodes(stores, [Node::Penalty(2)]);
-        let page = Node::VList(BoxNode::new(BoxNodeFields {
-            width: Scaled::from_raw(0),
-            height: Scaled::from_raw(0),
-            depth: Scaled::from_raw(0),
-            shift: Scaled::from_raw(0),
-            box_lr: BoxLr::Normal,
-            glue_set: GlueSetRatio::ZERO,
-            glue_sign: Sign::Normal,
-            glue_order: Order::Normal,
-            children: child,
-        }));
-        let root = crate::test_harness::publish_page_nodes(stores, [page]);
-        let speculative = crate::test_harness::publish_page_nodes(stores, [Node::Penalty(3)]);
-
-        release_published_page(stores, Some(region));
-
-        assert!(stores.page_node_list(older).is_ok());
-        assert!(stores.page_node_list(child).is_err());
-        assert!(stores.page_node_list(root).is_err());
-        assert!(stores.page_node_list(speculative).is_err());
-    })
-    .expect("fresh universe");
-}
-
 fn assert_aborted_shipout_diagnostic_is_unpublished<G>(stores: &mut Universe<G>) {
     stores
         .world_mut()

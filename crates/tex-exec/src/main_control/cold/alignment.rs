@@ -374,15 +374,15 @@ pub(in crate::main_control) fn capture_replay_alignment_cell<G>(
             cell.list_mutation().take_nodes(),
             false,
         );
-        let (retained, pre_migrated, migrated, _) =
+        let (retained, pre_migrated, migrated) =
             crate::box_runtime::split_hpack_migrations(stores, material);
         let mut migration_builder =
             tex_state::page_node_arena::PageMaterialActiveListBuilder::vacant();
         stores.open_page_active_list(&mut migration_builder);
-        stores.append_page_active_span(&mut migration_builder, active.row_migrations);
-        stores.append_page_active_list(&mut migration_builder, pre_migrated);
-        stores.append_page_active_list(&mut migration_builder, migrated);
-        active.row_migrations = stores.finalize_page_active_span(&mut migration_builder);
+        stores.append_page_active_list(&mut migration_builder, &active.row_migrations);
+        stores.append_page_active_list(&mut migration_builder, &pre_migrated);
+        stores.append_page_active_list(&mut migration_builder, &migrated);
+        active.row_migrations = stores.finalize_page_active_list(&mut migration_builder);
         retained
     } else {
         cell.list_mutation().take_nodes()
@@ -480,13 +480,13 @@ pub(in crate::main_control) fn finish_replay_alignment_row<G>(
     // §799 continues `if cur_head<>cur_tail then begin link(tail):=link(cur_head);
     // tail:=cur_tail end`: the migrated material is spliced immediately after the
     // row, as a plain list splice with no interline glue of its own.
-    let migrations = stores.reclaim_unique_page_nodes(std::mem::take(&mut active.row_migrations));
+    let migrations = std::mem::take(&mut active.row_migrations);
     if crate::vertical::is_outer_vertical(modes) {
-        stores.append_unique_page_contributions(migrations);
+        stores.append_page_contributions(migrations);
     } else {
         modes
             .current_list_mutation()
-            .append_unique_list(stores, migrations);
+            .append_list(stores, migrations);
     }
     active.row_open = false;
     Ok(())
@@ -815,7 +815,7 @@ pub(in crate::main_control) fn show_box_context(active: &ActiveReplayBox) -> Str
         context.push_str("\\setbox");
         context.push_str(&target.target.index.to_string());
         context.push('=');
-    } else if active.shipout_region.is_some() {
+    } else if active.ships_out {
         context.push_str("\\shipout");
     } else if let Some(kind) = active.leader_kind {
         context.push_str(match kind {

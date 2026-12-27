@@ -58,7 +58,7 @@ fn collect_width_requirements<G>(
         };
         let mut column = 0usize;
         for child in stores
-            .page_node_list(row.children)
+            .page_node_list(&row.children)
             .expect("alignment row belongs to the live page arena")
             .iter()
         {

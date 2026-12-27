@@ -46,7 +46,7 @@ fn package_unset_cell_records_natural_extent_and_glue_orders() {
                 leader: None,
             },
         ]);
-        let children_ref = children;
+        let children_ref = children.clone();
 
         for (alignment, kind) in [
             (AlignmentKind::HAlign, UnsetKind::HBox),
@@ -62,7 +62,7 @@ fn package_unset_cell_records_natural_extent_and_glue_orders() {
                 &mut tex_state::diagnostic::DiagnosticEffects::new(),
                 &mut geometry,
                 &diagnostic_context,
-                children,
+                children.clone(),
                 kind,
                 3,
                 UnsetPackContext::Row,
@@ -107,7 +107,7 @@ fn span_record_256_limit_and_merge_fields() {
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
             &mut geometry,
             &diagnostic_context,
-            children,
+            children.clone(),
             UnsetKind::HBox,
             256,
             UnsetPackContext::Cell,

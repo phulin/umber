@@ -33,15 +33,17 @@ pub const OVERFULL_BADNESS: i32 = 1_000_000;
 
 /// Immutable state access needed by the packing kernels.
 pub trait TypesetState {
-    fn page_nodes(
+    fn page_nodes<'a>(
         &self,
-        list: tex_state::page_node_arena::PageListId,
-    ) -> tex_state::node_view::NodeCursor<'_>;
-    fn page_node_sequence(
+        list: &'a tex_state::page_node_arena::PageListId,
+    ) -> tex_state::node_view::NodeCursor<'a> {
+        list.cursor()
+    }
+    fn page_node_sequence<'a>(
         &self,
-        _sequence: tex_state::page_node_arena::PageListId,
-    ) -> Option<tex_state::node_view::NodeCursor<'_>> {
-        None
+        sequence: &'a tex_state::page_node_arena::PageListId,
+    ) -> Option<tex_state::node_view::NodeCursor<'a>> {
+        Some(sequence.cursor())
     }
     fn font_char_metrics(&self, font: FontId, code: u8) -> Option<tex_fonts::CharMetrics>;
     fn font_character_metrics(&self, font: FontId, ch: char) -> Option<tex_fonts::CharMetrics> {

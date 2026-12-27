@@ -145,7 +145,7 @@ fn hyphenated_nodes<G>(
     )
     .expect("hyphenation reconstitutes the word");
     stores
-        .page_nodes(result.semantic)
+        .page_nodes(&result.semantic)
         .expect("semantic list")
         .iter()
         .map(|node| node.to_owned())

@@ -128,7 +128,7 @@ pub(super) fn line_widths_view<S: TypesetState>(
 ) -> Widths {
     line_widths_cursor(
         state,
-        state.page_nodes(*list),
+        state.page_nodes(list),
         start,
         end,
         include_font_expansion,
@@ -295,17 +295,16 @@ fn add_nested_list_widths<S: TypesetState>(
     // A discretionary's replacement is physically linked into the main
     // list in pdftex.web §821. A final font kern in that replacement can
     // therefore see the next main-list glyph when expansion is measured.
-    let mut stack = vec![(*owner, 0usize, successor)];
-    while let Some((owner, index, successor)) = stack.last_mut() {
-        let cursor = state.page_nodes(*owner);
-        if *index >= cursor.len() {
+    let mut stack = vec![(owner.clone(), 0usize, successor.and_then(direct_glyph))];
+    while let Some((owner, index, successor_glyph)) = stack.last().cloned() {
+        let cursor = state.page_nodes(&owner);
+        if index >= cursor.len() {
             let _ = stack.pop();
             continue;
         }
-        let current = *index;
-        *index += 1;
+        stack.last_mut().expect("stack is non-empty").1 = index + 1;
         let node = cursor
-            .get_direct(current)
+            .get_direct(index)
             .expect("nested width cursor position is in bounds");
         match node.horizontal() {
             HorizontalNode::Glyph { font, ch } => {
@@ -319,14 +318,14 @@ fn add_nested_list_widths<S: TypesetState>(
             HorizontalNode::Kern { amount, kind } => {
                 widths.natural = add_scaled(widths.natural, amount);
                 if include_font_expansion && kind == Some(tex_state::node::KernKind::Font) {
-                    let previous = current
+                    let previous = index
                         .checked_sub(1)
                         .and_then(|index| cursor.get_direct(index))
                         .and_then(direct_glyph);
                     let next = cursor
-                        .get_direct(current + 1)
-                        .or(*successor)
-                        .and_then(direct_glyph);
+                        .get_direct(index + 1)
+                        .and_then(direct_glyph)
+                        .or(successor_glyph);
                     if let (Some((left_font, left)), Some((right_font, right))) = (previous, next) {
                         add_font_kern_capacity(
                             state, widths, left_font, left, right_font, right, amount,
@@ -345,7 +344,10 @@ fn add_nested_list_widths<S: TypesetState>(
             HorizontalNode::Disc(replace)
                 if discretionary_widths == DiscretionaryWidths::Replacement =>
             {
-                let following = cursor.get_direct(current + 1).or(*successor);
+                let following = cursor
+                    .get_direct(index + 1)
+                    .and_then(direct_glyph)
+                    .or(successor_glyph);
                 stack.push((replace, 0, following));
             }
             HorizontalNode::Disc(_) | HorizontalNode::Rule(None) | HorizontalNode::Ignored => {}

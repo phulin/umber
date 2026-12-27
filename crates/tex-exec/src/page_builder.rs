@@ -313,7 +313,7 @@ fn prepare_insertion_with_context<G>(
                     &mut insertion,
                     current_index,
                     node,
-                    *content,
+                    content.clone(),
                     *split_max_depth,
                     diagnostic_context,
                 )?;
@@ -375,7 +375,7 @@ fn insertion_box_size_with_context<G>(
         return Ok(Scaled::from_raw(0));
     };
     let Some(node) = stores
-        .page_node_list(list)
+        .page_node_list(&list)
         .expect("insertion box was copied into the live page arena")
         .nodes()
         .first()
@@ -401,7 +401,7 @@ fn ensure_insertion_vbox_with_context<G>(
     };
     if !matches!(
         stores
-            .page_node_list(list)
+            .page_node_list(&list)
             .expect("box was copied into the live page arena")
             .nodes()
             .first(),
@@ -534,7 +534,7 @@ fn split_page_insertion<G>(
     }
 
     let content_nodes = stores
-        .page_node_list(content)
+        .page_node_list(&content)
         .expect("insertion content belongs to the live page arena")
         .nodes();
     let split = vert_break(
@@ -709,7 +709,7 @@ fn update_glue_or_kern<G>(
                 },
                 spec,
                 kind: *kind,
-                leader: *leader,
+                leader: leader.clone(),
             });
             add_glue_stretch(stores, spec)?;
             let shrink = add(stores.page_dimension(PageDimension::Shrink), spec.shrink)?;
@@ -760,7 +760,7 @@ fn normalize_insert_content_shrink<G>(
     }
 
     let content_nodes = stores
-        .page_node_list(content)
+        .page_node_list(&content)
         .expect("insertion content belongs to the live page arena")
         .nodes();
     let mut replacements = Vec::new();
@@ -794,7 +794,7 @@ fn normalize_insert_content_shrink<G>(
             &rendered_context,
         )?;
         if start < index {
-            pieces.push(stores.slice_page_node_sequence(content, start..index));
+            pieces.push(stores.slice_page_node_sequence(&content, start..index));
         }
         pieces.push(stores.construct_page_node(|destination| {
             destination.glue(spec, kind, tex_state::node::GlueSpecOrigin::Owned, leader);
@@ -802,7 +802,7 @@ fn normalize_insert_content_shrink<G>(
         start = index + 1;
     }
     if start < content_len {
-        pieces.push(stores.slice_page_node_sequence(content, start..content_len));
+        pieces.push(stores.slice_page_node_sequence(&content, start..content_len));
     }
     let Node::Ins {
         class,

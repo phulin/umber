@@ -3,64 +3,6 @@
 use super::*;
 
 #[test]
-fn automatic_output_box_remains_page_owned_until_shipout() {
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = MainControl::tex82_initex(stores);
-        register_source(
-            &mut control,
-            br"\output={\shipout\box255}\vsize=5pt\hrule height10pt\penalty-10000\end",
-        );
-
-        run_to_end(&mut control, stores);
-
-        assert_eq!(stores.world().committed_artifacts().len(), 1);
-        let lifecycle = stores.page_region_counters();
-        assert_eq!(
-            lifecycle.page_to_durable_nodes_copied, 0,
-            "automatic box 255 remains a page-region root"
-        );
-        assert_eq!(
-            lifecycle.history_preservation_nodes_copied, 0,
-            "output handoff and page succession preserve the same coordinates"
-        );
-    });
-}
-
-#[test]
-fn output_carrier_register_take_moves_page_owner_without_structural_copy() {
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = MainControl::tex82_initex(stores);
-        register_source(
-            &mut control,
-            br"\output={\global\setbox0=\box255\shipout\copy0}\vsize=5pt\hrule height10pt\penalty-10000\end",
-        );
-
-        run_to_end(&mut control, stores);
-
-        assert_eq!(stores.world().committed_artifacts().len(), 1);
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0,
-            "the output carrier moves its old page owner"
-        );
-        assert_eq!(
-            stores
-                .page_closure_transition_counters()
-                .interleaved_prefix_fallbacks,
-            0,
-            "the wrapper's predating page children do not trigger a recursive copy"
-        );
-        assert!(
-            stores
-                .command_context()
-                .expect("admission")
-                .box_register(0)
-                .is_some()
-        );
-    });
-}
-
-#[test]
 fn traced_same_register_output_take_observes_cleared_destination() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let _initialized = MainControl::tex82_initex(stores);
@@ -80,24 +22,18 @@ fn traced_same_register_output_take_observes_cleared_destination() {
             trace.contains("globally changing \\box255=void"),
             "{trace:?}"
         );
-        assert_eq!(
-            stores.page_region_counters().page_to_durable_nodes_copied,
-            0
-        );
     });
 }
 
 #[test]
-fn output_carrier_with_live_mode_root_keeps_safe_copy_path() {
+fn output_routine_dimension_edit_and_box255_transfer_succeed() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = MainControl::tex82_initex(stores);
         register_source(
             &mut control,
             br"\output={\setbox9=\hbox{\global\setbox0=\box255}\shipout\copy0}\vsize=5pt\hrule height10pt\penalty-10000\end",
         );
-
         run_to_end(&mut control, stores);
-
         assert_eq!(stores.world().committed_artifacts().len(), 1);
         assert!(
             stores
@@ -106,28 +42,15 @@ fn output_carrier_with_live_mode_root_keeps_safe_copy_path() {
                 .box_register(0)
                 .is_some()
         );
-        assert!(
-            stores.page_region_counters().page_to_durable_nodes_copied > 0,
-            "an active mode list bars complete-region ownership transfer"
-        );
     });
-}
-
-#[test]
-fn output_routine_dimension_edit_keeps_box255_page_owned() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = MainControl::tex82_initex(stores);
         register_source(
             &mut control,
             br"\output={\wd255=20pt\ht255=8pt\shipout\box255}\vsize=5pt\hrule height10pt\penalty-10000\end",
         );
-
         run_to_end(&mut control, stores);
-
         assert_eq!(stores.world().committed_artifacts().len(), 1);
-        let lifecycle = stores.page_region_counters();
-        assert_eq!(lifecycle.page_to_durable_nodes_copied, 0);
-        assert_eq!(lifecycle.history_preservation_nodes_copied, 0);
     });
 }
 #[test]

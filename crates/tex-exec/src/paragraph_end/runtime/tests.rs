@@ -1,22 +1,5 @@
 use super::*;
 
-fn node_addresses<G>(
-    stores: &CommandContext<'_, G>,
-    list: tex_state::page_node_arena::PageListId,
-) -> Vec<*const Node> {
-    let nodes = stores
-        .page_node_list(list)
-        .expect("test list remains live")
-        .nodes();
-    (0..nodes.len())
-        .map(|index| {
-            nodes
-                .testing_node_address(index)
-                .expect("test node remains live")
-        })
-        .collect()
-}
-
 fn test_line_break_params(width: i32) -> LineBreakParams {
     LineBreakParams {
         pretolerance: 10_000,
@@ -66,23 +49,6 @@ fn test_post_line_break_params(width: i32) -> PostLineBreakParams {
     }
 }
 
-fn traversal_delta(
-    after: tex_state::node_view::NodeTraversalCounters,
-    before: tex_state::node_view::NodeTraversalCounters,
-) -> tex_state::node_view::NodeTraversalCounters {
-    tex_state::node_view::NodeTraversalCounters {
-        index_resolutions: after
-            .index_resolutions
-            .saturating_sub(before.index_resolutions),
-        index_predecessor_steps: after
-            .index_predecessor_steps
-            .saturating_sub(before.index_predecessor_steps),
-        forward_chunk_crossings: after
-            .forward_chunk_crossings
-            .saturating_sub(before.forward_chunk_crossings),
-    }
-}
-
 fn normalize_test_paragraph<G>(
     stores: &mut CommandContext<'_, G>,
     source: tex_state::page_node_arena::PageListId,
@@ -98,175 +64,6 @@ fn normalize_test_paragraph<G>(
         &mut effects,
     )
     .expect("paragraph glue normalization succeeds")
-}
-
-fn normalize_test_paragraph_indexed_reference<G>(
-    stores: &mut CommandContext<'_, G>,
-    source: tex_state::page_node_arena::PageListId,
-) -> tex_state::page_node_arena::PageListId {
-    // Preserve the removed indexed loop only as an explicit perf-stat baseline;
-    // production callers never select this path.
-    let mut params = snapshot_paragraph_params(&ModeNest::new(), stores);
-    let mut effects = DiagnosticEffects::new();
-    let context = crate::pack_report::ExecutionDiagnosticContext::source_free("");
-    let mut reported = false;
-    normalize_paragraph_glue(
-        stores,
-        &mut params.left_skip,
-        false,
-        &context,
-        &mut effects,
-        &mut reported,
-    )
-    .expect("left skip normalization succeeds");
-    normalize_paragraph_glue(
-        stores,
-        &mut params.right_skip,
-        false,
-        &context,
-        &mut effects,
-        &mut reported,
-    )
-    .expect("right skip normalization succeeds");
-    let mut output = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
-    stores.open_page_active_list(&mut output);
-    for index in 0..source.len() {
-        let replacement = match stores
-            .page_node_list(source)
-            .expect("reference paragraph remains live")
-            .nodes()
-            .get(index)
-        {
-            Some(tex_state::NodeView::Glue {
-                spec, kind, leader, ..
-            }) if spec.shrink.raw() != 0 && spec.shrink_order != Order::Normal => {
-                Some((spec, kind, leader))
-            }
-            _ => None,
-        };
-        if let Some((mut spec, kind, leader)) = replacement {
-            normalize_paragraph_glue(
-                stores,
-                &mut spec,
-                false,
-                &context,
-                &mut effects,
-                &mut reported,
-            )
-            .expect("node glue normalization succeeds");
-            stores.push_page_active_list(
-                &mut output,
-                Node::Glue {
-                    origin: tex_state::node::GlueSpecOrigin::Owned,
-                    spec,
-                    kind,
-                    leader,
-                },
-            );
-        } else {
-            stores.append_page_active_list_range(&mut output, source, index..index + 1);
-        }
-    }
-    stores.finalize_page_active_list(&mut output)
-}
-
-fn paragraph_normalization_perf_evidence(indexed_reference: bool) {
-    const VALUES: usize = 4_096;
-    const REPEATS: usize = 128;
-
-    crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        let source = stores.publish_page_nodes(vec![Node::Penalty(17); VALUES]);
-        let counters_before = stores.page_material_counters();
-        let mut checksum = 0_usize;
-        for _ in 0..REPEATS {
-            let output = if indexed_reference {
-                normalize_test_paragraph_indexed_reference(&mut stores, source)
-            } else {
-                normalize_test_paragraph(&mut stores, source)
-            };
-            checksum = checksum.wrapping_add(std::hint::black_box(output.len()));
-        }
-        let counters_after = stores.page_material_counters();
-        let copied = counters_after.source_nodes_copied - counters_before.source_nodes_copied;
-        assert_eq!(checksum, VALUES * REPEATS);
-        assert_eq!(
-            copied,
-            if indexed_reference {
-                (VALUES * REPEATS) as u64
-            } else {
-                0
-            }
-        );
-        eprintln!(
-            "PARAGRAPH_NORMALIZATION_PERF indexed_reference={indexed_reference} values={VALUES} repeats={REPEATS} source_nodes_copied={copied}"
-        );
-    });
-}
-
-#[test]
-#[ignore = "focused perf-stat diagnostic"]
-fn paragraph_normalization_direct_perf_evidence() {
-    paragraph_normalization_perf_evidence(false);
-}
-
-#[test]
-#[ignore = "focused perf-stat diagnostic"]
-fn paragraph_normalization_indexed_reference_perf_evidence() {
-    paragraph_normalization_perf_evidence(true);
-}
-
-#[test]
-fn production_post_line_retains_source_addresses_and_counts_no_copies() {
-    crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        let source = stores.publish_page_nodes(vec![
-            Node::Penalty(101),
-            Node::Kern {
-                amount: Scaled::from_raw(23),
-                kind: KernKind::Explicit,
-            },
-            Node::Penalty(303),
-        ]);
-        let source_addresses = node_addresses(&stores, source);
-        let before = stores.page_material_counters();
-        let line_params = test_line_break_params(1_000);
-        let tape = ParagraphTape::analyze_arena_id(
-            &crate::typeset_context::TypesetContext::new(&stores),
-            source,
-            &line_params,
-        );
-        let mut materializer = ArenaPostLineMaterializer::new(
-            &mut stores,
-            tape,
-            None,
-            vec![tex_typeset::linebreak::BreakDecision {
-                position: source.len(),
-                penalty: -10_000,
-                hyphenated: false,
-            }],
-            test_post_line_break_params(1_000),
-        );
-
-        let line = materializer
-            .materialize_next(&mut stores)
-            .expect("the sole line materializes");
-        assert!(line.diagnostic_nodes.is_none());
-        assert_eq!(
-            &node_addresses(&stores, line.nodes)[..source.len()],
-            source_addresses.as_slice(),
-            "unchanged post-line material keeps its published payload addresses"
-        );
-        assert_eq!(node_addresses(&stores, source), source_addresses);
-        let after = stores.page_material_counters();
-        assert_eq!(after.source_nodes_copied, 0);
-        assert_eq!(
-            after.new_semantic_nodes - before.new_semantic_nodes,
-            1,
-            "only the generated right skip is appended"
-        );
-        assert!(materializer.materialize_next(&mut stores).is_none());
-    });
 }
 
 #[test]
@@ -295,15 +92,14 @@ fn production_post_line_discards_an_explicit_kern_chosen_as_a_break() {
             rule(),
         ]);
         let line_params = test_line_break_params(10);
+        let source_len = source.len();
         let tape = ParagraphTape::analyze_arena_id(
             &crate::typeset_context::TypesetContext::new(&stores),
             source,
             &line_params,
         );
         let mut materializer = ArenaPostLineMaterializer::new(
-            &mut stores,
             tape,
-            None,
             vec![
                 tex_typeset::linebreak::BreakDecision {
                     position: 2,
@@ -311,7 +107,7 @@ fn production_post_line_discards_an_explicit_kern_chosen_as_a_break() {
                     hyphenated: false,
                 },
                 tex_typeset::linebreak::BreakDecision {
-                    position: source.len(),
+                    position: source_len,
                     penalty: -10_000,
                     hyphenated: false,
                 },
@@ -323,7 +119,7 @@ fn production_post_line_discards_an_explicit_kern_chosen_as_a_break() {
             .materialize_next(&mut stores)
             .expect("the first line materializes");
         let first_nodes = stores
-            .page_node_list(first.nodes)
+            .page_node_list(&first.nodes)
             .expect("the first line remains live")
             .nodes()
             .iter()
@@ -344,7 +140,7 @@ fn production_post_line_discards_an_explicit_kern_chosen_as_a_break() {
             .materialize_next(&mut stores)
             .expect("the second line materializes");
         let second_nodes = stores
-            .page_node_list(second.nodes)
+            .page_node_list(&second.nodes)
             .expect("the second line remains live")
             .nodes()
             .iter()
@@ -426,10 +222,10 @@ fn final_font_expansion_includes_the_preceding_margin_kern_width() {
         let target = Scaled::from_raw(100_108);
 
         let without_protrusion =
-            materialize_pdf_line_list(&mut stores, source, 0, target, true, false)
+            materialize_pdf_line_list(&mut stores, source.clone(), 0, target, true, false)
                 .expect("ordinary expansion materializes");
         let without_font = match stores
-            .page_node_list(without_protrusion)
+            .page_node_list(&without_protrusion)
             .expect("ordinary expanded line remains live")
             .nodes()
             .get(0)
@@ -446,7 +242,7 @@ fn final_font_expansion_includes_the_preceding_margin_kern_width() {
         let protruded = materialize_pdf_line_list(&mut stores, source, 0, target, true, true)
             .expect("protruded expansion materializes");
         let protruded_nodes = stores
-            .page_node_list(protruded)
+            .page_node_list(&protruded)
             .expect("protruded expanded line remains live")
             .nodes()
             .iter()
@@ -467,104 +263,7 @@ fn final_font_expansion_includes_the_preceding_margin_kern_width() {
 }
 
 #[test]
-fn paragraph_glue_normalization_walks_large_unchanged_lists_by_direct_chunks() {
-    for values in [1_usize, 4_096] {
-        crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
-            let source = stores.publish_page_nodes(vec![Node::Penalty(17); values]);
-            let source_addresses = node_addresses(&stores, source);
-            let source_span = stores
-                .admit_page_node_span(source)
-                .expect("test paragraph source remains live");
-            let nodes = stores
-                .page_node_span(source_span)
-                .expect("test paragraph span remains admitted");
-
-            let reference_before = nodes.testing_traversal_counters();
-            let mut reference_visits = 0;
-            nodes.for_each_range(0..nodes.len(), |_, _| reference_visits += 1);
-            let reference = traversal_delta(nodes.testing_traversal_counters(), reference_before);
-            assert_eq!(reference_visits, values);
-
-            let traversal_before = nodes.testing_traversal_counters();
-            let counters_before = stores.page_material_counters();
-            let _ = nodes;
-            let output = normalize_test_paragraph(&mut stores, source);
-            let traversal = traversal_delta(
-                stores
-                    .page_node_span(source_span)
-                    .expect("source remains live after normalization")
-                    .testing_traversal_counters(),
-                traversal_before,
-            );
-            let counters_after = stores.page_material_counters();
-
-            assert_eq!(traversal.index_resolutions, 0);
-            assert_eq!(traversal.index_predecessor_steps, 0);
-            assert_eq!(
-                traversal.forward_chunk_crossings,
-                reference.forward_chunk_crossings
-            );
-            assert_eq!(
-                counters_after.source_nodes_copied,
-                counters_before.source_nodes_copied
-            );
-            assert_eq!(
-                counters_after.new_semantic_nodes,
-                counters_before.new_semantic_nodes
-            );
-            assert_eq!(
-                output, source,
-                "an unchanged paragraph keeps its exact root"
-            );
-            assert_eq!(node_addresses(&stores, output), source_addresses);
-            assert_eq!(node_addresses(&stores, source), source_addresses);
-            eprintln!(
-                "PARAGRAPH_NORMALIZATION_DIRECT_SCALE values={values} sequential_index_resolutions={} sequential_predecessor_steps={} forward_block_crossings={} source_nodes_copied=0 new_semantic_nodes=0",
-                traversal.index_resolutions,
-                traversal.index_predecessor_steps,
-                traversal.forward_chunk_crossings,
-            );
-        });
-    }
-}
-
-#[test]
-fn paragraph_glue_normalization_preserves_an_appended_shared_prefix() {
-    crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        let prefix = stores.publish_page_nodes(vec![Node::Penalty(17); 4_095]);
-        let prefix_span = stores
-            .admit_page_node_span(prefix)
-            .expect("shared paragraph prefix remains live");
-        let prefix_addresses = node_addresses(&stores, prefix);
-        let suffix = stores.publish_unique_page_nodes(vec![Node::Penalty(23)]);
-        let source = stores.append_unique_page_nodes(prefix_span, suffix);
-        let counters_before = stores.page_material_counters();
-
-        let output = normalize_test_paragraph(&mut stores, source.list());
-        let counters_after = stores.page_material_counters();
-
-        assert_eq!(output, source.list());
-        assert_eq!(
-            counters_after.source_nodes_copied,
-            counters_before.source_nodes_copied
-        );
-        assert_eq!(
-            counters_after.new_semantic_nodes,
-            counters_before.new_semantic_nodes
-        );
-        assert_eq!(node_addresses(&stores, prefix), prefix_addresses);
-        assert_eq!(
-            &node_addresses(&stores, output)[..prefix.len()],
-            prefix_addresses.as_slice(),
-            "the appended paragraph keeps the sealed shared prefix address-stable"
-        );
-    });
-}
-
-#[test]
-fn paragraph_glue_normalization_retains_source_across_interleaved_output_appends() {
+fn paragraph_glue_normalization_rewrites_infinite_shrink_without_mutating_source() {
     const VALUES: usize = 4_096;
     const OFFENDING_STEP: usize = 257;
 
@@ -589,31 +288,10 @@ fn paragraph_glue_normalization_retains_source_across_interleaved_output_appends
                 }
             })
             .collect::<Vec<_>>();
-        let offending = source_nodes
-            .iter()
-            .filter(|node| matches!(node, Node::Glue { .. }))
-            .count();
         let source = stores.publish_page_nodes(source_nodes.clone());
-        let source_span = stores
-            .admit_page_node_span(source)
-            .expect("test paragraph source remains live");
-        let traversal_before = stores
-            .page_node_span(source_span)
-            .expect("test paragraph span remains admitted")
-            .testing_traversal_counters();
-        let counters_before = stores.page_material_counters();
-
-        let output = normalize_test_paragraph(&mut stores, source);
-        let traversal = traversal_delta(
-            stores
-                .page_node_span(source_span)
-                .expect("source remains live after normalization")
-                .testing_traversal_counters(),
-            traversal_before,
-        );
-        let counters_after = stores.page_material_counters();
+        let output = normalize_test_paragraph(&mut stores, source.clone());
         let normalized = stores
-            .page_node_list(output)
+            .page_node_list(&output)
             .expect("normalized paragraph remains live")
             .nodes()
             .iter()
@@ -621,19 +299,6 @@ fn paragraph_glue_normalization_retains_source_across_interleaved_output_appends
             .collect::<Vec<_>>();
 
         assert_eq!(normalized.len(), VALUES);
-        assert_eq!(
-            traversal.index_resolutions, 0,
-            "direct shared copying adds no indexed source work"
-        );
-        assert_eq!(
-            counters_after.new_semantic_nodes - counters_before.new_semantic_nodes,
-            offending as u64
-        );
-        assert_eq!(
-            counters_after.source_nodes_copied - counters_before.source_nodes_copied,
-            (VALUES - offending) as u64,
-            "only unchanged source material takes the explicit counted-copy path"
-        );
         for (index, (before, after)) in source_nodes.iter().zip(&normalized).enumerate() {
             match (before, after) {
                 (Node::Glue { spec: old, .. }, Node::Glue { spec: new, .. })
@@ -648,64 +313,14 @@ fn paragraph_glue_normalization_retains_source_across_interleaved_output_appends
         }
         assert_eq!(
             stores
-                .page_node_list(source)
+                .page_node_list(&source)
                 .expect("source remains live")
                 .nodes()
                 .iter()
                 .cloned()
                 .collect::<Vec<_>>(),
             source_nodes,
-            "output appends never mutate the admitted source or its shared prefix"
-        );
-    });
-}
-
-#[cfg(feature = "profiling")]
-#[test]
-fn warmed_large_unchanged_paragraph_normalization_allocates_and_copies_nothing() {
-    crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        let source = stores.publish_page_nodes(vec![Node::Penalty(17); 4_096]);
-        let _warm = normalize_test_paragraph(&mut stores, source);
-        let mut params = snapshot_paragraph_params(&ModeNest::new(), &mut stores);
-        let mut effects = DiagnosticEffects::new();
-        let context = crate::pack_report::ExecutionDiagnosticContext::source_free("");
-        let owner = tex_state::measurement::HotCoreAllocationOwner::SemanticApply;
-        let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        let counters_before = stores.page_material_counters();
-        let output = {
-            let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-            normalize_paragraph_infinite_shrink(
-                &mut stores,
-                &mut params,
-                source,
-                false,
-                &context,
-                &mut effects,
-            )
-            .expect("measured paragraph glue normalization succeeds")
-        };
-        let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        let counters_after = stores.page_material_counters();
-
-        assert_eq!(output.len(), source.len());
-        assert_eq!(after.calls - before.calls, 0);
-        assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-        assert_eq!(
-            counters_after.source_nodes_copied,
-            counters_before.source_nodes_copied
-        );
-        assert_eq!(
-            counters_after.new_semantic_nodes,
-            counters_before.new_semantic_nodes
-        );
-        eprintln!(
-            "PARAGRAPH_NORMALIZATION_WARMED values={} allocation_calls={} allocation_bytes={} source_nodes_copied={} new_semantic_nodes={}",
-            source.len(),
-            after.calls - before.calls,
-            after.requested_bytes - before.requested_bytes,
-            counters_after.source_nodes_copied - counters_before.source_nodes_copied,
-            counters_after.new_semantic_nodes - counters_before.new_semantic_nodes,
+            "output appends never mutate the admitted source"
         );
     });
 }

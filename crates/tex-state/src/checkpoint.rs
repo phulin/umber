@@ -16,27 +16,15 @@ mod tests;
 /// The component types are owner-checked cursors supplied by their respective
 /// stores. No arena payload, root collection, or individual value owner can be
 /// placed in this mark through this API.
-pub struct BoundedStateMark<Journal: Copy, Durable: Copy, Page: Copy, Input: Copy> {
+#[derive(Clone)]
+pub struct BoundedStateMark<Journal: Clone, Durable: Clone, Page: Clone, Input: Clone> {
     journal: Journal,
     durable: Durable,
-    page: Page,
+    _page: Page,
     _input: Input,
 }
 
-impl<Journal: Copy, Durable: Copy, Page: Copy, Input: Copy> Clone
-    for BoundedStateMark<Journal, Durable, Page, Input>
-{
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<Journal: Copy, Durable: Copy, Page: Copy, Input: Copy> Copy
-    for BoundedStateMark<Journal, Durable, Page, Input>
-{
-}
-
-impl<Journal: Copy, Durable: Copy, Page: Copy, Input: Copy>
+impl<Journal: Clone, Durable: Clone, Page: Clone, Input: Clone>
     BoundedStateMark<Journal, Durable, Page, Input>
 {
     #[must_use]
@@ -44,7 +32,7 @@ impl<Journal: Copy, Durable: Copy, Page: Copy, Input: Copy>
         Self {
             journal,
             durable,
-            page,
+            _page: page,
             _input: input,
         }
     }
@@ -59,9 +47,10 @@ impl<Journal: Copy, Durable: Copy, Page: Copy, Input: Copy>
         &self.durable
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn page(&self) -> &Page {
-        &self.page
+        &self._page
     }
 
     #[must_use]
@@ -71,24 +60,21 @@ impl<Journal: Copy, Durable: Copy, Page: Copy, Input: Copy>
 }
 
 /// One retained checkpoint: a coarse generation owner plus bounded cursors.
-///
-/// `Owner` is intentionally singular. Callers cannot attach owners to the
-/// individual values reachable through `Mark`.
-pub struct GenerationCheckpoint<Owner, Mark: Copy> {
+pub struct GenerationCheckpoint<Owner, Mark: Clone> {
     owner: Owner,
     mark: Mark,
 }
 
-impl<Owner: Clone, Mark: Copy> Clone for GenerationCheckpoint<Owner, Mark> {
+impl<Owner: Clone, Mark: Clone> Clone for GenerationCheckpoint<Owner, Mark> {
     fn clone(&self) -> Self {
         Self {
             owner: self.owner.clone(),
-            mark: self.mark,
+            mark: self.mark.clone(),
         }
     }
 }
 
-impl<Owner, Mark: Copy> GenerationCheckpoint<Owner, Mark> {
+impl<Owner, Mark: Clone> GenerationCheckpoint<Owner, Mark> {
     #[must_use]
     pub(crate) const fn new(owner: Owner, mark: Mark) -> Self {
         Self { owner, mark }
@@ -106,10 +92,7 @@ impl<Owner, Mark: Copy> GenerationCheckpoint<Owner, Mark> {
 }
 
 /// Aggregate restore phases implemented by the owner of the live timeline.
-///
-/// Only `validate_restore` can fail. Each later method must be infallible for a
-/// successfully validated mark, which prevents a half-restored visible state.
-pub(crate) trait RestoreTarget<Owner, Mark: Copy> {
+pub(crate) trait RestoreTarget<Owner, Mark: Clone> {
     type Error;
     type Output;
 
@@ -123,11 +106,11 @@ pub(crate) trait RestoreTarget<Owner, Mark: Copy> {
 
 /// Evidence that every coordinate in one checkpoint has been validated
 /// against the still-unmodified destination.
-pub(crate) struct RestorePlan<Owner, Mark: Copy> {
+pub(crate) struct RestorePlan<Owner, Mark: Clone> {
     checkpoint: GenerationCheckpoint<Owner, Mark>,
 }
 
-impl<Owner, Mark: Copy> RestorePlan<Owner, Mark> {
+impl<Owner, Mark: Clone> RestorePlan<Owner, Mark> {
     /// Applies the already validated plan in the normative restore order.
     pub(crate) fn apply<Target>(self, target: &mut Target) -> Target::Output
     where
@@ -143,7 +126,7 @@ impl<Owner, Mark: Copy> RestorePlan<Owner, Mark> {
 }
 
 /// Validates a complete checkpoint without mutating its destination.
-pub(crate) fn prepare_restore<Owner, Mark: Copy, Target>(
+pub(crate) fn prepare_restore<Owner, Mark: Clone, Target>(
     target: &Target,
     checkpoint: GenerationCheckpoint<Owner, Mark>,
 ) -> Result<RestorePlan<Owner, Mark>, Target::Error>

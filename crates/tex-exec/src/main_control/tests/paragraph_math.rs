@@ -217,11 +217,11 @@ fn vertical_unbox_in_horizontal_mode_ends_the_paragraph_before_splicing() {
         run_to_end(&mut control, stores);
 
         let box1 = stores.copy_box_to_page(1).expect("outer vbox exists");
-        let box1_nodes = page_vec(stores, box1);
+        let box1_nodes = page_vec(stores, &box1);
         let [tex_state::node::Node::VList(outer)] = box1_nodes.as_slice() else {
             panic!("register 1 should hold a vbox");
         };
-        let children = page_vec(stores, outer.children);
+        let children = page_vec(stores, &outer.children);
         assert!(
             children
                 .iter()
@@ -344,10 +344,10 @@ fn paragraph_entry_snapshots_language_before_first_character() {
         let Some(Node::VList(vbox)) = first_published_node(stores, outer) else {
             panic!("box 0 holds a vlist");
         };
-        let lines = page_vec(stores, vbox.children)
+        let lines = page_vec(stores, &vbox.children)
             .iter()
             .filter_map(|node| match node {
-                Node::HList(line) => Some(*line),
+                Node::HList(line) => Some(line.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -355,7 +355,7 @@ fn paragraph_entry_snapshots_language_before_first_character() {
         let languages = lines
             .iter()
             .map(|line| {
-                page_vec(stores, line.children)
+                page_vec(stores, &line.children)
                     .iter()
                     .filter_map(|node| match node {
                         Node::Whatsit(tex_state::node::Whatsit::Language {

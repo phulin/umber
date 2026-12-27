@@ -14,7 +14,6 @@ use std::cell::Cell;
 
 use crate::env::group::GroupFrame;
 use crate::env::{StateCell, StateWord};
-use crate::fork_arena::{CheckpointMark, ChunkPool, ForkArena};
 
 #[path = "journal/cell.rs"]
 mod cell;
@@ -36,13 +35,11 @@ const SAVE_CHUNK_SLOTS: usize = 64;
 /// A stable logical cursor in one generation's checkpoint history.
 pub struct JournalCursor<G> {
     owner: u64,
-    checkpoint: CheckpointMark<DenseJournalLane>,
+    epoch: u64,
     checkpoint_entries: u32,
     group_depth: u32,
     save_stack: SaveStackProjection,
-    /// The active save-sequence cursor at capture.  This is kept separately
-    /// from the checkpoint-lane mark because the two lanes have independent
-    /// storage and rollback lifetimes.
+    /// The active save-sequence cursor at capture.
     save_position: u32,
     _brand: PhantomData<fn(&G) -> &G>,
 }
@@ -64,6 +61,7 @@ impl<G> core::fmt::Debug for JournalCursor<G> {
 impl<G> PartialEq for JournalCursor<G> {
     fn eq(&self, other: &Self) -> bool {
         self.owner == other.owner
+            && self.epoch == other.epoch
             && self.checkpoint_entries == other.checkpoint_entries
             && self.group_depth == other.group_depth
             && self.save_stack == other.save_stack
@@ -76,14 +74,14 @@ impl<G> Eq for JournalCursor<G> {}
 impl<G> JournalCursor<G> {
     const fn new(
         owner: u64,
-        checkpoint: CheckpointMark<DenseJournalLane>,
+        epoch: u64,
         checkpoint_entries: u32,
         group_depth: u32,
         save_stack: SaveStackProjection,
     ) -> Self {
         Self {
             owner,
-            checkpoint,
+            epoch,
             checkpoint_entries,
             group_depth,
             save_stack,
@@ -97,10 +95,6 @@ impl<G> JournalCursor<G> {
             save_position,
             ..self
         }
-    }
-
-    const fn checkpoint_mark(self) -> CheckpointMark<DenseJournalLane> {
-        self.checkpoint
     }
 
     pub(super) const fn checkpoint_entries(self) -> u32 {
@@ -429,8 +423,6 @@ impl<G> SaveSequence<G> {
     }
 }
 
-enum DenseJournalLane {}
-
 /// One compact reversible value retained for a checkpoint interval.
 pub(crate) struct CheckpointDelta<G> {
     pub(crate) cell: StateCell,
@@ -439,24 +431,12 @@ pub(crate) struct CheckpointDelta<G> {
     pub(crate) alternate_save_serial: u64,
 }
 
-// Checkpoint deltas may own state words, but never a list in their journal lane.
-impl<G> crate::fork_arena::RegionValue<DenseJournalLane> for CheckpointDelta<G> {
-    fn visit_region_lists(
-        &self,
-        _visit: &mut dyn FnMut(crate::fork_arena::ArenaListId<DenseJournalLane>),
-    ) {
-    }
-
-    fn rebrand_region_lists(&mut self, _destination_arena: u32) {}
-}
-
 /// Accepted checkpoint material temporarily detached while the current
-/// candidate owns the live dense state. The group journal is deliberately not
-/// part of this owner: accepted checkpoints are captured at level zero with an
-/// empty group journal, and candidate group records are dropped wholesale on
-/// rejection.
+/// candidate owns the live dense state.
 pub(crate) struct AcceptedJournalTail<G> {
     prior_checkpoint_entries: usize,
+    prior_epoch: u64,
+    prior_prefixes: Vec<(u64, usize)>,
     save_stack: SaveStackProjection,
     save_position: u32,
     _brand: PhantomData<fn() -> G>,
@@ -505,12 +485,15 @@ impl SaveStackProjection {
 /// Split rollback storage for one live revision generation.
 pub(crate) struct SaveJournal<G> {
     owner: u64,
+    lineage_epoch: u64,
+    accepted_prefixes: Vec<(u64, usize)>,
     /// Current append/truncate sequence.  Its slots are the only ordinary
     /// save-record address space.
     active_sequence: SaveSequence<G>,
     active_groups: Vec<GroupMark>,
-    checkpoint_pool: ChunkPool<CheckpointDelta<G>>,
-    checkpoint_arena: ForkArena<CheckpointDelta<G>, DenseJournalLane>,
+    checkpoint_deltas: Vec<CheckpointDelta<G>>,
+    checkpoint_delta_base: usize,
+    detached_accepted: Option<(usize, Vec<CheckpointDelta<G>>)>,
     checkpoint_entries: usize,
     save_serial: u64,
     checkpoint_fork: bool,
@@ -519,8 +502,7 @@ pub(crate) struct SaveJournal<G> {
     save_stack: SaveStackProjection,
     save_position: u32,
     /// Reusable scratch for sparse-array records deferred to the restore
-    /// marker during one group unwind.  It is journal-owned so repeated
-    /// sparse groups reuse its capacity instead of allocating on every exit.
+    /// marker during one group unwind.
     sparse_scratch: Vec<(usize, Mutation<G>)>,
     group_capacity_bytes: usize,
     checkpoint_capacity_bytes: usize,
@@ -556,19 +538,21 @@ impl<G> SaveJournal<G> {
                 next.checked_add(1)
             })
             .expect("state journal identity space exhausted");
-        let checkpoint_pool = ChunkPool::default();
-        let checkpoint_capacity_bytes = checkpoint_pool.allocated_heap_bytes();
+        let lineage_epoch = NEXT_JOURNAL_OWNER
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .expect("state journal identity space exhausted");
         Self {
             owner,
+            lineage_epoch,
+            accepted_prefixes: Vec::new(),
             active_sequence: SaveSequence::default(),
             active_groups: Vec::new(),
-            checkpoint_pool,
-            checkpoint_arena: ForkArena::new(),
+            checkpoint_deltas: Vec::new(),
+            checkpoint_delta_base: 0,
+            detached_accepted: None,
             checkpoint_entries: 0,
-            // Before the first named checkpoint there is no earlier state to
-            // retain. Cells and the journal therefore begin in the same
-            // interval; sealing the first checkpoint advances the serial and
-            // makes its first subsequent write capture one alternate.
             save_serial: 0,
             checkpoint_fork: false,
             transaction_entries: Vec::new(),
@@ -577,7 +561,7 @@ impl<G> SaveJournal<G> {
             save_position: 0,
             sparse_scratch: Vec::new(),
             group_capacity_bytes: 0,
-            checkpoint_capacity_bytes,
+            checkpoint_capacity_bytes: 0,
             #[cfg(test)]
             first_touch_cell_visits: 0,
             #[cfg(test)]
@@ -587,12 +571,6 @@ impl<G> SaveJournal<G> {
         }
     }
 
-    /// Captures the dense checkpoint lane at a quiescent level-zero boundary.
-    ///
-    /// The ordinary TeX group journal is candidate-local and must be empty at
-    /// this boundary. Keeping this check here (at the lowest state entry)
-    /// prevents a caller from accidentally reintroducing an active-group scan
-    /// or retaining group records for editor rollback.
     pub(crate) fn checkpoint_cursor(
         &mut self,
         group_depth: usize,
@@ -607,18 +585,13 @@ impl<G> SaveJournal<G> {
         }
         let group_depth =
             u32::try_from(group_depth).map_err(|_| crate::StateError::CheckpointEpochExhausted)?;
-        // Check epoch exhaustion before sealing the arena so an error leaves
-        // every owner untouched.
         let next_serial = self
             .save_serial
             .checked_add(1)
             .ok_or(crate::StateError::CheckpointEpochExhausted)?;
         let cursor = JournalCursor::new(
             self.owner,
-            self.checkpoint_arena
-                .seal_boundary(&mut self.checkpoint_pool)
-                .and_then(|boundary| self.checkpoint_arena.checkpoint_mark(boundary))
-                .map_err(|_| crate::StateError::InvalidCursor)?,
+            self.lineage_epoch,
             u32::try_from(self.checkpoint_entries).expect("checkpoint journal exceeds u32 entries"),
             group_depth,
             self.save_stack,
@@ -647,23 +620,16 @@ impl<G> SaveJournal<G> {
         if mutation.before_save_serial != self.save_serial {
             #[cfg(feature = "profiling")]
             self.record_profile_growth(
-                self.checkpoint_entries,
-                self.checkpoint_pool.chunk_capacity(),
+                self.checkpoint_deltas.len(),
+                self.checkpoint_deltas.capacity(),
                 core::mem::size_of::<CheckpointDelta<G>>(),
             );
-            let mut builder = self
-                .checkpoint_arena
-                .begin_builder(&mut self.checkpoint_pool)
-                .expect("dense journal owns the sole active builder");
-            builder
-                .push(CheckpointDelta {
-                    cell,
-                    alternate: mutation.before.clone(),
-                    alternate_level: mutation.before_level,
-                    alternate_save_serial: mutation.before_save_serial,
-                })
-                .expect("one dense journal cell fits its coarse chunk");
-            let _ = builder.finish();
+            self.checkpoint_deltas.push(CheckpointDelta {
+                cell,
+                alternate: mutation.before.clone(),
+                alternate_level: mutation.before_level,
+                alternate_save_serial: mutation.before_save_serial,
+            });
             self.checkpoint_entries = self
                 .checkpoint_entries
                 .checked_add(1)
@@ -944,14 +910,7 @@ impl<G> SaveJournal<G> {
             )
     }
 
-    #[cfg(test)]
-    pub(crate) const fn checkpoint_counters(&self) -> crate::fork_arena::ForkArenaCounters {
-        self.checkpoint_arena.counters()
-    }
-
-    /// Direct absolute save-index lookup.  This function deliberately has no
-    /// topology fallback: group marks are consulted only by group-specific
-    /// checkpoint operations, never by ordinary journal access.
+    /// Direct absolute save-index lookup.
     pub(crate) fn entry(&self, index: usize) -> JournalEntry<G> {
         #[cfg(test)]
         self.group_entry_visits
@@ -985,98 +944,88 @@ impl<G> SaveJournal<G> {
     pub(crate) fn visit_checkpoint_prefix(
         &self,
         cursor: JournalCursor<G>,
-        visit: impl FnMut(&CheckpointDelta<G>),
+        mut visit: impl FnMut(&CheckpointDelta<G>),
     ) {
-        self.checkpoint_arena
-            .visit_checkpoint_values(&self.checkpoint_pool, cursor.checkpoint_mark(), visit)
-            .expect("validated dense checkpoint prefix remains live");
+        let end = (cursor.checkpoint_entries() as usize).saturating_sub(self.checkpoint_delta_base);
+        for delta in &self.checkpoint_deltas[..end.min(self.checkpoint_deltas.len())] {
+            visit(delta);
+        }
     }
 
     pub(crate) fn visit_checkpoint_suffix(
         &self,
         cursor: JournalCursor<G>,
-        visit: impl FnMut(&CheckpointDelta<G>),
+        mut visit: impl FnMut(&CheckpointDelta<G>),
     ) {
-        if self.checkpoint_fork {
-            self.checkpoint_arena
-                .visit_current_checkpoint_suffix(
-                    &self.checkpoint_pool,
-                    cursor.checkpoint_mark(),
-                    visit,
-                )
-                .expect("validated dense candidate suffix remains live");
-        } else {
-            self.checkpoint_arena
-                .visit_accepted_checkpoint_suffix(
-                    &self.checkpoint_pool,
-                    cursor.checkpoint_mark(),
-                    visit,
-                )
-                .expect("validated dense checkpoint suffix remains live");
+        let start = (cursor.checkpoint_entries() as usize)
+            .checked_sub(self.checkpoint_delta_base)
+            .expect("validated dense checkpoint suffix remains live");
+        for delta in &self.checkpoint_deltas[start..] {
+            visit(delta);
         }
     }
 
     pub(crate) fn visit_checkpoint_suffix_mut_reverse(
         &mut self,
         cursor: JournalCursor<G>,
-        visit: impl FnMut(&mut CheckpointDelta<G>),
+        mut visit: impl FnMut(&mut CheckpointDelta<G>),
     ) {
-        if self.checkpoint_fork {
-            self.checkpoint_arena
-                .visit_current_checkpoint_suffix_mut_reverse(
-                    &mut self.checkpoint_pool,
-                    cursor.checkpoint_mark(),
-                    visit,
-                )
-                .expect("validated dense candidate checkpoint suffix rewinds in place");
-        } else {
-            self.checkpoint_arena
-                .visit_accepted_checkpoint_suffix_mut_reverse(
-                    &mut self.checkpoint_pool,
-                    cursor.checkpoint_mark(),
-                    visit,
-                )
-                .expect("validated dense checkpoint suffix rewinds in place");
+        let start = (cursor.checkpoint_entries() as usize)
+            .checked_sub(self.checkpoint_delta_base)
+            .expect("validated dense checkpoint suffix rewinds in place");
+        for delta in self.checkpoint_deltas[start..].iter_mut().rev() {
+            visit(delta);
         }
     }
 
     pub(crate) fn visit_current_suffix_mut_reverse(
         &mut self,
         cursor: JournalCursor<G>,
-        visit: impl FnMut(&mut CheckpointDelta<G>),
+        mut visit: impl FnMut(&mut CheckpointDelta<G>),
     ) {
-        self.checkpoint_arena
-            .visit_current_checkpoint_suffix_mut_reverse(
-                &mut self.checkpoint_pool,
-                cursor.checkpoint_mark(),
-                visit,
-            )
+        let start = (cursor.checkpoint_entries() as usize)
+            .checked_sub(self.checkpoint_delta_base)
             .expect("dense candidate suffix undoes in place");
+        for delta in self.checkpoint_deltas[start..].iter_mut().rev() {
+            visit(delta);
+        }
     }
 
-    pub(crate) fn visit_detached_suffix_mut(&mut self, visit: impl FnMut(&mut CheckpointDelta<G>)) {
-        self.checkpoint_arena
-            .visit_detached_checkpoint_suffix_mut(&mut self.checkpoint_pool, visit)
+    pub(crate) fn visit_detached_suffix_mut(
+        &mut self,
+        mut visit: impl FnMut(&mut CheckpointDelta<G>),
+    ) {
+        let (_, detached) = self
+            .detached_accepted
+            .as_mut()
             .expect("dense accepted suffix redoes in place");
+        for delta in detached.iter_mut() {
+            visit(delta);
+        }
     }
 
     pub(crate) fn visit_detached_prefix(
         &self,
         cursor: JournalCursor<G>,
-        visit: impl FnMut(&CheckpointDelta<G>),
+        mut visit: impl FnMut(&CheckpointDelta<G>),
     ) -> bool {
-        self.checkpoint_arena
-            .visit_detached_checkpoint_prefix(
-                &self.checkpoint_pool,
-                cursor.checkpoint_mark(),
-                visit,
-            )
-            .is_ok()
+        let Some((fork_entries, detached)) = self.detached_accepted.as_ref() else {
+            return false;
+        };
+        let target = cursor.checkpoint_entries() as usize;
+        if target < *fork_entries {
+            return false;
+        }
+        let end = target - *fork_entries;
+        if end > detached.len() {
+            return false;
+        }
+        for delta in &detached[..end] {
+            visit(delta);
+        }
+        true
     }
 
-    /// Detaches the accepted checkpoint-delta suffix and starts a candidate at
-    /// a level-zero boundary. The ordinary group journal remains one mutable
-    /// candidate-local sequence; it is never forked or retained.
     pub(crate) fn begin_checkpoint_candidate(
         &mut self,
         cursor: JournalCursor<G>,
@@ -1090,16 +1039,6 @@ impl<G> SaveJournal<G> {
         {
             return Err(crate::StateError::CheckpointIneligible);
         }
-        if !self
-            .checkpoint_arena
-            .can_begin_checkpoint_candidate(cursor.checkpoint_mark())
-        {
-            return Err(crate::StateError::InvalidCursor);
-        }
-        // Candidate setup advances once for the new interval and settlement
-        // advances once again when that interval is accepted or rejected.
-        // Reserve both epochs before detaching the accepted arena so an
-        // exhausted serial cannot leave a half-forked journal behind.
         let candidate_serial = self
             .save_serial
             .checked_add(1)
@@ -1108,13 +1047,29 @@ impl<G> SaveJournal<G> {
             .checked_add(1)
             .ok_or(crate::StateError::CheckpointEpochExhausted)?;
         let prior_checkpoint_entries = self.checkpoint_entries;
-        self.checkpoint_arena
-            .begin_checkpoint_candidate(&mut self.checkpoint_pool, cursor.checkpoint_mark())
-            .map_err(|_| crate::StateError::InvalidCursor)?;
-        self.checkpoint_entries = cursor.checkpoint_entries() as usize;
+        let prior_epoch = self.lineage_epoch;
+        let prior_prefixes = self.accepted_prefixes.clone();
+        let target_entries = cursor.checkpoint_entries() as usize;
+        let local_offset = target_entries
+            .checked_sub(self.checkpoint_delta_base)
+            .ok_or(crate::StateError::InvalidCursor)?;
+        let detached = self.checkpoint_deltas.split_off(local_offset);
+        for (_, limit) in &mut self.accepted_prefixes {
+            *limit = (*limit).min(target_entries);
+        }
+        self.accepted_prefixes.push((prior_epoch, target_entries));
+        self.lineage_epoch = NEXT_JOURNAL_OWNER
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .expect("state journal identity space exhausted");
+        self.detached_accepted = Some((target_entries, detached));
+        self.checkpoint_entries = target_entries;
         self.checkpoint_fork = true;
         let tail = AcceptedJournalTail {
             prior_checkpoint_entries,
+            prior_epoch,
+            prior_prefixes,
             save_stack: self.save_stack,
             save_position: self.save_position,
             _brand: PhantomData,
@@ -1123,24 +1078,27 @@ impl<G> SaveJournal<G> {
         self.save_position = 0;
         self.save_serial = candidate_serial;
         self.refresh_group_capacity_bytes();
+        self.refresh_checkpoint_capacity_bytes();
         Ok(tail)
     }
 
-    /// Restores the accepted group/journal topology after the candidate lane
-    /// has already been destructively returned to its empty root.
     pub(crate) fn reject_checkpoint_candidate(&mut self, tail: AcceptedJournalTail<G>) {
         self.active_sequence.truncate(0);
         self.active_groups.clear();
         self.save_stack = tail.save_stack;
         self.save_position = tail.save_position;
         self.checkpoint_entries = tail.prior_checkpoint_entries;
-        let boundary = self
-            .checkpoint_arena
-            .seal_boundary(&mut self.checkpoint_pool)
-            .expect("dense rejection seals its current suffix");
-        self.checkpoint_arena
-            .reject_checkpoint_candidate(&mut self.checkpoint_pool, boundary)
+        self.lineage_epoch = tail.prior_epoch;
+        self.accepted_prefixes = tail.prior_prefixes;
+        let (fork_entries, detached) = self
+            .detached_accepted
+            .take()
             .expect("dense rejection reattaches its prior suffix");
+        let local_offset = fork_entries
+            .checked_sub(self.checkpoint_delta_base)
+            .expect("fork offset remains within retained checkpoint prefix");
+        self.checkpoint_deltas.truncate(local_offset);
+        self.checkpoint_deltas.extend(detached);
         self.refresh_checkpoint_capacity_bytes();
         self.checkpoint_fork = false;
         self.refresh_group_capacity_bytes();
@@ -1155,13 +1113,7 @@ impl<G> SaveJournal<G> {
         {
             return Err(crate::StateError::CheckpointIneligible);
         }
-        let boundary = self
-            .checkpoint_arena
-            .seal_boundary(&mut self.checkpoint_pool)
-            .map_err(|_| crate::StateError::InvalidCursor)?;
-        self.checkpoint_arena
-            .accept_checkpoint_candidate(&mut self.checkpoint_pool, boundary)
-            .map_err(|_| crate::StateError::InvalidCursor)?;
+        self.detached_accepted = None;
         self.refresh_checkpoint_capacity_bytes();
         self.checkpoint_fork = false;
         self.advance_save_serial();
@@ -1173,17 +1125,16 @@ impl<G> SaveJournal<G> {
             cursor.owner, self.owner,
             "journal cursor belongs to another state"
         );
-        if self.checkpoint_fork {
-            self.checkpoint_arena
-                .restore_current_checkpoint(&mut self.checkpoint_pool, cursor.checkpoint_mark())
-                .expect("validated dense candidate suffix truncates atomically");
-        } else {
-            self.checkpoint_arena
-                .restore_accepted_checkpoint(&mut self.checkpoint_pool, cursor.checkpoint_mark())
-                .expect("validated dense checkpoint suffix truncates atomically");
+        let target_entries = cursor.checkpoint_entries() as usize;
+        let local_offset = target_entries
+            .checked_sub(self.checkpoint_delta_base)
+            .expect("validated dense checkpoint suffix truncates atomically");
+        self.checkpoint_deltas.truncate(local_offset);
+        for (_, limit) in &mut self.accepted_prefixes {
+            *limit = (*limit).min(target_entries);
         }
         self.refresh_checkpoint_capacity_bytes();
-        self.checkpoint_entries = cursor.checkpoint_entries() as usize;
+        self.checkpoint_entries = target_entries;
         self.advance_save_serial();
         self.save_stack = cursor.save_stack;
         self.save_position = cursor.save_position;
@@ -1196,16 +1147,16 @@ impl<G> SaveJournal<G> {
         if !self.validate_release_cursor(cursor) {
             return Err(crate::StateError::InvalidCursor);
         }
-        let released = self
-            .checkpoint_arena
-            .release_accepted_prefix(&mut self.checkpoint_pool, cursor.checkpoint_mark())
-            .map_err(|_| crate::StateError::InvalidCursor)?;
+        let target = cursor.checkpoint_entries() as usize;
+        let drop_count = target.saturating_sub(self.checkpoint_delta_base);
+        if drop_count > 0 {
+            self.checkpoint_deltas.drain(..drop_count);
+            self.checkpoint_delta_base = target;
+        }
         self.refresh_checkpoint_capacity_bytes();
-        Ok(released)
+        Ok(drop_count)
     }
 
-    /// Prefix reclamation does not restore state or consume ordinary group
-    /// saves. It remains valid during TeX's final cleanup with open groups.
     pub(crate) fn validate_release_cursor(&self, cursor: JournalCursor<G>) -> bool {
         self.validate_cursor_shape(cursor)
             && self.transaction_depth == 0
@@ -1222,12 +1173,6 @@ impl<G> SaveJournal<G> {
             && self.transaction_entries.is_empty()
     }
 
-    /// Validates the retained checkpoint coordinate after a direct execution
-    /// attempt has been discarded.  The target is still an outer level-zero
-    /// mark, but the abandoned scanner may have left ordinary group-save
-    /// records in the live suffix; the restore operation owns replacing that
-    /// suffix.  A live state transaction is not permitted across this seam:
-    /// `discard_direct_operation` must have closed it first.
     pub(crate) fn validate_cursor_after_replay(&self, cursor: JournalCursor<G>) -> bool {
         self.validate_cursor_shape(cursor)
             && self.transaction_depth == 0
@@ -1235,11 +1180,21 @@ impl<G> SaveJournal<G> {
     }
 
     fn validate_cursor_shape(&self, cursor: JournalCursor<G>) -> bool {
+        let entries = cursor.checkpoint_entries() as usize;
+        let epoch_valid = cursor.epoch == self.lineage_epoch
+            || self
+                .accepted_prefixes
+                .iter()
+                .any(|&(epoch, limit)| epoch == cursor.epoch && entries <= limit);
+        let fork_floor_ok = self
+            .detached_accepted
+            .as_ref()
+            .is_none_or(|(fork_entries, _)| entries >= *fork_entries);
         cursor.owner == self.owner
-            && cursor.checkpoint_entries() as usize <= self.checkpoint_entries
-            && self
-                .checkpoint_arena
-                .validates_checkpoint(cursor.checkpoint_mark())
+            && epoch_valid
+            && fork_floor_ok
+            && entries >= self.checkpoint_delta_base
+            && entries <= self.checkpoint_entries
             && cursor.group_depth() == 0
             && cursor.save_position == 0
     }
@@ -1280,7 +1235,7 @@ impl<G> SaveJournal<G> {
     #[cfg(test)]
     fn retained_bytes_census(&self) -> usize {
         self.group_capacity_bytes_census()
-            .saturating_add(self.checkpoint_pool.allocated_heap_bytes())
+            .saturating_add(self.checkpoint_capacity_bytes)
             .saturating_add(
                 self.transaction_entries
                     .capacity()
@@ -1321,7 +1276,15 @@ impl<G> SaveJournal<G> {
     }
 
     fn refresh_checkpoint_capacity_bytes(&mut self) {
-        self.checkpoint_capacity_bytes = self.checkpoint_pool.allocated_heap_bytes();
+        let detached = self
+            .detached_accepted
+            .as_ref()
+            .map_or(0, |(_, v)| v.capacity());
+        self.checkpoint_capacity_bytes = self
+            .checkpoint_deltas
+            .capacity()
+            .saturating_add(detached)
+            .saturating_mul(core::mem::size_of::<CheckpointDelta<G>>());
     }
 
     fn advance_save_serial(&mut self) {
@@ -1394,7 +1357,7 @@ impl<G> Drop for SaveJournal<G> {
             entries: u64::try_from(self.retained_len()).unwrap_or(u64::MAX),
             capacity: u64::try_from(
                 self.group_mutation_capacity()
-                    .saturating_add(self.checkpoint_pool.chunk_capacity())
+                    .saturating_add(self.checkpoint_deltas.capacity())
                     .saturating_add(self.transaction_entries.capacity()),
             )
             .unwrap_or(u64::MAX),
@@ -1407,7 +1370,7 @@ impl<G> Drop for SaveJournal<G> {
             group_entry_size: u64::try_from(core::mem::size_of::<Mutation<G>>())
                 .unwrap_or(u64::MAX),
             checkpoint_entries: u64::try_from(self.checkpoint_entries).unwrap_or(u64::MAX),
-            checkpoint_capacity: u64::try_from(self.checkpoint_pool.chunk_capacity())
+            checkpoint_capacity: u64::try_from(self.checkpoint_deltas.capacity())
                 .unwrap_or(u64::MAX),
             checkpoint_entry_size: u64::try_from(core::mem::size_of::<CheckpointDelta<G>>())
                 .unwrap_or(u64::MAX),

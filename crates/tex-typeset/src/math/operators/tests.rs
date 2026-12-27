@@ -141,7 +141,7 @@ fn boxed_operator_nucleus_is_not_character_axis_centered() {
     for limit_type in [LimitType::NoLimits, LimitType::Limits] {
         let input = stores.publish_page_nodes(&[Node::MathNoad(MathNoad::new(
             NoadKind::Operator(limit_type),
-            MathField::SubBox(source_box),
+            MathField::SubBox(source_box.clone()),
         ))]);
         let layout = mlist_to_hlist(&stores, input, Style::TEXT, false, &params);
         assert!(
@@ -352,8 +352,8 @@ fn fraction_rule_delimiter_style_and_rebox_matrix() {
                 let delimiter =
                     delimiters.then_some(super::super::tests::delimiter_code(1, b'(', 1, b'|'));
                 let fraction = MathFraction {
-                    numerator,
-                    denominator,
+                    numerator: numerator.clone(),
+                    denominator: denominator.clone(),
                     thickness,
                     left_delimiter: delimiter,
                     right_delimiter: delimiter,

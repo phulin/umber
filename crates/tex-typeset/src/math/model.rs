@@ -160,7 +160,7 @@ impl FrozenHList {
 /// Unchanged native leaves retain their page-arena coordinate plus only the
 /// evidence needed by the pure Appendix G kernel. Generated and rewritten
 /// values use the corresponding math-specific draft variant.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MathNode {
     Char {
         font: FontId,
@@ -204,7 +204,7 @@ pub enum MathNode {
 pub type MathGlueKind = GlueKind;
 
 /// Owned box node whose children are stored in the surrounding layout arena.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MathBox {
     pub width: Scaled,
     pub height: Scaled,
@@ -239,7 +239,7 @@ pub enum NativeNodeEvidence {
 
 /// Provenance of a source box that Appendix G may reuse without mutation.
 #[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeBoxSource {
     pub list: PageListId,
     pub index: u32,
@@ -485,7 +485,7 @@ impl NativeNodeTransaction {
                             }
                     ) =>
             {
-                Some(**character)
+                Some((*character).clone())
             }
             _ => None,
         }

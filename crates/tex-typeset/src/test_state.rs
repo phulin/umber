@@ -9,15 +9,12 @@ use tex_fonts::metrics::ExtensibleRecipe;
 use tex_fonts::{CharMetrics, LigKernChar, LigKernCommand, LoadedFont, MathMetricsSource};
 use tex_state::env::banks::{DimenParam, GlueParam, IntParam, PARAMETER_COUNT};
 use tex_state::font::{FontExpansion, NULL_FONT, PdfFontCode};
-use tex_state::fork_arena::ForkArenaError;
 use tex_state::glue::GlueSpec;
 use tex_state::ids::FontId;
 use tex_state::math::{MATH_FAMILY_COUNT, MathFontSize};
 use tex_state::node::Node;
-use tex_state::node_region::NodePool;
 use tex_state::node_view::NodeCursor;
-use tex_state::page_node_arena::PageListId;
-use tex_state::page_node_arena::{PageMaterialArena, PageMaterialRegion, PageMaterialView};
+use tex_state::page_node_arena::{PageListError, PageListId};
 use tex_state::scaled::Scaled;
 
 use crate::TypesetState;
@@ -45,10 +42,8 @@ impl TestFont {
     }
 }
 
-/// Value-only state and typed page owner used by crate-internal kernel tests.
+/// Value-only state used by crate-internal kernel tests.
 pub(crate) struct TestState {
-    page_pool: NodePool,
-    pages: PageMaterialRegion,
     fonts: Vec<TestFont>,
     math_families: [FontId; 3 * MATH_FAMILY_COUNT as usize],
     integers: [i32; PARAMETER_COUNT],
@@ -77,11 +72,7 @@ impl TestState {
             vec![Scaled::from_raw(0); 7],
             tex_fonts::FontMetrics::default(),
         );
-        let mut page_pool = NodePool::new();
-        let pages = PageMaterialRegion::new(&mut page_pool);
         Self {
-            page_pool,
-            pages,
             fonts: vec![TestFont::new(null)],
             math_families: [NULL_FONT; 3 * MATH_FAMILY_COUNT as usize],
             integers: [0; PARAMETER_COUNT],
@@ -89,41 +80,27 @@ impl TestState {
             glues: Vec::new(),
             glue_parameters: [GlueSpec::ZERO; PARAMETER_COUNT],
             pdf_codes: HashMap::new(),
-            box_registers: [None; 256],
+            box_registers: core::array::from_fn(|_| None),
         }
     }
 
-    fn pages(&self) -> PageMaterialView<'_> {
-        PageMaterialView::new(&self.page_pool, &self.pages)
-    }
-
-    fn pages_mut(&mut self) -> PageMaterialArena<'_> {
-        PageMaterialArena::new(&mut self.page_pool, &mut self.pages)
-    }
-
     pub(crate) fn publish_page_nodes(&mut self, nodes: &[Node]) -> PageListId {
-        self.pages_mut()
-            .publish_owned(nodes.to_vec())
-            .expect("test nodes contain only fixture-owned children")
+        PageListId::from_vec(nodes.to_vec(), false)
     }
 
     pub(crate) fn publish_owned_page_nodes(&mut self, nodes: Vec<Node>) -> PageListId {
-        self.pages_mut()
-            .publish_owned(nodes)
-            .expect("test nodes contain only fixture-owned children")
+        PageListId::from_vec(nodes, false)
     }
 
     pub(crate) fn compose_page_node_sequences(&mut self, inputs: &[PageListId]) -> PageListId {
-        self.pages_mut()
-            .compose_sequences(inputs)
-            .expect("test sequences belong to fixture page arena")
+        PageListId::compose(inputs, false)
     }
 
-    pub(crate) fn page_node_list(
+    pub(crate) fn page_node_list<'a>(
         &self,
-        list: PageListId,
-    ) -> Result<NodeCursor<'_>, ForkArenaError> {
-        self.pages().node_cursor(list)
+        list: &'a PageListId,
+    ) -> Result<NodeCursor<'a>, PageListError> {
+        Ok(list.cursor())
     }
 
     pub(crate) fn intern_font(&mut self, font: LoadedFont) -> FontId {
@@ -223,15 +200,7 @@ impl TestState {
     }
 
     pub(crate) fn copy_box_to_page(&mut self, index: u16) -> Option<PageListId> {
-        let source = self.box_registers[usize::from(index)]?;
-        let nodes = self
-            .pages()
-            .node_cursor(source)
-            .ok()?
-            .iter()
-            .map(|node| node.to_owned())
-            .collect::<Vec<_>>();
-        self.pages_mut().publish_owned(nodes).ok()
+        self.box_registers[usize::from(index)].clone()
     }
 
     fn font(&self, id: FontId) -> &TestFont {
@@ -261,19 +230,6 @@ impl TestState {
 }
 
 impl TypesetState for TestState {
-    fn page_nodes(&self, list: PageListId) -> tex_state::node_view::NodeCursor<'_> {
-        self.pages()
-            .node_cursor(list)
-            .expect("live test page coordinate")
-    }
-
-    fn page_node_sequence(
-        &self,
-        sequence: PageListId,
-    ) -> Option<tex_state::node_view::NodeCursor<'_>> {
-        self.pages().node_cursor(sequence).ok()
-    }
-
     fn font_char_metrics(&self, font: FontId, code: u8) -> Option<CharMetrics> {
         self.font(font).loaded.metrics().character(code)
     }

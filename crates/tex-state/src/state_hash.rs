@@ -148,34 +148,6 @@ impl StateHashFragment {
         hasher.finish_fragment()
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn from_measured_builder(
-        domain: u64,
-        component: StateHashComponent,
-        visits: usize,
-        build: impl FnOnce(&mut StateHasher),
-    ) -> Self {
-        Self::from_measured_builder_counted(domain, component, |hasher| {
-            build(hasher);
-            visits
-        })
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn from_measured_builder_counted(
-        domain: u64,
-        component: StateHashComponent,
-        build: impl FnOnce(&mut StateHasher) -> usize,
-    ) -> Self {
-        let mut hasher = StateHasher::new_exact(domain);
-        let visits = build(&mut hasher);
-        let fragment = hasher.finish_fragment();
-        let _ = (component, visits);
-        fragment
-    }
-
     pub(crate) fn apply(&self, hasher: &mut StateHasher) {
         hasher.u64(self.fingerprint);
         hasher.exact.write_u64(self.exact_identity);

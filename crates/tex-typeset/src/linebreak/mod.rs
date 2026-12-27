@@ -255,7 +255,7 @@ impl ParagraphTape<'static> {
         sequence: PageListId,
         params: &LineBreakParams,
     ) -> Self {
-        Self::analyze_arena_projection_ids(state, sequence, sequence, None, params)
+        Self::analyze_arena_projection_ids(state, sequence.clone(), sequence, None, params)
     }
 
     /// Analyzes distinct semantic and TeX-physical arena projections while
@@ -281,7 +281,7 @@ impl ParagraphTape<'static> {
             assert_eq!(semantic.len(), physical.len());
         }
         let view = state
-            .page_node_sequence(semantic)
+            .page_node_sequence(&semantic)
             .expect("paragraph sequence belongs to the typesetting page arena");
         let semantic_high_cell_lineages =
             tex_state::node_sequence::borrowed_mirrored_high_cell_lineages_cursor(view);
@@ -290,7 +290,7 @@ impl ParagraphTape<'static> {
         } else {
             tex_state::node_sequence::borrowed_mirrored_high_cell_lineages_cursor(
                 state
-                    .page_node_sequence(physical)
+                    .page_node_sequence(&physical)
                     .expect("physical paragraph sequence belongs to the page arena"),
             )
         };
@@ -361,7 +361,7 @@ impl<'a> ParagraphTape<'a> {
         match &self.source {
             ParagraphSource::Borrowed(sequence) => *sequence,
             ParagraphSource::ArenaId { semantic, .. } => state
-                .page_node_sequence(*semantic)
+                .page_node_sequence(semantic)
                 .expect("paragraph sequence remains live while its tape is consumed"),
         }
     }
@@ -706,7 +706,7 @@ fn observe_expansion_fonts<S: TypesetState>(
                 error = Some(found);
             }
         } else if let Some((_, pre, post, replace, _)) = node.discretionary() {
-            for list in [pre, post, replace] {
+            for list in [&pre, &post, &replace] {
                 if let Err(found) =
                     observe_expansion_fonts(state, state.page_nodes(list), paragraph)
                 {
@@ -1236,7 +1236,7 @@ fn trace_display_end(state: &impl TypesetState, nodes: NodeCursor<'_>, bp: Break
         // hidden replacement while preserving a later discretionary.
         return bp
             .position
-            .saturating_add(state.page_nodes(replace).len())
+            .saturating_add(state.page_nodes(&replace).len())
             .min(nodes.len());
     }
     if !matches!(
@@ -1248,13 +1248,13 @@ fn trace_display_end(state: &impl TypesetState, nodes: NodeCursor<'_>, bp: Break
     {
         return bp.position;
     }
-    let mut replacement_count = state.page_nodes(replace).len();
+    let mut replacement_count = state.page_nodes(&replace).len();
     let mut index = bp.position - 1;
     while let Some(previous) = index.checked_sub(1) {
         let Some(NodeView::Disc { replace, .. }) = nodes.get(previous) else {
             break;
         };
-        replacement_count = replacement_count.saturating_add(state.page_nodes(replace).len());
+        replacement_count = replacement_count.saturating_add(state.page_nodes(&replace).len());
         index = previous;
     }
     bp.position
@@ -1281,7 +1281,7 @@ fn trace_display_next_start(
         .position
         .checked_sub(1)
         .and_then(|index| nodes.get(index))
-        && display_end.saturating_sub(bp.position) == state.page_nodes(replace).len()
+        && display_end.saturating_sub(bp.position) == state.page_nodes(&replace).len()
     {
         // §851's temporary link surgery may make the current structural slice
         // include nodes used to model `replace_count`; §855 skips them only
@@ -1882,7 +1882,7 @@ impl<'a, S: TypesetState> LegalBreakpoints<'a, S> {
                     self.state,
                     &pre,
                     0,
-                    self.state.page_nodes(pre).len(),
+                    self.state.page_nodes(&pre).len(),
                     self.include_font_expansion,
                 ),
                 before,
@@ -1927,7 +1927,7 @@ impl<'a, S: TypesetState> LegalBreakpoints<'a, S> {
                                 self.state,
                                 &post,
                                 0,
-                                self.state.page_nodes(post).len(),
+                                self.state.page_nodes(&post).len(),
                                 self.include_font_expansion,
                             )),
                             false,

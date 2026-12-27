@@ -48,7 +48,7 @@ pub(crate) fn take_register_payload<G>(
     owner
         .and_then(|owner| {
             stores
-                .page_node_list(owner)
+                .page_node_list(&owner)
                 .ok()?
                 .get(0)
                 .map(|node| node.to_owned())

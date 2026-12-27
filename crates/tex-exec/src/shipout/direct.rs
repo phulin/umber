@@ -118,7 +118,7 @@ fn stage_form_inner<G>(
         .copy_pdf_form_to_page(form.object())
         .ok_or(ExecError::PdfXFormVoidBox)?;
     let root_node = stores
-        .page_node_list(root_list)
+        .page_node_list(&root_list)
         .expect("copied PDF form belongs to the active page region")
         .nodes()
         .first()
@@ -133,7 +133,7 @@ fn stage_form_inner<G>(
         _ => return Err(ExecError::PdfXFormVoidBox),
     };
     let overlay = normalize_page(
-        ShipoutListId::Page(children),
+        ShipoutListId::Page(children.clone()),
         (vertical, box_lr),
         (
             PendingPageEffects {
@@ -308,7 +308,7 @@ pub(crate) fn stage_shipout<G>(
     // Phase A is the only mutable pass. It executes deferred effects, freezes
     // math substitutions, and records the rare direction permutations.
     let mut overlay = normalize_page(
-        children,
+        children.clone(),
         (vertical, root_box_lr),
         (pending_effects, output_open_context, announce_openout),
         stores,
@@ -582,7 +582,7 @@ struct EmissionState<'a> {
 }
 
 trait ShipoutPayload<G> {
-    type List: Copy;
+    type List: Clone;
     type Glue: Copy;
     type Tokens;
 
@@ -648,14 +648,14 @@ impl<G> ShipoutPayload<G> for ScratchPayload {
     }
 }
 
-fn shipout_list_len<G>(stores: &CommandContext<'_, G>, list: ShipoutListId) -> usize {
+fn shipout_list_len<G>(stores: &CommandContext<'_, G>, list: &ShipoutListId) -> usize {
     match list {
         ShipoutListId::Page(list) => stores
             .page_node_list(list)
             .expect("shipout list belongs to the live page arena")
             .len(),
         ShipoutListId::Scratch(list) => stores
-            .shipout_scratch_nodes(list)
+            .shipout_scratch_nodes(*list)
             .expect("shipout scratch list belongs to the active transaction")
             .len(),
     }
@@ -763,7 +763,7 @@ fn emit_node_list<G>(
         return Ok(());
     }
 
-    if let ShipoutListId::Page(page) = *list {
+    if let ShipoutListId::Page(page) = list {
         let nodes = stores
             .page_node_list(page)
             .expect("shipout list belongs to the live page arena")
@@ -793,13 +793,13 @@ fn emit_node_list<G>(
         };
     }
 
-    let node_count = shipout_list_len(stores, *list);
+    let node_count = shipout_list_len(stores, list);
     let unmodified = overlay.math.is_empty()
         && overlay.directions.is_empty()
         && overlay.omitted_whatsits.is_empty();
     let mut index = 0;
     while index < node_count {
-        let run = match *list {
+        let run = match list {
             ShipoutListId::Page(list) => stores
                 .page_node_list(list)
                 .expect("shipout list belongs to the live page arena")
@@ -809,7 +809,7 @@ fn emit_node_list<G>(
         if let Some(run) = run {
             emit_char_run(stores, run, output, dvi, emission)?;
             index += run.len();
-        } else if unmodified && let Some((amount, kind)) = shipout_kern(stores, *list, index) {
+        } else if unmodified && let Some((amount, kind)) = shipout_kern(stores, list, index) {
             emission.node_empty();
             output.kern(amount, lower_kern_kind(kind))?;
             dvi.kern(amount).map_err(invalid_artifact)?;
@@ -834,7 +834,7 @@ fn emit_node_list<G>(
 
 fn shipout_kern<G>(
     stores: &CommandContext<'_, G>,
-    list: ShipoutListId,
+    list: &ShipoutListId,
     index: usize,
 ) -> Option<(tex_state::scaled::Scaled, StateKernKind)> {
     match list {
@@ -843,7 +843,7 @@ fn shipout_kern<G>(
             _ => None,
         },
         ShipoutListId::Scratch(list) => {
-            match NodeView::from(stores.shipout_scratch_nodes(list)?.get(index)?) {
+            match NodeView::from(stores.shipout_scratch_nodes(*list)?.get(index)?) {
                 NodeView::Kern { amount, kind } => Some((amount, kind)),
                 _ => None,
             }
@@ -936,7 +936,7 @@ fn emit_index<G>(
     suppress_deferred_streams: bool,
     depth: usize,
 ) -> Result<(), ExecError> {
-    match *list {
+    match list {
         ShipoutListId::Page(list_id) => emit_resolved_index::<G, PagePayload>(
             stores,
             overlay,
@@ -960,7 +960,7 @@ fn emit_index<G>(
             index,
             NodeView::from(
                 stores
-                    .shipout_scratch_nodes(list_id)
+                    .shipout_scratch_nodes(*list_id)
                     .expect("shipout scratch list belongs to the active transaction")
                     .get(index)
                     .expect("emission index belongs to the frozen list"),
@@ -1134,8 +1134,7 @@ fn emit_node_ref<G, P: ShipoutPayload<G>>(
             output.rule(width, height, depth)?;
             dvi.rule(width, height, depth).map_err(invalid_artifact)?;
         }
-        NodeView::HList(box_node) | NodeView::VList(box_node) => {
-            let vertical = matches!(node, NodeView::VList(_));
+        NodeView::HList(box_node) => {
             emit_box::<G, P>(
                 stores,
                 overlay,
@@ -1143,7 +1142,20 @@ fn emit_node_ref<G, P: ShipoutPayload<G>>(
                 dvi,
                 emission,
                 box_node,
-                vertical,
+                false,
+                suppress_deferred_streams,
+                depth,
+            )?;
+        }
+        NodeView::VList(box_node) => {
+            emit_box::<G, P>(
+                stores,
+                overlay,
+                output,
+                dvi,
+                emission,
+                box_node,
+                true,
                 suppress_deferred_streams,
                 depth,
             )?;
@@ -1309,7 +1321,7 @@ fn emit_box<G, P: ShipoutPayload<G>>(
     let fields = lower_box_header(&box_node);
     let children = box_node.children;
     let children = P::child(children);
-    let children_empty = shipout_list_len(stores, children) == 0;
+    let children_empty = shipout_list_len(stores, &children) == 0;
     dvi.begin_box(&fields, vertical, children_empty)
         .map_err(invalid_artifact)?;
     emission.node_empty();
@@ -1445,7 +1457,7 @@ fn math_substitution(
         .math
         .iter()
         .find(|entry| &entry.list == list && entry.index == index)
-        .map(|entry| entry.replacement)
+        .map(|entry| entry.replacement.clone())
 }
 
 fn omitted_whatsit(overlay: &PageOverlay, list: &ShipoutListId, index: usize) -> bool {

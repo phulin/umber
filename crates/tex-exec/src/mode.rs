@@ -7,8 +7,7 @@ use tex_state::ids::FontId;
 use tex_state::math::FractionThickness;
 use tex_state::node::{BoxNode, Node, NodeTokenKey};
 use tex_state::node_view::NodeCursor;
-use tex_state::page_node_arena::PageListId;
-use tex_state::page_node_arena::{ModePageListSlot, PageListSpan, PageMaterialActiveListBuilder};
+use tex_state::page_node_arena::{PageListId, PageMaterialActiveListBuilder};
 use tex_state::scaled::Scaled;
 use tex_state::token::OriginId;
 use tex_state::{CommandContext, EngineBoundaryHasher, EngineMode, Universe};
@@ -136,7 +135,7 @@ impl ModeNest {
 /// The list-under-construction owned by one mode level.
 #[derive(Default)]
 pub struct ModeList {
-    nodes: ModePageListSlot,
+    nodes: PageListId,
     active: PageMaterialActiveListBuilder,
     align_state: Option<AlignState>,
     incomplete_fraction: Option<IncompleteFraction>,
@@ -158,7 +157,7 @@ impl ModeList {
     fn clone_operation_projection(&self) -> Self {
         assert!(self.active.is_vacant(), "mode clone requires a sealed list");
         Self {
-            nodes: ModePageListSlot::retained_snapshot(self.nodes.span()),
+            nodes: self.nodes.clone(),
             active: PageMaterialActiveListBuilder::vacant(),
             align_state: self.align_state.clone(),
             incomplete_fraction: self.incomplete_fraction.clone(),
@@ -220,61 +219,26 @@ impl PartialEq for ModeList {
 
 impl ModeList {
     fn has_node_roots(&self) -> bool {
-        !self.nodes.list().is_empty()
+        !self.nodes.is_empty()
             || self
                 .incomplete_fraction
                 .as_ref()
-                .is_some_and(|fraction| !fraction.numerator.list().is_empty())
+                .is_some_and(|fraction| !fraction.numerator.is_empty())
             || self
                 .display_interrupt
                 .as_ref()
                 .and_then(|interrupt| interrupt.prototype.as_ref())
                 .is_some_and(|prototype| {
-                    !prototype.children.list().is_empty()
+                    !prototype.children.is_empty()
                         || prototype
                             .diagnostic_children
-                            .is_some_and(|children| !children.list().is_empty())
+                            .as_ref()
+                            .is_some_and(|children| !children.is_empty())
                 })
             || self
                 .display_eq_no
                 .as_ref()
-                .is_some_and(|eqno| !eqno.display.list().is_empty())
-    }
-
-    fn validate_page_region<G>(&self, stores: &CommandContext<'_, G>) -> bool {
-        let admits = |span| stores.page_node_span(span).is_ok();
-        admits(self.nodes.span())
-            && self
-                .incomplete_fraction
-                .as_ref()
-                .is_none_or(|fraction| admits(fraction.numerator))
-            && self
-                .display_interrupt
-                .as_ref()
-                .and_then(|interrupt| interrupt.prototype.as_ref())
-                .is_none_or(|prototype| {
-                    admits(prototype.children) && prototype.diagnostic_children.is_none_or(admits)
-                })
-            && self
-                .display_eq_no
-                .as_ref()
-                .is_none_or(|eqno| admits(eqno.display))
-    }
-
-    fn admit_page_region<G>(&mut self, stores: &CommandContext<'_, G>) -> bool {
-        self.validate_page_region(stores)
-    }
-
-    fn admit_new_root<G>(
-        &self,
-        stores: &CommandContext<'_, G>,
-        root: PageListId,
-    ) -> Option<PageListSpan> {
-        stores.admits_page_node_closure(root).then(|| {
-            stores
-                .admit_page_node_span(root)
-                .expect("owner-validated page root admits its checked span")
-        })
+                .is_some_and(|eqno| !eqno.display.is_empty())
     }
 
     fn is_checkpoint_rootless(&self) -> bool {
@@ -288,19 +252,17 @@ impl ModeList {
             && !self.display_alignment
     }
     #[must_use]
-    pub fn nodes<'a, G>(&self, stores: &'a CommandContext<'_, G>) -> NodeCursor<'a> {
-        stores
-            .page_node_span(self.nodes.span())
-            .expect("mode list belongs to the live page arena")
+    pub fn nodes<'a, G>(&'a self, _stores: &CommandContext<'_, G>) -> NodeCursor<'a> {
+        self.nodes.cursor()
     }
 
     #[must_use]
-    pub fn physical_nodes<'a, G>(&self, stores: &'a CommandContext<'_, G>) -> NodeCursor<'a> {
+    pub fn physical_nodes<'a, G>(&'a self, stores: &CommandContext<'_, G>) -> NodeCursor<'a> {
         self.nodes(stores)
     }
 
     pub fn take_nodes(&mut self) -> PageListId {
-        self.take_span().list()
+        std::mem::take(&mut self.nodes)
     }
 
     pub(crate) fn last_node_root<G>(
@@ -308,15 +270,7 @@ impl ModeList {
         stores: &mut CommandContext<'_, G>,
     ) -> Option<PageListId> {
         let index = self.nodes.len().checked_sub(1)?;
-        Some(
-            stores
-                .slice_page_node_span(self.nodes.span(), index..index + 1)
-                .list(),
-        )
-    }
-
-    fn take_span(&mut self) -> PageListSpan {
-        self.nodes.take()
+        Some(stores.slice_page_node_sequence(&self.nodes, index..index + 1))
     }
 
     #[must_use]
@@ -325,12 +279,9 @@ impl ModeList {
     }
 
     pub fn push<G>(&mut self, stores: &mut CommandContext<'_, G>, node: Node) {
-        assert!(self.admit_page_region(stores));
-        stores.open_page_active_list(&mut self.active);
-        stores.push_page_active_list(&mut self.active, node);
-        let suffix = stores.finalize_generated_page_active_segment(&mut self.active);
-        stores.append_fresh_mode_segment(&mut self.nodes, suffix);
-        assert!(self.admit_page_region(stores));
+        let prev = std::mem::take(&mut self.nodes);
+        let next = stores.publish_page_nodes(vec![node]);
+        self.nodes = stores.append_page_nodes(prev, next);
     }
 
     pub fn construct<G>(
@@ -338,12 +289,9 @@ impl ModeList {
         stores: &mut CommandContext<'_, G>,
         initialize: impl FnOnce(tex_state::NodeDestination<'_>),
     ) {
-        assert!(self.admit_page_region(stores));
-        stores.open_page_active_list(&mut self.active);
-        stores.construct_page_active_list(&mut self.active, initialize);
-        let suffix = stores.finalize_generated_page_active_segment(&mut self.active);
-        stores.append_fresh_mode_segment(&mut self.nodes, suffix);
-        assert!(self.admit_page_region(stores));
+        let prev = std::mem::take(&mut self.nodes);
+        let next = stores.construct_page_node(initialize);
+        self.nodes = stores.append_page_nodes(prev, next);
     }
 
     pub fn append<G>(
@@ -351,28 +299,20 @@ impl ModeList {
         stores: &mut CommandContext<'_, G>,
         nodes: impl IntoIterator<Item = Node>,
     ) {
-        assert!(self.admit_page_region(stores));
         let nodes = nodes.into_iter().collect::<Vec<_>>();
         if !nodes.is_empty() {
-            stores.open_page_active_list(&mut self.active);
-            for node in nodes {
-                stores.push_page_active_list(&mut self.active, node);
-            }
-            let suffix = stores.finalize_generated_page_active_segment(&mut self.active);
-            stores.append_fresh_mode_segment(&mut self.nodes, suffix);
+            let prev = std::mem::take(&mut self.nodes);
+            let next = stores.publish_page_nodes(nodes);
+            self.nodes = stores.append_page_nodes(prev, next);
         }
-        assert!(self.admit_page_region(stores));
     }
 
-    pub fn append_unique_list<G>(
-        &mut self,
-        stores: &mut CommandContext<'_, G>,
-        nodes: tex_state::page_node_arena::UniquePageList,
-    ) {
-        assert!(self.admit_page_region(stores));
-        let appended = stores.append_unique_page_nodes(self.nodes.span(), nodes);
-        self.nodes.replace_retained(appended);
-        assert!(self.admit_page_region(stores));
+    pub fn append_list<G>(&mut self, stores: &mut CommandContext<'_, G>, nodes: PageListId) {
+        if nodes.is_empty() {
+            return;
+        }
+        let prev = std::mem::take(&mut self.nodes);
+        self.nodes = stores.append_page_nodes(prev, nodes);
     }
 
     /// Mutates one pre-existing node without allowing the mutable reference to
@@ -383,26 +323,12 @@ impl ModeList {
         index: usize,
         mutate: impl FnOnce(&mut Node) -> R,
     ) -> Option<R> {
-        if !self.admit_page_region(stores) {
-            return None;
-        }
-        let mut node = stores
-            .page_node_span(self.nodes.span())
-            .ok()?
-            .get(index)?
-            .to_owned();
+        let mut node = self.nodes.cursor().get(index)?.to_owned();
         let result = mutate(&mut node);
-        stores.open_page_active_list(&mut self.active);
-        stores.append_page_active_span_range(&mut self.active, self.nodes.span(), 0..index);
-        stores.push_page_active_list(&mut self.active, node);
-        stores.append_page_active_span_range(
-            &mut self.active,
-            self.nodes.span(),
-            index + 1..self.nodes.len(),
-        );
-        let replacement = stores.finalize_generated_page_active_segment(&mut self.active);
-        stores.replace_mode_with_fresh_segment(&mut self.nodes, replacement);
-        assert!(self.admit_page_region(stores));
+        let prefix = stores.slice_page_node_sequence(&self.nodes, 0..index);
+        let middle = stores.publish_page_nodes(vec![node]);
+        let suffix = stores.slice_page_node_sequence(&self.nodes, index + 1..self.nodes.len());
+        self.nodes = stores.compose_page_node_sequences(&[prefix, middle, suffix]);
         Some(result)
     }
 
@@ -412,14 +338,9 @@ impl ModeList {
         stores: &mut CommandContext<'_, G>,
         mutate: impl for<'a> FnOnce(&'a mut Vec<Node>) -> R,
     ) -> R {
-        let mut nodes = self.nodes(stores).iter().cloned().collect::<Vec<_>>();
+        let mut nodes = self.nodes.as_slice().to_vec();
         let result = mutate(&mut nodes);
-        let published = stores.publish_page_nodes(nodes);
-        self.nodes.replace_retained(
-            stores
-                .admit_page_node_span(published)
-                .expect("published test mode list admits a checked span"),
-        );
+        self.nodes = stores.publish_page_nodes(nodes);
         result
     }
 
@@ -554,21 +475,14 @@ impl ModeList {
     /// removed box also loses any raise/lower shift before it is used in its
     /// new box context, matching TeX82's `shift_amount(cur_box) := 0`.
     pub fn take_last_box<G>(&mut self, stores: &mut CommandContext<'_, G>) -> Option<Node> {
-        if !self.admit_page_region(stores) {
-            return None;
-        }
-        match stores.page_node_span(self.nodes.span()).ok()?.last() {
+        match self.nodes.cursor().last() {
             Some(tex_state::node_view::NodeView::HList(_))
             | Some(tex_state::node_view::NodeView::VList(_)) => {}
             _ => return None,
         }
-        let mut node = stores
-            .page_node_span(self.nodes.span())
-            .ok()?
-            .last()?
-            .to_owned();
+        let mut node = self.nodes.cursor().last()?.to_owned();
         let end = self.nodes.len() - 1;
-        stores.truncate_mode_slot(&mut self.nodes, end);
+        self.nodes = stores.slice_page_node_sequence(&self.nodes, 0..end);
         match &mut node {
             Node::HList(box_node) | Node::VList(box_node) => {
                 box_node.shift = Scaled::from_raw(0);
@@ -579,16 +493,9 @@ impl ModeList {
     }
 
     pub fn pop_last_node<G>(&mut self, stores: &mut CommandContext<'_, G>) -> Option<Node> {
-        if !self.admit_page_region(stores) {
-            return None;
-        }
-        let node = stores
-            .page_node_span(self.nodes.span())
-            .ok()?
-            .last()?
-            .to_owned();
+        let node = self.nodes.cursor().last()?.to_owned();
         let end = self.nodes.len() - 1;
-        stores.truncate_mode_slot(&mut self.nodes, end);
+        self.nodes = stores.slice_page_node_sequence(&self.nodes, 0..end);
         Some(node)
     }
 
@@ -597,27 +504,17 @@ impl ModeList {
         stores: &mut CommandContext<'_, G>,
         range: std::ops::RangeInclusive<usize>,
     ) -> PageListId {
-        assert!(self.admit_page_region(stores));
         let start = *range.start();
         let end = range.end().saturating_add(1);
-        let removed = stores.slice_page_node_span(self.nodes.span(), start..end);
+        let removed = stores.slice_page_node_sequence(&self.nodes, start..end);
         if end == self.nodes.len() {
-            // A removed suffix leaves its predecessor's published records
-            // untouched. In particular, an older box keeps the segment
-            // stamped on its original wrapper for a later \lastbox.
-            stores.truncate_mode_slot(&mut self.nodes, start);
-            return removed.list();
+            self.nodes = stores.slice_page_node_sequence(&self.nodes, 0..start);
+            return removed;
         }
-        stores.open_page_active_list(&mut self.active);
-        stores.append_page_active_span_range(&mut self.active, self.nodes.span(), 0..start);
-        stores.append_page_active_span_range(
-            &mut self.active,
-            self.nodes.span(),
-            end..self.nodes.len(),
-        );
-        let replacement = stores.finalize_generated_page_active_segment(&mut self.active);
-        stores.replace_mode_with_fresh_segment(&mut self.nodes, replacement);
-        removed.list()
+        let prefix = stores.slice_page_node_sequence(&self.nodes, 0..start);
+        let suffix = stores.slice_page_node_sequence(&self.nodes, end..self.nodes.len());
+        self.nodes = stores.compose_page_node_sequences(&[prefix, suffix]);
+        removed
     }
 
     /// Mutates the tail node without allowing its mutable reference to escape.
@@ -689,12 +586,12 @@ impl ModeList {
         self.display_eq_no.take()
     }
 
-    fn set_display_alignment(&mut self, nodes: PageListSpan, prev_depth: Option<Scaled>) {
+    fn set_display_alignment(&mut self, nodes: PageListId, prev_depth: Option<Scaled>) {
         // A display alignment owns the whole display-mode list: §1206 permits
         // assignments before the closing `$$`, but no additional material.
         debug_assert!(!self.display_alignment);
         debug_assert!(self.nodes.is_empty());
-        self.nodes.replace_retained(nodes);
+        self.nodes = nodes;
         self.prev_depth = prev_depth;
         self.display_alignment = true;
     }
@@ -781,7 +678,7 @@ impl ModeListMutation<'_> {
         self.list.construct(stores, initialize);
     }
 
-    pub(crate) fn nodes<'b, G>(&self, stores: &'b CommandContext<'_, G>) -> NodeCursor<'b> {
+    pub(crate) fn nodes<'b, G>(&'b self, stores: &CommandContext<'_, G>) -> NodeCursor<'b> {
         self.list.nodes(stores)
     }
 
@@ -795,9 +692,7 @@ impl ModeListMutation<'_> {
     }
 
     /// Runs a producer while the current pending source and reusable shaping
-    /// and ligature-work scratch remain borrowed. The destination builder
-    /// stays open for the whole run; failed production truncates its exact
-    /// node/annex suffix.
+    /// and ligature-work scratch remain borrowed.
     pub(crate) fn append_pending_constructed<G>(
         &mut self,
         stores: &mut CommandContext<'_, G>,
@@ -811,7 +706,6 @@ impl ModeListMutation<'_> {
     ) -> Result<(), ExecError> {
         self.record_nodes();
         let ModeListBorrow::Direct(list) = &mut self.list;
-        assert!(list.admit_page_region(stores));
         let pending = list
             .pending_hchars
             .as_ref()
@@ -826,14 +720,13 @@ impl ModeListMutation<'_> {
         let result = produce(stores, source, shaping, tfm_work, &mut list.active);
         match result {
             Ok(()) => {
-                let suffix = stores.finalize_generated_page_active_segment(&mut list.active);
-                stores.append_fresh_mode_segment(&mut list.nodes, suffix);
-                assert!(list.admit_page_region(stores));
+                let suffix = stores.finalize_page_active_list(&mut list.active);
+                let prev = std::mem::take(&mut list.nodes);
+                list.nodes = stores.append_page_nodes(prev, suffix);
                 Ok(())
             }
             Err(error) => {
                 stores.rollback_page_active_list(&mut list.active);
-                assert!(list.admit_page_region(stores));
                 Err(error)
             }
         }
@@ -844,37 +737,9 @@ impl ModeListMutation<'_> {
         self.list.take_nodes()
     }
 
-    /// Consumes the actual mode-list slot for generated paragraph or
-    /// alignment materialization. The returned source cannot be minted from
-    /// an arbitrary copied page coordinate.
-    pub(crate) fn take_generated_source<G>(
-        &mut self,
-        stores: &mut CommandContext<'_, G>,
-    ) -> (
-        PageListId,
-        Option<tex_state::page_node_arena::ConsumedPageSource>,
-    ) {
-        let journal_retains_root = self.journal_is_active();
+    pub(crate) fn append_list<G>(&mut self, stores: &mut CommandContext<'_, G>, nodes: PageListId) {
         self.record_nodes();
-        let ModeListBorrow::Direct(list) = &mut self.list;
-        if journal_retains_root {
-            list.nodes.replace_retained(list.nodes.span());
-        }
-        stores.take_generated_mode_source(&mut list.nodes)
-    }
-
-    pub(crate) fn append_unique_list<G>(
-        &mut self,
-        stores: &mut CommandContext<'_, G>,
-        nodes: tex_state::page_node_arena::UniquePageList,
-    ) {
-        self.record_nodes();
-        self.list.append_unique_list(stores, nodes);
-    }
-
-    pub(crate) fn take_span(&mut self) -> PageListSpan {
-        self.record_nodes();
-        self.list.take_span()
+        self.list.append_list(stores, nodes);
     }
 
     pub(crate) fn pop_last_node<G>(&mut self, stores: &mut CommandContext<'_, G>) -> Option<Node> {
@@ -1187,16 +1052,14 @@ impl ModeListMutation<'_> {
 
     pub(crate) fn set_incomplete_fraction<G>(
         &mut self,
-        stores: &CommandContext<'_, G>,
+        _stores: &CommandContext<'_, G>,
         fraction: IncompleteFraction,
     ) {
-        assert!(stores.page_node_span(fraction.numerator).is_ok());
         let old = self.list.take_incomplete_fraction();
         if let Some(mut journal) = self.list_journal() {
             journal.record_incomplete_fraction(old);
         }
         self.list.set_incomplete_fraction(fraction);
-        assert!(self.list.admit_page_region(stores));
     }
 
     pub(crate) fn take_incomplete_fraction(&mut self) -> Option<IncompleteFraction> {
@@ -1213,21 +1076,14 @@ impl ModeListMutation<'_> {
 
     pub(crate) fn set_display_interrupt<G>(
         &mut self,
-        stores: &CommandContext<'_, G>,
+        _stores: &CommandContext<'_, G>,
         interrupt: DisplayInterrupt,
     ) {
-        if let Some(prototype) = &interrupt.prototype {
-            assert!(stores.page_node_span(prototype.children).is_ok());
-            if let Some(diagnostic) = prototype.diagnostic_children {
-                assert!(stores.page_node_span(diagnostic).is_ok());
-            }
-        }
         let old = self.list.take_display_interrupt();
         if let Some(mut journal) = self.list_journal() {
             journal.record_display_interrupt(old);
         }
         self.list.set_display_interrupt(interrupt);
-        assert!(self.list.admit_page_region(stores));
     }
 
     pub(crate) fn take_display_interrupt(&mut self) -> Option<DisplayInterrupt> {
@@ -1240,16 +1096,14 @@ impl ModeListMutation<'_> {
 
     pub(crate) fn set_display_eq_no<G>(
         &mut self,
-        stores: &CommandContext<'_, G>,
+        _stores: &CommandContext<'_, G>,
         eq_no: DisplayEqNo,
     ) {
-        assert!(stores.page_node_span(eq_no.display).is_ok());
         let old = self.list.take_display_eq_no();
         if let Some(mut journal) = self.list_journal() {
             journal.record_display_eq_no(old);
         }
         self.list.set_display_eq_no(eq_no);
-        assert!(self.list.admit_page_region(stores));
     }
 
     pub(crate) fn take_display_eq_no(&mut self) -> Option<DisplayEqNo> {
@@ -1262,14 +1116,10 @@ impl ModeListMutation<'_> {
 
     pub(crate) fn set_display_alignment<G>(
         &mut self,
-        stores: &CommandContext<'_, G>,
+        _stores: &CommandContext<'_, G>,
         nodes: PageListId,
         prev_depth: Option<Scaled>,
     ) {
-        let nodes = self
-            .list
-            .admit_new_root(stores, nodes)
-            .expect("display alignment belongs to the live page region");
         self.record_nodes();
         let old_prev_depth = self.list.prev_depth;
         let old_display_alignment = self.list.display_alignment;
@@ -1278,7 +1128,6 @@ impl ModeListMutation<'_> {
             journal.record_display_alignment(old_display_alignment);
         }
         self.list.set_display_alignment(nodes, prev_depth);
-        assert!(self.list.admit_page_region(stores));
     }
 
     pub(crate) fn take_display_alignment(&mut self) -> Option<(PageListId, Option<Scaled>)> {
@@ -1302,7 +1151,7 @@ impl ModeListMutation<'_> {
             if !needs_nodes {
                 return;
             }
-            let old = self.list.nodes.span();
+            let old = self.list.nodes.clone();
             if let Some(mut journal) = self.list_journal() {
                 journal.record_nodes(old);
             }
@@ -1319,7 +1168,7 @@ impl ModeListMutation<'_> {
         if !needs_nodes {
             return;
         }
-        let old = self.list.nodes.span();
+        let old = self.list.nodes.clone();
         if let Some(mut journal) = self.list_journal() {
             journal.record_nodes(old);
         }
@@ -1635,7 +1484,7 @@ impl PendingHRunChar {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct IncompleteFraction {
-    pub numerator: PageListSpan,
+    pub numerator: PageListId,
     pub thickness: FractionThickness,
     pub left_delimiter: Option<u32>,
     pub right_delimiter: Option<u32>,
@@ -1644,59 +1493,30 @@ pub struct IncompleteFraction {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DisplayInterrupt {
     pub active_directions: Vec<tex_state::node::Direction>,
-    pub prototype: Option<BoxNode<PageListSpan>>,
+    pub prototype: Option<BoxNode>,
 }
 
 impl DisplayInterrupt {
     pub(crate) fn new<G>(
-        stores: &CommandContext<'_, G>,
+        _stores: &CommandContext<'_, G>,
         active_directions: Vec<tex_state::node::Direction>,
         prototype: Option<BoxNode>,
     ) -> Self {
         Self {
             active_directions,
-            prototype: prototype.map(|prototype| {
-                map_box_lists(prototype, |list| {
-                    stores
-                        .admit_page_node_span(list)
-                        .expect("display prototype belongs to the live page owner")
-                })
-            }),
+            prototype,
         }
     }
 
     pub(crate) fn into_parts(self) -> (Vec<tex_state::node::Direction>, Option<BoxNode>) {
-        (
-            self.active_directions,
-            self.prototype
-                .map(|prototype| map_box_lists(prototype, PageListSpan::list)),
-        )
-    }
-}
-
-fn map_box_lists<Source, Destination>(
-    source: BoxNode<Source>,
-    mut map: impl FnMut(Source) -> Destination,
-) -> BoxNode<Destination> {
-    BoxNode {
-        width: source.width,
-        height: source.height,
-        depth: source.depth,
-        shift: source.shift,
-        box_lr: source.box_lr,
-        glue_set: source.glue_set,
-        glue_sign: source.glue_sign,
-        glue_order: source.glue_order,
-        children: map(source.children),
-        diagnostic_children: source.diagnostic_children.map(map),
-        allocator_high_cell_overlap: source.allocator_high_cell_overlap,
+        (self.active_directions, self.prototype)
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DisplayEqNo {
     pub side: EqNoSide,
-    pub display: PageListSpan,
+    pub display: PageListId,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1862,12 +1682,7 @@ fn hash_mode_list<G>(
     universe: &Universe<G>,
     projection: &mut EngineBoundaryHasher<'_, G>,
 ) {
-    projection.nodes_iter(
-        universe
-            .page_node_list(list.nodes.list())
-            .expect("mode list belongs to the live page arena")
-            .iter(),
-    );
+    projection.nodes_iter(list.nodes.cursor().iter());
     match &list.align_state {
         Some(align) => {
             projection.bool(true);
@@ -1913,7 +1728,7 @@ fn hash_mode_list<G>(
     match &list.incomplete_fraction {
         Some(fraction) => {
             projection.bool(true);
-            projection.page_node_list(universe, fraction.numerator.list());
+            projection.page_node_list(universe, &fraction.numerator);
             match fraction.thickness {
                 FractionThickness::Default => projection.u8(0),
                 FractionThickness::Explicit(size) => {
@@ -1943,7 +1758,7 @@ fn hash_mode_list<G>(
             match &interrupt.prototype {
                 Some(prototype) => {
                     projection.bool(true);
-                    projection.nodes(&[Node::HList(map_box_lists(*prototype, PageListSpan::list))]);
+                    projection.nodes(&[Node::HList(prototype.clone())]);
                 }
                 None => projection.bool(false),
             }
@@ -1957,7 +1772,7 @@ fn hash_mode_list<G>(
                 EqNoSide::Left => 0,
                 EqNoSide::Right => 1,
             });
-            projection.page_node_list(universe, eq_no.display.list());
+            projection.page_node_list(universe, &eq_no.display);
         }
         None => projection.bool(false),
     }
@@ -2382,36 +2197,6 @@ impl ModeNest {
         self.storage.levels.len() == 1
             && self.storage.levels[0].mode == Mode::Vertical
             && self.storage.levels[0].list.is_checkpoint_rootless()
-    }
-
-    /// Reports whether any live mode payload retains page-arena coordinates.
-    ///
-    /// Shipout uses this borrowed projection before releasing a rootless page
-    /// suffix.  It deliberately stays on the live owner instead of cloning a
-    /// [`ModeNestSummary`] and every retained list merely to answer the
-    /// lifetime question.
-    pub(crate) fn retains_page_node_handles(&self) -> bool {
-        self.storage
-            .levels
-            .iter()
-            .any(|level| level.list.has_node_roots())
-            || self.storage.journal.retains_page_node_handles()
-    }
-
-    /// Preflights the mode half of page succession without cloning a mode
-    /// level or scanning arena payload. Every level is checked against the
-    /// admitted current region; succession is permitted only after the exact
-    /// live and rollback-restorable mode-list closures have become rootless.
-    pub(crate) fn preflight_page_region_succession<G>(
-        &self,
-        stores: &CommandContext<'_, G>,
-    ) -> Option<tex_state::page::ModeListRegionPreflight> {
-        self.storage
-            .levels
-            .iter()
-            .all(|level| level.list.validate_page_region(stores))
-            .then_some(())?;
-        (!self.retains_page_node_handles()).then(|| stores.seal_mode_list_region_preflight())
     }
 
     pub(crate) fn restore_checkpoint(

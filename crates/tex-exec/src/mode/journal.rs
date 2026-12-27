@@ -25,10 +25,10 @@ const SPACE_FACTOR: usize = 9;
 const NO_BOUNDARY: usize = 10;
 const HYPHEN_CONTEXT: usize = 11;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ListProjection {
     id: u64,
-    root: tex_state::page_node_arena::PageListSpan,
+    root: tex_state::page_node_arena::PageListId,
     inverse_positions: [usize; FIELD_COUNT],
 }
 
@@ -36,7 +36,7 @@ impl ListProjection {
     fn capture(id: u64, list: &ModeList) -> Self {
         Self {
             id,
-            root: list.nodes.span(),
+            root: list.nodes.clone(),
             inverse_positions: [UNRECORDED; FIELD_COUNT],
         }
     }
@@ -119,7 +119,7 @@ impl Inverse {
 }
 
 struct InverseLanes {
-    list_roots: Vec<tex_state::page_node_arena::PageListSpan>,
+    list_roots: Vec<tex_state::page_node_arena::PageListId>,
     #[cfg(test)]
     align_states: Vec<Option<AlignState>>,
     incomplete_fractions: Vec<Option<super::IncompleteFraction>>,
@@ -214,12 +214,6 @@ impl ModeJournal {
         !self.frames.is_empty()
     }
 
-    pub(super) fn retains_page_node_handles(&self) -> bool {
-        self.frames
-            .last()
-            .is_some_and(|frame| frame.rollback_retains_page_roots)
-    }
-
     pub(super) fn enabled(level_count: usize) -> Self {
         Self::with_capacities(
             level_count,
@@ -307,7 +301,7 @@ impl ModeJournal {
     fn recorded_bytes_for_test(&self) -> usize {
         self.inverses.len() * std::mem::size_of::<Inverse>()
             + self.inverse_lanes.list_roots.len()
-                * std::mem::size_of::<tex_state::page_node_arena::PageListSpan>()
+                * std::mem::size_of::<tex_state::page_node_arena::PageListId>()
             + self.inverse_lanes.align_states.len() * std::mem::size_of::<Option<AlignState>>()
             + self.inverse_lanes.incomplete_fractions.len()
                 * std::mem::size_of::<Option<super::IncompleteFraction>>()
@@ -361,7 +355,7 @@ impl ListJournal<'_> {
     pub(super) const fn needs_nodes(&self) -> bool {
         self.inverse_positions[NODES] == UNRECORDED
     }
-    pub(super) fn record_nodes(&mut self, old: tex_state::page_node_arena::PageListSpan) {
+    pub(super) fn record_nodes(&mut self, old: tex_state::page_node_arena::PageListId) {
         push_lane_once!(self, NODES, InverseKind::ListRoot, list_roots, old);
     }
 
@@ -593,7 +587,7 @@ impl ModeNestStorage {
                 .iter()
                 .zip(self.levels.iter().zip(&self.journal.level_ids))
                 .all(|(projection, (level, &id))| {
-                    projection.id == id && projection.root == level.list.nodes.span()
+                    projection.id == id && projection.root == level.list.nodes
                 });
         if unchanged {
             debug_assert!(self.journal.inverses.is_empty());
@@ -614,9 +608,10 @@ impl ModeNestStorage {
             self.restore_inverse(inverse);
         }
         for index in frame.projection_start..self.journal.projections.len() {
-            let projection = self.journal.projections[index];
-            let level = self.level_by_id_mut(projection.id);
-            level.list.nodes.replace_retained(projection.root);
+            let projection_id = self.journal.projections[index].id;
+            let root = self.journal.projections[index].root.clone();
+            let level = self.level_by_id_mut(projection_id);
+            level.list.nodes = root;
         }
         self.journal.projections.truncate(frame.projection_start);
         self.scratch.clear();
@@ -631,10 +626,7 @@ impl ModeNestStorage {
         match inverse.kind {
             InverseKind::ListRoot => {
                 let old = pop_lane(&mut self.journal.inverse_lanes.list_roots, inverse.payload);
-                self.level_by_id_mut(level_id)
-                    .list
-                    .nodes
-                    .replace_retained(old);
+                self.level_by_id_mut(level_id).list.nodes = old;
             }
             #[cfg(test)]
             InverseKind::AlignState => {
@@ -797,7 +789,7 @@ impl ModeNest {
 pub(super) fn inverse_layout_for_test() -> [usize; 10] {
     [
         std::mem::size_of::<Inverse>(),
-        std::mem::size_of::<tex_state::page_node_arena::PageListSpan>(),
+        std::mem::size_of::<tex_state::page_node_arena::PageListId>(),
         std::mem::size_of::<Option<AlignState>>(),
         std::mem::size_of::<Option<super::IncompleteFraction>>(),
         std::mem::size_of::<Option<super::DisplayInterrupt>>(),

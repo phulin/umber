@@ -66,7 +66,6 @@ pub mod etex_tracing;
 mod expansion_diagnostic;
 pub mod file_framing;
 pub mod font;
-pub mod fork_arena;
 mod format;
 mod format_container;
 mod frozen_lookup;
@@ -87,8 +86,6 @@ pub mod memo;
 mod memory_accounting;
 pub mod node;
 mod node_destination;
-mod node_record;
-pub mod node_region;
 pub mod node_sequence;
 pub mod node_view;
 pub mod packed_input;
@@ -207,7 +204,7 @@ pub use env::{
     FreshParameterInstallError, FreshParameterInstallation, FreshParameterProfile,
     GroupRestorationCell, GroupRestorationEntry, GroupRestorationFontRuntimeCell,
     GroupRestorationOutcome, GroupRestorationTraceState, GroupRestorationValue, GroupRestorations,
-    StateError, UniqueBoxRegisterTake,
+    StateError,
 };
 pub use font::PdfFontCode;
 pub use generation::GenerationBrand;
@@ -223,8 +220,7 @@ pub use node_destination::NodeDestination;
 pub use node_view::NodeView;
 pub use page::{
     AWFUL_BAD, DEPLORABLE, EJECT_PENALTY, INF_PENALTY, PageBreak, PageBuilderProgressToken,
-    PageCandidateSettlementCounters, PageContents, PageDimension, PageFireUp, PageInteger,
-    PageRegionCounters,
+    PageContents, PageDimension, PageFireUp, PageInteger,
 };
 pub use primitive::PrimitiveHandle;
 pub use provenance::{ProvenanceBudgets, ProvenanceDemand};

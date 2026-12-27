@@ -118,8 +118,8 @@ pub fn measure_unset(
     kind: UnsetKind,
 ) -> UnsetMetrics {
     let meas = match kind {
-        UnsetKind::HBox => measure_hlist(state, state.page_nodes(*list)),
-        UnsetKind::VBox => measure_vlist(state, state.page_nodes(*list)),
+        UnsetKind::HBox => measure_hlist(state, state.page_nodes(list)),
+        UnsetKind::VBox => measure_vlist(state, state.page_nodes(list)),
     };
     let stretch_order = highest_order(meas.stretch);
     let shrink_order = highest_order(meas.shrink);
@@ -141,7 +141,7 @@ pub fn hpack(
     spec: PackSpec,
     params: HpackParams,
 ) -> PackedBox {
-    let nodes = state.page_nodes(list);
+    let nodes = state.page_nodes(&list);
     let has_content = !nodes.is_empty();
     let meas = measure_hlist(state, nodes);
     let width = target_size(meas.width, spec);
@@ -191,7 +191,7 @@ pub fn vpack(
     spec: PackSpec,
     params: VpackParams,
 ) -> PackedBox {
-    let nodes = state.page_nodes(list);
+    let nodes = state.page_nodes(&list);
     let has_content = !nodes.is_empty();
     let mut meas = measure_vlist(state, nodes);
     clamp_depth(&mut meas, params.box_max_depth);
@@ -223,7 +223,7 @@ pub fn vtop(
     params: VpackParams,
 ) -> PackedBox {
     let mut packed = vpack(state, list, spec, params);
-    let children = packed.node.children;
+    let children = packed.node.children.clone();
     readjust_vtop(state, &children, &mut packed);
     packed
 }
@@ -442,7 +442,7 @@ fn measure_hlist(state: &impl TypesetState, nodes: NodeCursor<'_>) -> Measuremen
                 );
             }
             PackedNode::Disc(replace) => {
-                let replacement = measure_hlist(state, state.page_nodes(replace));
+                let replacement = measure_hlist(state, state.page_nodes(&replace));
                 // A discretionary replacement contributes its natural box
                 // dimensions here, but its inner glue is not outer hpack glue.
                 meas.merge_horizontal_dimensions(replacement, MetricOverflow::PACKING);
@@ -580,7 +580,7 @@ fn vtop_split(
     total_height: Scaled,
     total_depth: Scaled,
 ) -> (Scaled, Scaled) {
-    let first_height = match state.page_nodes(*list).first() {
+    let first_height = match state.page_nodes(list).first() {
         Some(NodeView::HList(box_node) | NodeView::VList(box_node)) => box_node.height,
         Some(NodeView::Rule { height, .. }) => height.unwrap_or(Scaled::from_raw(0)),
         _ => Scaled::from_raw(0),

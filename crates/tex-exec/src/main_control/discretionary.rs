@@ -113,10 +113,10 @@ impl<G> MainControl<G> {
                 core::ops::ControlFlow::Continue(()) => None,
             };
             let prefix_end = first_forbidden.unwrap_or(part_len);
-            let part = level.list_mutation().take_span();
-            let nodes = stores.slice_page_node_span(part, 0..prefix_end);
+            let part = level.list_mutation().take_nodes();
+            let nodes = stores.slice_page_node_sequence(&part, 0..prefix_end);
             let deleted = first_forbidden
-                .map(|index| stores.slice_page_node_span(part, index..part_len).list());
+                .map(|index| stores.slice_page_node_sequence(&part, index..part_len));
             let aftergroup = leave_group_payloads(
                 &mut stores,
                 &mut self.command,
@@ -217,7 +217,7 @@ impl<G> MainControl<G> {
         if active.rejected {
             return Ok(ReplayStep::Continue);
         }
-        let [pre, post, mut replace]: [tex_state::page_node_arena::PageListSpan; 3] = active
+        let [pre, post, mut replace]: [tex_state::page_node_arena::PageListId; 3] = active
             .parts
             .try_into()
             .expect("discretionary completes after exactly three parts");
@@ -244,13 +244,9 @@ impl<G> MainControl<G> {
                 ],
                 context,
             )?;
-            replace = tex_state::page_node_arena::PageListSpan::empty();
+            replace = tex_state::page_node_arena::PageListId::empty();
         }
-        let physical_replace_count = stores
-            .command_context()
-            .expect("live generation")
-            .page_node_span(replace)
-            .expect("discretionary replacement is a live page list")
+        let physical_replace_count = replace
             .len()
             .try_into()
             .expect("TeX discretionary replacement count fits a quarterword");
@@ -258,9 +254,9 @@ impl<G> MainControl<G> {
             &mut stores.command_context().expect("live generation"),
             Node::Disc {
                 kind: DiscKind::Discretionary,
-                pre: pre.list(),
-                post: post.list(),
-                replace: replace.list(),
+                pre,
+                post,
+                replace,
                 physical_replace_count,
             },
         );
@@ -325,7 +321,7 @@ impl<G> MainControl<G> {
             Node::Disc {
                 kind: DiscKind::ExplicitHyphen,
                 pre,
-                post: empty,
+                post: empty.clone(),
                 replace: empty,
                 physical_replace_count: 0,
             },

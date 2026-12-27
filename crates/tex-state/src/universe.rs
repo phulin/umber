@@ -10,12 +10,10 @@ use crate::dependency::{
 use crate::durable_arena::{DurableAllocationError, GlueId, ProvenanceId, TokenListId};
 use crate::env::group::{GroupFrame, GroupKind};
 use crate::env::{
-    AcceptedDurableBoxTail, AssignmentScope, CodeTableKind, DenseStateCursor, DurableBoxCursor,
-    DurableBoxState, DurableFormState, StateError,
+    AssignmentScope, CodeTableKind, DenseStateCursor, DurableBoxCheckpoint, DurableBoxState,
+    DurableFormState, StateError,
 };
 use crate::font::{AcceptedFontStoreTail, FontStore, FontStoreMark};
-use crate::fork_arena::ForkArenaError;
-use crate::fork_arena::{OperationMark, PageMaterialLane};
 use crate::generation::{
     CheckpointGenerationOwner, GenerationBrand, GenerationCursor, GenerationOwner, with_generation,
 };
@@ -29,11 +27,8 @@ use crate::interner::{
 use crate::journal::{JournalCursor, StateOperation};
 use crate::meaning::{Meaning, MeaningWord};
 use crate::node::Node;
-use crate::node_region::NodeCheckpointMark;
-use crate::page::{
-    AcceptedPageRegionHistoryTail, PageCheckpointMark, PageRegionCheckpointKey, PageRegionHistory,
-};
-use crate::page_node_arena::PageListId;
+use crate::page::{PageBuilderState, PageCheckpoint};
+use crate::page_node_arena::{PageListError, PageListId};
 use crate::pdf::PdfStateSlot;
 use crate::print::ErrorContextWidths;
 use crate::provenance::OriginRecord;
@@ -165,22 +160,14 @@ impl<G> EngineBoundaryHasher<'_, G> {
         }
     }
 
-    pub fn page_node_list(&mut self, _universe: &Universe<G>, list: PageListId) {
-        let nodes = self
-            .universe
-            .page_node_list(list)
-            .expect("boundary page root belongs to the live arena");
-        self.nodes_iter(nodes.iter());
+    pub fn page_node_list(&mut self, _universe: &Universe<G>, list: &PageListId) {
+        self.nodes_iter(list.cursor().iter());
     }
 
     fn node(&mut self, node: crate::NodeView<'_>) {
         node.visit_semantic_node_lists(|child| {
             self.hasher.tag(0xf0);
-            let child = self
-                .universe
-                .page_node_list(*child)
-                .expect("semantic child belongs to the live page arena");
-            self.nodes_iter(child.iter());
+            self.nodes_iter(child.cursor().iter());
         });
         let mut value = node.to_owned();
         value.visit_node_lists_mut(|child| *child = PageListId::empty());
@@ -211,8 +198,7 @@ impl<G> EngineBoundaryHasher<'_, G> {
 /// Aggregate rollback roots retained while one shipout is speculative.
 struct ShipoutRollback<G> {
     state: StateOperation<G>,
-    page_nodes: OperationMark<PageMaterialLane>,
-    page: PageCheckpointMark,
+    page: PageCheckpoint,
     pdf: crate::pdf::PdfStateSnapshot<G>,
     world: crate::world::WorldSnapshot,
     prepared_mag: Option<i32>,
@@ -237,8 +223,6 @@ struct CheckpointStateCandidate<G> {
     mark: StateCheckpointMark<G>,
     generation: GenerationCursor,
     core: AcceptedStateCoreTail<G>,
-    page: AcceptedPageRegionHistoryTail,
-    durable_boxes: AcceptedDurableBoxTail,
     source_mark: SourceMapMark,
     sources: AcceptedSourceMapTail,
     font_mark: FontStoreMark,
@@ -258,7 +242,7 @@ struct CheckpointStateCandidate<G> {
 pub struct RuntimeCheckpoint<G> {
     state: StateCheckpoint<G>,
     generation: GenerationCursor,
-    page: PageRegionCheckpointKey,
+    page: PageCheckpoint,
     pdf: crate::pdf::PdfStateSnapshot<G>,
     world: crate::world::WorldSnapshot,
     fonts: FontStoreMark,
@@ -436,7 +420,7 @@ impl<G> Clone for RuntimeCheckpoint<G> {
         Self {
             state: self.state.clone(),
             generation: self.generation,
-            page: self.page,
+            page: self.page.clone(),
             pdf: self.pdf.clone(),
             world: self.world.clone(),
             fonts: self.fonts,
@@ -582,14 +566,12 @@ impl<G> Drop for ShipoutTransaction<'_, G> {
     fn drop(&mut self) {
         if let Some(rollback) = self.rollback.take() {
             self.universe
-                .page_region
-                .builder_mut()
-                .rollback_transaction(rollback.page);
+                .page
+                .restore_checkpoint(&rollback.page)
+                .expect("shipout page snapshot remains valid");
             let form_count = rollback.pdf.form_count();
             self.universe.command_retained.pdf.rollback(rollback.pdf);
-            self.universe
-                .durable_forms
-                .truncate(&mut self.universe.page_region.nodes_mut(), form_count);
+            self.universe.durable_forms.truncate(form_count);
             self.universe
                 .command_retained
                 .world
@@ -602,11 +584,6 @@ impl<G> Drop for ShipoutTransaction<'_, G> {
             self.universe
                 .restore_state(rollback.state)
                 .expect("validated shipout rollback remains restorable");
-            self.universe
-                .page_region
-                .nodes_mut()
-                .restore_operation(rollback.page_nodes)
-                .expect("shipout page cursor remains valid");
         }
         self.universe.shipout_scratch.reset(
             self.scratch
@@ -627,7 +604,7 @@ pub enum UniverseError {
     InternerAccess(InternerAccessError),
     DefinitionAllocation(DefinitionAllocationError),
     DurableAllocation(DurableAllocationError),
-    PageNodes(ForkArenaError),
+    PageNodes(PageListError),
     State(StateError),
     Retired,
 }
@@ -774,12 +751,12 @@ pub trait ResidentPromotionBatch<G> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NodePromotionError {
     Values(PromotionError),
-    Nodes(ForkArenaError),
+    Nodes(PageListError),
 }
 
 /// Fixed-size tex-state portion of a retained aggregate checkpoint.
 pub type StateCheckpointMark<G, Input = DenseStateCursor> =
-    BoundedStateMark<JournalCursor<G>, DurableBoxCursor, NodeCheckpointMark, Input>;
+    BoundedStateMark<JournalCursor<G>, DurableBoxCheckpoint, (), Input>;
 
 /// Coarse generation owner plus bounded state cursors.
 pub type StateCheckpoint<G, Input = DenseStateCursor> =
@@ -791,8 +768,8 @@ impl From<PromotionError> for NodePromotionError {
     }
 }
 
-impl From<ForkArenaError> for NodePromotionError {
-    fn from(error: ForkArenaError) -> Self {
+impl From<PageListError> for NodePromotionError {
+    fn from(error: PageListError) -> Self {
         Self::Nodes(error)
     }
 }
@@ -827,8 +804,8 @@ impl From<DurableAllocationError> for UniverseError {
     }
 }
 
-impl From<ForkArenaError> for UniverseError {
-    fn from(error: ForkArenaError) -> Self {
+impl From<PageListError> for UniverseError {
+    fn from(error: PageListError) -> Self {
         Self::PageNodes(error)
     }
 }
@@ -884,10 +861,9 @@ pub struct Universe<G> {
     pub(crate) durable_boxes: DurableBoxState,
     pub(crate) durable_forms: DurableFormState,
     pub(crate) shipout_scratch: ShipoutScratchArena<G>,
-    pub(crate) page_region: PageRegionHistory,
+    pub(crate) page: PageBuilderState,
     pub(crate) core: Option<StateCore<G>>,
     checkpoint_candidate: Option<CheckpointStateCandidate<G>>,
-    page_lent_to_candidate: bool,
     pub(crate) provenance_demand: crate::ProvenanceDemand,
     pub(crate) provenance_budgets: crate::ProvenanceBudgets,
     command_generation_owner: Option<GenerationOwner<G>>,
@@ -922,7 +898,7 @@ impl<G> Universe<G> {
         self.checkpoint_state_is_ready_with_durable(
             checkpoint,
             self.durable_boxes
-                .validates_cursor(*checkpoint.state.mark().durable()),
+                .validates_checkpoint(checkpoint.state.mark().durable()),
             CheckpointValidation::Restore,
         )
     }
@@ -931,7 +907,7 @@ impl<G> Universe<G> {
         self.checkpoint_state_is_ready_with_durable(
             checkpoint,
             self.durable_boxes
-                .validates_cursor(*checkpoint.state.mark().durable()),
+                .validates_checkpoint(checkpoint.state.mark().durable()),
             CheckpointValidation::ReplayRestore,
         )
     }
@@ -962,9 +938,7 @@ impl<G> Universe<G> {
             && core.state().validate_checkpoint_cursor(*mark.input())
             && durable_ready
             && core.validates_generation_cursor(checkpoint.generation)
-            && self
-                .page_region
-                .validates_node_checkpoint(checkpoint.page, *mark.page())
+            && self.page.validates_checkpoint(&checkpoint.page)
     }
 
     fn activate_checkpoint_state(
@@ -972,7 +946,7 @@ impl<G> Universe<G> {
         checkpoint: &RuntimeCheckpoint<G>,
         after_direct_replay_discard: bool,
     ) -> Result<(), UniverseError> {
-        let mark = *checkpoint.state.mark();
+        let mark = checkpoint.state.mark();
         {
             let core = self.core.as_mut().ok_or(UniverseError::Retired)?;
             if after_direct_replay_discard {
@@ -983,56 +957,8 @@ impl<G> Universe<G> {
             core.state_mut().restore_checkpoint_cursor(*mark.input());
             core.restore_generation_cursor(checkpoint.generation);
         }
-        self.durable_boxes
-            .restore(&mut self.page_region.nodes_mut(), *mark.durable());
+        self.durable_boxes.restore(mark.durable());
         Ok(())
-    }
-
-    /// Profiles the isolated page-owner fork/mutate/reject seam without
-    /// constructing the independently owned aggregate fork families.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_page_owner_cycle(
-        &mut self,
-        checkpoint: &RuntimeCheckpoint<G>,
-    ) -> Result<[u64; 6], UniverseError> {
-        if !self.page_region.validates_checkpoint(checkpoint.page) {
-            return Err(UniverseError::State(StateError::InvalidCursor));
-        }
-        let before = self.page_region.builder().checkpoint_replay_work();
-        let tail = self
-            .page_region
-            .begin_checkpoint_candidate(checkpoint.page)
-            .map_err(|_| UniverseError::State(StateError::InvalidCursor))?;
-        let (mut page_nodes, page) = self.page_region.parts_mut();
-        page.push_contribution(&mut page_nodes, crate::node::Node::Penalty(19));
-        let contribution = if let Some(carrier) = page.pop_contribution_front(&mut page_nodes) {
-            page.discard_carrier(carrier);
-            1
-        } else {
-            0
-        };
-        let current = u64::from(page.pop_current_page(&mut page_nodes).is_some());
-        page.clear_page_discards(&page_nodes);
-        page.clear_split_discards(&page_nodes);
-        page.upsert_page_insertion(crate::page::PageInsertion::new(
-            7,
-            crate::scaled::Scaled::from_raw(29),
-        ));
-        page.set_mark_class(
-            crate::page::PageMark::Bot,
-            7,
-            crate::node::NodeTokenKey::default(),
-        );
-        self.page_region
-            .reject_checkpoint_candidate(tail)
-            .expect("profile page candidate rejects");
-        let replay = self
-            .page_region
-            .builder()
-            .checkpoint_replay_work()
-            .saturating_sub(before);
-        Ok([replay, contribution, current, 1, 1, 2])
     }
     #[doc(hidden)]
     pub fn prune_pdf_history(&mut self, low_water: (u64, u64)) {
@@ -1134,7 +1060,7 @@ impl<G> Universe<G> {
                 .command_retained
                 .hyphenation
                 .validates_checkpoint(&checkpoint.hyphenation)
-            || !self.page_region.validates_checkpoint(checkpoint.page)
+            || !self.page.validates_checkpoint(&checkpoint.page)
             || !self.checkpoint_state_is_ready(checkpoint)
         {
             return Err(UniverseError::State(StateError::InvalidCursor));
@@ -1145,20 +1071,13 @@ impl<G> Universe<G> {
             .as_mut()
             .ok_or(UniverseError::Retired)?
             .begin_checkpoint_candidate(*mark.journal(), *mark.input(), checkpoint.generation)?;
-        let durable_box_tail = self
-            .durable_boxes
-            .begin_checkpoint_candidate(&mut self.page_region.nodes_mut(), *mark.durable())
-            .map_err(StateError::Bank)?;
-        self.durable_forms
-            .begin_candidate(checkpoint.pdf.form_count());
-        // PageBuilder roots must select the checkpoint prefix while every
-        // accepted page-material chunk is still attached. The arena selection
-        // was prevalidated above, so detachment is infallible after this root
-        // rewind.
-        let page_tail = self
-            .page_region
-            .begin_checkpoint_candidate(checkpoint.page)
-            .expect("prevalidated page region can detach atomically");
+        let durable_boxes = self.durable_boxes.fork_checkpoint(mark.durable());
+        let mut durable_forms = self.durable_forms.clone();
+        durable_forms.truncate(checkpoint.pdf.form_count());
+        let page = self
+            .page
+            .fork_checkpoint(&checkpoint.page)
+            .expect("prevalidated page checkpoint can fork");
         let world_tail = self
             .command_retained
             .world
@@ -1185,7 +1104,6 @@ impl<G> Universe<G> {
             .core
             .take()
             .expect("validated source owns its state core");
-        let page_region = std::mem::take(&mut self.page_region);
         let sources = std::mem::take(&mut self.command_retained.sources);
         let fonts = std::mem::take(&mut self.command_retained.fonts);
         let world = std::mem::take(&mut self.command_retained.world);
@@ -1193,7 +1111,6 @@ impl<G> Universe<G> {
         let hyphenation = std::mem::take(&mut self.command_retained.hyphenation);
         let destination_owner = core.generation_owner();
         let pdf = self.command_retained.pdf.take_candidate(&checkpoint.pdf);
-        self.page_lent_to_candidate = true;
         let fork = Self {
             command_session: CommandSessionState {
                 interner: None,
@@ -1211,17 +1128,15 @@ impl<G> Universe<G> {
                 prepared_mag: checkpoint.prepared_mag,
                 engine_usage,
             },
-            durable_boxes: std::mem::replace(&mut self.durable_boxes, DurableBoxState::new()),
-            durable_forms: std::mem::replace(&mut self.durable_forms, DurableFormState::new()),
+            durable_boxes,
+            durable_forms,
             shipout_scratch: ShipoutScratchArena::default(),
-            page_region,
+            page,
             core: Some(core),
             checkpoint_candidate: Some(CheckpointStateCandidate {
-                mark: *mark,
+                mark: mark.clone(),
                 generation: checkpoint.generation,
                 core: core_tail,
-                durable_boxes: durable_box_tail,
-                page: page_tail,
                 source_mark: checkpoint.sources,
                 sources: source_tail,
                 font_mark: checkpoint.fonts,
@@ -1232,7 +1147,6 @@ impl<G> Universe<G> {
                 hyphenation: hyphenation_tail,
                 engine_usage: engine_usage_tail,
             }),
-            page_lent_to_candidate: false,
             provenance_demand: self.provenance_demand,
             provenance_budgets: self.provenance_budgets,
             command_generation_owner: Some(destination_owner),
@@ -1252,10 +1166,6 @@ impl<G> Universe<G> {
             return;
         };
         let mark = transaction.mark;
-        candidate
-            .page_region
-            .reject_checkpoint_candidate(transaction.page)
-            .expect("candidate page region can atomically restore roots and accepted chunks");
         candidate
             .command_retained
             .fonts
@@ -1280,14 +1190,6 @@ impl<G> Universe<G> {
             .command_retained
             .engine_usage
             .reject_checkpoint_candidate(transaction.engine_usage);
-        candidate.durable_boxes.reject_checkpoint_candidate(
-            &mut candidate.page_region.nodes_mut(),
-            *mark.durable(),
-            transaction.durable_boxes,
-        );
-        candidate
-            .durable_forms
-            .reject_candidate(&mut candidate.page_region.nodes_mut());
         let mut core = candidate
             .core
             .take()
@@ -1300,11 +1202,6 @@ impl<G> Universe<G> {
         )
         .expect("validated candidate state can undo and redo");
         self.core = Some(core);
-        self.page_region = std::mem::take(&mut candidate.page_region);
-        self.durable_boxes =
-            std::mem::replace(&mut candidate.durable_boxes, DurableBoxState::new());
-        self.durable_forms =
-            std::mem::replace(&mut candidate.durable_forms, DurableFormState::new());
         self.command_retained.sources = std::mem::take(&mut candidate.command_retained.sources);
         self.command_retained.fonts = std::mem::take(&mut candidate.command_retained.fonts);
         self.command_retained.world = std::mem::take(&mut candidate.command_retained.world);
@@ -1317,7 +1214,6 @@ impl<G> Universe<G> {
         self.command_retained
             .pdf
             .return_rejected(&mut candidate.command_retained.pdf);
-        self.page_lent_to_candidate = false;
     }
 
     pub(crate) fn accept_checkpoint_candidate(&mut self) {
@@ -1325,19 +1221,10 @@ impl<G> Universe<G> {
             .checkpoint_candidate
             .take()
             .expect("the current lineage owns one rooted state transaction");
-        self.page_region
-            .accept_checkpoint_candidate(transaction.page)
-            .expect("candidate page region can atomically prune roots and accepted chunks");
         self.core
             .as_mut()
             .expect("the current lineage owns the direct state core")
             .accept_checkpoint_candidate(transaction.core);
-        self.durable_boxes.accept_checkpoint_candidate(
-            &mut self.page_region.nodes_mut(),
-            transaction.durable_boxes,
-        );
-        self.durable_forms
-            .accept_candidate(&mut self.page_region.nodes_mut());
         self.command_retained
             .world
             .accept_checkpoint_candidate(transaction.world);
@@ -1510,7 +1397,7 @@ impl<G> Universe<G> {
                 .admit_symbol(Symbol::from_packed_slot(last))
                 .expect("session Symbol prefix fits the reserved meaning bank");
         }
-        let page_region = PageRegionHistory::default();
+        let page = PageBuilderState::default();
         let command_generation_owner = core.generation_owner();
         Self {
             command_session: CommandSessionState {
@@ -1532,10 +1419,9 @@ impl<G> Universe<G> {
             durable_boxes: DurableBoxState::new(),
             durable_forms: DurableFormState::new(),
             shipout_scratch: ShipoutScratchArena::default(),
-            page_region,
+            page,
             core: Some(core),
             checkpoint_candidate: None,
-            page_lent_to_candidate: false,
             provenance_demand: crate::ProvenanceDemand::default(),
             provenance_budgets: crate::ProvenanceBudgets::default(),
             command_generation_owner: Some(command_generation_owner),
@@ -2410,7 +2296,7 @@ impl<G> Universe<G> {
             .promote_format_values(definitions, live_definitions, token_lists, glue_values)
     }
 
-    /// Publishes a page-lifetime node list by moving the caller's buffer.
+    /// Publishes a ref-counted node list by moving the caller's buffer.
     pub fn publish_page_nodes_owned(&mut self, nodes: Vec<Node>) -> PageListId {
         let words = tex_memory_words(
             &nodes,
@@ -2424,11 +2310,7 @@ impl<G> Universe<G> {
                 );
             });
         }
-        let list = self
-            .page_region
-            .nodes_mut()
-            .publish_owned(nodes)
-            .expect("page construction contains only live page-arena children");
+        let list = PageListId::from_vec(nodes, self.page.identity_enabled());
         self.command_retained
             .engine_usage
             .observe_transient_memory(words.0, words.1);
@@ -2440,25 +2322,12 @@ impl<G> Universe<G> {
         self.publish_page_nodes_owned(nodes.to_vec())
     }
 
-    /// Resolves one list through this episode's page arena, or through the
-    /// pinned `\shipout\copy` source while a shipout reads it in place.
-    pub fn page_node_list(
+    /// Resolves one ref-counted node list.
+    pub fn page_node_list<'a>(
         &self,
-        id: PageListId,
-    ) -> Result<crate::node_view::NodeCursor<'_>, ForkArenaError> {
-        let nodes = self.page_region.nodes();
-        match self.durable_boxes.shipout_source() {
-            Some(source) => nodes
-                .durable_node_cursor(source, id)
-                .or_else(|_| nodes.node_cursor(id)),
-            None => nodes.node_cursor(id),
-        }
-    }
-
-    /// Ends the in-place read begun by
-    /// [`crate::CommandContext::pin_box_for_shipout`].
-    pub fn release_shipout_source(&mut self) {
-        self.durable_boxes.release_shipout_source();
+        id: &'a PageListId,
+    ) -> Result<crate::node_view::NodeCursor<'a>, PageListError> {
+        Ok(id.cursor())
     }
 
     /// Opens one final shipout-scratch row for direct construction.
@@ -2483,59 +2352,6 @@ impl<G> Universe<G> {
     #[cfg(test)]
     pub(crate) fn shipout_scratch_high_water(&self) -> (usize, Vec<usize>) {
         self.shipout_scratch.high_water()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn page_node_rows(&self) -> usize {
-        self.page_region.nodes().len()
-    }
-
-    /// Captures the page-arena suffix for operation rollback.
-    ///
-    /// Aggregate operation marks store this cursor by value. Rollback must
-    /// restore every canonical mode, alignment, insertion, and page-builder
-    /// root before calling [`Self::truncate_page_nodes`].
-    #[must_use]
-    pub fn page_node_cursor(&self) -> OperationMark<PageMaterialLane> {
-        self.page_region.nodes().operation_mark()
-    }
-
-    /// Opens one nested page-storage suffix owned by a structural box or
-    /// shipout operation.
-    #[must_use]
-    pub fn begin_page_node_region(
-        &mut self,
-    ) -> crate::node_region::ClosureBuildMark<crate::node_region::PageRole> {
-        self.page_region
-            .nodes_mut()
-            .begin_closure_build()
-            .expect("page closure-build boundary is available")
-    }
-
-    /// Consumes and releases a complete page-storage suffix after every
-    /// survivor has crossed into durable storage or detached output.
-    pub fn release_page_node_region(
-        &mut self,
-        region: crate::node_region::ClosureBuildMark<crate::node_region::PageRole>,
-    ) -> Result<(), ForkArenaError> {
-        self.page_region.nodes_mut().cancel_closure_build(region)
-    }
-
-    /// Truncates a rejected page-arena suffix after canonical roots restore.
-    ///
-    /// This ordering is part of the command-attempt integration contract:
-    /// root restoration comes first, suffix truncation second.
-    pub fn truncate_page_nodes(
-        &mut self,
-        cursor: OperationMark<PageMaterialLane>,
-    ) -> Result<(), ForkArenaError> {
-        self.page_region.nodes_mut().restore_operation(cursor)
-    }
-
-    /// Releases storage reachable only from a completed page after its
-    /// handle-free output has been validated and the canonical root removed.
-    pub fn release_completed_page(&mut self, _root: PageListId) -> Result<(), ForkArenaError> {
-        Ok(())
     }
 
     pub fn assign_meaning(
@@ -2613,18 +2429,13 @@ impl<G> Universe<G> {
         Ok(())
     }
 
-    /// Cold-copies a page-lifetime closure into an independently owned durable
-    /// region and assigns that owner atomically at the TeX state boundary.
+    /// Assigns a ref-counted box closure into a box register at the TeX state boundary.
     pub fn assign_page_box(
         &mut self,
         index: u16,
         value: Option<PageListId>,
         scope: AssignmentScope,
     ) -> Result<(), NodePromotionError> {
-        let durable = value
-            .map(|root| self.page_region.nodes_mut().copy_page_root_to_durable(root))
-            .transpose()
-            .map_err(NodePromotionError::Nodes)?;
         let state = self
             .core
             .as_ref()
@@ -2632,16 +2443,13 @@ impl<G> Universe<G> {
             .state();
         let current_level = state.current_level();
         let group_save_position = state.save_stack_order_position();
-        self.durable_boxes
-            .assign_with_group_position(
-                &mut self.page_region.nodes_mut(),
-                index,
-                durable,
-                scope,
-                current_level,
-                group_save_position,
-            )
-            .map_err(|_| NodePromotionError::Values(PromotionError::AllocationFailed))?;
+        self.durable_boxes.assign(
+            index,
+            value,
+            scope == AssignmentScope::Global,
+            current_level,
+            group_save_position,
+        );
         Ok(())
     }
 
@@ -2665,41 +2473,24 @@ impl<G> Universe<G> {
             .expect("void box assignment cannot allocate")
     }
 
-    /// Promotes and replaces a box while retaining its current eq level.
+    /// Replaces a box while retaining its current eq level.
     pub fn replace_page_box(&mut self, index: u16, value: PageListId) {
-        let durable = self
-            .page_region
-            .nodes_mut()
-            .copy_page_root_to_durable(value)
-            .expect("live page box copy must succeed");
-        self.durable_boxes
-            .replace(&mut self.page_region.nodes_mut(), index, Some(durable))
-            .expect("box register index is admitted")
+        self.durable_boxes.replace(index, Some(value));
     }
 
-    /// Obtains TeX's logical box copy as a page coordinate.
-    ///
-    /// The durable owner remains live while an independent page closure is
-    /// copied, matching `\copy` and other nonconsuming box operations.
+    /// Obtains TeX's logical box copy as a ref-counted list handle.
     pub fn copy_box_to_page(&mut self, index: u16) -> Option<PageListId> {
-        self.durable_boxes
-            .copy_to_page(&mut self.page_region.nodes_mut(), index)
-            .expect("box copy must succeed")
+        self.durable_boxes.copy_to_page(index)
     }
 
-    /// Moves a box-register closure into page storage while preserving the
-    /// register's TeX eq level.
+    /// Moves a box-register closure out while preserving the register's TeX eq level.
     pub fn take_box_to_page(&mut self, index: u16) -> Option<PageListId> {
-        self.durable_boxes
-            .take_to_page(&mut self.page_region.nodes_mut(), index)
-            .expect("box transfer must succeed")
+        self.durable_boxes.take_to_page(index)
     }
 
     /// Voids one register without changing its TeX eq level.
     pub fn clear_box_preserving_level(&mut self, index: u16) {
-        self.durable_boxes
-            .replace(&mut self.page_region.nodes_mut(), index, None)
-            .expect("box register index is admitted")
+        self.durable_boxes.replace(index, None);
     }
 
     pub fn box_register(&self, index: u16) -> Option<crate::env::DurableNodeMetadata> {
@@ -2707,17 +2498,15 @@ impl<G> Universe<G> {
     }
 
     pub fn copy_pdf_form_to_page(&mut self, object: u32) -> Option<PageListId> {
-        self.durable_forms
-            .copy_to_page(&mut self.page_region.nodes_mut(), object)
-            .expect("PDF form copy must succeed")
+        self.durable_forms.copy_to_page(object)
     }
 
-    /// Resolves a child coordinate borrowed from a durable root.
-    pub fn durable_child_node_list(
+    /// Resolves a child coordinate borrowed from a box or page root.
+    pub fn durable_child_node_list<'a>(
         &self,
-        id: PageListId,
-    ) -> Result<crate::node_view::NodeCursor<'_>, UniverseError> {
-        self.page_node_list(id).map_err(UniverseError::PageNodes)
+        id: &'a PageListId,
+    ) -> Result<crate::node_view::NodeCursor<'a>, UniverseError> {
+        Ok(id.cursor())
     }
 
     /// Resolves a generation-owned token payload for borrow-only shipout
@@ -2761,8 +2550,7 @@ impl<G> Universe<G> {
         mut operation: StateOperation<G>,
     ) -> Result<(), UniverseError> {
         let durable = operation.take_durable_box();
-        self.durable_boxes
-            .commit_operation(&mut self.page_region.nodes_mut(), durable);
+        self.durable_boxes.commit_operation(durable);
         self.live_state_mut()?
             .commit_state_transaction(operation.transaction_position());
         Ok(())
@@ -2785,41 +2573,14 @@ impl<G> Universe<G> {
 
     pub fn restore_state(&mut self, mut operation: StateOperation<G>) -> Result<(), UniverseError> {
         let durable = operation.take_durable_box();
-        let (mut page_nodes, page) = self.page_region.parts_mut();
-        self.durable_boxes
-            .rollback_operation(&mut page_nodes, page, durable);
+        self.durable_boxes.rollback_operation(durable);
         self.live_state_mut()?
             .rollback_state_transaction(&operation)?;
         Ok(())
     }
 
-    /// Retains one coarse generation beside bounded state and arena cursors.
-    ///
-    /// Command, mode, source, effect, and output owners compose their own
-    /// bounded cursor fields around this state-layer foundation. A checkpoint
-    /// with no page-handle carrier records only the generation's conservative
-    /// retained page bound; incidental rootless allocation is not history.
+    /// Retains one coarse generation beside bounded state cursors.
     pub fn state_checkpoint(&mut self) -> Result<StateCheckpoint<G>, UniverseError> {
-        if !self.checkpoint_eligible() {
-            return Err(UniverseError::State(StateError::CheckpointIneligible));
-        }
-        let boundary = self
-            .page_region
-            .nodes_mut()
-            .seal_boundary()
-            .map_err(|_| UniverseError::State(StateError::InvalidCursor))?;
-        let page = self
-            .page_region
-            .nodes()
-            .checkpoint_mark(boundary)
-            .map_err(|_| UniverseError::State(StateError::InvalidCursor))?;
-        self.state_checkpoint_at(page)
-    }
-
-    fn state_checkpoint_at(
-        &mut self,
-        page: NodeCheckpointMark,
-    ) -> Result<StateCheckpoint<G>, UniverseError> {
         if !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
@@ -2832,7 +2593,7 @@ impl<G> Universe<G> {
         let dense = core.state().checkpoint_cursor();
         Ok(GenerationCheckpoint::new(
             owner,
-            BoundedStateMark::new(journal, self.durable_boxes.checkpoint_cursor(), page, dense),
+            BoundedStateMark::new(journal, self.durable_boxes.capture_checkpoint(), (), dense),
         ))
     }
 
@@ -2872,10 +2633,7 @@ impl<G> Universe<G> {
             .command_retained
             .fonts
             .enable_reachable_state_identity();
-        self.page_region
-            .builder_mut()
-            .enable_reachable_state_identity();
-        self.page_region.nodes_mut().enable_semantic_identity();
+        self.page.enable_reachable_state_identity();
         core && boxes && world && hyphenation && dependencies && sources && fonts
     }
 
@@ -2894,27 +2652,15 @@ impl<G> Universe<G> {
     #[doc(hidden)]
     pub fn runtime_checkpoint_with_page_roots_and_identity(
         &mut self,
-        external_page_roots: bool,
+        _external_page_roots: bool,
         wants_reachable_state_identity: bool,
     ) -> Result<RuntimeCheckpoint<G>, UniverseError> {
         if !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
-        if !(external_page_roots || self.page_region.builder().retains_page_node_handles()) {
-            self.release_unretained_page_suffix()?;
-        }
-        let page = self
-            .page_region
-            .seal_checkpoint()
-            .map_err(|_| UniverseError::State(StateError::InvalidCursor))?;
-        #[cfg(feature = "profiling")]
-        self.page_region.record_node_owner_census();
-        let page_arena = self
-            .page_region
-            .arena_checkpoint(page)
-            .expect("new page-region checkpoint row owns its sealed arena mark");
-        let live_state = self.state_checkpoint_at(page_arena)?;
-        let live_mark = *live_state.mark();
+        let page = self.page.capture_checkpoint();
+        let live_state = self.state_checkpoint()?;
+        let live_mark = live_state.mark().clone();
         let font_mark = self.command_retained.fonts.watermark();
         let live_core = self.core.as_ref().ok_or(UniverseError::Retired)?;
         let core_retained_bytes = live_core
@@ -2933,19 +2679,13 @@ impl<G> Universe<G> {
                     .len()
                     .saturating_mul(std::mem::size_of::<MeaningWord<G>>()),
             );
-        let mark = BoundedStateMark::new(
-            *live_mark.journal(),
-            *live_mark.durable(),
-            *live_mark.page(),
-            *live_mark.input(),
-        );
         let owner = live_core.checkpoint_generation_owner();
         let core_owner = owner.checkpoint_owner_id();
         let generation = live_core.generation_cursor();
         let source_mark = self.command_retained.sources.watermark();
         let retention = RuntimeCheckpointRetention {
             core_owner,
-            page_owner: crate::CheckpointOwnerId::from_owner(&self.page_region),
+            page_owner: self.page.owner_id(),
             world_owner: crate::CheckpointOwnerId::from_owner(&self.command_retained.world),
             hyphenation_owner: crate::CheckpointOwnerId::from_owner(
                 &self.command_retained.hyphenation,
@@ -2956,7 +2696,7 @@ impl<G> Universe<G> {
             ),
             source_font_owner: crate::CheckpointOwnerId::from_owner(&self.command_retained.sources),
             core: core_retained_bytes,
-            page: self.page_region.retained_bytes(),
+            page: self.page.retained_bytes(),
             world: self.command_retained.world.checkpoint_retained_bytes(),
             hyphenation: self
                 .command_retained
@@ -2993,8 +2733,7 @@ impl<G> Universe<G> {
             });
         let identity_roots = RuntimeCheckpointIdentityRoots {
             page: wants_reachable_state_identity
-                .then(|| self.page_region.checkpoint_identity_root(page))
-                .flatten()
+                .then(|| page.reachable_state_identity_root())
                 .flatten(),
             pdf: wants_reachable_state_identity.then(|| pdf.reachable_state_identity_root()),
             world: wants_reachable_state_identity
@@ -3029,7 +2768,7 @@ impl<G> Universe<G> {
                 .flatten(),
         };
         let checkpoint = RuntimeCheckpoint {
-            state: GenerationCheckpoint::new(owner, mark),
+            state: GenerationCheckpoint::new(owner, live_mark),
             generation,
             page,
             pdf,
@@ -3041,21 +2780,14 @@ impl<G> Universe<G> {
             interaction_mode: self.command_retained.interaction_mode,
             prepared_mag: self.command_retained.prepared_mag,
             engine_usage: self.command_retained.engine_usage.checkpoint(),
-            // Component owners publish roots here. No aggregate fallback is
-            // allowed: missing hooks remain explicit until their mutation
-            // journals maintain a complete canonical semantic root.
             identity_roots,
             retention,
         };
         Ok(checkpoint)
     }
 
-    /// Releases the private runtime rows owned solely by one outer restart
-    /// checkpoint.
-    ///
-    /// `oldest_retained` is validated as the next ordinary floor. JobStart is
-    /// frozen outside the live generation, so dense journals can advance to
-    /// that floor while the page owner removes the released keyed row.
+    /// Validates that a released checkpoint and optional floor belong to this
+    /// live generation.
     #[doc(hidden)]
     pub fn validate_runtime_checkpoint_release(
         &self,
@@ -3063,12 +2795,9 @@ impl<G> Universe<G> {
         oldest_retained: Option<&RuntimeCheckpoint<G>>,
     ) -> Result<(), UniverseError> {
         let retained = |checkpoint: &RuntimeCheckpoint<G>| {
-            let durable_ready = self.durable_boxes.validates_cursor_for_release(
-                *checkpoint.state.mark().durable(),
-                self.checkpoint_candidate
-                    .as_ref()
-                    .map(|candidate| &candidate.durable_boxes),
-            );
+            let durable_ready = self
+                .durable_boxes
+                .validates_checkpoint(checkpoint.state.mark().durable());
             self.command_retained
                 .world
                 .snapshot_is_retained(&checkpoint.world)
@@ -3083,20 +2812,8 @@ impl<G> Universe<G> {
                     durable_ready,
                     CheckpointValidation::Release,
                 )
-                && self.page_region.validates_checkpoint(checkpoint.page)
         };
         if !retained(released) || oldest_retained.is_some_and(|checkpoint| !retained(checkpoint)) {
-            return Err(UniverseError::State(StateError::InvalidCursor));
-        }
-        let oldest_durable = oldest_retained.map(|checkpoint| *checkpoint.state.mark().durable());
-        let accepted_durable = self
-            .checkpoint_candidate
-            .as_ref()
-            .map(|candidate| &candidate.durable_boxes);
-        if !self
-            .durable_boxes
-            .validates_checkpoint_prefix_release(oldest_durable, accepted_durable)
-        {
             return Err(UniverseError::State(StateError::InvalidCursor));
         }
         Ok(())
@@ -3107,7 +2824,7 @@ impl<G> Universe<G> {
         &mut self,
         released: &RuntimeCheckpoint<G>,
         oldest_retained: Option<&RuntimeCheckpoint<G>>,
-    ) -> Result<crate::page::PageRegionReleaseReceipt, UniverseError> {
+    ) -> Result<(), UniverseError> {
         self.validate_runtime_checkpoint_release(released, oldest_retained)?;
         let floor = oldest_retained.unwrap_or(released);
         let mark = floor.state.mark();
@@ -3116,58 +2833,15 @@ impl<G> Universe<G> {
             .ok_or(UniverseError::Retired)?
             .state_mut()
             .release_checkpoint_prefix(*mark.journal())?;
-        let oldest_durable = oldest_retained.map(|checkpoint| *checkpoint.state.mark().durable());
-        let accepted_durable = self
-            .checkpoint_candidate
-            .as_mut()
-            .map(|candidate| &mut candidate.durable_boxes);
-        self.durable_boxes
-            .release_checkpoint_prefix(
-                &mut self.page_region.nodes_mut(),
-                oldest_durable,
-                accepted_durable,
-            )
-            .expect("runtime release prevalidated durable history");
-        self.page_region
-            .release_checkpoint(released.page)
-            .map_err(|_| UniverseError::State(StateError::InvalidCursor))
-    }
-
-    /// Releases a checkpoint captured only to detach boundary evidence.
-    /// Validation must run before the command-side release. Unlike a retained
-    /// root, this capture is not part of the journal or durable low-water set;
-    /// only its private page-checkpoint row requires explicit reclamation.
-    #[doc(hidden)]
-    pub fn release_prevalidated_unretained_runtime_checkpoint(
-        &mut self,
-        released: &RuntimeCheckpoint<G>,
-    ) -> Result<crate::page::PageRegionReleaseReceipt, UniverseError> {
-        self.page_region
-            .release_checkpoint(released.page)
-            .map_err(|_| UniverseError::State(StateError::InvalidCursor))
-    }
-
-    /// Releases only rootless page rows above the generation's monotonic
-    /// retained checkpoint prefix.
-    pub fn release_unretained_page_suffix(&mut self) -> Result<(), UniverseError> {
-        self.page_region
-            .release_rootless_current_suffix()
-            .map_err(|_| UniverseError::State(StateError::InvalidCursor))?;
         Ok(())
     }
 
-    /// Applies the retained-prefix release only when every checkpointable
-    /// state carrier is rootless at the current outer boundary.
     #[doc(hidden)]
-    pub fn release_page_suffix_if_rootless(
+    pub fn release_prevalidated_unretained_runtime_checkpoint(
         &mut self,
-        external_page_roots: bool,
-    ) -> Result<bool, UniverseError> {
-        if external_page_roots || self.page_region.builder().retains_page_node_handles() {
-            return Ok(false);
-        }
-        self.release_unretained_page_suffix()?;
-        Ok(true)
+        _released: &RuntimeCheckpoint<G>,
+    ) -> Result<(), UniverseError> {
+        Ok(())
     }
 
     /// Validates and restores a complete runtime checkpoint while allowing
@@ -3268,25 +2942,13 @@ impl<G> Universe<G> {
             return Err(UniverseError::State(StateError::InvalidCursor));
         }
         self.activate_checkpoint_state(checkpoint, after_direct_replay_discard)?;
-        self.page_region
-            .restore_checkpoint(checkpoint.page)
-            .expect("runtime restore prevalidated the page-region checkpoint");
+        self.page
+            .restore_checkpoint(&checkpoint.page)
+            .expect("runtime restore prevalidated the page checkpoint");
         if !generation_fork {
             let form_count = checkpoint.pdf.form_count();
             self.command_retained.pdf.rollback(checkpoint.pdf.clone());
-            if self.durable_forms.is_candidate() {
-                debug_assert!(
-                    self.durable_forms
-                        .candidate_base_len()
-                        .is_some_and(|base_len| base_len <= form_count),
-                    "candidate PDF form base remains below its checkpoint"
-                );
-                self.durable_forms
-                    .rewind_candidate(&mut self.page_region.nodes_mut(), form_count);
-            } else {
-                self.durable_forms
-                    .truncate(&mut self.page_region.nodes_mut(), form_count);
-            }
+            self.durable_forms.truncate(form_count);
         }
         if !generation_fork {
             self.command_retained.world.rollback(&checkpoint.world);
@@ -3337,7 +2999,7 @@ impl<G> Universe<G> {
             } else {
                 self.checkpoint_state_is_ready(checkpoint)
             }
-            && self.page_region.validates_checkpoint(checkpoint.page)
+            && self.page.validates_checkpoint(&checkpoint.page)
     }
 
     /// Begins one exclusive, rollback-capable artifact publication.
@@ -3348,8 +3010,7 @@ impl<G> Universe<G> {
             state: self
                 .begin_state_operation()
                 .expect("live shipout generation has an operation journal"),
-            page_nodes: self.page_region.nodes().operation_mark(),
-            page: self.page_region.builder_mut().checkpoint_mark(),
+            page: self.page.capture_checkpoint(),
             pdf: self.command_retained.pdf.snapshot(),
             world: self.command_retained.world.snapshot(),
             prepared_mag: self.command_retained.prepared_mag,
@@ -3458,11 +3119,9 @@ impl<G> Universe<G> {
     ) -> Result<crate::GroupRestorations<G>, UniverseError> {
         let core = self.core.as_mut().ok_or(UniverseError::Retired)?;
         let mut admitted = core.admit_mut()?;
-        let restored = admitted.state().end_group_with_boxes(
-            kind,
-            &mut self.durable_boxes,
-            &mut self.page_region.nodes_mut(),
-        )?;
+        let restored = admitted
+            .state()
+            .end_group_with_boxes(kind, &mut self.durable_boxes)?;
         admitted.end_definition_group();
         Ok(restored)
     }
@@ -3470,7 +3129,6 @@ impl<G> Universe<G> {
     /// Admits matching coarse owners once for a command episode.
     pub fn command_context(&mut self) -> Result<CommandContext<'_, G>, UniverseError> {
         let core = self.core.as_mut().ok_or(UniverseError::Retired)?;
-        let (page_nodes, page) = self.page_region.parts_mut();
         Ok(CommandContext::new(
             CommandLifetimeOwners {
                 session: &mut self.command_session,
@@ -3480,71 +3138,8 @@ impl<G> Universe<G> {
                 shipout_scratch: &mut self.shipout_scratch,
             },
             core.admit_mut()?,
-            page_nodes,
-            page,
+            &mut self.page,
         ))
-    }
-
-    /// Prepares §1012's page-owner transition from the complete page owner.
-    ///
-    /// Durable box and form closures already own independent regions. The
-    /// move-only `modes` receipt proves executor mode lists no longer retain
-    /// the old page owner; PageRegionHistory then transfers its complete live
-    /// root set without asking the executor to enumerate raw coordinates.
-    pub fn prepare_page_region_after_output(
-        &mut self,
-        modes: crate::page::ModeListRegionPreflight,
-    ) -> Result<(), UniverseError> {
-        if modes.region != self.page_region.current().id() {
-            return Err(UniverseError::State(StateError::InvalidCursor));
-        }
-        self.page_region
-            .prepare_production_shipout()
-            .map_err(|_| UniverseError::State(StateError::InvalidCursor))
-    }
-
-    pub fn commit_page_region_after_output(&mut self) -> Result<(), UniverseError> {
-        self.page_region
-            .commit_prepared_shipout()
-            .map(drop)
-            .map_err(|_| UniverseError::State(StateError::InvalidCursor))
-    }
-
-    pub fn cancel_page_region_after_output(&mut self) {
-        self.page_region.cancel_prepared_shipout();
-    }
-
-    /// Demand-free ownership-transition counters for lifecycle gates.
-    #[must_use]
-    pub fn page_region_counters(&self) -> crate::page::PageRegionCounters {
-        self.page_region.current().counters()
-    }
-
-    #[must_use]
-    pub fn page_closure_transition_counters(
-        &self,
-    ) -> crate::node_region::ClosureTransitionCounters {
-        self.page_region.closure_transition_counters()
-    }
-
-    /// Shared box-body lifecycle counters (see `docs/shared_box_closures.md`).
-    #[must_use]
-    pub fn frozen_region_counters(&self) -> crate::node_region::FrozenRegionCounters {
-        self.page_region.frozen_region_counters()
-    }
-
-    /// Demand-free page-material ownership counters for lifecycle gates.
-    #[must_use]
-    pub fn page_material_counters(&self) -> crate::fork_arena::ForkArenaCounters {
-        self.page_region.current().material_counters()
-    }
-
-    /// Demand-free PageBuilder publication and candidate-settlement work.
-    #[must_use]
-    pub fn page_candidate_settlement_counters(
-        &self,
-    ) -> crate::page::PageCandidateSettlementCounters {
-        self.page_region.candidate_settlement_counters()
     }
 
     /// Selects every capacity owned by the executable process profile.
@@ -3669,10 +3264,8 @@ impl<G> Universe<G> {
                 .take()
                 .expect("live generation has one command authority"),
         );
-        std::mem::replace(&mut self.durable_boxes, DurableBoxState::new())
-            .retire_all(&mut self.page_region.nodes_mut());
-        std::mem::replace(&mut self.durable_forms, DurableFormState::new())
-            .retire_all(&mut self.page_region.nodes_mut());
+        self.durable_boxes = DurableBoxState::new();
+        self.durable_forms = DurableFormState::new();
         self.core.take().map_or_else(
             || Ok(StateCoreRetirement::transferred()),
             |core| core.retire().map_err(UniverseError::State),
@@ -3703,10 +3296,6 @@ impl<G> ShipoutTransaction<'_, G> {
         self.universe
             .commit_state_operation(rollback.state)
             .expect("shipout owns the active state operation");
-        self.universe
-            .page_region
-            .builder_mut()
-            .commit_transaction(rollback.page);
         self.universe
             .command_retained
             .engine_usage
@@ -3752,8 +3341,7 @@ impl<G> ShipoutTransaction<'_, G> {
             return Err(error);
         }
         self.universe
-            .page_region
-            .builder_mut()
+            .page
             .set_integer(crate::page::PageInteger::DeadCycles, 0);
         let font_watermark = u32::try_from(self.command_retained.fonts.len().saturating_sub(1))
             .expect("font store capacity is bounded by u32");
@@ -3799,14 +3387,7 @@ impl<G> RestoreTarget<CheckpointGenerationOwner<G>, StateCheckpointMark<G>> for 
         if !core.state().validate_checkpoint_cursor(*mark.input()) {
             return Err(UniverseError::State(StateError::InvalidCursor));
         }
-        if !self.durable_boxes.validates_cursor(*mark.durable()) {
-            return Err(UniverseError::State(StateError::InvalidCursor));
-        }
-        if !self
-            .page_region
-            .nodes()
-            .can_restore_checkpoint(*mark.page())
-        {
+        if !self.durable_boxes.validates_checkpoint(mark.durable()) {
             return Err(UniverseError::State(StateError::InvalidCursor));
         }
         Ok(())
@@ -3838,12 +3419,7 @@ impl<G> RestoreTarget<CheckpointGenerationOwner<G>, StateCheckpointMark<G>> for 
             .as_mut()
             .expect("restore plan validated a live state core");
         core.state_mut().restore_checkpoint_cursor(*mark.input());
-        self.durable_boxes
-            .restore(&mut self.page_region.nodes_mut(), *mark.durable());
-        self.page_region
-            .nodes_mut()
-            .restore_checkpoint(*mark.page())
-            .expect("restore plan prevalidated page-material settlement");
+        self.durable_boxes.restore(mark.durable());
     }
 
     fn release_replaced_owners(&mut self) {

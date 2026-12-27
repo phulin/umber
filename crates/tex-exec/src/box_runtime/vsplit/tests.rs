@@ -38,9 +38,14 @@ fn split_shrink_normalization_keeps_unaffected_nodes_and_candidate_glue() {
         let mut effects = DiagnosticEffects::new();
         let context = crate::diagnostics::ExecutionDiagnosticContext::default();
 
-        let unchanged =
-            normalize_split_infinite_shrink(&mut stores, source, &[], &context, &mut effects)
-                .expect("no normalization needed");
+        let unchanged = normalize_split_infinite_shrink(
+            &mut stores,
+            source.clone(),
+            &[],
+            &context,
+            &mut effects,
+        )
+        .expect("no normalization needed");
         assert_eq!(
             unchanged, source,
             "no-op normalization keeps the source coordinate"
@@ -61,7 +66,7 @@ fn split_shrink_normalization_keeps_unaffected_nodes_and_candidate_glue() {
         });
         assert_eq!(
             stores
-                .page_nodes(normalized)
+                .page_nodes(&normalized)
                 .expect("normalized source remains live")
                 .iter()
                 .cloned()

@@ -17,7 +17,7 @@ pub(crate) fn prune_page_top_list<G>(
     split_top_skip: GlueSpec,
 ) -> PageListId {
     let nodes = stores
-        .page_node_list(source)
+        .page_node_list(&source)
         .expect("page-top source belongs to the live page arena")
         .nodes();
     let mut retained = Vec::<core::ops::Range<usize>>::new();
@@ -69,7 +69,7 @@ pub(crate) fn prune_page_top_list<G>(
 
     let mut pieces = Vec::with_capacity(retained.len() + 2);
     for range in retained {
-        pieces.push(stores.slice_page_node_sequence(source, range));
+        pieces.push(stores.slice_page_node_sequence(&source, range));
     }
     if let (Some(index), Some(spec)) = (first_box, adjusted_top_skip) {
         pieces.push(stores.construct_page_node(|destination| {
@@ -80,7 +80,7 @@ pub(crate) fn prune_page_top_list<G>(
                 None,
             );
         }));
-        pieces.push(stores.slice_page_node_sequence(source, index..source_len));
+        pieces.push(stores.slice_page_node_sequence(&source, index..source_len));
     }
     stores.compose_page_node_sequences(&pieces)
 }
@@ -91,7 +91,7 @@ pub(crate) fn prune_page_top_list_with_discards<G>(
     split_top_skip: GlueSpec,
 ) -> (PageListId, PageListId) {
     let nodes = stores
-        .page_node_list(source)
+        .page_node_list(&source)
         .expect("page-top source belongs to the live page arena")
         .nodes();
     let mut retained_ranges = Vec::<core::ops::Range<usize>>::new();
@@ -153,7 +153,7 @@ pub(crate) fn prune_page_top_list_with_discards<G>(
     let mut retained = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
     stores.open_page_active_list(&mut retained);
     for range in retained_ranges {
-        stores.append_page_active_list_range(&mut retained, source, range);
+        stores.append_page_active_list_range(&mut retained, &source, range);
     }
     if let (Some(index), Some(spec)) = (first_box, adjusted_top_skip) {
         stores.push_page_active_list(
@@ -165,17 +165,14 @@ pub(crate) fn prune_page_top_list_with_discards<G>(
                 leader: None,
             },
         );
-        stores.append_page_active_list_range(&mut retained, source, index..source_len);
+        stores.append_page_active_list_range(&mut retained, &source, index..source_len);
     }
     let retained = stores.finalize_page_active_list(&mut retained);
 
-    // The page-material lane owns one persistent builder. The discard prefix
-    // is a second coordinate-only projection and therefore starts only after
-    // the retained projection has been sealed.
     let mut discarded = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
     stores.open_page_active_list(&mut discarded);
     for range in discarded_ranges {
-        stores.append_page_active_list_range(&mut discarded, source, range);
+        stores.append_page_active_list_range(&mut discarded, &source, range);
     }
     let discarded = stores.finalize_page_active_list(&mut discarded);
     (retained, discarded)

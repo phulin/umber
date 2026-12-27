@@ -1,10 +1,10 @@
-//! Borrowed projections and cursors over resident node records.
+//! Borrowed projections over immutable TeX nodes.
 
 use crate::glue::GlueSpec;
 use crate::node::{Node, NodeTokenKey};
 use crate::page_node_arena::PageListId;
 
-/// Zero-allocation logical projection of one immutable node.
+/// Logical projection of one immutable node.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeView<'a, List = PageListId, Glue = GlueSpec, Tokens = NodeTokenKey> {
     Char {
@@ -77,7 +77,7 @@ pub enum NodeView<'a, List = PageListId, Glue = GlueSpec, Tokens = NodeTokenKey>
     Adjust(crate::node::AdjustNode<List>),
 }
 
-impl<'a, List: Copy, Glue: Copy, Tokens: Clone> From<&'a Node<List, Glue, Tokens>>
+impl<'a, List: Clone, Glue: Copy, Tokens: Clone> From<&'a Node<List, Glue, Tokens>>
     for NodeView<'a, List, Glue, Tokens>
 {
     fn from(node: &'a Node<List, Glue, Tokens>) -> Self {
@@ -126,7 +126,7 @@ impl<'a, List: Copy, Glue: Copy, Tokens: Clone> From<&'a Node<List, Glue, Tokens
                 spec: *spec,
                 kind: *kind,
                 origin: *origin,
-                leader: *leader,
+                leader: leader.clone(),
             },
             Node::Penalty(value) => Self::Penalty(*value),
             Node::Rule {
@@ -138,9 +138,9 @@ impl<'a, List: Copy, Glue: Copy, Tokens: Clone> From<&'a Node<List, Glue, Tokens
                 height: *height,
                 depth: *depth,
             },
-            Node::HList(value) => Self::HList(*value),
-            Node::VList(value) => Self::VList(*value),
-            Node::Unset(value) => Self::Unset(*value),
+            Node::HList(value) => Self::HList(value.clone()),
+            Node::VList(value) => Self::VList(value.clone()),
+            Node::Unset(value) => Self::Unset(value.clone()),
             Node::Disc {
                 kind,
                 pre,
@@ -149,9 +149,9 @@ impl<'a, List: Copy, Glue: Copy, Tokens: Clone> From<&'a Node<List, Glue, Tokens
                 physical_replace_count,
             } => Self::Disc {
                 kind: *kind,
-                pre: *pre,
-                post: *post,
-                replace: *replace,
+                pre: pre.clone(),
+                post: post.clone(),
+                replace: replace.clone(),
                 physical_replace_count: *physical_replace_count,
             },
             Node::Mark { class, tokens } => Self::Mark {
@@ -171,124 +171,25 @@ impl<'a, List: Copy, Glue: Copy, Tokens: Clone> From<&'a Node<List, Glue, Tokens
                 split_top_skip: *split_top_skip,
                 split_max_depth: *split_max_depth,
                 floating_penalty: *floating_penalty,
-                content: *content,
+                content: content.clone(),
             },
             Node::Whatsit(value) => Self::Whatsit(value.clone()),
             Node::MathOn(value) => Self::MathOn(*value),
             Node::MathOff(value) => Self::MathOff(*value),
             Node::Direction(value) => Self::Direction(*value),
             Node::MathNoad(value) => Self::MathNoad(value.clone()),
-            Node::FractionNoad(value) => Self::FractionNoad(*value),
+            Node::FractionNoad(value) => Self::FractionNoad(value.clone()),
             Node::MathStyle(value) => Self::MathStyle(*value),
-            Node::MathChoice(value) => Self::MathChoice(*value),
-            Node::MathList(value) => Self::MathList(*value),
+            Node::MathChoice(value) => Self::MathChoice(value.clone()),
+            Node::MathList(value) => Self::MathList(value.clone()),
             Node::Nonscript => Self::Nonscript,
-            Node::Adjust(value) => Self::Adjust(*value),
+            Node::Adjust(value) => Self::Adjust(value.clone()),
         }
     }
 }
 
-impl NodeView<'static> {
-    pub(crate) fn from_owned(node: Node) -> Self {
-        match node {
-            Node::Char { font, ch, origin } => Self::Char { font, ch, origin },
-            Node::Lig {
-                font,
-                ch,
-                orig,
-                origins,
-                left_hit,
-                right_hit,
-            } => Self::Lig {
-                font,
-                ch,
-                orig: std::borrow::Cow::Owned(orig),
-                origins: std::borrow::Cow::Owned(origins),
-                left_hit,
-                right_hit,
-            },
-            Node::Kern { amount, kind } => Self::Kern { amount, kind },
-            Node::MarginKern {
-                amount,
-                side,
-                font,
-                ch,
-            } => Self::MarginKern {
-                amount,
-                side,
-                font,
-                ch,
-            },
-            Node::Glue {
-                spec,
-                kind,
-                origin,
-                leader,
-            } => Self::Glue {
-                spec,
-                kind,
-                origin,
-                leader,
-            },
-            Node::Penalty(value) => Self::Penalty(value),
-            Node::Rule {
-                width,
-                height,
-                depth,
-            } => Self::Rule {
-                width,
-                height,
-                depth,
-            },
-            Node::HList(value) => Self::HList(value),
-            Node::VList(value) => Self::VList(value),
-            Node::Unset(value) => Self::Unset(value),
-            Node::Disc {
-                kind,
-                pre,
-                post,
-                replace,
-                physical_replace_count,
-            } => Self::Disc {
-                kind,
-                pre,
-                post,
-                replace,
-                physical_replace_count,
-            },
-            Node::Mark { class, tokens } => Self::Mark { class, tokens },
-            Node::Ins {
-                class,
-                size,
-                split_top_skip,
-                split_max_depth,
-                floating_penalty,
-                content,
-            } => Self::Ins {
-                class,
-                size,
-                split_top_skip,
-                split_max_depth,
-                floating_penalty,
-                content,
-            },
-            Node::Whatsit(value) => Self::Whatsit(value),
-            Node::MathOn(value) => Self::MathOn(value),
-            Node::MathOff(value) => Self::MathOff(value),
-            Node::Direction(value) => Self::Direction(value),
-            Node::MathNoad(value) => Self::MathNoad(value),
-            Node::FractionNoad(value) => Self::FractionNoad(value),
-            Node::MathStyle(value) => Self::MathStyle(value),
-            Node::MathChoice(value) => Self::MathChoice(value),
-            Node::MathList(value) => Self::MathList(value),
-            Node::Nonscript => Self::Nonscript,
-            Node::Adjust(value) => Self::Adjust(value),
-        }
-    }
-}
-
-/// Dimension-bearing projection shared by page-arena and operation buffers.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Dimension-bearing projection shared by page and operation buffers.
+#[derive(Clone, Debug, PartialEq)]
 pub enum PackedNode<'a> {
     Glyph {
         font: crate::ids::FontId,
@@ -463,9 +364,9 @@ impl NodeView<'_> {
                 height: *height,
                 depth: *depth,
             },
-            Self::HList(value) | Self::VList(value) => PackedNode::Box(*value),
-            Self::Unset(value) => PackedNode::Unset(*value),
-            Self::Disc { replace, .. } => PackedNode::Disc(*replace),
+            Self::HList(value) | Self::VList(value) => PackedNode::Box(value.clone()),
+            Self::Unset(value) => PackedNode::Unset(value.clone()),
+            Self::Disc { replace, .. } => PackedNode::Disc(replace.clone()),
             Self::Whatsit(
                 crate::node::Whatsit::PdfRefXForm {
                     width,
@@ -557,7 +458,7 @@ impl NodeView<'_> {
                 spec: *spec,
                 kind: *kind,
                 origin: *origin,
-                leader: *leader,
+                leader: leader.clone(),
             },
             Self::Penalty(value) => Node::Penalty(*value),
             Self::Rule {
@@ -569,9 +470,9 @@ impl NodeView<'_> {
                 height: *height,
                 depth: *depth,
             },
-            Self::HList(value) => Node::HList(*value),
-            Self::VList(value) => Node::VList(*value),
-            Self::Unset(value) => Node::Unset(*value),
+            Self::HList(value) => Node::HList(value.clone()),
+            Self::VList(value) => Node::VList(value.clone()),
+            Self::Unset(value) => Node::Unset(value.clone()),
             Self::Disc {
                 kind,
                 pre,
@@ -580,9 +481,9 @@ impl NodeView<'_> {
                 physical_replace_count,
             } => Node::Disc {
                 kind: *kind,
-                pre: *pre,
-                post: *post,
-                replace: *replace,
+                pre: pre.clone(),
+                post: post.clone(),
+                replace: replace.clone(),
                 physical_replace_count: *physical_replace_count,
             },
             Self::Mark { class, tokens } => Node::Mark {
@@ -602,19 +503,19 @@ impl NodeView<'_> {
                 split_top_skip: *split_top_skip,
                 split_max_depth: *split_max_depth,
                 floating_penalty: *floating_penalty,
-                content: *content,
+                content: content.clone(),
             },
             Self::Whatsit(value) => Node::Whatsit((*value).clone()),
             Self::MathOn(value) => Node::MathOn(*value),
             Self::MathOff(value) => Node::MathOff(*value),
             Self::Direction(value) => Node::Direction(*value),
             Self::MathNoad(value) => Node::MathNoad(value.clone()),
-            Self::FractionNoad(value) => Node::FractionNoad(*value),
+            Self::FractionNoad(value) => Node::FractionNoad(value.clone()),
             Self::MathStyle(value) => Node::MathStyle(*value),
-            Self::MathChoice(value) => Node::MathChoice(*value),
-            Self::MathList(value) => Node::MathList(*value),
+            Self::MathChoice(value) => Node::MathChoice(value.clone()),
+            Self::MathList(value) => Node::MathList(value.clone()),
             Self::Nonscript => Node::Nonscript,
-            Self::Adjust(value) => Node::Adjust(*value),
+            Self::Adjust(value) => Node::Adjust(value.clone()),
         }
     }
 }

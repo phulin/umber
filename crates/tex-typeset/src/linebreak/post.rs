@@ -295,7 +295,7 @@ impl ChannelNodes<'_> {
                     return None;
                 }
                 let node = _state
-                    .page_node_sequence(*sequence)
+                    .page_node_sequence(sequence)
                     .expect("paragraph sequence remains live during materialization")
                     .get(*cursor)
                     .expect("arena-id cursor remains in bounds")
@@ -321,7 +321,7 @@ impl ChannelNodes<'_> {
             } => (*remaining != 0)
                 .then(|| {
                     _state
-                        .page_node_sequence(*sequence)
+                        .page_node_sequence(sequence)
                         .expect("paragraph sequence remains live during materialization")
                         .get(*cursor)
                 })
@@ -491,16 +491,16 @@ fn push_owned_line_segment<S: TypesetState>(
                 // pre-break material.
                 out.push(Node::Disc {
                     kind,
-                    pre: *empty_list,
-                    post: *empty_list,
-                    replace: *empty_list,
+                    pre: empty_list.clone(),
+                    post: empty_list.clone(),
+                    replace: empty_list.clone(),
                     physical_replace_count: 0,
                 });
-                out.extend(state.page_nodes(pre).iter().map(|node| node.to_owned()));
+                out.extend(state.page_nodes(&pre).iter().map(|node| node.to_owned()));
                 out_lineages.extend(frozen_high_cell_lineages(state, &pre, FrozenListRole::Pre));
                 post.extend(
                     state
-                        .page_nodes(post_list)
+                        .page_nodes(&post_list)
                         .iter()
                         .map(|node| node.to_owned()),
                 );
@@ -521,10 +521,15 @@ fn push_owned_line_segment<S: TypesetState>(
                     kind,
                     pre,
                     post,
-                    replace,
+                    replace: replace.clone(),
                     physical_replace_count,
                 });
-                out.extend(state.page_nodes(replace).iter().map(|node| node.to_owned()));
+                out.extend(
+                    state
+                        .page_nodes(&replace)
+                        .iter()
+                        .map(|node| node.to_owned()),
+                );
                 out_lineages.extend(frozen_high_cell_lineages(
                     state,
                     &replace,
@@ -561,7 +566,7 @@ fn frozen_high_cell_lineages<S: TypesetState>(
     role: FrozenListRole,
 ) -> Vec<DirectHighCellLineage> {
     state
-        .page_nodes(*list)
+        .page_nodes(list)
         .iter()
         .enumerate()
         .flat_map(|(row, node)| {
@@ -571,7 +576,7 @@ fn frozen_high_cell_lineages<S: TypesetState>(
                 _ => 0,
             };
             (0..count).map(move |unit| DirectHighCellLineage::Frozen {
-                list: *list,
+                list: list.clone(),
                 row: u32::try_from(row).expect("frozen node list exceeds u32 rows"),
                 unit: u32::try_from(unit).expect("ligature source exceeds u32 cells"),
                 role,

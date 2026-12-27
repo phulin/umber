@@ -32,7 +32,7 @@ pub struct ShipoutScratchListId {
 ///
 /// No semantic page, mode, journal, format, memo, or checkpoint carrier
 /// accepts this type.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ShipoutListId {
     Page(PageListId),
     Scratch(ShipoutScratchListId),
@@ -62,11 +62,13 @@ pub struct ShipoutNodeSource<G> {
 
 impl<G> Clone for ShipoutNodeSource<G> {
     fn clone(&self) -> Self {
-        *self
+        Self {
+            list: self.list.clone(),
+            index: self.index,
+            _generation: PhantomData,
+        }
     }
 }
-
-impl<G> Copy for ShipoutNodeSource<G> {}
 
 impl<G> core::fmt::Debug for ShipoutNodeSource<G> {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -95,11 +97,14 @@ pub struct ShipoutTokenSource<G> {
 
 impl<G> Clone for ShipoutTokenSource<G> {
     fn clone(&self) -> Self {
-        *self
+        Self {
+            list: self.list.clone(),
+            index: self.index,
+            field: self.field,
+            _generation: PhantomData,
+        }
     }
 }
-
-impl<G> Copy for ShipoutTokenSource<G> {}
 
 impl<G> core::fmt::Debug for ShipoutTokenSource<G> {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

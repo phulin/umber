@@ -1768,7 +1768,7 @@ fn push_live_node_outline<G>(
     output: &mut Vec<umber::DetachedNodeOutlineEntry>,
 ) -> Result<(), String> {
     let list = universe
-        .page_node_list(root)
+        .page_node_list(&root)
         .map_err(|error| format!("box outline root: {error:?}"))?;
     push_live_node_children(universe, list.nodes(), path, depth, output)
 }
@@ -1790,7 +1790,7 @@ fn push_live_node_children<G>(
             && let tex_state::NodeView::HList(boxed) | tex_state::NodeView::VList(boxed) = node
         {
             let children = universe
-                .page_node_list(boxed.children)
+                .page_node_list(&boxed.children)
                 .map_err(|error| format!("box outline child: {error:?}"))?;
             push_live_node_children(universe, children.nodes(), path, depth - 1, output)?;
         }

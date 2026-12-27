@@ -114,7 +114,7 @@ fn font_kern_at_replacement_tail_sees_following_main_glyph() {
     ]);
     let disc = Node::Disc {
         kind: DiscKind::AutomaticHyphen,
-        pre: empty,
+        pre: empty.clone(),
         post: empty,
         replace: replacement,
         physical_replace_count: 2,
@@ -162,7 +162,7 @@ fn final_line_expansion_does_not_count_discretionary_replacement_twice() {
         50,
         Node::Disc {
             kind: DiscKind::AutomaticHyphen,
-            pre: empty,
+            pre: empty.clone(),
             post: empty,
             replace: replacement,
             physical_replace_count: 1,
@@ -358,7 +358,7 @@ fn pdftex_hz_modes_have_the_exact_scoring_and_breakpoint_matrix() {
                 Node::Disc {
                     kind: DiscKind::ExplicitHyphen,
                     pre,
-                    post: empty,
+                    post: empty.clone(),
                     replace: empty,
                     physical_replace_count: 0,
                 },

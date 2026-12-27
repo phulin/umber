@@ -1245,7 +1245,7 @@ pub(in crate::main_control) fn scan<G>(
                 ColdOperation::BoxRegister {
                     index: register.index,
                     copy: primitive == UnexpandablePrimitive::Copy,
-                    ships_out: boxes.pending_shipout.is_some(),
+                    ships_out: boxes.pending_shipout,
                 }
             )
         }

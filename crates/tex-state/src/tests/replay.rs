@@ -2,7 +2,6 @@ use proptest::prelude::*;
 
 use crate::env::AssignmentScope;
 use crate::interner::InternerBudget;
-use crate::node::Node;
 
 fn budget() -> InternerBudget {
     InternerBudget::new(32, 32, 1024).expect("budget")
@@ -26,7 +25,6 @@ proptest! {
             }
 
             let checkpoint = universe.state_checkpoint().expect("typed checkpoint");
-            let candidate_page = universe.publish_page_nodes(&[Node::Penalty(17)]);
             for &(index, value) in &suffix {
                 universe
                     .assign_count(index, value, AssignmentScope::Global)
@@ -40,8 +38,6 @@ proptest! {
             for (index, expected) in expected.into_iter().enumerate() {
                 prop_assert_eq!(context.count(index as u16), Ok(expected));
             }
-            drop(context);
-            prop_assert!(universe.page_node_list(candidate_page).is_err());
             Ok(())
         })
         .expect("fresh universe")?;

@@ -8,7 +8,6 @@ use tex_state::ids::FontId;
 use tex_state::math::MathListNode;
 use tex_state::node::{BoxNode, BoxNodeFields, GlueKind, Node};
 use tex_state::page_node_arena::PageListId;
-use tex_state::page_node_arena::UniquePageList;
 use tex_state::scaled::Scaled;
 use tex_typeset::TypesetState;
 use tex_typeset::math::{
@@ -36,7 +35,7 @@ pub(crate) fn finish_math_list_node<G>(
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: MathListNode,
     insert_penalties: bool,
-) -> UniquePageList {
+) -> PageListId {
     finish_math_list_node_with_reads(
         stores,
         diagnostic_effects,
@@ -99,15 +98,14 @@ pub(crate) fn finish_inline_math_list_node<G>(
     insert_penalties: bool,
     error_context: MathConversionErrorContext,
 ) -> (PageListId, u64) {
-    let (list, family_mask) = finish_math_list_node_with_reads(
+    finish_math_list_node_with_reads(
         stores,
         diagnostic_effects,
         geometry,
         list,
         insert_penalties,
         Some(&error_context),
-    );
-    (stores.publish_unique_page_list(list), family_mask)
+    )
 }
 
 fn finish_math_list_node_with_reads<G>(
@@ -117,7 +115,7 @@ fn finish_math_list_node_with_reads<G>(
     list: MathListNode,
     insert_penalties: bool,
     error_context: Option<&MathConversionErrorContext>,
-) -> (UniquePageList, u64) {
+) -> (PageListId, u64) {
     let mut sink = LoweredMathSink::new(stores, diagnostic_effects, geometry, error_context);
     let params = MathParams::read(&sink);
     let style = if list.display {
@@ -142,9 +140,7 @@ fn finish_math_list_node_with_reads<G>(
                 destination.math_on(surround);
             });
     }
-    let hlist = sink.stores.reclaim_unique_page_list(hlist);
-    sink.stores
-        .append_unique_page_active_list(&mut nodes, hlist);
+    sink.stores.append_page_active_list(&mut nodes, &hlist);
     if !list.display {
         // AppG rule 22
         let surround = sink.stores.dimen_param(DimenParam::MATH_SURROUND);
@@ -154,7 +150,7 @@ fn finish_math_list_node_with_reads<G>(
             });
     }
     (
-        sink.stores.finalize_unique_page_active_list(&mut nodes),
+        sink.stores.finalize_page_active_list(&mut nodes),
         family_mask,
     )
 }
@@ -212,41 +208,34 @@ impl<'a, 'ctx, G> LoweredMathSink<'a, 'ctx, G> {
         }
     }
 
-    fn lower_span(&mut self, list: FrozenHList, layout: &MathLayout) -> UniquePageList {
+    fn lower_span(&mut self, list: FrozenHList, layout: &MathLayout) -> PageListId {
         if let Some(source) = self.whole_native_source(list, layout) {
-            return self.stores.reclaim_unique_page_list(source);
+            return source;
         }
         let mut target = tex_state::page_node_arena::PageMaterialActiveListBuilder::vacant();
         self.stores.open_page_active_list(&mut target);
         for node in layout.nodes(list) {
             match node {
                 MathNode::Sequence(child) => {
-                    let result = self.stores.finalize_unique_page_active_list(&mut target);
                     let child = self.lower_span(*child, layout);
-                    self.stores.open_page_active_list(&mut target);
-                    self.stores
-                        .append_unique_page_active_list(&mut target, result);
-                    self.stores
-                        .append_unique_page_active_list(&mut target, child);
+                    self.stores.append_page_active_list(&mut target, &child);
                 }
                 MathNode::HList(boxed) | MathNode::VList(boxed) => {
                     let vertical = matches!(node, MathNode::VList(_));
                     if self.unchanged_native_box(boxed, vertical).is_some() {
-                        let source = boxed.source.expect("unchanged source box has provenance");
+                        let source = boxed
+                            .source
+                            .as_ref()
+                            .expect("unchanged source box has provenance");
                         self.stores.append_page_active_list_range(
                             &mut target,
-                            source.list,
+                            &source.list,
                             source.index as usize..source.index as usize + 1,
                         );
                         continue;
                     }
-                    let result = self.stores.finalize_unique_page_active_list(&mut target);
                     let children = self.lower_span(boxed.list, layout);
-                    let children = self.stores.publish_unique_page_list(children);
                     let boxed_node = lower_math_box(boxed, children);
-                    self.stores.open_page_active_list(&mut target);
-                    self.stores
-                        .append_unique_page_active_list(&mut target, result);
                     self.stores
                         .construct_page_active_list(&mut target, |destination| {
                             if vertical {
@@ -277,7 +266,12 @@ impl<'a, 'ctx, G> LoweredMathSink<'a, 'ctx, G> {
                 } => {
                     self.stores
                         .construct_page_active_list(&mut target, |destination| {
-                            destination.glue(*spec, lower_math_glue_kind(*kind), *origin, *leader);
+                            destination.glue(
+                                *spec,
+                                lower_math_glue_kind(*kind),
+                                *origin,
+                                leader.clone(),
+                            );
                         });
                 }
                 MathNode::Penalty(penalty) => {
@@ -298,34 +292,37 @@ impl<'a, 'ctx, G> LoweredMathSink<'a, 'ctx, G> {
                 MathNode::NativeSource { list, index, .. } => {
                     self.stores.append_page_active_list_range(
                         &mut target,
-                        *list,
+                        list,
                         *index as usize..*index as usize + 1,
                     );
                 }
             }
         }
-        self.stores.finalize_unique_page_active_list(&mut target)
+        self.stores.finalize_page_active_list(&mut target)
     }
 
     /// Returns the one source list represented by this span when math
     /// conversion left every node unchanged and retained the whole list in
-    /// order. The caller owns the consumed math closure, so this is a direct
-    /// ownership transfer rather than a shared-range append.
+    /// order.
     fn whole_native_source(&self, list: FrozenHList, layout: &MathLayout) -> Option<PageListId> {
         let nodes = layout.nodes(list);
-        let source_coordinate = |node: &MathNode| match node {
-            MathNode::NativeSource { list, index, .. } => Some((*list, *index as usize)),
-            MathNode::HList(boxed) => self.unchanged_native_box(boxed, false).and_then(|_| {
-                boxed
-                    .source
-                    .map(|source| (source.list, source.index as usize))
-            }),
-            MathNode::VList(boxed) => self.unchanged_native_box(boxed, true).and_then(|_| {
-                boxed
-                    .source
-                    .map(|source| (source.list, source.index as usize))
-            }),
-            _ => None,
+        let source_coordinate = |node: &MathNode| -> Option<(PageListId, usize)> {
+            match node {
+                MathNode::NativeSource { list, index, .. } => Some((list.clone(), *index as usize)),
+                MathNode::HList(boxed) => self.unchanged_native_box(boxed, false).and_then(|_| {
+                    boxed
+                        .source
+                        .as_ref()
+                        .map(|source| (source.list.clone(), source.index as usize))
+                }),
+                MathNode::VList(boxed) => self.unchanged_native_box(boxed, true).and_then(|_| {
+                    boxed
+                        .source
+                        .as_ref()
+                        .map(|source| (source.list.clone(), source.index as usize))
+                }),
+                _ => None,
+            }
         };
         let (source, first_index) = source_coordinate(nodes.first()?)?;
         if first_index != 0 || source.len() != nodes.len() {
@@ -334,7 +331,10 @@ impl<'a, 'ctx, G> LoweredMathSink<'a, 'ctx, G> {
         nodes
             .iter()
             .enumerate()
-            .all(|(expected, node)| source_coordinate(node) == Some((source, expected)))
+            .all(|(expected, node)| {
+                source_coordinate(node)
+                    .is_some_and(|(node_source, index)| node_source == source && index == expected)
+            })
             .then_some(source)
     }
 
@@ -410,7 +410,7 @@ impl<'a, 'ctx, G> LoweredMathSink<'a, 'ctx, G> {
                                 };
                                 let source_node = source_node.map_lists(|child| {
                                     self.stores
-                                        .copy_page_list_to_shipout_scratch(child)
+                                        .copy_page_list_to_shipout_scratch(&child)
                                         .expect("native math box children remain live")
                                 });
                                 self.stores.push_shipout_scratch_node(target, source_node);
@@ -418,7 +418,7 @@ impl<'a, 'ctx, G> LoweredMathSink<'a, 'ctx, G> {
                             }
                             let children = self.stores.begin_shipout_scratch_list();
                             tasks.push(Task::FinishBox {
-                                boxed: *boxed,
+                                boxed: boxed.clone(),
                                 vertical,
                                 target,
                                 children,
@@ -452,10 +452,10 @@ impl<'a, 'ctx, G> LoweredMathSink<'a, 'ctx, G> {
                             origin,
                             leader,
                         } => {
-                            let leader = leader.map(|leader| {
+                            let leader = leader.clone().map(|leader| {
                                 leader.map_lists(|child| {
                                     self.stores
-                                        .copy_page_list_to_shipout_scratch(child)
+                                        .copy_page_list_to_shipout_scratch(&child)
                                         .expect("math leader children remain live")
                                 })
                             });
@@ -487,14 +487,14 @@ impl<'a, 'ctx, G> LoweredMathSink<'a, 'ctx, G> {
                         MathNode::NativeSource { list, index, .. } => {
                             let node = self
                                 .stores
-                                .page_node_list(*list)
+                                .page_node_list(list)
                                 .expect("math native source belongs to the page arena")
                                 .get(*index as usize)
                                 .expect("math native source index remains live")
                                 .to_owned()
                                 .map_lists(|child| {
                                     self.stores
-                                        .copy_page_list_to_shipout_scratch(child)
+                                        .copy_page_list_to_shipout_scratch(&child)
                                         .expect("native math source children remain live")
                                 });
                             self.stores.push_shipout_scratch_node(target, node);
@@ -506,23 +506,25 @@ impl<'a, 'ctx, G> LoweredMathSink<'a, 'ctx, G> {
     }
 
     fn unchanged_native_box(&self, boxed: &MathBox, vertical: bool) -> Option<BoxNode> {
-        boxed.source.and_then(|source| {
+        boxed.source.as_ref().and_then(|source| {
             if source.payload != boxed.list {
                 return None;
             }
             let node = self
                 .stores
-                .page_node_list(source.list)
+                .page_node_list(&source.list)
                 .ok()
                 .and_then(|nodes| nodes.get(source.index as usize))?;
             match node {
                 tex_state::node_view::NodeView::HList(source_box)
-                    if !vertical && lower_math_box(boxed, source_box.children) == source_box =>
+                    if !vertical
+                        && lower_math_box(boxed, source_box.children.clone()) == source_box =>
                 {
                     Some(source_box)
                 }
                 tex_state::node_view::NodeView::VList(source_box)
-                    if vertical && lower_math_box(boxed, source_box.children) == source_box =>
+                    if vertical
+                        && lower_math_box(boxed, source_box.children.clone()) == source_box =>
                 {
                     Some(source_box)
                 }
@@ -537,13 +539,6 @@ impl<'a, 'ctx, G> LoweredMathSink<'a, 'ctx, G> {
 }
 
 impl<G> TypesetState for LoweredMathSink<'_, '_, G> {
-    fn page_nodes(&self, list: PageListId) -> tex_state::node_view::NodeCursor<'_> {
-        self.stores
-            .page_node_list(list)
-            .expect("math list belongs to the admitted page arena")
-            .nodes()
-    }
-
     fn font_char_metrics(&self, font: FontId, code: u8) -> Option<tex_fonts::CharMetrics> {
         self.stores.font_character_metrics(font, char::from(code))
     }
@@ -765,8 +760,7 @@ impl<G> LoweredMathSink<'_, '_, G> {
                 }
             }
         }
-        let root = self.lower_span(list, layout);
-        self.root_nodes = self.stores.publish_unique_page_list(root);
+        self.root_nodes = self.lower_span(list, layout);
     }
 }
 
@@ -777,97 +771,36 @@ pub(crate) fn finish_math_lists_owned<G>(
     nodes: tex_state::page_node_arena::PageListId,
     insert_penalties: bool,
 ) -> tex_state::page_node_arena::PageListId {
-    let source_len = nodes.len();
-    let source = stores
-        .admit_page_node_span(nodes)
-        .expect("owned math-list source belongs to the page arena");
-    let mut result = tex_state::page_node_arena::PageListSpan::empty();
+    let source = nodes.as_slice();
+    let mut result = Vec::new();
     let mut copied_through = 0;
-    if let Some(tail) = stores
-        .page_node_span_tail_chunk(source)
-        .expect("owned math-list source remains admitted")
-    {
-        finish_math_chunk_prefix(
+    for (index, node) in source.iter().enumerate() {
+        let Node::MathList(list) = node else {
+            continue;
+        };
+        if result.is_empty() {
+            result.reserve(source.len());
+        }
+        if copied_through < index {
+            result.extend_from_slice(&source[copied_through..index]);
+        }
+        let lowered = finish_math_list_node(
             stores,
             diagnostic_effects,
             geometry,
-            nodes,
-            source,
-            tail,
+            list.clone(),
             insert_penalties,
-            &mut result,
-            &mut copied_through,
         );
+        result.extend_from_slice(lowered.as_slice());
+        copied_through = index + 1;
     }
     if copied_through == 0 {
         return nodes;
     }
-    if copied_through != source_len {
-        // The suffix is the other edge of the consumed source block. Since
-        // the prefix may already be linked into `result`, this is the one
-        // unavoidable fragment copy for a replacement inside that block.
-        let mut suffix = tex_state::page_node_arena::PageMaterialActiveListBuilder::vacant();
-        stores.open_page_active_list(&mut suffix);
-        stores.append_page_active_list_range(&mut suffix, nodes, copied_through..source_len);
-        let suffix = stores.finalize_unique_page_active_list(&mut suffix);
-        result = stores.append_unique_page_nodes(result, suffix);
+    if copied_through < source.len() {
+        result.extend_from_slice(&source[copied_through..]);
     }
-    result.list()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn finish_math_chunk_prefix<G>(
-    stores: &mut CommandContext<'_, G>,
-    diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
-    nodes: PageListId,
-    source: tex_state::page_node_arena::PageListSpan,
-    mut chunk: tex_state::page_node_arena::PageListChunkCursor,
-    insert_penalties: bool,
-    result: &mut tex_state::page_node_arena::PageListSpan,
-    copied_through: &mut usize,
-) {
-    if let Some(previous) = stores
-        .page_node_span_previous_chunk(&chunk)
-        .expect("owned math-list source chunk remains live")
-    {
-        finish_math_chunk_prefix(
-            stores,
-            diagnostic_effects,
-            geometry,
-            nodes,
-            source,
-            previous,
-            insert_penalties,
-            result,
-            copied_through,
-        );
-    }
-    while let Some((index, node)) = stores.page_node_span_next_chunk_node(&mut chunk) {
-        let list = { node.math_list() };
-        let Some(list) = list else {
-            continue;
-        };
-        if result.is_empty() && *copied_through == 0 && index != 0 {
-            // The first retained prefix remains the immutable left root. Its
-            // tail is never reopened; the generated math chain donates its
-            // write-once head predecessor below.
-            *result = stores.slice_page_node_span(source, 0..index);
-        } else if *copied_through != index {
-            // A second source fragment shares its original block topology
-            // with the already-retained left fragment. It cannot donate a
-            // second predecessor, so copy precisely this partial edge.
-            let mut fragment = tex_state::page_node_arena::PageMaterialActiveListBuilder::vacant();
-            stores.open_page_active_list(&mut fragment);
-            stores.append_page_active_list_range(&mut fragment, nodes, *copied_through..index);
-            let fragment = stores.finalize_unique_page_active_list(&mut fragment);
-            *result = stores.append_unique_page_nodes(*result, fragment);
-        }
-        let lowered =
-            finish_math_list_node(stores, diagnostic_effects, geometry, list, insert_penalties);
-        *result = stores.append_unique_page_nodes(*result, lowered);
-        *copied_through = index + 1;
-    }
+    stores.publish_page_nodes(result)
 }
 
 fn lower_math_box<List>(boxed: &MathBox, children: List) -> BoxNode<List> {

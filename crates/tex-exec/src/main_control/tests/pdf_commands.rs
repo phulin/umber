@@ -918,22 +918,11 @@ fn pdf_form_family_rejects_dvi_before_operands_allocation_and_list_mutation() {
             tex_state::AssignmentScope::Global,
         )
         .expect("integer parameter assignment");
-        let before_form = create_stores.page_region_counters();
         assert_eq!(
             create
                 .advance(create_stores)
                 .expect("PDF retry preserves all form options and the register"),
             StepResult::Progress(MainControlStep::Continue)
-        );
-        let after_form = create_stores.page_region_counters();
-        assert_eq!(
-            after_form.page_to_durable_nodes_copied, before_form.page_to_durable_nodes_copied,
-            "a direct PDF form move does not copy page payload"
-        );
-        assert_eq!(
-            after_form.history_preservation_nodes_copied,
-            before_form.history_preservation_nodes_copied,
-            "the live command operation uses a transfer loan"
         );
         assert!(create_stores.copy_box_to_page(7).is_none());
         let form = admitted!(create_stores, |context| context.pdf_form(1))
@@ -2914,7 +2903,6 @@ fn outer_vertical_pdf_whatsits_cross_page_successors_before_final_end() {
                 .current_page_nodes()
                 .next()
                 .is_none()));
-            assert!(!control.page_region_succession_pending, "{name}");
             assert!(!control.boxes.output_routine_active, "{name}");
             admitted!(stores, |context| {
                 assert!(context.page_fire_up().is_none(), "{name}");
