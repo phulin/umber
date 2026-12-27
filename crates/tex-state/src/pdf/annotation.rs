@@ -68,10 +68,6 @@ impl<G> PdfAnnotationRecord<G> {
         self.data = Some(data);
         Ok(())
     }
-
-    pub(super) fn restore_data(&mut self, data: Option<PdfAnnotationData<G>>) {
-        self.data = data;
-    }
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]

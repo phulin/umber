@@ -532,10 +532,6 @@ impl<G> EngineCheckpoint<G> {
         EngineCheckpointRelease::new(self, None)
     }
 
-    pub(crate) fn pdf_history_position(&self) -> (u64, u64) {
-        self.runtime.pdf_history_position()
-    }
-
     pub(crate) fn fork_state(
         &self,
         source: &mut Universe<G>,

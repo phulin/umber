@@ -146,9 +146,25 @@ struct PdfRawObjectState<G> {
     fingerprint: StateHashFragment,
 }
 
-/// Owned raw-object table copied into explicit PDF checkpoints.
+impl<G> Clone for PdfRawObjectState<G> {
+    fn clone(&self) -> Self {
+        Self {
+            records: self.records.clone(),
+            last_object: self.last_object,
+            fingerprint: self.fingerprint,
+        }
+    }
+}
+
+/// Owned raw-object table with copy-on-write snapshot sharing.
 #[derive(Debug)]
 pub(crate) struct PdfRawObjects<G>(PdfRawObjectState<G>);
+
+impl<G> Clone for PdfRawObjects<G> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
 
 impl<G> Default for PdfRawObjects<G> {
     fn default() -> Self {
@@ -161,28 +177,8 @@ impl<G> Default for PdfRawObjects<G> {
 }
 
 impl<G> PdfRawObjects<G> {
-    pub(crate) fn begin_transaction(&mut self, len: usize) {
-        self.0.records.begin_transaction(len);
-    }
-
-    pub(crate) fn reject_transaction(&mut self) {
-        self.0.records.reject_transaction();
-    }
-
-    pub(crate) fn accept_transaction(&mut self) {
-        self.0.records.accept_transaction();
-    }
-
     pub(crate) fn len(&self) -> usize {
         self.0.records.len()
-    }
-
-    pub(crate) fn truncate(&mut self, len: usize) {
-        self.0.records.truncate(len);
-    }
-
-    pub(crate) fn set_fingerprint(&mut self, fingerprint: StateHashFragment) {
-        self.0.fingerprint = fingerprint;
     }
 
     pub(crate) fn append_version_fingerprint(
@@ -222,6 +218,15 @@ impl<G> PdfRawObjects<G> {
             .binary_search_by_key(&id, |record| record.id)
             .ok()
             .map(|index| self.0.records[index].clone())
+    }
+
+    pub(crate) fn replace(&mut self, id: PdfRawObjectId, record: PdfRawObjectRecord<G>) {
+        let index = self
+            .0
+            .records
+            .binary_search_by_key(&id, |record| record.id)
+            .expect("PDF raw-object row exists");
+        self.0.records[index] = record;
     }
 
     pub(crate) fn reserve(&mut self, id: PdfRawObjectId) {

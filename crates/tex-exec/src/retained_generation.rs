@@ -1494,14 +1494,6 @@ impl RetainedEngineOperation for PruneCheckpoints<'_> {
             .as_mut()
             .ok_or(RetainedEngineAccessError::StaleAttachment)?
             .prune(self.retained)?;
-        let low_water = admitted
-            .sidecars
-            .boundaries
-            .as_ref()
-            .ok_or(RetainedEngineAccessError::StaleAttachment)?
-            .pdf_history_low_water()
-            .unwrap_or_else(|| admitted.universe.pdf_history_head());
-        admitted.universe.prune_pdf_history(low_water);
         Ok(receipt)
     }
 }
@@ -2105,21 +2097,6 @@ impl<G> BoundaryLane<G> {
         prefix.append(&mut current);
         self.ownership = BoundaryOwnership::Accepted(prefix);
         self.live_roots = self.visible_live_roots();
-    }
-
-    fn pdf_history_low_water(&self) -> Option<(u64, u64)> {
-        let mut low_water: Option<(u64, u64)> = None;
-        self.visit_visible_cells(|cell| {
-            let Some(checkpoint) = cell.checkpoint.as_ref() else {
-                return;
-            };
-            let position = checkpoint.pdf_history_position();
-            low_water = Some(low_water.map_or(position, |left| {
-                (left.0.min(position.0), left.1.min(position.1))
-            }));
-        })
-        .ok()?;
-        low_water
     }
 
     fn prune(

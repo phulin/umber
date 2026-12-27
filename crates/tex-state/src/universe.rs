@@ -29,7 +29,7 @@ use crate::meaning::{Meaning, MeaningWord};
 use crate::node::Node;
 use crate::page::{PageBuilderState, PageCheckpoint};
 use crate::page_node_arena::{PageListError, PageListId};
-use crate::pdf::PdfStateSlot;
+use crate::pdf::PdfState;
 use crate::print::ErrorContextWidths;
 use crate::provenance::OriginRecord;
 use crate::scaled::Scaled;
@@ -427,11 +427,6 @@ impl<G> Clone for RuntimeCheckpoint<G> {
 }
 
 impl<G> RuntimeCheckpoint<G> {
-    #[doc(hidden)]
-    pub fn pdf_history_position(&self) -> (u64, u64) {
-        self.pdf.history_position()
-    }
-
     #[must_use]
     pub const fn retention(&self) -> RuntimeCheckpointRetention {
         self.retention
@@ -817,7 +812,7 @@ pub(crate) struct CommandSessionState<G> {
 /// their reclamation boundaries differ from this checkpoint lineage.
 pub(crate) struct RetainedCommandState<G> {
     pub(crate) fonts: FontStore,
-    pub(crate) pdf: PdfStateSlot<G>,
+    pub(crate) pdf: Box<PdfState<G>>,
     pub(crate) sources: SourceMap,
     pub(crate) hyphenation: HyphenationTable,
     pub(crate) world: World,
@@ -947,16 +942,6 @@ impl<G> Universe<G> {
         self.durable_boxes.restore(mark.durable());
         Ok(())
     }
-    #[doc(hidden)]
-    pub fn prune_pdf_history(&mut self, low_water: (u64, u64)) {
-        self.command_retained.pdf.prune_history(low_water);
-    }
-
-    #[doc(hidden)]
-    pub fn pdf_history_head(&self) -> (u64, u64) {
-        self.command_retained.pdf.history_head()
-    }
-
     /// Direct PDF mark loop used by the focused profiling gate. Other
     /// aggregate checkpoint owners are deliberately excluded.
     #[doc(hidden)]
@@ -965,8 +950,7 @@ impl<G> Universe<G> {
         let mut checksum = 0_u64;
         for _ in 0..iterations {
             let mark = std::hint::black_box(self.command_retained.pdf.snapshot());
-            let position = mark.history_position();
-            checksum ^= position.0 ^ position.1.rotate_left(17);
+            checksum ^= mark.form_count() as u64;
         }
         checksum
     }
@@ -978,7 +962,7 @@ impl<G> Universe<G> {
         let mut checksum = 0_u64;
         for _ in 0..iterations {
             self.command_retained.pdf.rollback(mark.clone());
-            checksum ^= self.command_retained.pdf.history_head().0;
+            checksum ^= self.command_retained.pdf.form_count() as u64;
         }
         checksum
     }
@@ -1082,7 +1066,7 @@ impl<G> Universe<G> {
             .take()
             .expect("validated source owns its state core");
         let destination_owner = core.generation_owner();
-        let pdf = self.command_retained.pdf.take_candidate(&checkpoint.pdf);
+        let pdf = PdfState::fork_checkpoint(&checkpoint.pdf);
         let fork = Self {
             command_session: CommandSessionState {
                 interner: None,
@@ -1134,9 +1118,6 @@ impl<G> Universe<G> {
         core.reject_checkpoint_candidate(transaction.generation, transaction.core)
             .expect("validated candidate state can undo and redo");
         self.core = Some(core);
-        self.command_retained
-            .pdf
-            .return_rejected(&mut candidate.command_retained.pdf);
     }
 
     pub(crate) fn accept_checkpoint_candidate(&mut self) {
@@ -1148,7 +1129,6 @@ impl<G> Universe<G> {
             .as_mut()
             .expect("the current lineage owns the direct state core")
             .accept_checkpoint_candidate(transaction.core);
-        self.command_retained.pdf.commit_candidate();
     }
 
     #[doc(hidden)]
@@ -1315,7 +1295,7 @@ impl<G> Universe<G> {
             },
             command_retained: RetainedCommandState {
                 fonts,
-                pdf: PdfStateSlot::default(),
+                pdf: Box::default(),
                 sources: SourceMap::default(),
                 hyphenation: HyphenationTable::new(),
                 world: World::default(),

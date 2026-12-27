@@ -81,6 +81,15 @@ pub(crate) struct PdfDocumentFragments<G> {
     fingerprint: StateHashFragment,
 }
 
+impl<G> Clone for PdfDocumentFragments<G> {
+    fn clone(&self) -> Self {
+        Self {
+            fragments: self.fragments.clone(),
+            fingerprint: self.fingerprint,
+        }
+    }
+}
+
 impl<G> Default for PdfDocumentFragments<G> {
     fn default() -> Self {
         let fragments = PdfRows::default();
@@ -92,26 +101,10 @@ impl<G> Default for PdfDocumentFragments<G> {
 }
 
 impl<G> PdfDocumentFragments<G> {
-    pub(crate) fn begin_transaction(&mut self, len: usize) {
-        self.fragments.begin_transaction(len);
-    }
-
-    pub(crate) fn reject_transaction(&mut self) {
-        self.fragments.reject_transaction();
-    }
-
-    pub(crate) fn accept_transaction(&mut self) {
-        self.fragments.accept_transaction();
-    }
-
     pub(crate) fn len(&self) -> usize {
         self.fragments.len()
     }
 
-    pub(crate) fn truncate(&mut self, len: usize) {
-        self.fragments.truncate(len);
-        self.fingerprint = fingerprint(&self.fragments);
-    }
     #[must_use]
     pub(crate) fn is_empty(&self) -> bool {
         self.fragments.is_empty()
@@ -120,10 +113,6 @@ impl<G> PdfDocumentFragments<G> {
     #[must_use]
     pub(crate) const fn fingerprint(&self) -> StateHashFragment {
         self.fingerprint
-    }
-
-    pub(crate) fn set_fingerprint(&mut self, fingerprint: StateHashFragment) {
-        self.fingerprint = fingerprint;
     }
 
     pub(crate) fn append(&mut self, kind: PdfDocumentFragmentKind, value: PdfTokenParameter<G>) {

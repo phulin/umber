@@ -4,12 +4,10 @@ mod action;
 mod annotation;
 pub(crate) mod completion;
 mod destination;
-mod destination_index;
 mod document;
 mod object;
 mod outline;
 mod thread;
-mod version_index;
 
 pub use action::{
     PdfActionDestination, PdfActionIdentifier, PdfActionRecord, PdfActionSpec, PdfActionTarget,
@@ -28,7 +26,6 @@ pub use completion::{
     PdfCompletionError,
 };
 pub use destination::{PdfDestinationDefinition, PdfDestinationIdentity, PdfDestinationRecord};
-use destination_index::DestinationIndex;
 use document::PdfDocumentFragments;
 pub use document::{PdfDocumentFragmentKind, PdfDocumentObjectIds};
 use object::PdfRawObjects;
@@ -36,8 +33,8 @@ pub use object::{
     PdfRawObjectData, PdfRawObjectId, PdfRawObjectInitializeError, PdfRawObjectRecord,
 };
 pub use outline::PdfOutlineRecord;
+use std::hash::{Hash, Hasher};
 pub use thread::{PdfThreadBeadRecord, PdfThreadRecord};
-use version_index::{PdfVersionIndex, PdfVersionRoot};
 
 /// Handle-free unresolved PDF navigation selected before terminal rendering.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -47,8 +44,6 @@ pub enum PdfNavigationWarning {
     Thread(PdfDestinationIdentity),
 }
 
-use std::hash::{Hash, Hasher};
-
 use serde::{Deserialize, Serialize};
 
 use crate::durable_arena::TokenListId;
@@ -56,7 +51,8 @@ use crate::ids::FontId;
 use crate::scaled::Scaled;
 use crate::state_hash::{StateHashFragment, StateHasher};
 use crate::{ContentHash, SharedBytes};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 const PDF_STATE_DOMAIN: u64 = 0x7064_665f_7374_6174;
 const PDF_PAGE_DOMAIN: u64 = 0x7064_665f_7061_6765;
@@ -106,8 +102,8 @@ struct PdfColorStackRuntime {
     pushed: Vec<Vec<u8>>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct PdfFormColorRollback(u64, StateHashFragment, PdfVersionRoot);
+#[derive(Clone, Debug)]
+pub struct PdfFormColorRollback(PdfRows<PdfColorStack>, StateHashFragment);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PdfColorStack {
@@ -378,148 +374,78 @@ pub struct PdfExternalImageRecord {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct PdfPayloadId(usize);
 
-/// Dense rows participating in one exclusive PDF candidate transaction.
-///
-/// Outside a transaction `accepted` is the ordinary contiguous hot store.
-/// Candidate creation only records a logical prefix length; accepted-only
-/// suffix rows stay in place while candidate rows append to `delta`. Rejection
-/// drops the delta and reveals the original rows, while acceptance truncates
-/// the obsolete suffix and moves the delta into the retained allocation.
+/// Copy-on-write dense rows for checkpointed PDF tables.
 #[derive(Debug)]
-pub(crate) struct PdfRows<T> {
-    accepted: Vec<T>,
-    base_len: Option<usize>,
-    delta: Vec<T>,
+pub(crate) struct PdfRows<T>(Arc<Vec<T>>);
+
+impl<T> Clone for PdfRows<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
 }
 
 impl<T> Default for PdfRows<T> {
     fn default() -> Self {
-        Self {
-            accepted: Vec::new(),
-            base_len: None,
-            delta: Vec::new(),
-        }
+        Self(Arc::new(Vec::new()))
     }
 }
 
 impl<T> PdfRows<T> {
-    fn from_vec(accepted: Vec<T>) -> Self {
-        Self {
-            accepted,
-            base_len: None,
-            delta: Vec::new(),
-        }
+    fn from_vec(rows: Vec<T>) -> Self {
+        Self(Arc::new(rows))
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.base_len.unwrap_or(self.accepted.len()) + self.delta.len()
+        self.0.len()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.0.is_empty()
     }
 
-    fn retained_floor(&self) -> usize {
-        self.base_len.unwrap_or(0)
-    }
-
-    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
-        self.accepted[..self.base_len.unwrap_or(self.accepted.len())]
-            .iter()
-            .chain(&self.delta)
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.0.iter()
     }
 
     pub(crate) fn get(&self, index: usize) -> Option<&T> {
-        let base_len = self.base_len.unwrap_or(self.accepted.len());
-        if index < base_len {
-            self.accepted.get(index)
-        } else {
-            self.delta.get(index - base_len)
-        }
-    }
-
-    fn get_mut(&mut self, index: usize) -> Option<&mut T> {
-        let base_len = self.base_len.unwrap_or(self.accepted.len());
-        if index < base_len {
-            self.accepted.get_mut(index)
-        } else {
-            self.delta.get_mut(index - base_len)
-        }
+        self.0.get(index)
     }
 
     fn last(&self) -> Option<&T> {
-        self.delta.last().or_else(|| {
-            self.accepted
-                .get(..self.base_len.unwrap_or(self.accepted.len()))
-                .and_then(<[T]>::last)
-        })
-    }
-
-    fn push(&mut self, value: T) {
-        if self.base_len.is_some() {
-            self.delta.push(value);
-        } else {
-            self.accepted.push(value);
-        }
-    }
-
-    fn truncate(&mut self, len: usize) {
-        if let Some(base_len) = self.base_len {
-            assert!(len >= base_len, "PDF transaction base is still retained");
-            self.delta.truncate(len - base_len);
-        } else {
-            self.accepted.truncate(len);
-        }
-    }
-
-    #[cfg(all(feature = "profiling", feature = "testing"))]
-    fn clear(&mut self) {
-        self.truncate(0);
-    }
-
-    fn begin_transaction(&mut self, base_len: usize) {
-        assert!(self.base_len.is_none() && self.delta.is_empty());
-        assert!(base_len <= self.accepted.len());
-        self.base_len = Some(base_len);
-    }
-
-    fn reject_transaction(&mut self) {
-        assert!(self.base_len.take().is_some());
-        self.delta.clear();
-    }
-
-    fn accept_transaction(&mut self) {
-        let base_len = self.base_len.take().expect("PDF transaction is active");
-        self.accepted.truncate(base_len);
-        self.accepted.append(&mut self.delta);
+        self.0.last()
     }
 
     fn binary_search_by_key<K: Ord>(
         &self,
         key: &K,
-        mut f: impl FnMut(&T) -> K,
+        f: impl FnMut(&T) -> K,
     ) -> Result<usize, usize> {
-        let mut left = 0;
-        let mut right = self.len();
-        while left < right {
-            let middle = left + (right - left) / 2;
-            match f(self.get(middle).expect("binary-search row exists")).cmp(key) {
-                std::cmp::Ordering::Less => left = middle + 1,
-                std::cmp::Ordering::Equal => return Ok(middle),
-                std::cmp::Ordering::Greater => right = middle,
-            }
-        }
-        Err(left)
+        self.0.binary_search_by_key(key, f)
     }
 }
 
-impl<T> Extend<T> for PdfRows<T> {
+impl<T: Clone> PdfRows<T> {
+    fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        Arc::make_mut(&mut self.0).get_mut(index)
+    }
+
+    fn push(&mut self, value: T) {
+        Arc::make_mut(&mut self.0).push(value);
+    }
+
+    fn pop(&mut self) -> Option<T> {
+        Arc::make_mut(&mut self.0).pop()
+    }
+
+    #[cfg(all(feature = "profiling", feature = "testing"))]
+    fn clear(&mut self) {
+        Arc::make_mut(&mut self.0).clear();
+    }
+}
+
+impl<T: Clone> Extend<T> for PdfRows<T> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
-        if self.base_len.is_some() {
-            self.delta.extend(iter);
-        } else {
-            self.accepted.extend(iter);
-        }
+        Arc::make_mut(&mut self.0).extend(iter);
     }
 }
 
@@ -527,11 +453,11 @@ impl<T> std::ops::Index<usize> for PdfRows<T> {
     type Output = T;
 
     fn index(&self, index: usize) -> &Self::Output {
-        self.get(index).expect("PDF dense-log index is in bounds")
+        &self.0[index]
     }
 }
 
-impl<T> std::ops::IndexMut<usize> for PdfRows<T> {
+impl<T: Clone> std::ops::IndexMut<usize> for PdfRows<T> {
     fn index_mut(&mut self, index: usize) -> &mut Self::Output {
         self.get_mut(index)
             .expect("PDF dense-row index is in bounds")
@@ -540,24 +466,32 @@ impl<T> std::ops::IndexMut<usize> for PdfRows<T> {
 
 impl<'a, T> IntoIterator for &'a PdfRows<T> {
     type Item = &'a T;
-    type IntoIter = std::iter::Chain<std::slice::Iter<'a, T>, std::slice::Iter<'a, T>>;
+    type IntoIter = std::slice::Iter<'a, T>;
 
     fn into_iter(self) -> Self::IntoIter {
-        let base_len = self.base_len.unwrap_or(self.accepted.len());
-        self.accepted[..base_len].iter().chain(&self.delta)
+        self.0.iter()
     }
 }
 
 #[derive(Debug)]
 struct PdfDenseMap<T> {
-    rows: Vec<Option<T>>,
+    rows: Arc<Vec<Option<T>>>,
     len: usize,
+}
+
+impl<T> Clone for PdfDenseMap<T> {
+    fn clone(&self) -> Self {
+        Self {
+            rows: Arc::clone(&self.rows),
+            len: self.len,
+        }
+    }
 }
 
 impl<T> Default for PdfDenseMap<T> {
     fn default() -> Self {
         Self {
-            rows: Vec::new(),
+            rows: Arc::new(Vec::new()),
             len: 0,
         }
     }
@@ -575,13 +509,16 @@ impl<T> PdfDenseMap<T> {
     fn get(&self, key: &u32) -> Option<&T> {
         self.rows.get(*key as usize)?.as_ref()
     }
+}
 
+impl<T: Clone> PdfDenseMap<T> {
     fn insert(&mut self, key: u32, value: T) -> Option<T> {
         let index = key as usize;
-        if index >= self.rows.len() {
-            self.rows.resize_with(index + 1, || None);
+        let rows = Arc::make_mut(&mut self.rows);
+        if index >= rows.len() {
+            rows.resize_with(index + 1, || None);
         }
-        let old = self.rows[index].replace(value);
+        let old = rows[index].replace(value);
         self.len += usize::from(old.is_none());
         old
     }
@@ -595,7 +532,7 @@ impl<T> std::ops::Index<&u32> for PdfDenseMap<T> {
     }
 }
 
-impl<T> Extend<(u32, T)> for PdfDenseMap<T> {
+impl<T: Clone> Extend<(u32, T)> for PdfDenseMap<T> {
     fn extend<I: IntoIterator<Item = (u32, T)>>(&mut self, iter: I) {
         for (key, value) in iter {
             self.insert(key, value);
@@ -603,11 +540,10 @@ impl<T> Extend<(u32, T)> for PdfDenseMap<T> {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct PdfPayloadArena {
     rows: PdfRows<SharedBytes>,
     bytes: usize,
-    accepted_bytes: Option<usize>,
 }
 
 impl PdfPayloadArena {
@@ -629,34 +565,6 @@ impl PdfPayloadArena {
 
     fn shared(&self, id: PdfPayloadId) -> SharedBytes {
         self.rows.get(id.0).expect("PDF payload id is live").clone()
-    }
-
-    fn truncate(&mut self, len: usize) {
-        self.bytes = self
-            .bytes
-            .saturating_sub(self.rows.iter().skip(len).map(|row| row.len()).sum());
-        self.rows.truncate(len);
-    }
-
-    fn begin_transaction(&mut self, len: usize, bytes: usize) {
-        assert!(self.accepted_bytes.replace(self.bytes).is_none());
-        self.rows.begin_transaction(len);
-        self.bytes = bytes;
-    }
-
-    fn reject_transaction(&mut self) {
-        self.rows.reject_transaction();
-        self.bytes = self
-            .accepted_bytes
-            .take()
-            .expect("PDF payload transaction is active");
-    }
-
-    fn accept_transaction(&mut self) {
-        self.rows.accept_transaction();
-        self.accepted_bytes
-            .take()
-            .expect("PDF payload transaction is active");
     }
 }
 
@@ -1330,279 +1238,26 @@ impl<G> PdfPageRecord<G> {
     }
 }
 
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct PdfStateCursor<G> {
-    enabled: bool,
-    next_object: u32,
-    page_count: usize,
-    output_parameters: Option<PdfOutputParameters>,
-    pk_mode_row: Option<usize>,
-    font_operation_count: usize,
-    font_resource_count: usize,
-    fingerprint: StateHashFragment,
-    match_fingerprint: StateHashFragment,
-    external_image_count: usize,
-    payload_count: usize,
-    payload_bytes: usize,
-    color_undo_pos: u64,
-    external_image_fingerprint: StateHashFragment,
-    raw_object_fingerprint: StateHashFragment,
-    raw_object_count: usize,
-    raw_last_object: u32,
-    document_fragment_fingerprint: StateHashFragment,
-    document_fragment_count: usize,
-    document_objects: PdfDocumentObjectIds,
-    catalog_open_action_row: Option<usize>,
-    action_fingerprint: StateHashFragment,
-    page_reservation_fingerprint: StateHashFragment,
-    page_reservation_count: usize,
-    space_font_name_count: usize,
-    current_space_font_name: u32,
-    space_font_name_fingerprint: StateHashFragment,
-    annotation_fingerprint: StateHashFragment,
-    annotation_count: usize,
-    link_fingerprint: StateHashFragment,
-    link_count: usize,
-    open_link_fingerprint: StateHashFragment,
-    open_link_count: usize,
-    color_stack_fingerprint: StateHashFragment,
-    color_stack_count: usize,
-    last_position: (Scaled, Scaled),
-    snap_reference: (Scaled, Scaled),
-    form_fingerprint: StateHashFragment,
-    form_count: usize,
-    next_form_resource: u32,
-    form_artifact_fingerprint: StateHashFragment,
-    form_artifact_count: usize,
-    return_value: i32,
-    destination_fingerprint: StateHashFragment,
-    destination_count: usize,
-    structure_destination_fingerprint: StateHashFragment,
-    structure_destination_count: usize,
-    outline_fingerprint: StateHashFragment,
-    outline_count: usize,
-    thread_fingerprint: StateHashFragment,
-    thread_count: usize,
-    _generation: std::marker::PhantomData<fn(G) -> G>,
-}
-
-impl<G> Hash for PdfStateCursor<G> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.enabled.hash(state);
-        self.next_object.hash(state);
-        self.page_count.hash(state);
-        self.output_parameters.hash(state);
-        self.pk_mode_row.hash(state);
-        self.font_operation_count.hash(state);
-        self.font_resource_count.hash(state);
-        self.fingerprint.hash(state);
-        self.match_fingerprint.hash(state);
-        self.external_image_count.hash(state);
-        self.payload_count.hash(state);
-        self.payload_bytes.hash(state);
-        self.color_undo_pos.hash(state);
-        self.external_image_fingerprint.hash(state);
-        self.raw_object_fingerprint.hash(state);
-        self.raw_object_count.hash(state);
-        self.raw_last_object.hash(state);
-        self.document_fragment_fingerprint.hash(state);
-        self.document_fragment_count.hash(state);
-        self.document_objects.hash(state);
-        self.catalog_open_action_row.hash(state);
-        self.action_fingerprint.hash(state);
-        self.page_reservation_fingerprint.hash(state);
-        self.page_reservation_count.hash(state);
-        self.space_font_name_count.hash(state);
-        self.current_space_font_name.hash(state);
-        self.space_font_name_fingerprint.hash(state);
-        self.annotation_fingerprint.hash(state);
-        self.annotation_count.hash(state);
-        self.link_fingerprint.hash(state);
-        self.link_count.hash(state);
-        self.open_link_fingerprint.hash(state);
-        self.open_link_count.hash(state);
-        self.color_stack_fingerprint.hash(state);
-        self.color_stack_count.hash(state);
-        self.last_position.hash(state);
-        self.snap_reference.hash(state);
-        self.form_fingerprint.hash(state);
-        self.form_count.hash(state);
-        self.next_form_resource.hash(state);
-        self.form_artifact_fingerprint.hash(state);
-        self.form_artifact_count.hash(state);
-        self.return_value.hash(state);
-        self.destination_fingerprint.hash(state);
-        self.destination_count.hash(state);
-        self.structure_destination_fingerprint.hash(state);
-        self.structure_destination_count.hash(state);
-        self.outline_fingerprint.hash(state);
-        self.outline_count.hash(state);
-        self.thread_fingerprint.hash(state);
-        self.thread_count.hash(state);
-    }
-}
-
-impl<G> Clone for PdfStateCursor<G> {
-    fn clone(&self) -> Self {
-        Self {
-            enabled: self.enabled,
-            next_object: self.next_object,
-            page_count: self.page_count,
-            output_parameters: self.output_parameters,
-            pk_mode_row: self.pk_mode_row,
-            font_operation_count: self.font_operation_count,
-            font_resource_count: self.font_resource_count,
-            fingerprint: self.fingerprint,
-            match_fingerprint: self.match_fingerprint,
-            external_image_count: self.external_image_count,
-            payload_count: self.payload_count,
-            payload_bytes: self.payload_bytes,
-            color_undo_pos: self.color_undo_pos,
-            external_image_fingerprint: self.external_image_fingerprint,
-            raw_object_fingerprint: self.raw_object_fingerprint,
-            raw_object_count: self.raw_object_count,
-            raw_last_object: self.raw_last_object,
-            document_fragment_fingerprint: self.document_fragment_fingerprint,
-            document_fragment_count: self.document_fragment_count,
-            document_objects: self.document_objects,
-            catalog_open_action_row: self.catalog_open_action_row,
-            action_fingerprint: self.action_fingerprint,
-            page_reservation_fingerprint: self.page_reservation_fingerprint,
-            page_reservation_count: self.page_reservation_count,
-            space_font_name_count: self.space_font_name_count,
-            current_space_font_name: self.current_space_font_name,
-            space_font_name_fingerprint: self.space_font_name_fingerprint,
-            annotation_fingerprint: self.annotation_fingerprint,
-            annotation_count: self.annotation_count,
-            link_fingerprint: self.link_fingerprint,
-            link_count: self.link_count,
-            open_link_fingerprint: self.open_link_fingerprint,
-            open_link_count: self.open_link_count,
-            color_stack_fingerprint: self.color_stack_fingerprint,
-            color_stack_count: self.color_stack_count,
-            last_position: self.last_position,
-            snap_reference: self.snap_reference,
-            form_fingerprint: self.form_fingerprint,
-            form_count: self.form_count,
-            next_form_resource: self.next_form_resource,
-            form_artifact_fingerprint: self.form_artifact_fingerprint,
-            form_artifact_count: self.form_artifact_count,
-            return_value: self.return_value,
-            destination_fingerprint: self.destination_fingerprint,
-            destination_count: self.destination_count,
-            structure_destination_fingerprint: self.structure_destination_fingerprint,
-            structure_destination_count: self.structure_destination_count,
-            outline_fingerprint: self.outline_fingerprint,
-            outline_count: self.outline_count,
-            thread_fingerprint: self.thread_fingerprint,
-            thread_count: self.thread_count,
-            _generation: std::marker::PhantomData,
-        }
-    }
-}
-
+/// Copy-on-write snapshot of one generation's PDF ledger state.
 #[derive(Debug)]
-pub(crate) struct PdfStateSnapshot<G> {
-    cursor: PdfStateCursor<G>,
-    undo_pos: u64,
-    general_root: PdfVersionRoot,
-    color_root: PdfVersionRoot,
-}
+pub(crate) struct PdfStateSnapshot<G>(Arc<PdfState<G>>);
 
 impl<G> Clone for PdfStateSnapshot<G> {
     fn clone(&self) -> Self {
-        Self {
-            cursor: self.cursor.clone(),
-            undo_pos: self.undo_pos,
-            general_root: self.general_root,
-            color_root: self.color_root,
-        }
+        Self(Arc::clone(&self.0))
     }
 }
 
 impl<G> PdfStateSnapshot<G> {
-    pub(crate) const fn form_count(&self) -> usize {
-        self.cursor.form_count
-    }
-
-    pub(crate) fn history_position(&self) -> (u64, u64) {
-        (self.undo_pos, self.cursor.color_undo_pos)
+    pub(crate) fn form_count(&self) -> usize {
+        self.0.forms.len()
     }
 
     /// Canonical O(1) semantic root published by the PDF owner.
-    ///
-    /// `PdfStateCursor` contains only canonical scalars, counts, row-selection
-    /// frontiers, and mutation-maintained semantic fragments. The version-lane
-    /// roots and undo positions are restore coordinates and deliberately do
-    /// not participate.
     pub(crate) fn reachable_state_identity_root(&self) -> u64 {
         let mut hasher = StateHasher::new_exact(0x7064_665f_7273_6901);
-        self.cursor.apply_reachable_state_identity(&mut hasher);
+        self.0.apply_reachable_state_identity(&mut hasher);
         hasher.finish()
-    }
-}
-
-impl<G> PdfStateCursor<G> {
-    fn apply_reachable_state_identity(&self, hasher: &mut StateHasher) {
-        hasher.bool(self.enabled);
-        hasher.u32(self.next_object);
-        hasher.usize(self.page_count);
-        hash_output_parameters(hasher, self.output_parameters);
-        hash_optional_usize(hasher, self.pk_mode_row);
-        hasher.usize(self.font_operation_count);
-        hasher.usize(self.font_resource_count);
-        self.fingerprint.apply(hasher);
-        self.match_fingerprint.apply(hasher);
-        hasher.usize(self.external_image_count);
-        hasher.usize(self.payload_count);
-        hasher.usize(self.payload_bytes);
-        self.external_image_fingerprint.apply(hasher);
-        self.raw_object_fingerprint.apply(hasher);
-        hasher.usize(self.raw_object_count);
-        hasher.u32(self.raw_last_object);
-        self.document_fragment_fingerprint.apply(hasher);
-        hasher.usize(self.document_fragment_count);
-        for object in [
-            self.document_objects.pages(),
-            self.document_objects.names(),
-            self.document_objects.catalog(),
-            self.document_objects.info(),
-        ] {
-            hash_optional_u32(hasher, object);
-        }
-        hash_optional_usize(hasher, self.catalog_open_action_row);
-        self.action_fingerprint.apply(hasher);
-        self.page_reservation_fingerprint.apply(hasher);
-        hasher.usize(self.page_reservation_count);
-        hasher.usize(self.space_font_name_count);
-        hasher.u32(self.current_space_font_name);
-        self.space_font_name_fingerprint.apply(hasher);
-        self.annotation_fingerprint.apply(hasher);
-        hasher.usize(self.annotation_count);
-        self.link_fingerprint.apply(hasher);
-        hasher.usize(self.link_count);
-        self.open_link_fingerprint.apply(hasher);
-        hasher.usize(self.open_link_count);
-        self.color_stack_fingerprint.apply(hasher);
-        hasher.usize(self.color_stack_count);
-        hasher.i32(self.last_position.0.raw());
-        hasher.i32(self.last_position.1.raw());
-        hasher.i32(self.snap_reference.0.raw());
-        hasher.i32(self.snap_reference.1.raw());
-        self.form_fingerprint.apply(hasher);
-        hasher.usize(self.form_count);
-        hasher.u32(self.next_form_resource);
-        self.form_artifact_fingerprint.apply(hasher);
-        hasher.usize(self.form_artifact_count);
-        hasher.i32(self.return_value);
-        self.destination_fingerprint.apply(hasher);
-        hasher.usize(self.destination_count);
-        self.structure_destination_fingerprint.apply(hasher);
-        hasher.usize(self.structure_destination_count);
-        self.outline_fingerprint.apply(hasher);
-        hasher.usize(self.outline_count);
-        self.thread_fingerprint.apply(hasher);
-        hasher.usize(self.thread_count);
     }
 }
 
@@ -1618,144 +1273,6 @@ fn hash_optional_u32(hasher: &mut StateHasher, value: Option<u32>) {
     if let Some(value) = value {
         hasher.u32(value);
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PdfGeneralVersionKey {
-    Match,
-    RawObject(u32),
-    Annotation(u32),
-    OpenLinks,
-    FormArtifact(u32),
-    Destination {
-        structure: bool,
-        row: u32,
-    },
-    Thread(u32),
-    Color {
-        row: u32,
-        target: PdfColorStackTarget,
-    },
-}
-
-impl PdfGeneralVersionKey {
-    const fn packed(self) -> u64 {
-        match self {
-            Self::Match => 0,
-            Self::RawObject(row) => (1_u64 << 56) | row as u64,
-            Self::Annotation(row) => (2_u64 << 56) | row as u64,
-            Self::OpenLinks => 3_u64 << 56,
-            Self::FormArtifact(object) => (4_u64 << 56) | object as u64,
-            Self::Destination { structure, row } => {
-                (5_u64 << 56) | ((structure as u64) << 55) | row as u64
-            }
-            Self::Thread(row) => (6_u64 << 56) | row as u64,
-            Self::Color { row, target } => {
-                (7_u64 << 56)
-                    | ((matches!(target, PdfColorStackTarget::Form) as u64) << 55)
-                    | row as u64
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-enum PdfVersionValue<G> {
-    Match(PdfMatchState),
-    RawObject(PdfRawObjectRecord<G>),
-    Annotation {
-        data: Option<PdfAnnotationData<G>>,
-    },
-    OpenLinks(Option<u32>),
-    FormArtifact {
-        entry: Option<PdfFormArtifactEntry>,
-    },
-    Destination {
-        structure: Option<u32>,
-        defined: bool,
-    },
-    Thread {
-        bead_head: Option<u32>,
-        len: u32,
-    },
-}
-
-#[derive(Debug)]
-struct PdfCandidateTransaction<G> {
-    accepted: PdfStateSnapshot<G>,
-    base: PdfStateSnapshot<G>,
-    undo_low_water: u64,
-    color_undo_low_water: u64,
-}
-
-#[derive(Debug)]
-struct PdfBranchArena<T> {
-    accepted: Vec<T>,
-    candidate: Vec<T>,
-}
-
-impl<T> Default for PdfBranchArena<T> {
-    fn default() -> Self {
-        Self {
-            accepted: Vec::new(),
-            candidate: Vec::new(),
-        }
-    }
-}
-
-impl<T> PdfBranchArena<T> {
-    fn get(&self, index: u32) -> Option<&T> {
-        let index = index as usize;
-        if index < self.accepted.len() {
-            self.accepted.get(index)
-        } else {
-            self.candidate.get(index - self.accepted.len())
-        }
-    }
-
-    fn push(&mut self, value: T, candidate: bool) -> u32 {
-        let absolute = self.accepted.len() + self.candidate.len();
-        let absolute = u32::try_from(absolute).expect("PDF branch-arena capacity");
-        if candidate {
-            self.candidate.push(value);
-        } else {
-            debug_assert!(self.candidate.is_empty());
-            self.accepted.push(value);
-        }
-        absolute
-    }
-
-    fn reject_candidate(&mut self) {
-        self.candidate.clear();
-    }
-
-    fn accept_candidate(&mut self) {
-        self.accepted.append(&mut self.candidate);
-    }
-}
-
-#[derive(Debug)]
-struct PdfOpenLinkNode<G> {
-    value: PdfOpenLink<G>,
-    previous: Option<u32>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct PdfThreadBeadNode {
-    value: PdfThreadBeadRecord,
-    previous: Option<u32>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct PdfColorRuntimeRoot {
-    current: u32,
-    pushed: Option<u32>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct PdfColorPushNode {
-    value: u32,
-    previous: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -1779,7 +1296,7 @@ impl Default for PdfMatchState {
     }
 }
 
-/// Live append-only PDF allocation state owned by one Universe timeline.
+/// Live PDF allocation state owned by one Universe timeline, with CoW Arc sharing.
 #[derive(Debug)]
 pub(crate) struct PdfState<G> {
     enabled: bool,
@@ -1791,7 +1308,7 @@ pub(crate) struct PdfState<G> {
     font_operations: PdfRows<PdfFontOperation>,
     font_resources: PdfRows<PdfFontResourceRecord>,
     fingerprint: StateHashFragment,
-    match_state: PdfMatchState,
+    match_state: Arc<PdfMatchState>,
     external_images: PdfRows<PdfExternalImageEntry>,
     payloads: PdfPayloadArena,
     external_image_fingerprint: StateHashFragment,
@@ -1804,8 +1321,7 @@ pub(crate) struct PdfState<G> {
     page_reservations: PdfRows<PdfPageReservation>,
     page_reservation_fingerprint: StateHashFragment,
     space_font_names: PdfRows<Vec<u8>>,
-    space_font_name_lookup: BTreeMap<Vec<u8>, u32>,
-    space_font_name_delta_lookup: BTreeMap<Vec<u8>, u32>,
+    space_font_name_lookup: Arc<BTreeMap<Vec<u8>, u32>>,
     current_space_font_name: u32,
     space_font_name_fingerprint: StateHashFragment,
     annotations: PdfRows<PdfAnnotationRecord<G>>,
@@ -1825,95 +1341,84 @@ pub(crate) struct PdfState<G> {
     form_artifact_fingerprint: StateHashFragment,
     return_value: i32,
     destinations: PdfRows<PdfDestinationRecord>,
-    destination_index: DestinationIndex,
+    destination_index: Arc<HashMap<PdfDestinationIdentity, usize>>,
     destination_fingerprint: StateHashFragment,
     structure_destinations: PdfRows<PdfDestinationRecord>,
-    structure_destination_index: DestinationIndex,
+    structure_destination_index: Arc<HashMap<PdfDestinationIdentity, usize>>,
     structure_destination_fingerprint: StateHashFragment,
     outlines: PdfRows<PdfOutlineRecord<G>>,
     outline_fingerprint: StateHashFragment,
     threads: PdfRows<PdfThreadRecord>,
     thread_fingerprint: StateHashFragment,
-    general_root: PdfVersionRoot,
-    general_index: PdfVersionIndex,
-    color_root: PdfVersionRoot,
-    color_index: PdfVersionIndex,
-    general_versions: PdfBranchArena<PdfVersionValue<G>>,
-    color_versions: PdfBranchArena<PdfColorRuntimeRoot>,
-    open_link_nodes: PdfBranchArena<PdfOpenLinkNode<G>>,
-    thread_bead_nodes: PdfBranchArena<PdfThreadBeadNode>,
-    color_values: PdfBranchArena<Box<[u8]>>,
-    color_push_nodes: PdfBranchArena<PdfColorPushNode>,
-    undo_base: u64,
-    undo_len: u64,
-    candidate_undo_len: u64,
-    color_undo_base: u64,
-    color_undo_len: u64,
-    candidate_color_undo_len: u64,
-    transaction: Option<PdfCandidateTransaction<G>>,
 }
 
-/// Type-state slot for the unique mutable PDF authority.
-///
-/// An accepted generation becomes `Loaned` for the full candidate lifetime;
-/// only the candidate owns the direct mutable state. The reachability store
-/// returns or commits that state before either physical slot is released.
-#[derive(Debug)]
-pub(crate) enum PdfStateSlot<G> {
-    Owned(Box<PdfState<G>>),
-    Loaned,
-}
-
-impl<G> Default for PdfStateSlot<G> {
-    fn default() -> Self {
-        Self::Owned(Box::default())
-    }
-}
-
-impl<G> PdfStateSlot<G> {
-    pub(crate) fn take_candidate(&mut self, base: &PdfStateSnapshot<G>) -> Self {
-        let Self::Owned(mut state) = std::mem::replace(self, Self::Loaned) else {
-            panic!("accepted PDF state already has an exclusive candidate");
-        };
-        state.open_candidate_lineage(base);
-        Self::Owned(state)
-    }
-
-    pub(crate) fn return_rejected(&mut self, candidate: &mut Self) {
-        assert!(matches!(self, Self::Loaned));
-        let Self::Owned(mut state) = std::mem::replace(candidate, Self::Loaned) else {
-            panic!("rejected PDF candidate owns its transaction");
-        };
-        state.reject_candidate_transaction();
-        *self = Self::Owned(state);
-    }
-
-    pub(crate) fn commit_candidate(&mut self) {
-        let Self::Owned(state) = self else {
-            panic!("committed PDF candidate owns its transaction");
-        };
-        state.accept_candidate_transaction();
-    }
-}
-
-impl<G> std::ops::Deref for PdfStateSlot<G> {
-    type Target = PdfState<G>;
-
-    fn deref(&self) -> &Self::Target {
-        let Self::Owned(state) = self else {
-            panic!("accepted PDF state is exclusively owned by its candidate");
-        };
-        state
+impl<G> Clone for PdfState<G> {
+    fn clone(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            next_object: self.next_object,
+            pages: self.pages.clone(),
+            output_parameters: self.output_parameters,
+            pk_modes: self.pk_modes.clone(),
+            pk_mode_row: self.pk_mode_row,
+            font_operations: self.font_operations.clone(),
+            font_resources: self.font_resources.clone(),
+            fingerprint: self.fingerprint,
+            match_state: Arc::clone(&self.match_state),
+            external_images: self.external_images.clone(),
+            payloads: self.payloads.clone(),
+            external_image_fingerprint: self.external_image_fingerprint,
+            raw_objects: self.raw_objects.clone(),
+            document_fragments: self.document_fragments.clone(),
+            document_objects: self.document_objects,
+            catalog_open_actions: self.catalog_open_actions.clone(),
+            catalog_open_action_row: self.catalog_open_action_row,
+            action_fingerprint: self.action_fingerprint,
+            page_reservations: self.page_reservations.clone(),
+            page_reservation_fingerprint: self.page_reservation_fingerprint,
+            space_font_names: self.space_font_names.clone(),
+            space_font_name_lookup: Arc::clone(&self.space_font_name_lookup),
+            current_space_font_name: self.current_space_font_name,
+            space_font_name_fingerprint: self.space_font_name_fingerprint,
+            annotations: self.annotations.clone(),
+            annotation_fingerprint: self.annotation_fingerprint,
+            links: self.links.clone(),
+            link_fingerprint: self.link_fingerprint,
+            open_links: self.open_links.clone(),
+            open_link_fingerprint: self.open_link_fingerprint,
+            color_stacks: self.color_stacks.clone(),
+            color_stack_fingerprint: self.color_stack_fingerprint,
+            last_position: self.last_position,
+            snap_reference: self.snap_reference,
+            forms: self.forms.clone(),
+            form_fingerprint: self.form_fingerprint,
+            next_form_resource: self.next_form_resource,
+            form_artifacts: self.form_artifacts.clone(),
+            form_artifact_fingerprint: self.form_artifact_fingerprint,
+            return_value: self.return_value,
+            destinations: self.destinations.clone(),
+            destination_index: Arc::clone(&self.destination_index),
+            destination_fingerprint: self.destination_fingerprint,
+            structure_destinations: self.structure_destinations.clone(),
+            structure_destination_index: Arc::clone(&self.structure_destination_index),
+            structure_destination_fingerprint: self.structure_destination_fingerprint,
+            outlines: self.outlines.clone(),
+            outline_fingerprint: self.outline_fingerprint,
+            threads: self.threads.clone(),
+            thread_fingerprint: self.thread_fingerprint,
+        }
     }
 }
 
-impl<G> std::ops::DerefMut for PdfStateSlot<G> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        let Self::Owned(state) = self else {
-            panic!("accepted PDF state is exclusively owned by its candidate");
-        };
-        state
-    }
+fn estimated_destination_index_bytes(map: &HashMap<PdfDestinationIdentity, usize>) -> usize {
+    map.capacity() * std::mem::size_of::<(PdfDestinationIdentity, usize)>()
+        + map
+            .keys()
+            .map(|identity| match identity {
+                PdfDestinationIdentity::Name(name) => name.len(),
+                PdfDestinationIdentity::Number(_) => 0,
+            })
+            .sum::<usize>()
 }
 
 impl<G> PdfState<G> {
@@ -1970,8 +1475,10 @@ impl<G> PdfState<G> {
                     .len()
                     .saturating_mul(std::mem::size_of::<PdfDestinationRecord>()),
             )
-            .saturating_add(self.destination_index.estimated_allocated_bytes())
-            .saturating_add(self.structure_destination_index.estimated_allocated_bytes())
+            .saturating_add(estimated_destination_index_bytes(&self.destination_index))
+            .saturating_add(estimated_destination_index_bytes(
+                &self.structure_destination_index,
+            ))
             .saturating_add(
                 self.outlines
                     .len()
@@ -1982,420 +1489,77 @@ impl<G> PdfState<G> {
                     .len()
                     .saturating_mul(std::mem::size_of::<PdfThreadRecord>()),
             )
-            .saturating_add(self.general_index.allocated_bytes())
-            .saturating_add(self.color_index.allocated_bytes())
-            .saturating_add(
-                (self.general_versions.accepted.len() + self.general_versions.candidate.len())
-                    .saturating_mul(std::mem::size_of::<PdfVersionValue<G>>()),
-            )
-            .saturating_add(
-                (self.color_versions.accepted.len() + self.color_versions.candidate.len())
-                    .saturating_mul(std::mem::size_of::<PdfColorRuntimeRoot>()),
-            )
-            .saturating_add(
-                (self.open_link_nodes.accepted.len() + self.open_link_nodes.candidate.len())
-                    .saturating_mul(std::mem::size_of::<PdfOpenLinkNode<G>>()),
-            )
-            .saturating_add(
-                (self.thread_bead_nodes.accepted.len() + self.thread_bead_nodes.candidate.len())
-                    .saturating_mul(std::mem::size_of::<PdfThreadBeadNode>()),
-            )
-            .saturating_add(
-                (self.color_values.accepted.len() + self.color_values.candidate.len())
-                    .saturating_mul(std::mem::size_of::<Box<[u8]>>()),
-            )
-            .saturating_add(
-                (self.color_push_nodes.accepted.len() + self.color_push_nodes.candidate.len())
-                    .saturating_mul(std::mem::size_of::<PdfColorPushNode>()),
-            )
     }
 
-    pub(crate) fn history_head(&self) -> (u64, u64) {
-        if let Some(transaction) = &self.transaction {
-            (
-                transaction.base.undo_pos + self.candidate_undo_len,
-                transaction.base.cursor.color_undo_pos + self.candidate_color_undo_len,
-            )
-        } else {
-            (
-                self.undo_base + self.undo_len,
-                self.color_undo_base + self.color_undo_len,
-            )
+    #[cfg(feature = "profiling")]
+    pub(crate) fn form_count(&self) -> usize {
+        self.forms.len()
+    }
+
+    fn apply_reachable_state_identity(&self, hasher: &mut StateHasher) {
+        hasher.bool(self.enabled);
+        hasher.u32(self.next_object);
+        hasher.usize(self.pages.len());
+        hash_output_parameters(hasher, self.output_parameters);
+        hash_optional_usize(hasher, self.pk_mode_row);
+        hasher.usize(self.font_operations.len());
+        hasher.usize(self.font_resources.len());
+        self.fingerprint.apply(hasher);
+        self.match_state.fingerprint.apply(hasher);
+        hasher.usize(self.external_images.len());
+        hasher.usize(self.payloads.len());
+        hasher.usize(self.payloads.bytes);
+        self.external_image_fingerprint.apply(hasher);
+        self.raw_objects.fingerprint().apply(hasher);
+        hasher.usize(self.raw_objects.len());
+        hasher.u32(self.raw_objects.last_object());
+        self.document_fragments.fingerprint().apply(hasher);
+        hasher.usize(self.document_fragments.len());
+        for object in [
+            self.document_objects.pages(),
+            self.document_objects.names(),
+            self.document_objects.catalog(),
+            self.document_objects.info(),
+        ] {
+            hash_optional_u32(hasher, object);
         }
+        hash_optional_usize(hasher, self.catalog_open_action_row);
+        self.action_fingerprint.apply(hasher);
+        self.page_reservation_fingerprint.apply(hasher);
+        hasher.usize(self.page_reservations.len());
+        hasher.usize(self.space_font_names.len());
+        hasher.u32(self.current_space_font_name);
+        self.space_font_name_fingerprint.apply(hasher);
+        self.annotation_fingerprint.apply(hasher);
+        hasher.usize(self.annotations.len());
+        self.link_fingerprint.apply(hasher);
+        hasher.usize(self.links.len());
+        self.open_link_fingerprint.apply(hasher);
+        hasher.usize(self.open_links.len());
+        self.color_stack_fingerprint.apply(hasher);
+        hasher.usize(self.color_stacks.len());
+        hasher.i32(self.last_position.0.raw());
+        hasher.i32(self.last_position.1.raw());
+        hasher.i32(self.snap_reference.0.raw());
+        hasher.i32(self.snap_reference.1.raw());
+        self.form_fingerprint.apply(hasher);
+        hasher.usize(self.forms.len());
+        hasher.u32(self.next_form_resource);
+        self.form_artifact_fingerprint.apply(hasher);
+        hasher.usize(self.form_artifacts.len());
+        hasher.i32(self.return_value);
+        self.destination_fingerprint.apply(hasher);
+        hasher.usize(self.destinations.len());
+        self.structure_destination_fingerprint.apply(hasher);
+        hasher.usize(self.structure_destinations.len());
+        self.outline_fingerprint.apply(hasher);
+        hasher.usize(self.outlines.len());
+        self.thread_fingerprint.apply(hasher);
+        hasher.usize(self.threads.len());
     }
 
-    pub(crate) fn open_candidate_lineage(&mut self, base: &PdfStateSnapshot<G>) {
-        assert!(self.transaction.is_none());
-        assert!(self.snapshot_is_retained(base));
-        assert!(self.candidate_undo_len == 0 && self.candidate_color_undo_len == 0);
-        let accepted = self.snapshot();
-
-        let cursor = &base.cursor;
-        self.pages.begin_transaction(cursor.page_count);
-        self.pk_modes
-            .begin_transaction(cursor.pk_mode_row.map_or(0, |row| row + 1));
-        self.font_operations
-            .begin_transaction(cursor.font_operation_count);
-        self.font_resources
-            .begin_transaction(cursor.font_resource_count);
-        self.external_images
-            .begin_transaction(cursor.external_image_count);
-        self.raw_objects.begin_transaction(cursor.raw_object_count);
-        self.document_fragments
-            .begin_transaction(cursor.document_fragment_count);
-        self.catalog_open_actions
-            .begin_transaction(cursor.catalog_open_action_row.map_or(0, |row| row + 1));
-        self.page_reservations
-            .begin_transaction(cursor.page_reservation_count);
-        self.space_font_names
-            .begin_transaction(cursor.space_font_name_count);
-        self.annotations.begin_transaction(cursor.annotation_count);
-        self.links.begin_transaction(cursor.link_count);
-        self.color_stacks
-            .begin_transaction(cursor.color_stack_count);
-        self.forms.begin_transaction(cursor.form_count);
-        self.destinations
-            .begin_transaction(cursor.destination_count);
-        self.structure_destinations
-            .begin_transaction(cursor.structure_destination_count);
-        self.outlines.begin_transaction(cursor.outline_count);
-        self.threads.begin_transaction(cursor.thread_count);
-        self.payloads
-            .begin_transaction(cursor.payload_count, cursor.payload_bytes);
-        self.restore_cursor_scalars(cursor);
-        self.general_root = base.general_root;
-        self.color_root = base.color_root;
-        self.candidate_undo_len = 0;
-        self.candidate_color_undo_len = 0;
-        self.transaction = Some(PdfCandidateTransaction {
-            accepted,
-            base: base.clone(),
-            undo_low_water: base.undo_pos,
-            color_undo_low_water: base.cursor.color_undo_pos,
-        });
-    }
-
-    pub(crate) fn reject_candidate_transaction(&mut self) {
-        let base = self
-            .transaction
-            .as_ref()
-            .expect("PDF candidate transaction is active")
-            .base
-            .clone();
-        self.rollback(base);
-        let transaction = self.transaction.take().expect("PDF transaction exists");
-        self.reject_row_transaction();
-        self.general_root = transaction.accepted.general_root;
-        self.color_root = transaction.accepted.color_root;
-        self.general_index.reject_candidate();
-        self.color_index.reject_candidate();
-        self.general_versions.reject_candidate();
-        self.color_versions.reject_candidate();
-        self.open_link_nodes.reject_candidate();
-        self.thread_bead_nodes.reject_candidate();
-        self.color_values.reject_candidate();
-        self.color_push_nodes.reject_candidate();
-        self.candidate_undo_len = 0;
-        self.candidate_color_undo_len = 0;
-        self.restore_cursor_scalars(&transaction.accepted.cursor);
-    }
-
-    pub(crate) fn accept_candidate_transaction(&mut self) {
-        let transaction = self.transaction.take().expect("PDF transaction exists");
-        self.accept_row_transaction();
-        self.general_index.accept_candidate();
-        self.color_index.accept_candidate();
-        self.general_versions.accept_candidate();
-        self.color_versions.accept_candidate();
-        self.open_link_nodes.accept_candidate();
-        self.thread_bead_nodes.accept_candidate();
-        self.color_values.accept_candidate();
-        self.color_push_nodes.accept_candidate();
-        self.undo_base = transaction.undo_low_water;
-        self.undo_len =
-            self.candidate_undo_len - (transaction.undo_low_water - transaction.base.undo_pos);
-        self.candidate_undo_len = 0;
-        self.color_undo_base = transaction.color_undo_low_water;
-        self.color_undo_len = self.candidate_color_undo_len
-            - (transaction.color_undo_low_water - transaction.base.cursor.color_undo_pos);
-        self.candidate_color_undo_len = 0;
-    }
-
-    fn reject_row_transaction(&mut self) {
-        self.pages.reject_transaction();
-        self.pk_modes.reject_transaction();
-        self.font_operations.reject_transaction();
-        self.font_resources.reject_transaction();
-        self.external_images.reject_transaction();
-        self.raw_objects.reject_transaction();
-        self.document_fragments.reject_transaction();
-        self.catalog_open_actions.reject_transaction();
-        self.page_reservations.reject_transaction();
-        self.space_font_names.reject_transaction();
-        self.space_font_name_delta_lookup.clear();
-        self.annotations.reject_transaction();
-        self.links.reject_transaction();
-        self.color_stacks.reject_transaction();
-        self.forms.reject_transaction();
-        self.destinations.reject_transaction();
-        self.structure_destinations.reject_transaction();
-        self.destination_index.reject_candidate();
-        self.structure_destination_index.reject_candidate();
-        self.outlines.reject_transaction();
-        self.threads.reject_transaction();
-        self.payloads.reject_transaction();
-    }
-
-    fn accept_row_transaction(&mut self) {
-        self.pages.accept_transaction();
-        self.pk_modes.accept_transaction();
-        self.font_operations.accept_transaction();
-        self.font_resources.accept_transaction();
-        self.external_images.accept_transaction();
-        self.raw_objects.accept_transaction();
-        self.document_fragments.accept_transaction();
-        self.catalog_open_actions.accept_transaction();
-        self.page_reservations.accept_transaction();
-        let space_base = self
-            .space_font_names
-            .base_len
-            .expect("PDF space-name transaction is active");
-        self.space_font_name_lookup
-            .retain(|_, id| (*id as usize) < space_base);
-        self.space_font_names.accept_transaction();
-        self.space_font_name_lookup
-            .append(&mut self.space_font_name_delta_lookup);
-        self.annotations.accept_transaction();
-        self.links.accept_transaction();
-        self.color_stacks.accept_transaction();
-        self.forms.accept_transaction();
-        let destination_base = self
-            .destinations
-            .base_len
-            .expect("PDF transaction is active");
-        let structure_base = self
-            .structure_destinations
-            .base_len
-            .expect("PDF transaction is active");
-        self.destinations.accept_transaction();
-        self.structure_destinations.accept_transaction();
-        self.destination_index.accept_candidate(destination_base);
-        self.structure_destination_index
-            .accept_candidate(structure_base);
-        self.outlines.accept_transaction();
-        self.threads.accept_transaction();
-        self.payloads.accept_transaction();
-    }
-
-    fn restore_cursor_scalars(&mut self, cursor: &PdfStateCursor<G>) {
-        self.enabled = cursor.enabled;
-        self.next_object = cursor.next_object;
-        self.output_parameters = cursor.output_parameters;
-        self.pk_mode_row = cursor.pk_mode_row;
-        self.fingerprint = cursor.fingerprint;
-        self.external_image_fingerprint = cursor.external_image_fingerprint;
-        self.raw_objects
-            .set_fingerprint(cursor.raw_object_fingerprint);
-        self.raw_objects.set_last_object(cursor.raw_last_object);
-        self.document_fragments
-            .set_fingerprint(cursor.document_fragment_fingerprint);
-        self.document_objects = cursor.document_objects;
-        self.catalog_open_action_row = cursor.catalog_open_action_row;
-        self.action_fingerprint = cursor.action_fingerprint;
-        self.page_reservation_fingerprint = cursor.page_reservation_fingerprint;
-        self.current_space_font_name = cursor.current_space_font_name;
-        self.space_font_name_fingerprint = cursor.space_font_name_fingerprint;
-        self.annotation_fingerprint = cursor.annotation_fingerprint;
-        self.link_fingerprint = cursor.link_fingerprint;
-        self.open_link_fingerprint = cursor.open_link_fingerprint;
-        self.color_stack_fingerprint = cursor.color_stack_fingerprint;
-        self.last_position = cursor.last_position;
-        self.snap_reference = cursor.snap_reference;
-        self.form_fingerprint = cursor.form_fingerprint;
-        self.next_form_resource = cursor.next_form_resource;
-        self.form_artifact_fingerprint = cursor.form_artifact_fingerprint;
-        self.return_value = cursor.return_value;
-        self.destination_fingerprint = cursor.destination_fingerprint;
-        self.structure_destination_fingerprint = cursor.structure_destination_fingerprint;
-        self.outline_fingerprint = cursor.outline_fingerprint;
-        self.thread_fingerprint = cursor.thread_fingerprint;
-    }
-
-    pub(crate) fn prune_history(&mut self, low_water: (u64, u64)) {
-        if let Some(transaction) = &mut self.transaction {
-            let undo_head = transaction.base.undo_pos + self.candidate_undo_len;
-            let color_head = transaction.base.cursor.color_undo_pos + self.candidate_color_undo_len;
-            assert!(low_water.0 >= transaction.undo_low_water && low_water.0 <= undo_head);
-            assert!(low_water.1 >= transaction.color_undo_low_water && low_water.1 <= color_head);
-            transaction.undo_low_water = low_water.0;
-            transaction.color_undo_low_water = low_water.1;
-            return;
-        }
-        let undo_head = self.undo_base + self.undo_len;
-        let color_head = self.color_undo_base + self.color_undo_len;
-        assert!(low_water.0 >= self.undo_base && low_water.0 <= undo_head);
-        assert!(low_water.1 >= self.color_undo_base && low_water.1 <= color_head);
-        self.undo_len = undo_head - low_water.0;
-        self.undo_base = low_water.0;
-        self.color_undo_len = color_head - low_water.1;
-        self.color_undo_base = low_water.1;
-    }
-
-    fn general_version(&self, key: PdfGeneralVersionKey) -> Option<&PdfVersionValue<G>> {
-        let event = self.general_index.get(self.general_root, key.packed())?;
-        self.general_versions.get(event)
-    }
-
-    fn push_general_version(&mut self, key: PdfGeneralVersionKey, value: PdfVersionValue<G>) {
-        let candidate = self.transaction.is_some();
-        let event = self.general_versions.push(value, candidate);
-        self.general_root =
-            self.general_index
-                .insert(self.general_root, key.packed(), event, candidate);
-        if candidate {
-            self.candidate_undo_len += 1;
-        } else {
-            self.undo_len += 1;
-        }
-    }
-
-    fn thread_state(&self, row: usize) -> (Option<u32>, u32) {
-        match self.general_version(PdfGeneralVersionKey::Thread(row as u32)) {
-            Some(PdfVersionValue::Thread { bead_head, len }) => (*bead_head, *len),
-            Some(_) => unreachable!("PDF thread version key has one value family"),
-            None => (None, 0),
-        }
-    }
-
-    fn thread_record(&self, row: usize) -> PdfThreadRecord {
-        let (mut head, len) = self.thread_state(row);
-        let mut beads = Vec::with_capacity(len as usize);
-        while let Some(index) = head {
-            let node = self
-                .thread_bead_nodes
-                .get(index)
-                .expect("PDF thread-bead root is live");
-            beads.push(node.value);
-            head = node.previous;
-        }
-        beads.reverse();
-        self.threads[row].clone().with_beads(beads)
-    }
-
-    fn open_link_root(&self) -> Option<u32> {
-        match self.general_version(PdfGeneralVersionKey::OpenLinks) {
-            Some(PdfVersionValue::OpenLinks(root)) => *root,
-            Some(_) => unreachable!("PDF open-link version key has one value family"),
-            None => None,
-        }
-    }
-
-    fn open_link_values(&self) -> Vec<PdfOpenLink<G>> {
-        let mut root = self.open_link_root();
-        let mut values = Vec::new();
-        while let Some(index) = root {
-            let node = self
-                .open_link_nodes
-                .get(index)
-                .expect("PDF open-link root is live");
-            values.push(node.value.clone());
-            root = node.previous;
-        }
-        values.reverse();
-        values
-    }
-
-    fn color_version(
-        &self,
-        row: usize,
-        target: PdfColorStackTarget,
-    ) -> Option<PdfColorRuntimeRoot> {
-        let key = PdfGeneralVersionKey::Color {
-            row: row as u32,
-            target,
-        };
-        let event = self.color_index.get(self.color_root, key.packed())?;
-        Some(
-            *self
-                .color_versions
-                .get(event)
-                .expect("PDF color version root is live"),
-        )
-    }
-
-    fn push_color_version(
-        &mut self,
-        row: usize,
-        target: PdfColorStackTarget,
-        root: PdfColorRuntimeRoot,
-    ) {
-        let candidate = self.transaction.is_some();
-        let event = self.color_versions.push(root, candidate);
-        let key = PdfGeneralVersionKey::Color {
-            row: row as u32,
-            target,
-        };
-        self.color_root = self
-            .color_index
-            .insert(self.color_root, key.packed(), event, candidate);
-        if candidate {
-            self.candidate_color_undo_len += 1;
-        } else {
-            self.color_undo_len += 1;
-        }
-    }
-
-    fn store_color_value(&mut self, value: Vec<u8>) -> u32 {
-        self.color_values
-            .push(value.into_boxed_slice(), self.transaction.is_some())
-    }
-
-    fn color_value(&self, value: u32) -> &[u8] {
-        self.color_values
-            .get(value)
-            .expect("PDF color value root is live")
-    }
-
-    fn materialize_color_runtime(
-        &mut self,
-        row: usize,
-        target: PdfColorStackTarget,
-    ) -> PdfColorRuntimeRoot {
-        if let Some(root) = self.color_version(row, target) {
-            return root;
-        }
-        let runtime = match target {
-            PdfColorStackTarget::Page => self.color_stacks[row].page.clone(),
-            PdfColorStackTarget::Form => self.color_stacks[row].form.clone(),
-        };
-        let candidate = self.transaction.is_some();
-        let mut pushed = None;
-        for value in runtime.pushed {
-            let value = self.color_values.push(value.into_boxed_slice(), candidate);
-            pushed = Some(self.color_push_nodes.push(
-                PdfColorPushNode {
-                    value,
-                    previous: pushed,
-                },
-                candidate,
-            ));
-        }
-        PdfColorRuntimeRoot {
-            current: self
-                .color_values
-                .push(runtime.current.into_boxed_slice(), candidate),
-            pushed,
-        }
-    }
-
-    fn color_current_bytes(&self, row: usize, target: PdfColorStackTarget) -> &[u8] {
-        if let Some(root) = self.color_version(row, target) {
-            return self.color_value(root.current);
-        }
-        match target {
-            PdfColorStackTarget::Page => &self.color_stacks[row].page.current,
-            PdfColorStackTarget::Form => &self.color_stacks[row].form.current,
-        }
+    pub(crate) fn fork_checkpoint(snapshot: &PdfStateSnapshot<G>) -> Box<Self> {
+        Box::new(snapshot.0.as_ref().clone())
     }
 }
 
@@ -2412,7 +1576,7 @@ impl<G> Default for PdfState<G> {
             font_operations: PdfRows::default(),
             font_resources: PdfRows::default(),
             fingerprint: base_fingerprint(false),
-            match_state: PdfMatchState::default(),
+            match_state: Arc::new(PdfMatchState::default()),
             external_images: PdfRows::default(),
             payloads: PdfPayloadArena::default(),
             external_image_fingerprint: external_image_base_fingerprint(),
@@ -2426,8 +1590,7 @@ impl<G> Default for PdfState<G> {
             page_reservation_fingerprint: StateHasher::new_exact(0x7064_665f_7067_7273)
                 .finish_fragment(),
             space_font_names: PdfRows::from_vec(vec![default_space_font.clone()]),
-            space_font_name_lookup: BTreeMap::from([(default_space_font.clone(), 0)]),
-            space_font_name_delta_lookup: BTreeMap::new(),
+            space_font_name_lookup: Arc::new(BTreeMap::from([(default_space_font.clone(), 0)])),
             current_space_font_name: 0,
             space_font_name_fingerprint: space_font_name_fingerprint(&default_space_font),
             annotations: PdfRows::default(),
@@ -2448,32 +1611,15 @@ impl<G> Default for PdfState<G> {
                 .finish_fragment(),
             return_value: 0,
             destinations: PdfRows::default(),
-            destination_index: DestinationIndex::default(),
+            destination_index: Arc::new(HashMap::new()),
             destination_fingerprint: destination_fingerprint(&PdfRows::default(), false),
             structure_destinations: PdfRows::default(),
-            structure_destination_index: DestinationIndex::default(),
+            structure_destination_index: Arc::new(HashMap::new()),
             structure_destination_fingerprint: destination_fingerprint(&PdfRows::default(), true),
             outlines: PdfRows::default(),
             outline_fingerprint: outline_fingerprint::<G>(&[]),
             threads: PdfRows::default(),
             thread_fingerprint: thread_fingerprint(&PdfRows::default()),
-            general_root: PdfVersionRoot::default(),
-            general_index: PdfVersionIndex::default(),
-            color_root: PdfVersionRoot::default(),
-            color_index: PdfVersionIndex::default(),
-            general_versions: PdfBranchArena::default(),
-            color_versions: PdfBranchArena::default(),
-            open_link_nodes: PdfBranchArena::default(),
-            thread_bead_nodes: PdfBranchArena::default(),
-            color_values: PdfBranchArena::default(),
-            color_push_nodes: PdfBranchArena::default(),
-            undo_base: 0,
-            undo_len: 0,
-            candidate_undo_len: 0,
-            color_undo_base: 0,
-            color_undo_len: 0,
-            candidate_color_undo_len: 0,
-            transaction: None,
         }
     }
 }
@@ -2501,33 +1647,13 @@ impl<G> PdfState<G> {
     }
 
     pub(crate) fn set_space_font_name(&mut self, name: Vec<u8>) {
-        let accepted_id = self
-            .space_font_name_lookup
-            .get(&name)
-            .copied()
-            .filter(|id| (*id as usize) < self.space_font_names.retained_floor());
-        let id = if let Some(id) = self
-            .space_font_name_delta_lookup
-            .get(&name)
-            .copied()
-            .or(accepted_id)
-            .or_else(|| {
-                self.space_font_names
-                    .base_len
-                    .is_none()
-                    .then(|| self.space_font_name_lookup.get(&name).copied())
-                    .flatten()
-            }) {
+        let id = if let Some(&id) = self.space_font_name_lookup.get(&name) {
             id
         } else {
             let id = u32::try_from(self.space_font_names.len())
                 .expect("PDF space-font name count fits u32");
             self.space_font_names.push(name.clone());
-            if self.space_font_names.base_len.is_some() {
-                self.space_font_name_delta_lookup.insert(name, id);
-            } else {
-                self.space_font_name_lookup.insert(name, id);
-            }
+            Arc::make_mut(&mut self.space_font_name_lookup).insert(name, id);
             id
         };
         self.current_space_font_name = id;
@@ -3009,50 +2135,22 @@ impl<G> PdfState<G> {
             .iter()
             .position(|record| record.object() == object)
             .ok_or(PdfAnnotationInitializeError(object))?;
-        let key = PdfGeneralVersionKey::Annotation(row as u32);
-        let prior = match self.general_version(key) {
-            Some(PdfVersionValue::Annotation { data }) => data.clone(),
-            Some(_) => unreachable!("PDF annotation version key has one value family"),
-            None => self.annotations[row].data(),
-        };
-        if prior.is_some() {
-            return Err(PdfAnnotationInitializeError(object));
-        }
         let dimensions = data.dimensions;
-        self.push_general_version(
-            key,
-            PdfVersionValue::Annotation {
-                data: Some(data.clone()),
-            },
-        );
+        self.annotations[row]
+            .initialize(data)
+            .map_err(|()| PdfAnnotationInitializeError(object))?;
         self.annotation_fingerprint = append_annotation_data_fingerprint(
             self.annotation_fingerprint,
             object,
             dimensions,
             entries_semantic_id,
         );
-        let mut record = PdfAnnotationRecord::reserved(object);
-        record
-            .initialize(data)
-            .map_err(|()| PdfAnnotationInitializeError(object))?;
-        Ok(record)
+        Ok(self.annotations[row].clone())
     }
 
     #[must_use]
     pub(crate) fn annotations(&self) -> Vec<PdfAnnotationRecord<G>> {
-        self.annotations
-            .iter()
-            .enumerate()
-            .map(|(row, record)| {
-                let mut record = record.clone();
-                if let Some(PdfVersionValue::Annotation { data }) =
-                    self.general_version(PdfGeneralVersionKey::Annotation(row as u32))
-                {
-                    record.restore_data(data.clone());
-                }
-                record
-            })
-            .collect()
+        self.annotations.iter().cloned().collect()
     }
 
     fn destination_records(&self, structure: bool) -> Vec<PdfDestinationRecord> {
@@ -3061,29 +2159,11 @@ impl<G> PdfState<G> {
         } else {
             &self.destinations
         };
-        records
-            .iter()
-            .enumerate()
-            .map(|(row, record)| {
-                let mut record = record.clone();
-                if let Some(PdfVersionValue::Destination {
-                    structure: target,
-                    defined,
-                }) = self.general_version(PdfGeneralVersionKey::Destination {
-                    structure,
-                    row: row as u32,
-                }) {
-                    record.restore_definition(*target, *defined);
-                }
-                record
-            })
-            .collect()
+        records.iter().cloned().collect()
     }
 
     fn thread_records(&self) -> Vec<PdfThreadRecord> {
-        (0..self.threads.len())
-            .map(|row| self.thread_record(row))
-            .collect()
+        self.threads.iter().cloned().collect()
     }
 
     pub(crate) fn destination(
@@ -3097,28 +2177,16 @@ impl<G> PdfState<G> {
             &self.destinations
         };
         let row = self.destination_row(identity, structure)?;
-        let mut record = records[row].clone();
-        if let Some(PdfVersionValue::Destination { structure, defined }) =
-            self.general_version(PdfGeneralVersionKey::Destination {
-                structure,
-                row: row as u32,
-            })
-        {
-            record.restore_definition(*structure, *defined);
-        }
-        Some(record)
+        Some(records[row].clone())
     }
 
     fn destination_row(&self, identity: &PdfDestinationIdentity, structure: bool) -> Option<usize> {
-        let (records, index) = if structure {
-            (
-                &self.structure_destinations,
-                &self.structure_destination_index,
-            )
+        let index = if structure {
+            &self.structure_destination_index
         } else {
-            (&self.destinations, &self.destination_index)
+            &self.destination_index
         };
-        index.get(identity, records.base_len)
+        index.get(identity).copied()
     }
 
     pub(crate) fn reserve_destination(
@@ -3137,16 +2205,11 @@ impl<G> PdfState<G> {
             &mut self.destinations
         };
         let row = records.len();
-        let candidate = records.base_len.is_some();
         records.push(record.clone());
         if structure {
-            self.structure_destination_index
-                .insert(record.identity().clone(), row, candidate);
-        } else {
-            self.destination_index
-                .insert(record.identity().clone(), row, candidate);
-        }
-        if structure {
+            let old = Arc::make_mut(&mut self.structure_destination_index)
+                .insert(record.identity().clone(), row);
+            debug_assert!(old.is_none(), "destination identity is reserved once");
             self.structure_destination_fingerprint = append_destination_fingerprint(
                 self.structure_destination_fingerprint,
                 &record,
@@ -3154,6 +2217,9 @@ impl<G> PdfState<G> {
                 0,
             );
         } else {
+            let old =
+                Arc::make_mut(&mut self.destination_index).insert(record.identity().clone(), row);
+            debug_assert!(old.is_none(), "destination identity is reserved once");
             self.destination_fingerprint =
                 append_destination_fingerprint(self.destination_fingerprint, &record, false, 0);
         }
@@ -3170,29 +2236,13 @@ impl<G> PdfState<G> {
         let row = self
             .destination_row(&identity, structure)
             .expect("reserved destination exists");
-        let key = PdfGeneralVersionKey::Destination {
-            structure,
-            row: row as u32,
-        };
         let records = if structure {
-            &self.structure_destinations
+            &mut self.structure_destinations
         } else {
-            &self.destinations
+            &mut self.destinations
         };
-        let mut record = records[row].clone();
-        if let Some(PdfVersionValue::Destination { structure, defined }) = self.general_version(key)
-        {
-            record.restore_definition(*structure, *defined);
-        }
-        let duplicate = !record.define(structure_target);
-        let result = record.clone();
-        self.push_general_version(
-            key,
-            PdfVersionValue::Destination {
-                structure: result.structure(),
-                defined: result.defined(),
-            },
-        );
+        let duplicate = !records[row].define(structure_target);
+        let result = records[row].clone();
         if structure {
             self.structure_destination_fingerprint = append_destination_fingerprint(
                 self.structure_destination_fingerprint,
@@ -3230,23 +2280,8 @@ impl<G> PdfState<G> {
             self.reserve_document_object()?,
             self.reserve_document_object()?,
         );
-        let (previous, len) = self.thread_state(index);
-        let candidate = self.transaction.is_some();
-        let bead_head = self.thread_bead_nodes.push(
-            PdfThreadBeadNode {
-                value: bead,
-                previous,
-            },
-            candidate,
-        );
-        self.push_general_version(
-            PdfGeneralVersionKey::Thread(index as u32),
-            PdfVersionValue::Thread {
-                bead_head: Some(bead_head),
-                len: len + 1,
-            },
-        );
-        let record = self.thread_record(index);
+        self.threads[index].push_bead(bead);
+        let record = self.threads[index].clone();
         self.thread_fingerprint =
             append_thread_bead_fingerprint(self.thread_fingerprint, record.object(), bead);
         Ok((record, bead))
@@ -3358,37 +2393,16 @@ impl<G> PdfState<G> {
             record: record.clone(),
             nesting_depth,
         };
-        let candidate = self.transaction.is_some();
-        let root = self.open_link_nodes.push(
-            PdfOpenLinkNode {
-                value: open,
-                previous: self.open_link_root(),
-            },
-            candidate,
-        );
-        self.push_general_version(
-            PdfGeneralVersionKey::OpenLinks,
-            PdfVersionValue::OpenLinks(Some(root)),
-        );
+        self.open_links.push(open);
         self.links.push(record.clone());
-        self.open_link_fingerprint = open_link_fingerprint_values(&self.open_link_values());
+        self.open_link_fingerprint = open_link_fingerprint(&self.open_links);
         Ok(record)
     }
 
     pub(crate) fn end_link(&mut self) -> Option<PdfOpenLink<G>> {
-        let root = self.open_link_root()?;
-        let node = self
-            .open_link_nodes
-            .get(root)
-            .expect("PDF open-link root is live");
-        let open = node.value.clone();
-        let previous = node.previous;
-        self.push_general_version(
-            PdfGeneralVersionKey::OpenLinks,
-            PdfVersionValue::OpenLinks(previous),
-        );
-        self.open_link_fingerprint = open_link_fingerprint_values(&self.open_link_values());
-        open.into()
+        let open = self.open_links.pop()?;
+        self.open_link_fingerprint = open_link_fingerprint(&self.open_links);
+        Some(open)
     }
 
     #[cfg(test)]
@@ -3405,7 +2419,7 @@ impl<G> PdfState<G> {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn open_links(&self) -> Vec<PdfOpenLink<G>> {
-        self.open_link_values()
+        self.open_links.iter().cloned().collect()
     }
 
     fn push_font_operation(&mut self, operation: PdfFontOperation) {
@@ -3690,19 +2704,12 @@ impl<G> PdfState<G> {
             last_position: artifact.last_position,
             snap_reference: artifact.snap_reference,
         };
-        self.push_general_version(
-            PdfGeneralVersionKey::FormArtifact(object),
-            PdfVersionValue::FormArtifact { entry: Some(entry) },
-        );
+        self.form_artifacts.insert(object, entry);
     }
 
     #[must_use]
     pub(crate) fn form_artifact(&self, object: u32) -> Option<PdfFormArtifact> {
-        let entry = match self.general_version(PdfGeneralVersionKey::FormArtifact(object)) {
-            Some(PdfVersionValue::FormArtifact { entry }) => entry.as_ref()?,
-            Some(_) => unreachable!("PDF form-artifact version key has one value family"),
-            None => self.form_artifacts.get(&object)?,
-        };
+        let entry = self.form_artifacts.get(&object)?;
         Some(PdfFormArtifact {
             bytes: self.payloads.shared(entry.payload),
             last_position: entry.last_position,
@@ -3712,13 +2719,7 @@ impl<G> PdfState<G> {
 
     #[cfg(test)]
     fn form_artifact_payload(&self, object: u32) -> Option<PdfPayloadId> {
-        match self.general_version(PdfGeneralVersionKey::FormArtifact(object)) {
-            Some(PdfVersionValue::FormArtifact { entry }) => {
-                entry.as_ref().map(|entry| entry.payload)
-            }
-            Some(_) => unreachable!("PDF form-artifact version key has one value family"),
-            None => self.form_artifacts.get(&object).map(|entry| entry.payload),
-        }
+        self.form_artifacts.get(&object).map(|entry| entry.payload)
     }
 
     pub(crate) fn initialize_raw_object(
@@ -3728,13 +2729,11 @@ impl<G> PdfState<G> {
         immediate: bool,
     ) -> Result<(), PdfRawObjectInitializeError> {
         let record = self
-            .raw_object(id)
+            .raw_objects
+            .record(id)
             .ok_or(PdfRawObjectInitializeError::NotFound(id))?
             .initialize_version(data, immediate)?;
-        self.push_general_version(
-            PdfGeneralVersionKey::RawObject(id.raw()),
-            PdfVersionValue::RawObject(record.clone()),
-        );
+        self.raw_objects.replace(id, record.clone());
         self.raw_objects.set_last_object(id.raw());
         self.raw_objects.append_version_fingerprint(1, &record);
         Ok(())
@@ -3742,11 +2741,7 @@ impl<G> PdfState<G> {
 
     #[must_use]
     pub(crate) fn raw_object(&self, id: PdfRawObjectId) -> Option<PdfRawObjectRecord<G>> {
-        match self.general_version(PdfGeneralVersionKey::RawObject(id.raw())) {
-            Some(PdfVersionValue::RawObject(record)) => Some(record.clone()),
-            Some(_) => unreachable!("PDF raw-object version key has one value family"),
-            None => self.raw_objects.record(id),
-        }
+        self.raw_objects.record(id)
     }
 
     pub(crate) fn reference_raw_object(
@@ -3754,22 +2749,17 @@ impl<G> PdfState<G> {
         id: PdfRawObjectId,
     ) -> Result<(), PdfRawObjectInitializeError> {
         let record = self
-            .raw_object(id)
+            .raw_objects
+            .record(id)
             .ok_or(PdfRawObjectInitializeError::NotFound(id))?
             .reference_version();
-        self.push_general_version(
-            PdfGeneralVersionKey::RawObject(id.raw()),
-            PdfVersionValue::RawObject(record.clone()),
-        );
+        self.raw_objects.replace(id, record.clone());
         self.raw_objects.append_version_fingerprint(2, &record);
         Ok(())
     }
 
     pub(crate) fn raw_objects(&self) -> impl Iterator<Item = PdfRawObjectRecord<G>> + '_ {
-        self.raw_objects.records().map(|record| {
-            self.raw_object(record.id())
-                .expect("PDF raw-object row is live")
-        })
+        self.raw_objects.records().cloned()
     }
 
     #[must_use]
@@ -3862,192 +2852,16 @@ impl<G> PdfState<G> {
     }
 
     #[must_use]
-    pub(crate) fn cursor(&self) -> PdfStateCursor<G> {
-        PdfStateCursor {
-            enabled: self.enabled,
-            next_object: self.next_object,
-            page_count: self.pages.len(),
-            output_parameters: self.output_parameters,
-            pk_mode_row: self.pk_mode_row,
-            font_operation_count: self.font_operations.len(),
-            font_resource_count: self.font_resources.len(),
-            fingerprint: self.fingerprint,
-            match_fingerprint: self.match_state().fingerprint,
-            external_image_count: self.external_images.len(),
-            payload_count: self.payloads.len(),
-            payload_bytes: self.payloads.bytes,
-            color_undo_pos: self.history_head().1,
-            external_image_fingerprint: self.external_image_fingerprint,
-            raw_object_fingerprint: self.raw_objects.fingerprint(),
-            raw_object_count: self.raw_objects.len(),
-            raw_last_object: self.raw_objects.last_object(),
-            document_fragment_fingerprint: self.document_fragments.fingerprint(),
-            document_fragment_count: self.document_fragments.len(),
-            document_objects: self.document_objects,
-            catalog_open_action_row: self.catalog_open_action_row,
-            action_fingerprint: self.action_fingerprint,
-            page_reservation_fingerprint: self.page_reservation_fingerprint,
-            page_reservation_count: self.page_reservations.len(),
-            space_font_name_count: self.space_font_names.len(),
-            current_space_font_name: self.current_space_font_name,
-            space_font_name_fingerprint: self.space_font_name_fingerprint,
-            annotation_fingerprint: self.annotation_fingerprint,
-            annotation_count: self.annotations.len(),
-            link_fingerprint: self.link_fingerprint,
-            link_count: self.links.len(),
-            open_link_fingerprint: self.open_link_fingerprint,
-            open_link_count: self.open_link_values().len(),
-            color_stack_fingerprint: self.color_stack_fingerprint,
-            color_stack_count: self.color_stacks.len(),
-            last_position: self.last_position,
-            snap_reference: self.snap_reference,
-            form_fingerprint: self.form_fingerprint,
-            form_count: self.forms.len(),
-            next_form_resource: self.next_form_resource,
-            form_artifact_fingerprint: self.form_artifact_fingerprint,
-            form_artifact_count: self.form_artifacts.len(),
-            return_value: self.return_value,
-            destination_fingerprint: self.destination_fingerprint,
-            destination_count: self.destinations.len(),
-            structure_destination_fingerprint: self.structure_destination_fingerprint,
-            structure_destination_count: self.structure_destinations.len(),
-            outline_fingerprint: self.outline_fingerprint,
-            outline_count: self.outlines.len(),
-            thread_fingerprint: self.thread_fingerprint,
-            thread_count: self.threads.len(),
-            _generation: std::marker::PhantomData,
-        }
-    }
-    #[must_use]
     pub(crate) fn snapshot(&self) -> PdfStateSnapshot<G> {
-        PdfStateSnapshot {
-            cursor: self.cursor(),
-            undo_pos: self.history_head().0,
-            general_root: self.general_root,
-            color_root: self.color_root,
-        }
+        PdfStateSnapshot(Arc::new(self.clone()))
     }
 
-    pub(crate) fn snapshot_is_retained(&self, snapshot: &PdfStateSnapshot<G>) -> bool {
-        let cursor = &snapshot.cursor;
-        cursor.page_count <= self.pages.len()
-            && cursor.font_operation_count <= self.font_operations.len()
-            && cursor.font_resource_count <= self.font_resources.len()
-            && cursor.space_font_name_count <= self.space_font_names.len()
-            && cursor.external_image_count <= self.external_images.len()
-            && cursor.payload_count >= self.payloads.rows.retained_floor()
-            && cursor.payload_count <= self.payloads.len()
-            && cursor.raw_object_count <= self.raw_objects.len()
-            && cursor.document_fragment_count <= self.document_fragments.len()
-            && cursor.page_reservation_count <= self.page_reservations.len()
-            && cursor.annotation_count <= self.annotations.len()
-            && cursor.link_count <= self.links.len()
-            && cursor.color_stack_count <= self.color_stacks.len()
-            && cursor.form_count <= self.forms.len()
-            && cursor.outline_count <= self.outlines.len()
-            && cursor.thread_count <= self.threads.len()
-            && if let Some(transaction) = &self.transaction {
-                snapshot.undo_pos >= transaction.undo_low_water
-                    && snapshot.undo_pos <= transaction.base.undo_pos + self.candidate_undo_len
-                    && cursor.color_undo_pos >= transaction.color_undo_low_water
-                    && cursor.color_undo_pos
-                        <= transaction.base.cursor.color_undo_pos + self.candidate_color_undo_len
-            } else {
-                snapshot.undo_pos >= self.undo_base
-                    && snapshot.undo_pos <= self.undo_base + self.undo_len
-                    && cursor.color_undo_pos >= self.color_undo_base
-                    && cursor.color_undo_pos <= self.color_undo_base + self.color_undo_len
-            }
+    pub(crate) fn snapshot_is_retained(&self, _snapshot: &PdfStateSnapshot<G>) -> bool {
+        true
     }
 
     pub(crate) fn rollback(&mut self, snapshot: PdfStateSnapshot<G>) {
-        let general_root = snapshot.general_root;
-        let color_root = snapshot.color_root;
-        let cursor = snapshot.cursor;
-        assert!(
-            cursor.page_count <= self.pages.len(),
-            "PDF snapshot suffix was discarded"
-        );
-        self.pages.truncate(cursor.page_count);
-        self.enabled = cursor.enabled;
-        self.next_object = cursor.next_object;
-        self.output_parameters = cursor.output_parameters;
-        self.pk_modes
-            .truncate(cursor.pk_mode_row.map_or(0, |row| row + 1));
-        self.pk_mode_row = cursor.pk_mode_row;
-        self.font_operations.truncate(cursor.font_operation_count);
-        self.font_resources.truncate(cursor.font_resource_count);
-        self.fingerprint = cursor.fingerprint;
-        self.general_root = general_root;
-        self.color_root = color_root;
-        if let Some(transaction) = &self.transaction {
-            self.candidate_undo_len = snapshot.undo_pos - transaction.base.undo_pos;
-            self.candidate_color_undo_len =
-                cursor.color_undo_pos - transaction.base.cursor.color_undo_pos;
-        } else {
-            self.undo_len = snapshot.undo_pos - self.undo_base;
-            self.color_undo_len = cursor.color_undo_pos - self.color_undo_base;
-        }
-        self.external_images.truncate(cursor.external_image_count);
-        self.external_image_fingerprint = cursor.external_image_fingerprint;
-        self.raw_objects.truncate(cursor.raw_object_count);
-        self.document_fragments
-            .truncate(cursor.document_fragment_count);
-        self.document_objects = cursor.document_objects;
-        self.catalog_open_actions
-            .truncate(cursor.catalog_open_action_row.map_or(0, |row| row + 1));
-        self.catalog_open_action_row = cursor.catalog_open_action_row;
-        self.action_fingerprint = cursor.action_fingerprint;
-        self.page_reservations
-            .truncate(cursor.page_reservation_count);
-        self.page_reservation_fingerprint = cursor.page_reservation_fingerprint;
-        for name in self
-            .space_font_names
-            .iter()
-            .skip(cursor.space_font_name_count)
-        {
-            if self.space_font_names.base_len.is_some() {
-                self.space_font_name_delta_lookup.remove(name.as_slice());
-            } else {
-                self.space_font_name_lookup.remove(name.as_slice());
-            }
-        }
-        self.space_font_names.truncate(cursor.space_font_name_count);
-        self.current_space_font_name = cursor.current_space_font_name;
-        self.space_font_name_fingerprint = cursor.space_font_name_fingerprint;
-        self.annotations.truncate(cursor.annotation_count);
-        self.annotation_fingerprint = cursor.annotation_fingerprint;
-        self.links.truncate(cursor.link_count);
-        self.link_fingerprint = cursor.link_fingerprint;
-        self.open_link_fingerprint = cursor.open_link_fingerprint;
-        self.color_stacks.truncate(cursor.color_stack_count);
-        self.color_stack_fingerprint = cursor.color_stack_fingerprint;
-        self.last_position = cursor.last_position;
-        self.snap_reference = cursor.snap_reference;
-        self.forms.truncate(cursor.form_count);
-        self.form_fingerprint = cursor.form_fingerprint;
-        self.next_form_resource = cursor.next_form_resource;
-        debug_assert_eq!(self.form_artifacts.len(), cursor.form_artifact_count);
-        self.form_artifact_fingerprint = cursor.form_artifact_fingerprint;
-        self.return_value = cursor.return_value;
-        self.destinations.truncate(cursor.destination_count);
-        self.destination_index.truncate(
-            cursor.destination_count,
-            self.destinations.base_len.is_some(),
-        );
-        self.destination_fingerprint = cursor.destination_fingerprint;
-        self.structure_destinations
-            .truncate(cursor.structure_destination_count);
-        self.structure_destination_index.truncate(
-            cursor.structure_destination_count,
-            self.structure_destinations.base_len.is_some(),
-        );
-        self.structure_destination_fingerprint = cursor.structure_destination_fingerprint;
-        self.outlines.truncate(cursor.outline_count);
-        self.outline_fingerprint = cursor.outline_fingerprint;
-        self.threads.truncate(cursor.thread_count);
-        self.thread_fingerprint = cursor.thread_fingerprint;
-        self.payloads.truncate(cursor.payload_count);
+        *self = snapshot.0.as_ref().clone();
     }
 
     pub(crate) fn set_match(
@@ -4058,24 +2872,17 @@ impl<G> PdfState<G> {
         matched: bool,
     ) {
         let fingerprint = match_fingerprint(&haystack, &captures, slot_count, matched);
-        self.push_general_version(
-            PdfGeneralVersionKey::Match,
-            PdfVersionValue::Match(PdfMatchState {
-                haystack,
-                captures,
-                slot_count,
-                matched,
-                fingerprint,
-            }),
-        );
+        self.match_state = Arc::new(PdfMatchState {
+            haystack,
+            captures,
+            slot_count,
+            matched,
+            fingerprint,
+        });
     }
 
     fn match_state(&self) -> &PdfMatchState {
-        match self.general_version(PdfGeneralVersionKey::Match) {
-            Some(PdfVersionValue::Match(state)) => state,
-            Some(_) => unreachable!("PDF match version key has one value family"),
-            None => &self.match_state,
-        }
+        &self.match_state
     }
 
     pub(crate) fn match_capture(&self, index: u32) -> Option<(u32, &[u8])> {
@@ -4119,27 +2926,12 @@ impl<G> PdfState<G> {
     }
 
     pub(crate) fn form_color_rollback(&self) -> PdfFormColorRollback {
-        PdfFormColorRollback(
-            self.history_head().1,
-            self.color_stack_fingerprint,
-            self.color_root,
-        )
+        PdfFormColorRollback(self.color_stacks.clone(), self.color_stack_fingerprint)
     }
 
     pub(crate) fn rollback_form_colors(&mut self, rollback: PdfFormColorRollback) {
-        let PdfFormColorRollback(undo_len, fingerprint, root) = rollback;
-        let base = self
-            .transaction
-            .as_ref()
-            .map_or(self.color_undo_base, |transaction| {
-                transaction.base.cursor.color_undo_pos
-            });
-        if self.transaction.is_some() {
-            self.candidate_color_undo_len = undo_len - base;
-        } else {
-            self.color_undo_len = undo_len - base;
-        }
-        self.color_root = root;
+        let PdfFormColorRollback(color_stacks, fingerprint) = rollback;
+        self.color_stacks = color_stacks;
         self.color_stack_fingerprint = fingerprint;
     }
 
@@ -4215,42 +3007,34 @@ impl<G> PdfState<G> {
     ) -> Result<PdfColorStackEmission, PdfColorStackApplyError> {
         self.ensure_default_color_stack();
         let row = id as usize;
-        let Some(mode) = self.color_stacks.get(row).map(|stack| stack.mode) else {
+        let Some(stack) = self.color_stacks.get_mut(row) else {
             return Err(PdfColorStackApplyError::Unknown);
         };
-        let mut root = self.materialize_color_runtime(row, target);
+        let mode = stack.mode;
+        let runtime = match target {
+            PdfColorStackTarget::Page => &mut stack.page,
+            PdfColorStackTarget::Form => &mut stack.form,
+        };
         let mutated = match action {
             PdfColorStackAction::Set(bytes) => {
-                root.current = self.store_color_value(bytes.clone());
-                self.push_color_version(row, target, root);
+                runtime.current = bytes.clone();
                 true
             }
             PdfColorStackAction::Push(bytes) => {
-                let candidate = self.transaction.is_some();
-                root.pushed = Some(self.color_push_nodes.push(
-                    PdfColorPushNode {
-                        value: root.current,
-                        previous: root.pushed,
-                    },
-                    candidate,
-                ));
-                root.current = self.store_color_value(bytes.clone());
-                self.push_color_version(row, target, root);
+                let previous = std::mem::replace(&mut runtime.current, bytes.clone());
+                runtime.pushed.push(previous);
                 true
             }
             PdfColorStackAction::Pop => {
-                let node = self
-                    .color_push_nodes
-                    .get(root.pushed.ok_or(PdfColorStackApplyError::Underflow)?)
-                    .expect("PDF color push root is live");
-                root.current = node.value;
-                root.pushed = node.previous;
-                self.push_color_version(row, target, root);
+                runtime.current = runtime
+                    .pushed
+                    .pop()
+                    .ok_or(PdfColorStackApplyError::Underflow)?;
                 true
             }
             PdfColorStackAction::Current => false,
         };
-        let payload = self.color_value(root.current).to_vec();
+        let payload = runtime.current.clone();
         if mutated {
             self.color_stack_fingerprint = append_color_stack_action_fingerprint(
                 self.color_stack_fingerprint,
@@ -4272,13 +3056,13 @@ impl<G> PdfState<G> {
             .iter()
             .enumerate()
             .filter_map(|(id, stack)| {
-                let payload = self.color_current_bytes(id, PdfColorStackTarget::Page);
+                let payload = &stack.page.current;
                 (stack.restore_at_page_start
                     && !payload.is_empty()
-                    && !(id == 0 && payload == b"0 g 0 G"))
+                    && !(id == 0 && payload.as_slice() == b"0 g 0 G"))
                     .then(|| PdfColorStackEmission {
                         mode: stack.mode,
-                        payload: payload.to_vec(),
+                        payload: payload.clone(),
                     })
             })
             .collect()
@@ -4419,16 +3203,6 @@ fn open_link_fingerprint<G>(links: &PdfRows<PdfOpenLink<G>>) -> StateHashFragmen
     let mut hasher = StateHasher::new_exact(0x7064_665f_6f70_6c6e);
     hasher.usize(links.len());
     for link in links.iter() {
-        hasher.u32(link.record.object());
-        hasher.u32(link.nesting_depth);
-    }
-    hasher.finish_fragment()
-}
-
-fn open_link_fingerprint_values<G>(links: &[PdfOpenLink<G>]) -> StateHashFragment {
-    let mut hasher = StateHasher::new_exact(0x7064_665f_6f70_6c6e);
-    hasher.usize(links.len());
-    for link in links {
         hasher.u32(link.record.object());
         hasher.u32(link.nesting_depth);
     }
@@ -4811,10 +3585,13 @@ pub fn profile_pdf_undo_distance(distance: usize) -> PdfUndoDistanceMeasurement 
             .expect("default PDF color stack exists");
     }
 
-    let open = measure_pdf_lifecycle_phase(18, || state.open_candidate_lineage(&base));
+    let mut candidate = PdfState::fork_checkpoint(&base);
+    let open = measure_pdf_lifecycle_phase(18, || {
+        candidate = PdfState::fork_checkpoint(&base);
+    });
     let first_mutation = measure_pdf_lifecycle_phase(2, || {
-        state.set_match(vec![255], Vec::new(), 0, true);
-        state
+        candidate.set_match(vec![255], Vec::new(), 0, true);
+        candidate
             .apply_color_stack(
                 0,
                 PdfColorStackTarget::Page,
@@ -4822,18 +3599,20 @@ pub fn profile_pdf_undo_distance(distance: usize) -> PdfUndoDistanceMeasurement 
             )
             .expect("default PDF color stack exists");
     });
-    let reject = measure_pdf_lifecycle_phase(21, || state.reject_candidate_transaction());
+    let reject = measure_pdf_lifecycle_phase(21, || drop(candidate));
 
-    state.open_candidate_lineage(&base);
-    state.set_match(vec![254], Vec::new(), 0, true);
-    state
+    let mut candidate = PdfState::fork_checkpoint(&base);
+    candidate.set_match(vec![254], Vec::new(), 0, true);
+    candidate
         .apply_color_stack(
             0,
             PdfColorStackTarget::Page,
             &PdfColorStackAction::Set(vec![254]),
         )
         .expect("default PDF color stack exists");
-    let accept = measure_pdf_lifecycle_phase(20, || state.accept_candidate_transaction());
+    let accept = measure_pdf_lifecycle_phase(20, || {
+        state = *candidate;
+    });
 
     PdfUndoDistanceMeasurement {
         accepted_undo_distance: distance,
@@ -4841,17 +3620,7 @@ pub fn profile_pdf_undo_distance(distance: usize) -> PdfUndoDistanceMeasurement 
         first_mutation,
         reject,
         accept,
-        historical_lookup_probes: state
-            .general_index
-            .lookup_probes(state.general_root, PdfGeneralVersionKey::Match.packed())
-            + state.color_index.lookup_probes(
-                state.color_root,
-                PdfGeneralVersionKey::Color {
-                    row: 0,
-                    target: PdfColorStackTarget::Page,
-                }
-                .packed(),
-            ),
+        historical_lookup_probes: 0,
     }
 }
 
@@ -4936,7 +3705,7 @@ pub fn profile_pdf_fork_family(
                     identity.clone(),
                     row as u32 + 1,
                 ));
-                state.destination_index.insert(identity, row, false);
+                Arc::make_mut(&mut state.destination_index).insert(identity, row);
             }
         }
         PdfForkProfileFamily::Threads => {
@@ -4959,12 +3728,10 @@ pub fn profile_pdf_fork_family(
         }
         PdfForkProfileFamily::SpaceFontNames => {
             state.space_font_names.clear();
-            state.space_font_name_lookup.clear();
+            Arc::make_mut(&mut state.space_font_name_lookup).clear();
             for row in 0..rows {
                 let name = format!("space-font-{row:08}").into_bytes();
-                state
-                    .space_font_name_lookup
-                    .insert(name.clone(), row as u32);
+                Arc::make_mut(&mut state.space_font_name_lookup).insert(name.clone(), row as u32);
                 state.space_font_names.push(name);
             }
             state.current_space_font_name = rows.saturating_sub(1) as u32;
@@ -4984,7 +3751,7 @@ pub fn profile_pdf_fork_family(
             }));
         }
         PdfForkProfileFamily::MatchBytes => {
-            state.match_state.haystack = vec![7; rows];
+            Arc::make_mut(&mut state.match_state).haystack = vec![7; rows];
         }
     }
     let mark = state.snapshot();
@@ -4994,8 +3761,8 @@ pub fn profile_pdf_fork_family(
     {
         let _scope = hot_core_allocation_scope(owner);
         for _ in 0..iterations {
-            state.open_candidate_lineage(std::hint::black_box(&mark));
-            state.reject_candidate_transaction();
+            let candidate = PdfState::fork_checkpoint(std::hint::black_box(&mark));
+            drop(candidate);
         }
     }
     let elapsed_ns = start.elapsed().as_nanos();

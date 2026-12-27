@@ -30,9 +30,8 @@ impl PdfThreadRecord {
         &self.beads
     }
 
-    pub(super) fn with_beads(mut self, beads: Vec<PdfThreadBeadRecord>) -> Self {
-        self.beads = beads;
-        self
+    pub(super) fn push_bead(&mut self, bead: PdfThreadBeadRecord) {
+        self.beads.push(bead);
     }
 }
 

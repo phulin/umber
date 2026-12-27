@@ -1589,7 +1589,7 @@ impl<G> Universe<G> {
             },
         )
         .map_err(FormatError::InvalidState)?;
-        self.command_retained.pdf = crate::pdf::PdfStateSlot::Owned(Box::new(pdf));
+        self.command_retained.pdf = Box::new(pdf);
         for (object, owner) in owners {
             self.durable_forms.insert(object, owner);
         }

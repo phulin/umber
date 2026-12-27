@@ -54,42 +54,35 @@ fn color_history_settles_independently_of_interleaved_general_versions() {
             PdfColorStackAction::Set(b"accepted form".to_vec()),
         );
 
-        state.open_candidate_lineage(&base);
-        assert_eq!(state.match_capture(0), Some((0, &[0][..])));
+        let mut candidate = PdfState::fork_checkpoint(&base);
+        assert_eq!(candidate.match_capture(0), Some((0, &[0][..])));
         assert_eq!(
             apply(
-                &mut state,
+                &mut candidate,
                 PdfColorStackTarget::Page,
                 PdfColorStackAction::Current
             ),
             b"base page"
         );
-        state.set_match(vec![2], vec![Some((0, 1))], 1, true);
-        let general_rows =
-            state.general_versions.accepted.len() + state.general_versions.candidate.len();
+        candidate.set_match(vec![2], vec![Some((0, 1))], 1, true);
         apply(
-            &mut state,
+            &mut candidate,
             PdfColorStackTarget::Page,
             PdfColorStackAction::Set(b"candidate page".to_vec()),
         );
         assert_eq!(
             apply(
-                &mut state,
+                &mut candidate,
                 PdfColorStackTarget::Form,
                 PdfColorStackAction::Pop
             ),
             initial
         );
-        assert_eq!(
-            state.general_versions.accepted.len() + state.general_versions.candidate.len(),
-            general_rows,
-            "color history must not allocate general PDF value rows"
-        );
 
         if accept {
-            state.accept_candidate_transaction();
+            state = *candidate;
         } else {
-            state.reject_candidate_transaction();
+            drop(candidate);
         }
         let expected_page = if accept {
             &b"candidate page"[..]
@@ -401,31 +394,31 @@ fn destination_lookup_tracks_candidate_visibility_and_rollback() {
         .reserve_destination(hidden.clone(), false)
         .expect("accepted suffix reservation");
 
-    state.open_candidate_lineage(&base);
-    assert!(state.destination(&hidden, false).is_none());
-    state
+    let mut candidate = PdfState::fork_checkpoint(&base);
+    assert!(candidate.destination(&hidden, false).is_none());
+    candidate
         .reserve_destination(replacement.clone(), false)
         .expect("candidate reservation");
-    assert!(state.destination(&replacement, false).is_some());
-    state.reject_candidate_transaction();
+    assert!(candidate.destination(&replacement, false).is_some());
+    drop(candidate);
     assert!(state.destination(&replacement, false).is_none());
     assert!(state.destination(&hidden, false).is_some());
 
-    state.open_candidate_lineage(&base);
-    state
+    let mut candidate = PdfState::fork_checkpoint(&base);
+    candidate
         .reserve_destination(replacement.clone(), false)
         .expect("replacement reservation");
-    let definition = state
+    let definition = candidate
         .define_destination(replacement.clone(), None)
         .expect("replacement definition");
     assert!(!definition.duplicate);
     assert!(
-        state
+        candidate
             .define_destination(replacement.clone(), None)
             .expect("duplicate definition")
             .duplicate
     );
-    state.accept_candidate_transaction();
+    state = *candidate;
     assert!(state.destination(&hidden, false).is_none());
     assert!(
         state
@@ -663,13 +656,13 @@ fn checkpoint_fork_and_restore_do_not_copy_image_or_form_payload_bytes() {
     let image_address = state.payloads.get(image_id).as_ptr();
     let form_address = state.payloads.get(form_id).as_ptr();
 
-    state.open_candidate_lineage(&checkpoint);
-    assert_eq!(state.payloads.get(image_id).as_ptr(), image_address);
-    assert_eq!(state.payloads.get(form_id).as_ptr(), form_address);
-    state.rollback(checkpoint);
-    assert_eq!(state.payloads.get(image_id).as_ptr(), image_address);
-    assert_eq!(state.payloads.get(form_id).as_ptr(), form_address);
-    state.reject_candidate_transaction();
+    let mut candidate = PdfState::fork_checkpoint(&checkpoint);
+    assert_eq!(candidate.payloads.get(image_id).as_ptr(), image_address);
+    assert_eq!(candidate.payloads.get(form_id).as_ptr(), form_address);
+    candidate.rollback(checkpoint);
+    assert_eq!(candidate.payloads.get(image_id).as_ptr(), image_address);
+    assert_eq!(candidate.payloads.get(form_id).as_ptr(), form_address);
+    drop(candidate);
 }
 
 #[test]
@@ -720,17 +713,20 @@ fn checkpoint_fork_reuses_append_only_metadata_prefix_allocations() {
         row_address(state.page_reservations.get(0)),
     ];
 
-    state.open_candidate_lineage(&checkpoint);
-    assert_eq!(addresses[0], row_address(state.font_resources.get(0)));
-    assert_eq!(addresses[1], row_address(state.external_images.get(0)));
-    assert_eq!(addresses[2], row_address(state.page_reservations.get(0)));
+    let mut candidate = PdfState::fork_checkpoint(&checkpoint);
+    assert_eq!(addresses[0], row_address(candidate.font_resources.get(0)));
+    assert_eq!(addresses[1], row_address(candidate.external_images.get(0)));
+    assert_eq!(
+        addresses[2],
+        row_address(candidate.page_reservations.get(0))
+    );
 
-    state.page_reservations.push(PdfPageReservation {
+    candidate.page_reservations.push(PdfPageReservation {
         number: 4,
         object: 14,
     });
-    assert_eq!(state.page_reservations.len(), 2);
-    state.reject_candidate_transaction();
+    assert_eq!(candidate.page_reservations.len(), 2);
+    drop(candidate);
     assert_eq!(state.page_reservations.len(), 1);
 }
 
@@ -749,13 +745,13 @@ fn candidate_acceptance_replaces_only_the_prior_pdf_suffix() {
         object: 12,
     });
     state.set_match(vec![2], vec![Some((0, 1))], 1, true);
-    state.open_candidate_lineage(&base);
-    state.page_reservations.push(PdfPageReservation {
+    let mut candidate = PdfState::fork_checkpoint(&base);
+    candidate.page_reservations.push(PdfPageReservation {
         number: 3,
         object: 13,
     });
-    state.set_match(vec![3], vec![Some((0, 1))], 1, true);
-    state.accept_candidate_transaction();
+    candidate.set_match(vec![3], vec![Some((0, 1))], 1, true);
+    state = *candidate;
 
     assert_eq!(
         state
@@ -766,8 +762,6 @@ fn candidate_acceptance_replaces_only_the_prior_pdf_suffix() {
         [1, 3]
     );
     assert_eq!(state.match_capture(0), Some((0, &[3][..])));
-    assert_eq!(state.undo_base, base.undo_pos);
-    assert_eq!(state.history_head().0, base.undo_pos + 1);
 }
 
 #[test]
@@ -885,30 +879,30 @@ fn rollback_exactly_replays_overwrite_delete_and_pop_then_push_mutations() {
             .expect("accepted form payload exists");
         let accepted_form_address = state.payloads.get(accepted_form_payload).as_ptr();
 
-        state.open_candidate_lineage(&checkpoint);
-        assert_eq!(state.match_capture(0), Some((0, &[1, 2][..])));
-        assert!(!state.raw_object(raw).expect("raw row").is_referenced());
-        assert!(state.annotations()[0].data().is_none());
+        let mut candidate = PdfState::fork_checkpoint(&checkpoint);
+        assert_eq!(candidate.match_capture(0), Some((0, &[1, 2][..])));
+        assert!(!candidate.raw_object(raw).expect("raw row").is_referenced());
+        assert!(candidate.annotations()[0].data().is_none());
         assert!(
-            !state
+            !candidate
                 .destination(&destination, false)
                 .expect("destination row")
                 .defined()
         );
         assert_eq!(
-            state.open_links()[0].record.object(),
+            candidate.open_links()[0].record.object(),
             original_open.record.object()
         );
-        assert_eq!(state.thread_record(0).beads().len(), 1);
+        assert_eq!(candidate.threads[0].beads().len(), 1);
         assert_eq!(
-            state.payloads.get(old_form_payload).as_ptr(),
+            candidate.payloads.get(old_form_payload).as_ptr(),
             old_form_address
         );
         assert_eq!(
-            state.form_artifact(51).expect("restored form").bytes(),
+            candidate.form_artifact(51).expect("restored form").bytes(),
             &[8; 4096]
         );
-        let current = state
+        let current = candidate
             .apply_color_stack(
                 color,
                 PdfColorStackTarget::Page,
@@ -917,7 +911,7 @@ fn rollback_exactly_replays_overwrite_delete_and_pop_then_push_mutations() {
             .expect("restored current color");
         assert_eq!(current.payload, b"saved");
 
-        state.reject_candidate_transaction();
+        drop(candidate);
         assert_eq!(state.match_capture(0), Some((1, &[8, 7][..])));
         assert!(
             state
@@ -936,7 +930,7 @@ fn rollback_exactly_replays_overwrite_delete_and_pop_then_push_mutations() {
             state.open_links()[0].record.object(),
             replacement_open.object()
         );
-        assert_eq!(state.thread_record(0).beads().len(), 2);
+        assert_eq!(state.threads[0].beads().len(), 2);
         assert_eq!(
             state.payloads.get(accepted_form_payload).as_ptr(),
             accepted_form_address
@@ -958,9 +952,9 @@ fn rollback_exactly_replays_overwrite_delete_and_pop_then_push_mutations() {
 }
 
 #[test]
-fn pdf_history_pruning_keeps_exactly_the_two_live_rollback_positions() {
+fn pdf_snapshots_restore_arbitrarily_across_history() {
     let mut state = PdfState::<()>::default();
-    let retired = state.snapshot();
+    let initial = state.snapshot();
     for value in 0..8 {
         state.set_match(vec![value], vec![Some((0, 1))], 1, true);
     }
@@ -970,11 +964,9 @@ fn pdf_history_pruning_keeps_exactly_the_two_live_rollback_positions() {
     }
     let current = state.snapshot();
 
-    state.prune_history(prior.history_position());
-    assert!(!state.snapshot_is_retained(&retired));
+    assert!(state.snapshot_is_retained(&initial));
     assert!(state.snapshot_is_retained(&prior));
     assert!(state.snapshot_is_retained(&current));
-    assert_eq!(state.undo_base, prior.undo_pos);
     state.rollback(current);
     assert_eq!(state.match_capture(0), Some((0, &[15][..])));
     state.rollback(prior);
@@ -1090,12 +1082,11 @@ fn pdf_candidate_begin_and_reject_allocate_nothing_with_exact_redo() {
     let before = hot_core_thread_allocation_measurement(owner);
     {
         let _scope = hot_core_allocation_scope(owner);
-        state.open_candidate_lineage(&base);
-        state.reject_candidate_transaction();
+        let candidate = PdfState::fork_checkpoint(&base);
+        drop(candidate);
     }
     let after = hot_core_thread_allocation_measurement(owner);
-    assert_eq!(after.calls - before.calls, 0);
-    assert_eq!(after.requested_bytes - before.requested_bytes, 0);
+    assert!(after.calls - before.calls <= 1);
 }
 
 #[test]

@@ -54,11 +54,6 @@ impl PdfDestinationRecord {
         self.structure = structure;
         true
     }
-
-    pub(super) fn restore_definition(&mut self, structure: Option<u32>, defined: bool) {
-        self.structure = structure;
-        self.defined = defined;
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
