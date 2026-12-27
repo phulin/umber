@@ -543,11 +543,11 @@ impl<G> EngineCheckpoint<G> {
         output: &mut crate::OutputLedger,
     ) -> Result<(Universe<G>, MainControl<G>), CheckpointRestoreError> {
         let output_checkpoint = self.output.ok_or(CheckpointRestoreError::Output(
-            tex_state::fork_arena::ForkArenaError::InvalidCheckpoint,
+            crate::canonical_step::OutputLedgerError,
         ))?;
         if !output.can_resume(output_checkpoint) {
             return Err(CheckpointRestoreError::Output(
-                tex_state::fork_arena::ForkArenaError::InvalidCheckpoint,
+                crate::canonical_step::OutputLedgerError,
             ));
         }
         let command_restore = command_owner
@@ -934,7 +934,7 @@ impl<G> EngineCheckpoint<G> {
             .prepare_runtime_checkpoint_after_replay(&self.runtime)
             .map_err(CheckpointRestoreError::Runtime)?;
         let output_checkpoint = self.output.ok_or(CheckpointRestoreError::Output(
-            tex_state::fork_arena::ForkArenaError::InvalidCheckpoint,
+            crate::canonical_step::OutputLedgerError,
         ))?;
         let output = output
             .prepare_replay_restore(output_checkpoint)
@@ -1059,7 +1059,7 @@ pub enum CheckpointRestoreError {
     AttemptSuspended,
     Command(CommandRestoreError),
     Mode(ExecError),
-    Output(tex_state::fork_arena::ForkArenaError),
+    Output(crate::canonical_step::OutputLedgerError),
     Runtime(UniverseError),
 }
 

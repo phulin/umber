@@ -1,9 +1,9 @@
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tex_command::{CommandObserver, CommandSummaryError, ResourceProvider};
 use tex_state::Universe;
-use tex_state::fork_arena::{CheckpointMark, ChunkPool, ForkArena};
 
 use crate::{
     Cancellation, CheckpointSink, EngineBoundary, ExecError, ExecutionBudgetCounters, MainControl,
@@ -62,6 +62,21 @@ impl TerminalRevisionReceipt {
     }
 }
 
+static NEXT_OUTPUT_LEDGER_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Error returned when an output-ledger checkpoint does not belong to this
+/// ledger's live lineage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OutputLedgerError;
+
+impl fmt::Display for OutputLedgerError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("invalid output ledger checkpoint")
+    }
+}
+
+impl std::error::Error for OutputLedgerError {}
+
 /// Publication and retry state shared by cold and incremental revisions.
 ///
 /// `MainControl` owns atomic semantic rollback. This ledger owns everything
@@ -69,33 +84,27 @@ impl TerminalRevisionReceipt {
 /// capture, exact resource registration, authoritative absence, and the
 /// monotonic suspension serial.
 pub struct OutputLedger {
-    pool: ChunkPool<crate::PreparedDviPage>,
-    pages: ForkArena<crate::PreparedDviPage, OutputLane>,
-    prepared_page_count: usize,
-    accepted_head_count: Option<usize>,
+    owner: u64,
+    lineage_epoch: u64,
+    accepted_prefixes: Vec<(u64, usize)>,
+    pages: Vec<Arc<crate::PreparedDviPage>>,
+    detached_accepted: Option<(
+        u64,
+        Vec<(u64, usize)>,
+        usize,
+        Vec<Arc<crate::PreparedDviPage>>,
+    )>,
     job_start_committed: bool,
     suspension_serial: u64,
     terminal_step: Option<MainControlStep>,
     terminal_closed: bool,
 }
 
-pub(crate) enum OutputLane {}
-
-// Prepared pages own output plans and effects, not child lists in this ledger.
-impl tex_state::fork_arena::RegionValue<OutputLane> for crate::PreparedDviPage {
-    fn visit_region_lists(
-        &self,
-        _visit: &mut dyn FnMut(tex_state::fork_arena::ArenaListId<OutputLane>),
-    ) {
-    }
-
-    fn rebrand_region_lists(&mut self, _destination_arena: u32) {}
-}
-
 /// Fixed rooted coordinate into the one accepted output lineage.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OutputLedgerCheckpoint {
-    mark: CheckpointMark<OutputLane>,
+    owner: u64,
+    epoch: u64,
     prepared_page_count: usize,
 }
 
@@ -114,8 +123,8 @@ impl fmt::Debug for OutputLedger {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("OutputLedger")
-            .field("prepared_dvi_pages", &self.prepared_page_count)
-            .field("candidate", &self.accepted_head_count.is_some())
+            .field("prepared_dvi_pages", &self.pages.len())
+            .field("candidate", &self.detached_accepted.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -124,10 +133,11 @@ impl OutputLedger {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            pool: ChunkPool::default(),
-            pages: ForkArena::new(),
-            prepared_page_count: 0,
-            accepted_head_count: None,
+            owner: NEXT_OUTPUT_LEDGER_ID.fetch_add(1, Ordering::Relaxed),
+            lineage_epoch: NEXT_OUTPUT_LEDGER_ID.fetch_add(1, Ordering::Relaxed),
+            accepted_prefixes: Vec::new(),
+            pages: Vec::new(),
+            detached_accepted: None,
             job_start_committed: false,
             suspension_serial: 0,
             terminal_step: None,
@@ -135,30 +145,58 @@ impl OutputLedger {
         }
     }
 
-    pub(crate) fn can_resume(&self, checkpoint: OutputLedgerCheckpoint) -> bool {
-        self.accepted_head_count.is_none()
-            && checkpoint.prepared_page_count <= self.prepared_page_count
-            && self.pages.can_begin_checkpoint_candidate(checkpoint.mark)
+    fn matches_accepted_lineage(&self, checkpoint: OutputLedgerCheckpoint) -> bool {
+        checkpoint.owner == self.owner
+            && checkpoint.prepared_page_count <= self.pages.len()
+            && (checkpoint.epoch == self.lineage_epoch
+                || self.accepted_prefixes.iter().any(|&(epoch, limit)| {
+                    epoch == checkpoint.epoch && checkpoint.prepared_page_count <= limit
+                }))
     }
 
-    /// Rewinds this sole output owner to a retained whole-chunk boundary.
+    pub(crate) fn can_resume(&self, checkpoint: OutputLedgerCheckpoint) -> bool {
+        self.detached_accepted.is_none() && self.matches_accepted_lineage(checkpoint)
+    }
+
+    /// Rewinds this sole output owner to a retained checkpoint boundary.
     pub(crate) fn resume(
         &mut self,
         checkpoint: OutputLedgerCheckpoint,
-    ) -> Result<(), tex_state::fork_arena::ForkArenaError> {
+    ) -> Result<(), OutputLedgerError> {
         if !self.can_resume(checkpoint) {
-            return Err(tex_state::fork_arena::ForkArenaError::InvalidCheckpoint);
+            return Err(OutputLedgerError);
         }
-        let accepted_head_count = self.prepared_page_count;
-        self.pages
-            .begin_checkpoint_candidate(&mut self.pool, checkpoint.mark)?;
-        self.accepted_head_count = Some(accepted_head_count);
-        self.prepared_page_count = checkpoint.prepared_page_count;
+        let prior_epoch = self.lineage_epoch;
+        let prior_prefixes = self.accepted_prefixes.clone();
+        let detached = self.pages.split_off(checkpoint.prepared_page_count);
+        for (_, limit) in &mut self.accepted_prefixes {
+            *limit = (*limit).min(checkpoint.prepared_page_count);
+        }
+        self.accepted_prefixes
+            .push((prior_epoch, checkpoint.prepared_page_count));
+        self.lineage_epoch = NEXT_OUTPUT_LEDGER_ID.fetch_add(1, Ordering::Relaxed);
+        self.detached_accepted = Some((
+            prior_epoch,
+            prior_prefixes,
+            checkpoint.prepared_page_count,
+            detached,
+        ));
         self.job_start_committed = true;
         self.suspension_serial = 0;
         self.terminal_step = None;
         self.terminal_closed = false;
         Ok(())
+    }
+
+    fn validates_rewind(&self, checkpoint: OutputLedgerCheckpoint) -> bool {
+        if checkpoint.owner != self.owner || checkpoint.prepared_page_count > self.pages.len() {
+            return false;
+        }
+        if let Some((_, _, base_len, _)) = &self.detached_accepted {
+            checkpoint.prepared_page_count >= *base_len && self.matches_accepted_lineage(checkpoint)
+        } else {
+            self.matches_accepted_lineage(checkpoint)
+        }
     }
 
     /// Rewinds the current candidate output lineage to a whole-checkpoint
@@ -168,39 +206,27 @@ impl OutputLedger {
     pub(crate) fn rewind(
         &mut self,
         checkpoint: OutputLedgerCheckpoint,
-    ) -> Result<(), tex_state::fork_arena::ForkArenaError> {
-        if self.accepted_head_count.is_some() {
-            self.pages
-                .restore_current_checkpoint(&mut self.pool, checkpoint.mark)?;
-            self.prepared_page_count = checkpoint.prepared_page_count;
-            self.job_start_committed = true;
-            self.suspension_serial = 0;
-            self.terminal_step = None;
-            self.terminal_closed = false;
-            Ok(())
-        } else {
-            self.pages
-                .restore_accepted_checkpoint(&mut self.pool, checkpoint.mark)?;
-            self.prepared_page_count = checkpoint.prepared_page_count;
-            self.job_start_committed = true;
-            self.suspension_serial = 0;
-            self.terminal_step = None;
-            self.terminal_closed = false;
-            Ok(())
+    ) -> Result<(), OutputLedgerError> {
+        if !self.validates_rewind(checkpoint) {
+            return Err(OutputLedgerError);
         }
+        self.pages.truncate(checkpoint.prepared_page_count);
+        for (_, limit) in &mut self.accepted_prefixes {
+            *limit = (*limit).min(checkpoint.prepared_page_count);
+        }
+        self.job_start_committed = true;
+        self.suspension_serial = 0;
+        self.terminal_step = None;
+        self.terminal_closed = false;
+        Ok(())
     }
 
     pub(crate) fn prepare_replay_restore(
         &self,
         checkpoint: OutputLedgerCheckpoint,
-    ) -> Result<PreparedOutputReplayRestore, tex_state::fork_arena::ForkArenaError> {
-        let mark_valid = if self.accepted_head_count.is_some() {
-            self.pages.validates_checkpoint(checkpoint.mark)
-        } else {
-            self.pages.can_begin_checkpoint_candidate(checkpoint.mark)
-        };
-        if checkpoint.prepared_page_count > self.prepared_page_count || !mark_valid {
-            return Err(tex_state::fork_arena::ForkArenaError::InvalidCheckpoint);
+    ) -> Result<PreparedOutputReplayRestore, OutputLedgerError> {
+        if !self.validates_rewind(checkpoint) {
+            return Err(OutputLedgerError);
         }
         Ok(PreparedOutputReplayRestore {
             ledger: std::ptr::from_ref(self) as usize,
@@ -211,55 +237,36 @@ impl OutputLedger {
     pub(crate) fn apply_prepared_replay_restore(
         &mut self,
         prepared: PreparedOutputReplayRestore,
-    ) -> Result<(), tex_state::fork_arena::ForkArenaError> {
+    ) -> Result<(), OutputLedgerError> {
         if prepared.ledger != std::ptr::from_ref(self) as usize {
-            return Err(tex_state::fork_arena::ForkArenaError::InvalidCheckpoint);
+            return Err(OutputLedgerError);
         }
         self.rewind(prepared.checkpoint)
     }
 
     pub(crate) fn checkpoint(&mut self) -> OutputLedgerCheckpoint {
-        let boundary = self
-            .pages
-            .seal_boundary(&mut self.pool)
-            .expect("output checkpoint retires every page builder");
-        let mark = self
-            .pages
-            .checkpoint_mark(boundary)
-            .expect("output checkpoint names the just-sealed boundary");
         OutputLedgerCheckpoint {
-            mark,
-            prepared_page_count: self.prepared_page_count,
+            owner: self.owner,
+            epoch: self.lineage_epoch,
+            prepared_page_count: self.pages.len(),
         }
     }
 
     #[doc(hidden)]
     pub fn accept_checkpoint_candidate(&mut self) {
-        if self.accepted_head_count.take().is_none() {
-            return;
-        }
-        let boundary = self
-            .pages
-            .seal_boundary(&mut self.pool)
-            .expect("accepted output has no live page builder");
-        self.pages
-            .accept_checkpoint_candidate(&mut self.pool, boundary)
-            .expect("accepted output settles its sole current lineage");
+        self.detached_accepted = None;
     }
 
     #[doc(hidden)]
     pub fn reject_checkpoint_candidate(&mut self) {
-        let Some(accepted_head_count) = self.accepted_head_count.take() else {
+        let Some((prior_epoch, prior_prefixes, base_len, detached)) = self.detached_accepted.take()
+        else {
             return;
         };
-        let boundary = self
-            .pages
-            .seal_boundary(&mut self.pool)
-            .expect("rejected output has no live page builder");
-        self.pages
-            .reject_checkpoint_candidate(&mut self.pool, boundary)
-            .expect("rejected output reattaches its sole prior lineage");
-        self.prepared_page_count = accepted_head_count;
+        self.pages.truncate(base_len);
+        self.pages.extend(detached);
+        self.lineage_epoch = prior_epoch;
+        self.accepted_prefixes = prior_prefixes;
     }
 
     fn collect_prepared_pages<G>(&mut self, control: &mut MainControl<G>) {
@@ -267,18 +274,7 @@ impl OutputLedger {
         if prepared.is_empty() {
             return;
         }
-        let added = prepared.len();
-        let mut builder = self
-            .pages
-            .begin_builder(&mut self.pool)
-            .expect("output collection owns the sole page builder");
-        for page in prepared {
-            builder
-                .push(page)
-                .expect("prepared output page fits the fixed-chunk arena");
-        }
-        let _ = builder.finish();
-        self.prepared_page_count = self.prepared_page_count.saturating_add(added);
+        self.pages.extend(prepared.into_iter().map(Arc::new));
     }
 
     #[must_use]
@@ -328,17 +324,10 @@ impl OutputLedger {
             return Err(crate::EngineCompletionError::TerminalRevisionUnavailable);
         }
         self.collect_prepared_pages(control);
-        let output_checkpoint = self.checkpoint();
-        self.pages
-            .visit_checkpoint_values(
-                &self.pool,
-                output_checkpoint.mark,
-                &mut |page: &crate::PreparedDviPage| {
-                    visit(page.plan());
-                },
-            )
-            .expect("terminal output visits its sealed accepted/current lineage");
-        Ok(self.prepared_page_count)
+        for page in &self.pages {
+            visit(page.plan());
+        }
+        Ok(self.pages.len())
     }
 
     /// Closes all executor-owned output ledgers after a terminal committed
@@ -384,18 +373,17 @@ impl OutputLedger {
             .artifact_publications()
             .get(artifact_base..)
             .ok_or(crate::EngineCompletionError::ArtifactPublicationCount)?;
-        let output_checkpoint = self.checkpoint();
         let completion = crate::DetachedEngineCompletion::capture_borrowed_pages(
             effect_base,
             effects,
             stream_open_contexts,
             artifacts.to_vec(),
             artifact_publications,
-            self.prepared_page_count,
+            self.pages.len(),
             |visit| {
-                self.pages
-                    .visit_checkpoint_values(&self.pool, output_checkpoint.mark, visit)
-                    .expect("terminal output visits its sealed accepted/current lineage");
+                for page in &self.pages {
+                    visit(page);
+                }
             },
             pdf,
         )?;
@@ -422,18 +410,17 @@ impl OutputLedger {
         let (effects, stream_open_contexts) = world.detached_effect_records();
         let artifacts = world.committed_artifacts();
         let artifact_publications = world.artifact_publications();
-        let output_checkpoint = self.checkpoint();
         crate::DetachedEngineCompletion::capture_borrowed_pages(
             effect_base,
             effects,
             stream_open_contexts,
             artifacts.to_vec(),
             artifact_publications,
-            self.prepared_page_count,
+            self.pages.len(),
             |visit| {
-                self.pages
-                    .visit_checkpoint_values(&self.pool, output_checkpoint.mark, visit)
-                    .expect("checkpoint output visits its sealed accepted/current lineage");
+                for page in &self.pages {
+                    visit(page);
+                }
             },
             None,
         )
