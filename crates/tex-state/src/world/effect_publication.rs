@@ -108,8 +108,6 @@ impl World {
         output_attempt: EffectOutputAttemptId,
         recursive_receipt: Option<PageOutputPublicationReceiptId>,
     ) {
-        self.detached
-            .reserve_effect_publication_disposition(self.effect_publication_dispositions.len() + 1);
         Arc::make_mut(&mut self.effect_publication_dispositions).push(
             EffectPublicationDisposition::new(rejected, winner, output_attempt, recursive_receipt),
         );

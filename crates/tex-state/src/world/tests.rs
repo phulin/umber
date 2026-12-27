@@ -419,7 +419,7 @@ fn pending_page_effect_visit_does_not_revisit_committed_prefixes() {
 }
 
 #[test]
-fn checkpoint_candidate_rejects_or_promotes_one_flat_world_suffix() {
+fn checkpoint_fork_isolates_candidate_and_accepted_world_suffix() {
     let mut world = World::memory();
     world
         .begin_retained_session()
@@ -428,9 +428,9 @@ fn checkpoint_candidate_rejects_or_promotes_one_flat_world_suffix() {
     let mark = world.snapshot();
     world.record_special("accepted", vec![1]);
 
-    let tail = world.begin_checkpoint_candidate(&mark);
-    world.record_special("rejected", vec![2]);
-    world.reject_checkpoint_candidate(&mark, tail);
+    let mut rejected = world.fork_for_candidate(&mark);
+    rejected.record_special("rejected", vec![2]);
+    drop(rejected);
     let labels = world
         .effect_records()
         .iter()
@@ -441,10 +441,9 @@ fn checkpoint_candidate_rejects_or_promotes_one_flat_world_suffix() {
         .collect::<Vec<_>>();
     assert_eq!(labels, ["root", "accepted"]);
 
-    let tail = world.begin_checkpoint_candidate(&mark);
-    world.record_special("promoted", vec![3]);
-    world.accept_checkpoint_candidate(tail);
-    let labels = world
+    let mut promoted = world.fork_for_candidate(&mark);
+    promoted.record_special("promoted", vec![3]);
+    let labels = promoted
         .effect_records()
         .iter()
         .filter_map(|effect| match effect {
@@ -590,191 +589,39 @@ fn repeated_stream_candidate_accept_and_reject_restore_positions_and_scalars() {
     );
     let accepted_head = world.snapshot();
 
-    let tail = world.begin_checkpoint_candidate(&root);
-    assert_eq!(world.next_random_u64(), accepted_random);
-    assert_eq!(world.pdf_random_seed(), 17);
+    let mut candidate = world.fork_for_candidate(&root);
+    assert_eq!(candidate.next_random_u64(), accepted_random);
+    assert_eq!(candidate.pdf_random_seed(), 17);
     assert_eq!(
-        world.read_stream_line(StreamSlot::new(0)).expect("read"),
+        candidate
+            .read_stream_line(StreamSlot::new(0))
+            .expect("read"),
         Some("two".to_owned())
     );
-    world.open_out(StreamSlot::new(0), "candidate-rejected.out");
-    world.reject_checkpoint_candidate(&root, tail);
+    candidate.open_out(StreamSlot::new(0), "candidate-rejected.out");
+    drop(candidate);
     assert_eq!(world.snapshot(), accepted_head);
 
-    let tail = world.begin_checkpoint_candidate(&root);
+    let mut promoted_world = world.fork_for_candidate(&root);
     assert_eq!(
-        world.read_stream_line(StreamSlot::new(0)).expect("read"),
+        promoted_world
+            .read_stream_line(StreamSlot::new(0))
+            .expect("read"),
         Some("two".to_owned())
     );
-    world.open_out(StreamSlot::new(0), "candidate-accepted.out");
-    world.set_pdf_random_seed(314);
-    world.set_pdf_time_micros(27_000);
-    world.accept_checkpoint_candidate(tail);
-    let promoted = world.snapshot();
-    assert_eq!(world.pdf_random_seed(), 314);
+    promoted_world.open_out(StreamSlot::new(0), "candidate-accepted.out");
+    promoted_world.set_pdf_random_seed(314);
+    promoted_world.set_pdf_time_micros(27_000);
+    let promoted = promoted_world.snapshot();
+    assert_eq!(promoted_world.pdf_random_seed(), 314);
 
-    let tail = world.begin_checkpoint_candidate(&promoted);
+    let mut second = promoted_world.fork_for_candidate(&promoted);
     assert_eq!(
-        world.read_stream_line(StreamSlot::new(0)).expect("read"),
+        second.read_stream_line(StreamSlot::new(0)).expect("read"),
         Some("three".to_owned())
     );
-    world.reject_checkpoint_candidate(&promoted, tail);
-    assert_eq!(world.snapshot(), promoted);
-}
-
-#[test]
-fn checkpoint_candidate_reuses_detached_storage_and_moves_owned_payloads() {
-    let mut world = World::memory();
-    world
-        .begin_retained_session()
-        .expect("test World becomes rollback-capable");
-    let root = world.snapshot();
-
-    for slot in 0..16 {
-        let path = format!("stream-{slot}.tex");
-        world
-            .set_memory_file(&path, format!("line-{slot}\n").into_bytes())
-            .expect("stream input is seeded");
-        world
-            .open_in(StreamSlot::new(slot), &path)
-            .expect("stream input opens");
-        world.open_out(StreamSlot::new(slot), format!("stream-{slot}.out"));
-    }
-    for index in 0..64 {
-        world.record_special(format!("effect-{index}"), vec![index as u8; 32]);
-        world.record_shell_escape(format!("command-{index}"));
-        world
-            .record_input_dependency(
-                format!("dependency-{index}.tex"),
-                InputDependencyOutcome::Missing,
-                InputDependencyAccess::AuthoritativeProbe,
-            )
-            .expect("dependency is recorded");
-    }
-    for slot in 0..16 {
-        assert_eq!(
-            world
-                .read_stream_line(StreamSlot::new(slot))
-                .expect("stream input reads"),
-            Some(format!("line-{slot}"))
-        );
-    }
-    let publication = world.reserve_effect_publication();
-    world.claim_effect_publication(0..world.effects.len(), publication);
-    let output_attempt = world.allocate_effect_output_attempt();
-    world.commit_effect_publication_winner(None, publication, output_attempt, None);
-    for index in 0..8 {
-        let bytes = vec![index as u8; 128];
-        let hash = ContentHash::for_domain(ContentDomain::Artifact, &bytes);
-        let reservation = world.reserve_artifact_publication_at(0);
-        world.record_artifact_commit(
-            hash,
-            bytes.into(),
-            ArtifactRenderProvenance::live(Vec::new(), Vec::new()),
-            Vec::new(),
-            reservation,
-        );
-    }
-
-    let accepted = world.snapshot();
-    let warmed_capacities = world.detached.capacities();
-    let artifact_hashes = world
-        .committed_artifacts()
-        .iter()
-        .map(CommittedArtifact::hash)
-        .collect::<Vec<_>>();
-    let effect_payload = world
-        .effects
-        .iter()
-        .find_map(|record| match record {
-            EffectRecord::Special { payload, .. } => Some(payload.as_ptr()),
-            _ => None,
-        })
-        .expect("special payload exists");
-    let input_path = Arc::as_ptr(&world.inputs[0].path);
-    let artifact_bytes = world.committed_artifacts[0].bytes().as_ptr();
-
-    let tail = world.begin_checkpoint_candidate(&root);
-    assert_eq!(world.detached.capacities(), warmed_capacities);
-    assert_eq!(world.detached.effects.len(), accepted.effect_len);
-    assert_eq!(world.detached.inputs.len(), accepted.input_len);
-    assert_eq!(world.detached.committed_artifacts.len(), 8);
-    assert_eq!(
-        world
-            .detached
-            .committed_artifacts
-            .iter()
-            .map(CommittedArtifact::hash)
-            .collect::<Vec<_>>(),
-        artifact_hashes
-    );
-    assert_eq!(
-        world
-            .detached
-            .effects
-            .iter()
-            .find_map(|record| match record {
-                EffectRecord::Special { payload, .. } => Some(payload.as_ptr()),
-                _ => None,
-            })
-            .expect("detached special payload exists"),
-        effect_payload
-    );
-    assert_eq!(Arc::as_ptr(&world.detached.inputs[0].path), input_path);
-    assert_eq!(
-        world.detached.committed_artifacts[0].bytes().as_ptr(),
-        artifact_bytes
-    );
-
-    world.record_special("rejected", vec![255; 32]);
-    world.reject_checkpoint_candidate(&root, tail);
-    assert_eq!(world.snapshot(), accepted);
-    assert_eq!(
-        world
-            .committed_artifacts()
-            .iter()
-            .map(CommittedArtifact::hash)
-            .collect::<Vec<_>>(),
-        artifact_hashes
-    );
-    assert!(world.detached.is_empty());
-    assert_eq!(world.detached.capacities(), warmed_capacities);
-    assert_eq!(
-        world
-            .effects
-            .iter()
-            .find_map(|record| match record {
-                EffectRecord::Special { payload, .. } => Some(payload.as_ptr()),
-                _ => None,
-            })
-            .expect("restored special payload exists"),
-        effect_payload
-    );
-    assert_eq!(Arc::as_ptr(&world.inputs[0].path), input_path);
-    assert_eq!(
-        world.committed_artifacts[0].bytes().as_ptr(),
-        artifact_bytes
-    );
-
-    let fork = world.fork_checkpoint(&accepted);
-    assert_eq!(fork.artifact_pos(), world.artifact_pos());
-    assert!(fork.committed_artifacts().is_empty());
-    assert_eq!(
-        world
-            .committed_artifacts()
-            .iter()
-            .map(CommittedArtifact::hash)
-            .collect::<Vec<_>>(),
-        artifact_hashes,
-        "forking must leave the source publication history intact"
-    );
-
-    let tail = world.begin_checkpoint_candidate(&root);
-    world.record_special("accepted", vec![127; 32]);
-    world.accept_checkpoint_candidate(tail);
-    assert!(world.detached.is_empty());
-    assert!(world.committed_artifacts().is_empty());
-    assert_eq!(world.detached.capacities(), warmed_capacities);
+    drop(second);
+    assert_eq!(promoted_world.snapshot(), promoted);
 }
 
 #[test]

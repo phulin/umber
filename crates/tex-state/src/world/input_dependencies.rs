@@ -81,8 +81,6 @@ impl World {
     }
 
     fn journal_input_dependency(&mut self, path: &Path) {
-        self.detached
-            .reserve_input_dependency(self.input_dependency_journal.len() + 1);
         let previous = self.input_dependencies.get(path).cloned();
         let path = self
             .input_dependencies

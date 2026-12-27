@@ -40,7 +40,7 @@ use crate::shipout_scratch::{
 use crate::source_map::{SourceMap, SourceMapMark};
 use crate::stores::{AcceptedStateCoreTail, StateCore, StateCoreRetirement};
 use crate::token::TokenWord;
-use crate::world::{AcceptedWorldTail, World, WorldSnapshot};
+use crate::world::World;
 use smallvec::SmallVec;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -222,8 +222,6 @@ impl<G> Default for PrimitiveRegistry<G> {
 struct CheckpointStateCandidate<G> {
     generation: GenerationCursor,
     core: AcceptedStateCoreTail<G>,
-    world_mark: WorldSnapshot,
-    world: AcceptedWorldTail,
 }
 
 /// Coarse generation owner plus every runtime root needed by an aggregate
@@ -1063,10 +1061,10 @@ impl<G> Universe<G> {
             .page
             .fork_checkpoint(&checkpoint.page)
             .expect("prevalidated page checkpoint can fork");
-        let world_tail = self
+        let world = self
             .command_retained
             .world
-            .begin_checkpoint_candidate(&checkpoint.world);
+            .fork_for_candidate(&checkpoint.world);
         let dependencies = self
             .command_retained
             .dependencies
@@ -1083,7 +1081,6 @@ impl<G> Universe<G> {
             .core
             .take()
             .expect("validated source owns its state core");
-        let world = std::mem::take(&mut self.command_retained.world);
         let destination_owner = core.generation_owner();
         let pdf = self.command_retained.pdf.take_candidate(&checkpoint.pdf);
         let fork = Self {
@@ -1111,8 +1108,6 @@ impl<G> Universe<G> {
             checkpoint_candidate: Some(CheckpointStateCandidate {
                 generation: checkpoint.generation,
                 core: core_tail,
-                world_mark: checkpoint.world.clone(),
-                world: world_tail,
             }),
             provenance_demand: self.provenance_demand,
             provenance_budgets: self.provenance_budgets,
@@ -1132,10 +1127,6 @@ impl<G> Universe<G> {
             // Normal settlement always arrives here exactly once.
             return;
         };
-        candidate
-            .command_retained
-            .world
-            .reject_checkpoint_candidate(&transaction.world_mark, transaction.world);
         let mut core = candidate
             .core
             .take()
@@ -1143,7 +1134,6 @@ impl<G> Universe<G> {
         core.reject_checkpoint_candidate(transaction.generation, transaction.core)
             .expect("validated candidate state can undo and redo");
         self.core = Some(core);
-        self.command_retained.world = std::mem::take(&mut candidate.command_retained.world);
         self.command_retained
             .pdf
             .return_rejected(&mut candidate.command_retained.pdf);
@@ -1158,9 +1148,6 @@ impl<G> Universe<G> {
             .as_mut()
             .expect("the current lineage owns the direct state core")
             .accept_checkpoint_candidate(transaction.core);
-        self.command_retained
-            .world
-            .accept_checkpoint_candidate(transaction.world);
         self.command_retained.pdf.commit_candidate();
     }
 

@@ -1856,146 +1856,6 @@ enum EffectCounterUndo {
     },
 }
 
-#[derive(Debug)]
-struct AcceptedEffectCounterWrite {
-    undo: EffectCounterUndo,
-    after: Option<u64>,
-}
-
-#[derive(Debug)]
-struct AcceptedInputDependencyWrite {
-    path: Arc<Path>,
-    previous: Option<InputDependency>,
-    after: Option<InputDependency>,
-}
-
-/// Whole World chunks detached from the accepted head while one rooted
-/// candidate owns the mutable timeline.
-pub(crate) struct AcceptedWorldTail {
-    head: WorldSnapshot,
-    input_identities: crate::identity::AcceptedIdentityTail,
-}
-
-#[derive(Debug, Default)]
-struct DetachedWorldStorage {
-    effects: Vec<EffectRecord>,
-    effect_sequences: Vec<EffectSequence>,
-    effect_publications: Vec<Option<EffectPublicationId>>,
-    effect_publication_record_ordinals: Vec<Option<EffectPublicationRecordOrdinal>>,
-    effect_domains: Vec<EffectDomain>,
-    effect_semantic_record_ordinals: Vec<EffectSemanticRecordOrdinal>,
-    effect_placement_intra_orders: Vec<EffectPlacementIntraOrder>,
-    effect_publication_dispositions: Vec<EffectPublicationDisposition>,
-    effect_counters: Vec<AcceptedEffectCounterWrite>,
-    inputs: Vec<InputRecord>,
-    input_dependencies: Vec<AcceptedInputDependencyWrite>,
-    shell_escapes: Vec<ShellEscapeRecord>,
-    committed_artifacts: Vec<CommittedArtifact>,
-    artifact_publications: Vec<ArtifactPublicationRecord>,
-    stream_open_contexts: Vec<Option<String>>,
-}
-
-impl DetachedWorldStorage {
-    fn is_empty(&self) -> bool {
-        self.effects.is_empty()
-            && self.effect_sequences.is_empty()
-            && self.effect_publications.is_empty()
-            && self.effect_publication_record_ordinals.is_empty()
-            && self.effect_domains.is_empty()
-            && self.effect_semantic_record_ordinals.is_empty()
-            && self.effect_placement_intra_orders.is_empty()
-            && self.effect_publication_dispositions.is_empty()
-            && self.effect_counters.is_empty()
-            && self.inputs.is_empty()
-            && self.input_dependencies.is_empty()
-            && self.shell_escapes.is_empty()
-            && self.committed_artifacts.is_empty()
-            && self.artifact_publications.is_empty()
-            && self.stream_open_contexts.is_empty()
-    }
-
-    fn reserve_effect(&mut self, needed: usize) {
-        Self::reserve_to(&mut self.effects, needed);
-        Self::reserve_to(&mut self.effect_sequences, needed);
-        Self::reserve_to(&mut self.effect_publications, needed);
-        Self::reserve_to(&mut self.effect_publication_record_ordinals, needed);
-        Self::reserve_to(&mut self.effect_domains, needed);
-        Self::reserve_to(&mut self.effect_semantic_record_ordinals, needed);
-        Self::reserve_to(&mut self.effect_placement_intra_orders, needed);
-        Self::reserve_to(&mut self.stream_open_contexts, needed);
-    }
-
-    fn reserve_effect_publication_disposition(&mut self, needed: usize) {
-        Self::reserve_to(&mut self.effect_publication_dispositions, needed);
-    }
-
-    fn reserve_effect_counter(&mut self, needed: usize) {
-        Self::reserve_to(&mut self.effect_counters, needed);
-    }
-
-    fn reserve_input(&mut self, needed: usize) {
-        Self::reserve_to(&mut self.inputs, needed);
-    }
-
-    fn reserve_input_dependency(&mut self, needed: usize) {
-        Self::reserve_to(&mut self.input_dependencies, needed);
-    }
-
-    fn reserve_shell_escape(&mut self, needed: usize) {
-        Self::reserve_to(&mut self.shell_escapes, needed);
-    }
-
-    fn reserve_artifact(&mut self, needed: usize) {
-        Self::reserve_to(&mut self.committed_artifacts, needed);
-        Self::reserve_to(&mut self.artifact_publications, needed);
-    }
-
-    fn reserve_to<T>(values: &mut Vec<T>, needed: usize) {
-        if values.capacity() < needed {
-            values.reserve(needed.saturating_sub(values.len()));
-        }
-    }
-
-    fn clear(&mut self) {
-        self.effects.clear();
-        self.effect_sequences.clear();
-        self.effect_publications.clear();
-        self.effect_publication_record_ordinals.clear();
-        self.effect_domains.clear();
-        self.effect_semantic_record_ordinals.clear();
-        self.effect_placement_intra_orders.clear();
-        self.effect_publication_dispositions.clear();
-        self.effect_counters.clear();
-        self.inputs.clear();
-        self.input_dependencies.clear();
-        self.shell_escapes.clear();
-        self.committed_artifacts.clear();
-        self.artifact_publications.clear();
-        self.stream_open_contexts.clear();
-    }
-
-    #[cfg(test)]
-    fn capacities(&self) -> [usize; 15] {
-        [
-            self.effects.capacity(),
-            self.effect_sequences.capacity(),
-            self.effect_publications.capacity(),
-            self.effect_publication_record_ordinals.capacity(),
-            self.effect_domains.capacity(),
-            self.effect_semantic_record_ordinals.capacity(),
-            self.effect_placement_intra_orders.capacity(),
-            self.effect_publication_dispositions.capacity(),
-            self.effect_counters.capacity(),
-            self.inputs.capacity(),
-            self.input_dependencies.capacity(),
-            self.shell_escapes.capacity(),
-            self.committed_artifacts.capacity(),
-            self.artifact_publications.capacity(),
-            self.stream_open_contexts.capacity(),
-        ]
-    }
-}
-
 #[derive(Debug, Eq, PartialEq)]
 struct AcceptedInputBlock {
     parent: Option<Arc<Self>>,
@@ -2244,7 +2104,6 @@ pub struct World {
     execution_trace: Vec<ExecutionTraceEvent>,
     unavailable_memory_outputs: BTreeSet<PathBuf>,
     stream_open_contexts: Arc<Vec<Option<String>>>,
-    detached: DetachedWorldStorage,
     reachable_state_identity: Option<WorldReachableStateIdentity>,
 }
 
@@ -2627,10 +2486,6 @@ impl PageOutputPublicationReceipt {
 
 impl Clone for World {
     fn clone(&self) -> Self {
-        assert!(
-            self.detached.is_empty(),
-            "a forked World transaction cannot be cloned"
-        );
         Self {
             backend: self.backend.clone(),
             accepted_effects: self.accepted_effects.clone(),
@@ -2696,7 +2551,6 @@ impl Clone for World {
             execution_trace: self.execution_trace.clone(),
             unavailable_memory_outputs: self.unavailable_memory_outputs.clone(),
             stream_open_contexts: self.stream_open_contexts.clone(),
-            detached: DetachedWorldStorage::default(),
             reachable_state_identity: self.reachable_state_identity,
         }
     }
@@ -2990,7 +2844,6 @@ impl World {
             execution_trace: Vec::new(),
             unavailable_memory_outputs: BTreeSet::new(),
             stream_open_contexts: Arc::new(Vec::new()),
-            detached: DetachedWorldStorage::default(),
             reachable_state_identity: None,
         }
     }
@@ -3340,7 +3193,6 @@ impl World {
         modification_date: Option<FileModificationDate>,
         origin: InputOrigin,
     ) -> FileContent {
-        self.detached.reserve_input(self.inputs.len() + 1);
         let record = self.allocate_input_record();
         let mut content =
             FileContent::from_shared(record, path.to_owned(), bytes, modification_date, origin);
@@ -3731,7 +3583,6 @@ impl World {
             }
         };
         self.stream_bufs_mut().terminal_input_next += 1;
-        self.detached.reserve_input(self.inputs.len() + 1);
         let bytes = line.as_bytes().to_vec();
         let record = self.allocate_input_record();
         let content = FileContent::new(record, PathBuf::from("<terminal>"), bytes);
@@ -4138,8 +3989,6 @@ impl World {
         open_out_occurrences: Vec<(usize, ArtifactEffectOrdinal)>,
         reservation: ArtifactPublicationReservation,
     ) {
-        self.detached
-            .reserve_artifact(self.committed_artifacts.len() + 1);
         Arc::make_mut(&mut self.committed_artifacts).push(CommittedArtifact::new(
             hash,
             bytes,
@@ -4176,8 +4025,6 @@ impl World {
         artifact: CommittedArtifact,
         publication: ArtifactPublicationRecord,
     ) {
-        self.detached
-            .reserve_artifact(self.committed_artifacts.len() + 1);
         Arc::make_mut(&mut self.committed_artifacts).push(artifact);
         Arc::make_mut(&mut self.artifact_publications).push(publication);
     }
@@ -4833,8 +4680,6 @@ impl World {
             allowed,
         };
         self.append_effect(EffectRecord::ShellEscape(record.clone()));
-        self.detached
-            .reserve_shell_escape(self.shell_escapes.len() + 1);
         self.shell_escapes.push(record);
         allowed
     }
@@ -5241,7 +5086,6 @@ impl World {
     }
 
     fn append_effect(&mut self, record: EffectRecord) {
-        self.detached.reserve_effect(self.effects.len() + 1);
         if let Some(identity) = &mut self.reachable_state_identity {
             identity.effects.push(stable_hash(&record));
         }
@@ -5369,8 +5213,6 @@ impl World {
     }
 
     fn journal_publication_counter(&mut self, key: EffectPublicationId) {
-        self.detached
-            .reserve_effect_counter(self.effect_counter_journal.len() + 1);
         let previous = self
             .next_effect_publication_record_ordinals
             .get(&key)
@@ -5380,8 +5222,6 @@ impl World {
     }
 
     fn journal_semantic_counter(&mut self, key: EffectDomain) {
-        self.detached
-            .reserve_effect_counter(self.effect_counter_journal.len() + 1);
         let previous = self.next_effect_semantic_record_ordinals.get(&key).copied();
         Arc::make_mut(&mut self.effect_counter_journal)
             .push(EffectCounterUndo::Semantic { key, previous });
