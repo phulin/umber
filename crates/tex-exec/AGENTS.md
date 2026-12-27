@@ -240,10 +240,6 @@ Command operands are scanned by `tex-command` into typed request and result valu
   `PackDiagnosticContext` line numbers and output-routine state; they do not
   capture or render an input-stack error context.
 - `src/retained_resource.rs` and `src/session_api.rs`: host resource contracts, retained fulfillment, execution budgets, cancellation, and interrupts. PDF image requests are defined by `tex-command` and passed through this host boundary directly.
-- `src/interpreter.rs`: session-lived canonical command-state ownership,
-  generation-typed processor facades borrowing one stable call-local admitted
-  context in place, and assertion-bearing interpreter lifecycle accounting
-  across semantic and host barriers.
 - `src/retained_generation.rs`: Non-generic move-only external-store slot
   lease, universally generic admitted engine episodes, host-owned
   full-checkpoint replay for resource needs, the canonical packed reusable-row

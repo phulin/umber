@@ -5,12 +5,8 @@ use tex_fonts::CharMetrics;
 use tex_state::font::PdfFontCode;
 use tex_state::glue::GlueSpec;
 use tex_state::ids::FontId;
-use tex_state::node::{GlueKind, Node};
-use tex_state::node_region::NodePool;
-use tex_state::node_view::NodeCursor;
-use tex_state::page_node_arena::{
-    PageListId, PageMaterialArena, PageMaterialRegion, PageMaterialView,
-};
+use tex_state::node::{GlueKind, GlueSpecOrigin, Node};
+use tex_state::page_node_arena::PageListId;
 use tex_state::scaled::Scaled;
 use tex_typeset::TypesetState;
 use tex_typeset::linebreak::{LineBreakParams, LineShape, ParagraphTape};
@@ -19,38 +15,24 @@ const PARAGRAPH_NODES: usize = 4_096;
 const ITERATIONS: usize = 1_000;
 
 struct DirectState {
-    pool: NodePool,
-    region: PageMaterialRegion,
     widths: [Scaled; 256],
     characters: [Option<CharMetrics>; 256],
 }
 
 impl DirectState {
     fn new() -> Self {
-        let mut pool = NodePool::new();
-        let region = PageMaterialRegion::new(&mut pool);
         Self {
-            pool,
-            region,
             widths: [Scaled::from_raw(0); 256],
             characters: [None; 256],
         }
     }
 
     fn publish(&mut self, nodes: Vec<Node>) -> PageListId {
-        PageMaterialArena::new(&mut self.pool, &mut self.region)
-            .publish_owned(nodes)
-            .expect("focused paragraph is valid page material")
+        PageListId::from_vec(nodes, false)
     }
 }
 
 impl TypesetState for DirectState {
-    fn page_nodes(&self, list: PageListId) -> NodeCursor<'_> {
-        PageMaterialView::new(&self.pool, &self.region)
-            .node_cursor(list)
-            .expect("focused paragraph remains live")
-    }
-
     fn font_char_metrics(&self, _font: FontId, _code: u8) -> Option<CharMetrics> {
         None
     }
@@ -85,6 +67,7 @@ fn main() {
                 },
                 kind: GlueKind::Normal,
                 leader: None,
+                origin: GlueSpecOrigin::Owned,
             },
             _ => Node::Penalty(0),
         })
@@ -113,7 +96,7 @@ fn main() {
 
     let started = Instant::now();
     for _ in 0..ITERATIONS {
-        let tape = ParagraphTape::analyze_arena(&state, state.page_nodes(paragraph), &params);
+        let tape = ParagraphTape::analyze_arena(&state, state.page_nodes(&paragraph), &params);
         black_box(tape);
     }
     println!(

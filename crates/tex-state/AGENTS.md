@@ -57,8 +57,8 @@ All production mutation of live TeX state should pass through `Universe` or simi
   routing without eqtb assignment, `print_nl` line-break, and scalar-formatting
   tests for the diagnostic channel.
 - `src/definition_arena.rs`: 8-byte compact generation-branded definition keys and
-  borrowed views over one immutable format region, one checkpointed
-  revision-global region, and nested forked local-group regions. Ordinary
+  borrowed views over one immutable format region, one append-only
+  revision-global region, and nested local-group regions. Ordinary
   definitions scan transactionally into their final region and seal a header
   without a publication copy or per-definition allocation. Group exit restores
   meanings before directly popping its one local region; a parent region is
@@ -72,12 +72,6 @@ All production mutation of live TeX state should pass through `Universe` or simi
   cannot recurse on the Rust stack. Stable 64-slot
   chunks supply direct reusable group slots without a per-group shell
   allocation; address incarnations reject stale keys after exact reuse.
-  Candidate settlement resolves and visits only the exact first-write region
-  journal since the checkpoint. A direct definition build retains its final
-  origin while unpublished and seals it in the header's only write; published
-  headers are immutable, so region rollback needs only the ordinary suffix
-  boundary. This includes ancestor writes after a child exit and unequal group
-  depths.
   Exceptional local-to-global
   `let` promotion copies one span once and caches the mapped global key in its
   source region, so no global promotion sweep exists. Validated format rows
@@ -87,41 +81,34 @@ All production mutation of live TeX state should pass through `Universe` or simi
   4,096-word overflow chunks. Tiny group-local definitions therefore retire
   with their existing region slot without acquiring a mostly empty heap block.
   Resident body admission validates its initial storage segment once and mints
-  the sole absolute replacement cursor. Ordinary safe-Rust delivery returns
-  the relative semantic position with one direct constant-time slot access,
-  advances that cursor once, and changes its derived segment only at
-  boundaries. Rollback swaps an opaque store coordinate. Exact per-word structural counters are test-only;
-  profiling gates derive their known sequential volumes at the boundary.
+  the sole absolute replacement cursor.
 - `src/durable_arena.rs`: Private generation-branded non-atomic shared stored
   token-list owners, reusable publication builders, retained immutable rows
   addressed by compact node token coordinates, allocation-free owning
-  views/cursors, and exact private-suffix rollback for token, glue, and
-  provenance publication. Loaded-format token rows become the initial
-  published prefix directly, without retaining scanner-builder chunks beside
-  the immutable owners.
-- `src/env.rs`: Generation-branded eqtb-equivalent current state, exact TeX
-  local/global save semantics, group boundaries, journal-cursor restore, and
-  demand-only semantic-root traversal. Ordinary meaning writes replace their
-  dense row directly and never hash definition contents.
-- `src/env/durable_boxes.rs` and `src/env/durable_boxes/tests.rs`: move-only
-  durable node-closure register owners, exact group/operation/checkpoint
-  owner swaps, bounded history-preservation copies, and lifecycle tests.
+  views/cursors, and append-only token, glue, and provenance publication.
+  Loaded-format token rows become the initial published prefix directly, without
+  retaining scanner-builder chunks beside the immutable owners.
+- `src/env.rs`: Generation-branded eqtb-equivalent current state backed by CoW
+  `Arc` banks, exact TeX local/global save semantics, group boundaries,
+  non-destructive CoW checkpoint fork/restore, and demand-only semantic-root
+  traversal.
+- `src/env/durable_boxes.rs`: CoW `Arc`-backed durable box/form register owners
+  with group/operation rollback and O(1) checkpoint snapshots.
 - `src/env/restoration.rs`: one scalar/box unsave walk in dense save-stack
   and shared e-TeX sparse-chain order, with live trace controls captured at
   each restoration and no copying of the box mutation vector.
-- `src/env/font_runtime.rs`: Direct-index generation-owned mutable per-font
+- `src/env/font_runtime.rs`: Direct-index CoW `Arc`-backed mutable per-font
   dimensions, character settings, PDF code tables, and ligature state.
 - `src/engine_state.rs`: Read-only execution mode and state projection consumed by expansion-time enquiries.
 - `src/expansion_diagnostic.rs`: Detached recoverable expansion diagnostic
   values shared by command expansion and execution-side presentation.
-- `src/env/banks.rs`: Direct contiguous banks, page/index dense banks,
-  dense-prefix/paged-overflow register banks, typed parameter ids, and the
-  runtime-only per-cell save serial used by direct checkpoint first-touch.
+- `src/env/banks.rs`: CoW `Arc`-backed direct contiguous banks, page/index dense
+  banks, dense-prefix/paged-overflow register banks, and typed parameter ids.
 - `src/env/banks/tests.rs`: Direct-index, virtual-default, and paged-overflow
   bank tests.
-- `src/env/meaning_bank.rs`: Once-reserved Symbol-indexed hot meaning words
-  with equally indexed cold assignment-level and checkpoint-serial arrays;
-  ordinary resolution reads only the hot values.
+- `src/env/meaning_bank.rs`: CoW `Arc`-backed Symbol-indexed hot meaning words
+  with parallel cold assignment-level storage; ordinary resolution reads only
+  the hot values.
 - `src/env/meaning_bank/tests.rs`: Parallel-row storage, direct indexing, and
   no-reallocation admission tests for the meaning bank.
 - `src/env/group.rs`: Storage-independent group kinds, display frames, and
@@ -145,71 +132,6 @@ All production mutation of live TeX state should pass through `Universe` or simi
   generated sources are named by semantic identity. Publication validates font
   roots once; checkpoint capture and restore never scan meaning, node, or PDF
   prefixes for liveness.
-- `src/fork_arena.rs` and `src/fork_arena/tests.rs`: Safe caller-owned
-  fixed-byte-chunk coarse page pools, coordinate-only typed semantic-lane
-  arenas, pool-chunk-local owner-relative positions without per-region sparse
-  resolver prefixes, NodePool live-owner accounting plus warm exact-64-KiB
-  vacancy reuse while stable slots retain incarnation-based stale rejection,
-  resident-slot page payload publication, move-only
-  detached active-list builders with explicit pool mutation, constant-time opaque-root admission into stable borrowed
-  views whose ordinary reads carry owner-relative chunk/offset cursors without
-  repeating owner or incarnation validation, logical-order chunk-slice and ranged callback visitation over the sole
-  predecessor chain, linear forward callbacks with bounded-stack temporary
-  chunk coordinates instead of recursive call frames or retained successor
-  metadata, mutation-compatible coordinate-only chunk cursors whose short
-  value borrows do not survive an append, sequential compatibility iterators
-  that retain their owner-relative cursor within each packed block, explicit
-  one-time integer-root admission with direct per-value block access,
-  consuming infallible borrowed-builder finish, one-use vacant destinations
-  and predecessor/publication capabilities,
-  cold structural audits, constant-time live-frontier derivation and tail authentication at
-  lifecycle boundaries, and reverse `ChunkCursor` traversal, canonical
-  nonrecursive range lists, partial operation rollback, whole-chunk retained
-  marks, exclusive batch promotion, and exactly accepted-versus-forked
-  settlement. Generated region values initialize their final resident slot
-  before identity and direct-child dependency completion; rejection truncates
-  that exact unpublished reservation. Generic builder publication records
-  same-lane child floors per value; typed childless annex words keep direct
-  packed bulk copies. Batch and whole-region sealing validate complete
-  metadata and never repair it by scanning a published suffix.
-- `src/fork_arena/checkpoint_lifecycle.rs`: Sealed checkpoint marks, exact
-  candidate settlement, accepted-prefix release, and borrowed suffix visits
-  on the existing arena lane.
-- `src/fork_arena/physical_extents.rs`: Optional and packed physical suffix
-  compaction on sealing, bounded full-width range reuse, and exclusive
-  same-owner rollback regrowth behind stable logical chunk keys.
-- `src/fork_arena/packed_source.rs`: Operation-scoped packed source chunk
-  admission with epoch refresh and exact body/span bounds under an immutable
-  source owner borrow.
-- `src/fork_arena/sparse_chunks.rs`: Compact authoritative owner envelopes
-  with stable logical positions and merged vacancy ranges after interior
-  transfers; dense owners retain direct vector indexing.
-- `src/fork_arena/batch_transfer.rs`: Exclusive batch closure, detachment,
-  reattachment, adoption, and promotion of the existing arena lane.
-- `src/fork_arena/compound_transfer.rs`: Exact disjoint interval ownership
-  proof, move, and operation rollback with stable sparse logical positions,
-  including a private-prefix destination for selected consumed windows.
-- `src/fork_arena/consumed_window.rs`: Reversible consumed-window head edge
-  detachment and rebinding that restores both its predecessor and exact paired
-  dependency floor after rejected transfers.
-- `src/fork_arena/exact_chunks.rs`: Single-admission reads of roots inside
-  one logical chunk and exact-extent publication of short private lists as
-  already sealed logical chunks.
-- `src/fork_arena/owned_admission.rs`: Fused one-read admission of an owned
-  logical chunk's row, metadata, lineage position, and physical block for
-  root admission.
-- `src/fork_arena/hole_transfer.rs`: Exact selected-chunk moves into vacant
-  destination positions between shallow cut projections, with an inverse
-  receipt that preserves both owners' sparse logical coordinates.
-- `src/fork_arena/suffix_move.rs`: Fused closed-suffix moves between arenas:
-  one mutation-free ownership, closure, sealing, and floor proof, then one
-  pass rewriting each chunk's owner, lineage position, and rebased floors.
-- `src/fork_arena/frozen_lists.rs`: Pool index of frozen arenas whose lists
-  other arenas borrow, borrowed-list recognition by head-chunk owner, list
-  dependency floors that treat borrowed lists as unconstrained, and a
-  suffix value visitor.
-- `src/fork_arena/whole_region_transfer.rs`: Interval-root preflight, suffix
-  and list-in-suffix validation, and exact suffix detachment for that lane.
 - `src/format.rs` and `src/format/tests.rs`: Consuming destination-stamped
   format staging, detached-count-sized initial generation construction,
   decoded-row draining into final owners, and infallible atomic publication
@@ -222,11 +144,10 @@ All production mutation of live TeX state should pass through `Universe` or simi
 - `src/frozen_lookup/tests.rs`: Deterministic generation, lookup equivalence, and malformed literal-table validation tests.
 - `src/glue.rs`: Storage-independent immutable TeX glue values.
 - `src/hyphenation.rs`: Liang-style position lookup with one coarse immutable
-  owner for the initialized pattern trie and one reversible direct-state
-  journal for mutable exceptions, saved codes, and capacity scalars.
-- `src/hyphenation/storage.rs`: Coarse initialized-trie owner, fixed checkpoint
-  mark, move-only accepted/candidate settlement for the mutable runtime, and
-  cold format wire decomposition.
+  owner for the initialized pattern trie and one `Arc`-backed CoW mutable
+  runtime for exceptions, saved codes, and capacity scalars.
+- `src/hyphenation/storage.rs`: Coarse initialized-trie owner, O(1) CoW
+  checkpoint snapshots, and cold format wire decomposition.
 - `src/hyphenation/tests.rs`: Unit tests for hyphenation patterns, exceptions,
   bounds, overlapping matches, frozen-owner semantics, and exact mutable
   checkpoint settlement.
@@ -254,17 +175,13 @@ All production mutation of live TeX state should pass through `Universe` or simi
   generation-owned reusable output-attempt lane, typed Page/Durable/Scratch
   traversal coordinates and token/node source handles, scalar suffix marks,
   warmed direct-row construction, and compile/runtime escape controls.
-- `src/journal.rs`: Separate compact TeX group saves, direct-cell-serial
-  first-touch and typed chunk-arena named-checkpoint deltas holding one
-  reversible alternate per written cell, fixed save-stack projections, exact
-  capacity-change accounting for constant-time budget reads, and
-  prefix-independent accepted/current suffix settlement. A flat reusable
-  retry transaction retains only assignment inverses; it has no parallel
-  group topology, cell identity, or chunk-arena machinery.
+- `src/journal.rs`: Compact TeX group saves, fixed save-stack projections, exact
+  capacity-change accounting for constant-time budget reads, and a flat reusable
+  retry transaction retaining only assignment inverses.
 - `src/journal/cell.rs`: Private packed encoding for the typed dense-state
   coordinates stored by narrow journal records.
-- `src/journal/tests.rs`: Split-lifetime rollback, packed-width, fixed-mark,
-  first-alternate deduplication, cursor, and foreign-owner rejection tests.
+- `src/journal/tests.rs`: Group save, rollback, packed-width, and transaction
+  tests.
 - `src/lib.rs`: Public module declarations and re-exports forming the `tex-state` API surface.
 - `src/macro_definition.rs`: Storage-independent allocation-free macro
   parameter validation and the compact at-most-nine-marker pattern stored in
@@ -275,17 +192,10 @@ All production mutation of live TeX state should pass through `Universe` or simi
   macro definition keys and the canonical dense-row writer which decodes one
   borrowed row directly into its caller's final command fields.
 - `src/meaning/tests.rs`: Static codec, primitive, and typed macro-meaning tests.
-- `src/measurement.rs`, `src/measurement/hot_core.rs`, and
-  `src/measurement/box_fallback.rs`: Profiling-feature-only
-  allocation attribution, structural dispatch census, coarse retained
-  generation lifetime counters, built-box structural-copy attribution, and separate node/annex live-versus-vacant
-  NodePool backing evidence. Ordinary builds compile neither the module nor
+- `src/measurement.rs` and `src/measurement/hot_core.rs`: Profiling-feature-only
+  allocation attribution, structural dispatch census, and coarse retained
+  generation lifetime counters. Ordinary builds compile neither the module nor
   any associated fields, branches, or atomics.
-- `src/measurement/node_copy_eligibility.rs`: Profiling-only observational
-  counts of durable source copies born from fresh recursive construction;
-  these counters never authorize a copy route or retain node roots.
-- `src/measurement/output_carrier.rs`: Profiling-only output-carrier transfer
-  volume, survivor-copy work, and old-envelope retention observations.
 - `src/memory_accounting.rs`: Generation-local constant-time TeX main-memory
   totals updated by immutable payload publication/final release and node-arena
   publication/release; it contains no root registry or liveness index.
@@ -305,105 +215,28 @@ All production mutation of live TeX state should pass through `Universe` or simi
   TeX-cell lineage evidence for borrowed semantic and physical paragraph
   projections. The old owned dual-channel node buffer is retired.
 - `src/node_view.rs` and `src/node_view/{view,cursor}.rs`: Borrowed `NodeView`
-  and `NodeCursor` projections over compact page-material records and slices,
-  including direct scalar reads and admitted linear traversal. Storage and
-  page-list coordinates belong to `page_node_arena`, not this view module.
-- `src/node_destination.rs`: One-use variant-directed construction capability
-  for initializing a final resident node slot without a complete caller-owned
-  node crossing the arena boundary.
-- `src/node_record/`: Private exact 32-byte page-material record and typed
-  annex codecs, mechanically decomposed into layout, annex, outer-node,
-  whatsit/PDF, and private test modules. Its nested `AGENTS.md` keeps logical
-  table and aggregate envelope ownership out of the codec tree.
-- Pool-stable logical node coordinates live in `src/fork_arena.rs`; paired
-  node-plus-annex boundaries, checkpoint marks, detached batches, and region
-  transitions live directly in `src/node_region.rs`. Do not add parallel
-  logical-table or envelope taxonomies beside those production paths.
-- `src/node_region.rs` and `src/node_region/tests.rs`: Exclusive move-only node
-  regions above the shared fixed-chunk pool, generation-checked owner-relative
-  roots and direct borrowed `NodeCursor` admission, paired node/annex checkpoint and closure marks,
-  mutation-free recursive transfer preflight, address-stable aggregate
-  detach/rollback, fixed-size whole-region transfer receipts, and reason-counted structural-copy fallback. The exact
-  32-byte `NodeRecord` and region-owned typed `u32` annex settle together;
-  there is no descriptor lane, pool-global annex arena, or resident owned-node
-  fallback.
-- `src/node_region/copy.rs`: Explicit recursive closure copies. Lists of at
-  most one chunk publish as exact sealed chunks; longer lists settle one
-  reserved run per source chunk. Staging lives on context-owned frame stacks
-  and children relocate independently. Its
-  testing-axis entry point backs the opt-in `tex-state-copy-timing` binary in
-  `benchmarks/tex-state/timing`; that timing package excludes profiling
-  counters.
-- `src/node_region/copy/harness.rs`: Synthetic inline, fixed, nested,
-  variable-span, paragraph, and listing shapes for the opt-in node-copy timing
-  tier.
-- `src/node_region/frozen.rs`: Pool-owned frozen durable regions, per-region
-  borrow logs with share counts and worklist release, borrowed-list cursors,
-  and the split of a large single-box durable closure into a frozen body plus
-  a one-record wrapper (`docs/shared_box_closures.md`).
-- `src/node_region/consumed_cut.rs`: Bounded shallow selected-record projection
-  from one consumed logical chunk into a durable owner, with child-coordinate
-  mapping and paired destination-mark rollback on rejection.
-- `src/node_region/suffix_transfer.rs`: One-proof move of a sealed
-  construction suffix and its paired annex suffix into another region,
-  returning the live build authority on any rejection.
-- `src/node_region/generated_transfer.rs`: Prepared generated inline-body
-  projection and complete-chunk hole transfer, including the inverse receipt
-  for links, floors, sparse owner positions, and projected cuts.
-- `src/page_node_arena.rs` and `src/page_node_arena/tests.rs`: Page-semantic
-  identity facade, checked destination construction, move-only mode-list slot
-  and fresh-builder receipts, and focused warmed
-  1/4,096-node allocation/copy/chunk-work proof over the live page-material
-  owner. Public page reads return borrowed cursors; cold detachment is explicit.
-- `src/page_node_arena/consumed_box_projection.rs`: Consumed unbox child
-  projection that rebinds authenticated nested-box provenance while copying
-  only surviving direct records and keeping child closures in place.
-- `src/page_node_arena/consumed_source.rs`: Move-only semantic page-source
-  partition and reversible consumed-window head detachment for generated
-  paragraph and alignment box ownership.
-- `src/page_node_arena/output_carrier.rs`: Current PageBuilder output-box
-  consumption, independent survivor-root projection, paired whole-region
-  durable loan, and exact command rollback before page-journal restoration.
-- `src/page_node_arena/fallback_profile.rs`: Profiling-only classification of
-  built-box immediate children after a construction-mark transfer rejects;
-  this observation never grants move authority.
-- `src/page.rs`: Exclusive move-only `PageRegion` ownership over page payload,
-  the four checked `PageListSpan` PageBuilder roots, scalar state, reversible
-  same-region journal, and private owner-relative checkpoint rows; active
-  insertion classes and sparse mark classes retain canonical iteration order
-  beside dense direct lookup indexes. One fixed-chunk prior/current journal
-  owns every reversible alternate; duplicate insertion/mark mutation lanes and
-  canonical-lane rebuild scans are absent.
-  Exact edit settlement and shipout succession keep roots and payload suffixes
-  atomic, direct node parent/child publication is same-region checked, and
-  held-over evacuation uses the explicit semantic-copy boundary. One
-  `PageRegionHistory`-owned `NodePool` physically backs current and retained
-  page regions; aggregate checkpoint release removes the private row, and the
-  last row of a noncurrent region retires its envelopes and stale id.
-  Succession preparation consumes the executor's move-only rootless-mode
-  receipt. Durable box cells, group saves, checkpoints, and operation journals
-  name one reusable incarnation-checked owner-slot store with compact ids;
-  unique page transfers empty and retire the authoritative closure slot in
-  place instead of transporting the complete owner envelope through journals.
-- `src/pdf.rs`: Checkpointed pdfTeX document mode with generation-typed token
+  and `NodeCursor` projections over `&[Node]` slices and ref-counted
+  `PageListId` lists.
+- `src/node_destination.rs`: Variant-directed node builder facade writing into a
+  `Vec<Node>` destination.
+- `src/page_node_arena.rs`: Ref-counted `PageListId` (`Option<Arc<Vec<Node>>>`)
+  storage with O(1) cloning, slicing, composition, and optional demand-maintained
+  semantic identity.
+- `src/page.rs`: CoW `Arc`-backed `PageBuilderState` holding contributions,
+  current page, discard lists, insertions, marks, scalars, operation rollback,
+  and O(1) `PageCheckpoint` snapshots.
+- `src/pdf.rs`: Checkpointed pdfTeX document mode backed by CoW `Arc` tables and
+  `PdfStateSnapshot` (`Arc<PdfState<G>>`), with generation-typed token
   coordinates in catalog/page collections, deterministic object allocation,
-  durable form-list coordinates, allocation-free scalar checkpoint marks,
-  exact inverse journals, separate compact color-version and general-version
-  arenas, one coarse image/form payload prefix plus private
-  delta, committed-page ledger, and handle-free PDF format wire
-  capture/materialization hooks accepting only the current PDF state version.
-- `src/pdf/version_index.rs` and `src/pdf/version_index/tests.rs`: Immutable
-  compressed version-key index, candidate append vectors, and old-root tests.
-- `src/pdf/destination_index.rs`: Derived regular and structure destination
-  identity lookups synchronized with row truncation and candidate settlement.
+  durable form-list coordinates, committed-page ledger, and handle-free PDF
+  format wire capture/materialization hooks.
 - `src/pdf/completion.rs`: handle-free terminal projection of the checkpointed
   PDF ledger, including artifacts, resources, raw objects, actions, and final
   document state. Frozen page/form bytes retain their immutable `SharedBytes`
   owners through detachment and prepared-artifact replacement.
 - `src/pdf/tests.rs`: Generation-typed page/action/object coordinates, owned
-  image payloads, atomic PDF checkpoint rollback, interleaved general/color
-  candidate settlement, and handle-free format-ledger
-  round-trip/rejection tests.
+  image payloads, atomic PDF checkpoint rollback, candidate fork isolation, and
+  handle-free format-ledger round-trip/rejection tests.
 - `src/provenance_resolver.rs`: Explicit cold-demand admission from
   generation-typed provenance coordinates to owned handle-free diagnostic and
   generated-source presentation DTOs.
@@ -415,20 +248,6 @@ All production mutation of live TeX state should pass through `Universe` or simi
 - `src/pdf/outline.rs`: Immediately allocated, checkpointed PDF outline entries owning their attributes, title, action, and action/item/title identities.
 - `src/pdf/object.rs`: Copy-on-write raw PDF object reservations, coordinate-valued initialization payloads, and last-object state.
 - `src/pdf/document.rs`: Copy-on-write coordinate-valued raw document dictionary and trailer fragments in source order.
-- `src/page/state_hash.rs`: Handle-free bounded page semantic cursors and direct
-  component framing; no page COW root is retained for hash reuse.
-- `src/page_node_arena.rs` and `src/page_node_arena/tests.rs`: Runtime
-  page-material facade pairing the canonical coarse-arena coordinate with its
-  checked retained span, operation-local admitted endpoint cursor, and
-  demand-maintained semantic identity scalar,
-  including span-native zero-allocation compose/slice, coordinate-only direct
-  chunk continuation across append-interleaved walks, zero-hash disabled
-  execution, identity-preserving split/compose/fork settlement, and exact
-  recursive cross-region semantic copy used only by lifetime transitions. Its
-  payload is explicitly `Node<PageListId>` so the replacement topology cannot
-  retain child coordinates from the superseded row arena during migration.
-- `src/page/tests.rs`: Page snapshot value isolation, mark-value, and semantic
-  hash rollback tests.
 - `src/print.rs`: tex.web §54's print `selector`, §§57--65's print primitives, §73's `print_err`, and §82's `error` report channel.
 - `src/primitive.rs`: generation-typed packed handles into a completely
   constructed immutable primitive registry; handles validate the registry
@@ -469,16 +288,15 @@ All production mutation of live TeX state should pass through `Universe` or simi
   replay convergence checks, and the Universe-owned executor-boundary builder
   which resolves child/font/value coordinates and erases diagnostic identity.
 - `src/stores.rs`: Coarse generation state owner, immutable/mutable admitted
-  episode views, named-boundary exact bank materialization, private-suffix
-  loan rollback, typed shared-value publication, cold live-format payload
-  capture, and whole-generation retirement.
+  episode views, non-destructive CoW checkpoint fork, typed shared-value
+  publication, cold live-format payload capture, and whole-generation
+  retirement.
 - `src/stores/tests.rs`: Direct arena resolution, generation-id bank
   installation, and coarse retirement tests.
 - `src/string_pool.rs` and `src/string_pool/tests.rs`: Dense append-only UTF-8
   ownership, compact end-offset/open-addressed recycling index, O(1) nested
-  operation and runtime-checkpoint marks, candidate-owned prefix transfer with
-  a detachable rejection suffix, cold in-place rollback and format projection,
-  and layout, allocation-reuse, collision, and rollback tests.
+  operation marks, cold in-place rollback and format projection, and layout,
+  allocation-reuse, collision, and rollback tests.
 - `src/tests.rs`: Crate-level semantic unit tests and module test wiring.
 - `src/tests/node_semantics.rs`: Canonical node equality/hash coverage proving
   diagnostic provenance, physical topology, and allocator sidecars do not
@@ -496,10 +314,10 @@ All production mutation of live TeX state should pass through `Universe` or simi
 - `src/token/tests.rs`: Unit tests for token constructors, catcodes, parameter tokens, and display/debug behavior.
 - `src/token_show.rs`: tex.web §§49/262--294's printable token spellings -- `show_token_list`, `print_cs`, and `\string` rendering over the interner, catcodes, and `\escapechar`.
 - `src/universe.rs`: Public session/generation aggregate, typed scalar
-  mutation and allocation facade, exclusive retained-checkpoint state/node
-  bank loans, immutable primitive-registry sharing, owner-checked journal
-  cursors, semantically separate session, retained-generation, durable-node,
-  operation-scratch, and page-region owners lent directly to admitted
+  mutation and allocation facade, non-destructive CoW checkpoint fork/restore,
+  immutable primitive-registry sharing, owner-checked journal cursors,
+  semantically separate session, retained-generation, durable-box,
+  operation-scratch, and page-builder owners lent directly to admitted
   command/execution episodes, borrow-only pure-memo capability,
   root-before-suffix shipout transactions, and whole-session retirement.
 - `src/universe/tests.rs`: Session/generation admission, rollback-independent
@@ -508,10 +326,10 @@ All production mutation of live TeX state should pass through `Universe` or simi
   file-set publication, streams, clocks, randomness, shell policy, printing,
   handle-free deferred-write memos, artifact-owned detached rendered-source
   recipes, value-stamped snapshot-root mounts, direct stream state with fixed
-  input/path cursors and scalar printer offsets, reusable detached-prior
-  effect/input/artifact journals for candidate settlement, one committed
-  artifact receipt column whose hashes are derived on demand, and
-  field/key-specific allocation-independent dependency projections.
+  input/path cursors and scalar printer offsets, non-destructive `World`
+  checkpoint forks, one committed artifact receipt column whose hashes are
+  derived on demand, and field/key-specific allocation-independent dependency
+  projections.
   Stored artifacts are authenticated with the current artifact-domain content
   hash; historical hash schemes are not accepted. Verified, stored, and
   committed artifact bytes share immutable `SharedBytes` owners, while effect
@@ -520,8 +338,8 @@ All production mutation of live TeX state should pass through `Universe` or simi
   rollback journal on the same `World` owner.
 - `src/world/effect_publication.rs`: Effect journal access, publication
   identities, and pending page-effect intervals on that owner.
-- `src/world/checkpoint_lifecycle.rs`: The one `WorldSnapshot` capture,
-  rollback, fork, and candidate settlement implementation on `World`.
+- `src/world/checkpoint_lifecycle.rs`: `WorldSnapshot` capture, rollback, and
+  non-destructive candidate fork on `World`.
 - `src/world/tests.rs`: Focused detached effect, owned artifact/provenance,
   input cloning, fixed stream-mark capture, repeated candidate settlement,
   detached-buffer and payload-address reuse, snapshot rollback, and

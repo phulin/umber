@@ -1589,7 +1589,7 @@ impl<G> Universe<G> {
             },
         )
         .map_err(FormatError::InvalidState)?;
-        self.command_retained.pdf = Box::new(pdf);
+        *self.command_retained.pdf = pdf;
         for (object, owner) in owners {
             self.durable_forms.insert(object, owner);
         }

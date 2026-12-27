@@ -206,7 +206,6 @@ pub(super) struct ModeJournal {
     projections: Vec<ListProjection>,
     inverses: Vec<Inverse>,
     inverse_lanes: InverseLanes,
-    replay_work: u64,
 }
 
 impl ModeJournal {
@@ -239,7 +238,6 @@ impl ModeJournal {
             projections: Vec::with_capacity(projection_capacity),
             inverses: Vec::with_capacity(32),
             inverse_lanes: InverseLanes::default(),
-            replay_work: 0,
         }
     }
 
@@ -552,11 +550,6 @@ impl ModeNestStorage {
         self.journal.recorded_bytes_for_test()
     }
 
-    #[cfg(feature = "profiling")]
-    pub(super) const fn replay_work(&self) -> u64 {
-        self.journal.replay_work
-    }
-
     pub(crate) fn commit_journal(&mut self, cursor: Cursor) -> Result<(), CursorError> {
         self.validate_cursor(cursor)?;
         let frame = self.journal.frames.pop().expect("validated frame exists");
@@ -603,7 +596,6 @@ impl ModeNestStorage {
         self.validate_cursor(cursor)?;
         let frame = self.journal.frames.pop().expect("validated frame exists");
         while self.journal.inverses.len() > frame.cursor {
-            self.journal.replay_work = self.journal.replay_work.saturating_add(1);
             let inverse = self.journal.inverses.pop().expect("cursor bounds inverses");
             self.restore_inverse(inverse);
         }

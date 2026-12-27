@@ -550,11 +550,9 @@ fn warmed_keyword_mismatch_throughput() {
             &mut diagnostic_effects,
         );
         let run = |processor: &mut CommandProcessor<'_, '_, _>| {
-            let tex_command::RetainedScalarScan::Complete(scanned) =
-                processor.scan_keyword_retained("dimension")
-            else {
-                panic!("preloaded keyword scan must complete synchronously")
-            };
+            let scanned = processor
+                .scan_keyword("dimension")
+                .expect("preloaded keyword scan succeeds");
             assert!(!scanned.value);
             for _ in 0..9 {
                 black_box(delivered_command!(processor, get_x_token_into));

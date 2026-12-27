@@ -362,16 +362,17 @@ impl DurableBoxState {
                 group_save_position,
             });
         }
-        if target_level > LEVEL_ONE && old_level < target_level {
-            if let Some(group) = self.groups.last_mut() {
-                debug_assert_eq!(group.level, target_level);
-                group.entries.push(DurableMutation {
-                    index,
-                    alternate: old_value,
-                    alternate_level: old_level,
-                    group_save_position,
-                });
-            }
+        if target_level > LEVEL_ONE
+            && old_level < target_level
+            && let Some(group) = self.groups.last_mut()
+        {
+            debug_assert_eq!(group.level, target_level);
+            group.entries.push(DurableMutation {
+                index,
+                alternate: old_value,
+                alternate_level: old_level,
+                group_save_position,
+            });
         }
         self.install_raw(index, new_value, target_level);
     }

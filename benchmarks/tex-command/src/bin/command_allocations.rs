@@ -233,20 +233,16 @@ fn run_one<G>(
             );
         }
         Workload::KeywordScanning => {
-            let tex_command::RetainedScalarScan::Complete(scanned) =
-                processor.scan_keyword_retained("dimension")
-            else {
-                panic!("preloaded keyword scan must complete synchronously")
-            };
+            let scanned = processor
+                .scan_keyword("dimension")
+                .expect("preloaded keyword scan succeeds");
             assert!(scanned.value);
             black_box(scanned);
         }
         Workload::DimensionScanning => {
-            let tex_command::RetainedScalarScan::Complete(scanned) =
-                processor.scan_dimension_retained()
-            else {
-                panic!("preloaded dimension scan must complete synchronously")
-            };
+            let scanned = processor
+                .scan_dimension()
+                .expect("preloaded dimension scan succeeds");
             black_box(scanned);
         }
         Workload::AlignmentPreambleScanning => {

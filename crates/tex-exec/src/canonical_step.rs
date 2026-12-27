@@ -77,6 +77,13 @@ impl fmt::Display for OutputLedgerError {
 
 impl std::error::Error for OutputLedgerError {}
 
+type DetachedAcceptedPages = (
+    u64,
+    Vec<(u64, usize)>,
+    usize,
+    Vec<Arc<crate::PreparedDviPage>>,
+);
+
 /// Publication and retry state shared by cold and incremental revisions.
 ///
 /// `MainControl` owns atomic semantic rollback. This ledger owns everything
@@ -88,12 +95,7 @@ pub struct OutputLedger {
     lineage_epoch: u64,
     accepted_prefixes: Vec<(u64, usize)>,
     pages: Vec<Arc<crate::PreparedDviPage>>,
-    detached_accepted: Option<(
-        u64,
-        Vec<(u64, usize)>,
-        usize,
-        Vec<Arc<crate::PreparedDviPage>>,
-    )>,
+    detached_accepted: Option<DetachedAcceptedPages>,
     job_start_committed: bool,
     suspension_serial: u64,
     terminal_step: Option<MainControlStep>,
