@@ -118,6 +118,90 @@ impl<G> tex_command::MainCharacterConsumer<G> for MainSourceAdmission<'_> {
     }
 }
 
+/// The uncommon barrier selected by direct semantic dispatch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CommandBarrier {
+    /// Operand scanning may suspend on an immutable host resource.
+    Resource,
+    /// The operation can fail after mutation and needs a transaction boundary.
+    Transaction,
+}
+
+pub(super) fn canonical_static_command_barrier(meaning: Meaning) -> Option<CommandBarrier> {
+    use tex_state::meaning::ExpandablePrimitive;
+    use UnexpandablePrimitive as P;
+
+    match meaning {
+        Meaning::ExpandablePrimitive(ExpandablePrimitive::Input)
+        | Meaning::UnexpandablePrimitive(
+            P::Font | P::OpenIn | P::Read | P::ReadLine | P::PdfXImage,
+        ) => Some(CommandBarrier::Resource),
+        Meaning::UnexpandablePrimitive(
+            P::Immediate
+            | P::PdfMapFile
+            | P::PdfMapLine
+            | P::PdfGlyphToUnicode
+            | P::PdfResetTimer
+            | P::PdfSetRandomSeed
+            | P::Shipout
+            | P::End
+            | P::Dump
+            | P::PdfStartLink,
+        ) => Some(CommandBarrier::Transaction),
+        _ => None,
+    }
+}
+
+pub(super) fn canonical_command_barrier<G>(meaning: ResolvedMeaning<G>) -> Option<CommandBarrier> {
+    match meaning {
+        ResolvedMeaning::Static(meaning) => canonical_static_command_barrier(meaning),
+        ResolvedMeaning::Macro { .. } => None,
+    }
+}
+
+/// Whether this command family consults `\pdfoutput` before operand work.
+pub(super) fn command_uses_pdf_output<G>(meaning: ResolvedMeaning<G>) -> bool {
+    matches!(
+        meaning,
+        ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+            UnexpandablePrimitive::PdfXImage
+                | UnexpandablePrimitive::PdfStartLink
+                | UnexpandablePrimitive::PdfLiteral
+                | UnexpandablePrimitive::PdfSetMatrix
+                | UnexpandablePrimitive::PdfSave
+                | UnexpandablePrimitive::PdfRestore
+                | UnexpandablePrimitive::PdfColorStack
+                | UnexpandablePrimitive::PdfSavePos
+                | UnexpandablePrimitive::PdfSnapRefPoint
+                | UnexpandablePrimitive::PdfSnapY
+                | UnexpandablePrimitive::PdfSnapYComp
+                | UnexpandablePrimitive::PdfXForm
+                | UnexpandablePrimitive::PdfRefXForm
+                | UnexpandablePrimitive::PdfRefXImage
+                | UnexpandablePrimitive::PdfObject
+                | UnexpandablePrimitive::PdfReferenceObject
+                | UnexpandablePrimitive::PdfInfo
+                | UnexpandablePrimitive::PdfCatalog
+                | UnexpandablePrimitive::PdfNames
+                | UnexpandablePrimitive::PdfTrailer
+                | UnexpandablePrimitive::PdfTrailerId
+                | UnexpandablePrimitive::PdfInterwordSpaceOn
+                | UnexpandablePrimitive::PdfInterwordSpaceOff
+                | UnexpandablePrimitive::PdfFakeSpace
+                | UnexpandablePrimitive::PdfSpaceFont
+                | UnexpandablePrimitive::PdfAnnot
+                | UnexpandablePrimitive::PdfEndLink
+                | UnexpandablePrimitive::PdfRunningLinkOn
+                | UnexpandablePrimitive::PdfRunningLinkOff
+                | UnexpandablePrimitive::PdfOutline
+                | UnexpandablePrimitive::PdfDest
+                | UnexpandablePrimitive::PdfThread
+                | UnexpandablePrimitive::PdfStartThread
+                | UnexpandablePrimitive::PdfEndThread
+        ))
+    )
+}
+
 /// Selects the uncommon static barrier directly from the resident command.
 ///
 /// Ordinary deliveries return `None` and never write a classification into
@@ -125,17 +209,15 @@ impl<G> tex_command::MainCharacterConsumer<G> for MainSourceAdmission<'_> {
 pub(super) fn operation_barrier<G>(
     delivery: &OperationDelivery,
     frame: &CommandEpisode<G>,
-) -> Option<crate::transaction_protocol::CommandBarrier> {
+) -> Option<CommandBarrier> {
     match delivery {
         OperationDelivery::Command => match frame.phase {
             Some(PreflightCommandPhase::ImmediatePdfRetry(primitive)) => {
-                crate::transaction_protocol::canonical_static_command_barrier(
-                    Meaning::UnexpandablePrimitive(primitive),
-                )
+                canonical_static_command_barrier(Meaning::UnexpandablePrimitive(primitive))
             }
-            _ => frame.current_option().and_then(|command| {
-                crate::transaction_protocol::canonical_command_barrier(command.meaning())
-            }),
+            _ => frame
+                .current_option()
+                .and_then(|command| canonical_command_barrier(command.meaning())),
         },
         OperationDelivery::AppliedDirect => None,
         _ => None,
@@ -544,13 +626,9 @@ impl<G> MainControl<G> {
                             );
                             reported = true;
                         }
-                        let barrier = crate::transaction_protocol::canonical_command_barrier(
-                            frame.current().meaning(),
-                        );
-                        let pdf_output = crate::transaction_protocol::command_uses_pdf_output(
-                            frame.current().meaning(),
-                        )
-                        .then(|| processor.int_param(IntParam::PDF_OUTPUT));
+                        let barrier = canonical_command_barrier(frame.current().meaning());
+                        let pdf_output = command_uses_pdf_output(frame.current().meaning())
+                            .then(|| processor.int_param(IntParam::PDF_OUTPUT));
                         // §1212's prefix error is reported by the resident
                         // path, as it is for a resident prefix.
                         let prefix_error = lane_prefix.is_some()

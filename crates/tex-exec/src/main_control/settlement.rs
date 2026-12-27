@@ -505,7 +505,6 @@ impl<G> MainControl<G> {
         mark: DirectOperationMark<G>,
         mut frame: CommandEpisode<G>,
         cold: ColdOperationSlot<G>,
-        _barrier: Option<crate::transaction_protocol::CommandBarrier>,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<StepResult, ExecError> {
         assert!(
@@ -990,7 +989,7 @@ pub(super) struct OperationReceiptStart {
 
 /// Explicit live-observer boundary for detached shipout geometry.
 pub(super) struct MainControlShipoutGeometrySink<'a, G> {
-    pub(super) command: &'a PersistentInterpreter<G>,
+    pub(super) command: &'a CommandState<G>,
     pub(super) observations: &'a mut ObservationSlot,
 }
 
@@ -1006,7 +1005,7 @@ pub(super) struct MainControlPackGeometrySink<'a> {
 }
 
 pub(super) fn pack_geometry_sink<'a, G>(
-    command: &PersistentInterpreter<G>,
+    command: &CommandState<G>,
     observations: &'a mut ObservationSlot,
 ) -> MainControlPackGeometrySink<'a> {
     MainControlPackGeometrySink {

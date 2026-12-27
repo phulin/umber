@@ -1241,38 +1241,19 @@ fn misplaced_alignment_commands_route_exact_help_and_continue() {
     }
 }
 #[test]
-fn ranked_assignments_use_one_processor_borrow_each() {
+fn ranked_assignments_complete_in_one_step_each() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = MainControl::tex82_initex(stores);
         register_source(&mut control, br"\def\a{A}\let\b=\a\catcode65=11 ");
 
-        for operation in 0..3 {
-            let before = control.command.lifecycle_stats();
+        for _ in 0..3 {
             assert_eq!(
                 control
                     .advance(stores)
                     .expect("ranked assignment completes"),
                 StepResult::Progress(ReplayStep::Continue)
             );
-            let after = control.command.lifecycle_stats();
-            assert_eq!(
-                after.processor_entries,
-                before.processor_entries + 1,
-                "operation {operation} must deliver, expand, and scan in one borrow: {after:?}"
-            );
-            assert_eq!(after.processor_entries, after.processor_completions);
-            assert_eq!(after.live_processors, 0);
-            assert_eq!(after.maximum_live_processors, 1);
         }
-
-        let lifecycle = control.command.lifecycle_stats();
-        assert_eq!(lifecycle.processor_entries, 3);
-        assert_eq!(
-            lifecycle.processor_entries, lifecycle.processor_completions,
-            "every command facade retires before the episode barrier"
-        );
-        assert_eq!(lifecycle.live_processors, 0);
-        assert_eq!(lifecycle.maximum_live_processors, 1);
     });
 }
 #[test]

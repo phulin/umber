@@ -232,7 +232,7 @@ pub(in crate::main_control) fn replace_alignment_entry_save_level<G>(
 
 /// One of TeX82 §800 `fin_align`'s `unsave`s, or §791's.
 pub(in crate::main_control) fn leave_alignment_save_level<G>(
-    command: &mut PersistentInterpreter<G>,
+    command: &mut CommandState<G>,
     diagnostic_effects: &mut DiagnosticEffects,
     stores: &mut tex_state::CommandContext<'_, G>,
     context: &'static str,
@@ -248,7 +248,7 @@ pub(in crate::main_control) fn leave_alignment_save_level<G>(
 /// inconsistent. TeX therefore calls `confusion`, with a distinct site for
 /// the entry level and the whole-alignment level.
 pub(in crate::main_control) fn leave_fin_align_save_level<G>(
-    command: &mut PersistentInterpreter<G>,
+    command: &mut CommandState<G>,
     diagnostic_effects: &mut DiagnosticEffects,
     stores: &mut tex_state::CommandContext<'_, G>,
     confusion_site: &'static str,

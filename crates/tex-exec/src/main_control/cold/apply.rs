@@ -1,7 +1,7 @@
 //! Semantic application of typed cold operations.
 //!
 //! The handler mutates one admitted [`tex_state::CommandContext`], the
-//! [`ModeNest`], and the [`PersistentInterpreter`] used by fused hot dispatch.
+//! [`ModeNest`], and the [`CommandState`] used by fused hot dispatch.
 //! It owns no fallback executor and performs no input delivery.
 
 use super::super::*;
@@ -468,7 +468,7 @@ pub(in crate::main_control) fn apply<G>(
                 modes,
                 stores,
                 command.diagnostic_effects,
-                command.state.state(),
+                command.state,
             )?;
             Ok(ReplayStep::Continue)
         }
@@ -2224,7 +2224,7 @@ pub(in crate::main_control) fn apply<G>(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::AfterGroup(token) => {
-            match command.state.state_mut().save_aftergroup(&**stores, *token) {
+            match command.state.save_aftergroup(&**stores, *token) {
                 // TeX82 §280's `save_for_after` consumes the operand at every
                 // level, but creates an `insert_token` save word only when
                 // `cur_level > level_one`. `NoOpenGroup` is therefore the
@@ -2240,7 +2240,6 @@ pub(in crate::main_control) fn apply<G>(
         ColdOperation::AfterAssignment(token) => {
             command
                 .state
-                .state_mut()
                 .set_afterassignment(&**stores, *token)
                 .expect("afterassignment uses the synchronized command generation");
             Ok(ReplayStep::Continue)
@@ -2761,7 +2760,7 @@ pub(in crate::main_control) fn apply<G>(
                     modes,
                     stores,
                     command.diagnostic_effects,
-                    command.state.state(),
+                    command.state,
                 )?;
             } else {
                 box_end(context, node, modes, stores, prepared_dvi_pages, command)?;
@@ -2841,7 +2840,7 @@ pub(in crate::main_control) fn apply<G>(
                 modes,
                 stores,
                 command.diagnostic_effects,
-                command.state.state(),
+                command.state,
             )?;
             Ok(ReplayStep::Continue)
         }
@@ -2872,7 +2871,7 @@ pub(in crate::main_control) fn apply<G>(
                     modes,
                     stores,
                     command.diagnostic_effects,
-                    command.state.state(),
+                    command.state,
                 )?;
             }
             Ok(ReplayStep::Continue)
@@ -3218,7 +3217,7 @@ pub(in crate::main_control) fn apply<G>(
                 let result = processor
                     .finish_selected_output_routine()
                     .map_err(command_error);
-                processor.retire();
+                drop(processor);
                 result?
             };
             if unbalanced {
@@ -3303,7 +3302,7 @@ pub(in crate::main_control) fn apply<G>(
             crate::page_builder::build_page(
                 stores,
                 command.diagnostic_effects,
-                command.state.state(),
+                command.state,
             )?;
             if !stores.complete_end_job_ejection(progress) {
                 return Err(ExecError::Fatal(FatalError::confusion(
@@ -3740,7 +3739,7 @@ pub(in crate::main_control) fn apply<G>(
                     modes,
                     stores,
                     command.diagnostic_effects,
-                    command.state.state(),
+                    command.state,
                 )?;
             }
             Ok(ReplayStep::Continue)
@@ -4080,7 +4079,7 @@ pub(in crate::main_control) fn apply<G>(
             let finished = processor
                 .finish_alignment_cell(*alignment)
                 .map_err(command_error);
-            processor.retire();
+            drop(processor);
             let finished = finished?;
             begin_next_replay_alignment_cell(
                 *alignment,
@@ -4162,7 +4161,7 @@ pub(in crate::main_control) fn apply<G>(
                     modes,
                     stores,
                     command.diagnostic_effects,
-                    command.state.state(),
+                    command.state,
                 )?;
             } else {
                 let mut diagnostic_context =

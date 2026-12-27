@@ -188,7 +188,7 @@ pub(in crate::main_control) fn schedule_aftergroup<G>(
     let result = processor
         .back_input_aftergroup_tokens(tokens)
         .map_err(command_error);
-    processor.retire();
+    drop(processor);
     result
 }
 
@@ -205,14 +205,14 @@ pub(in crate::main_control) fn warn_cross_file_group_close<G>(
     };
     let mut processor = command.processor(stores);
     processor.warn_cross_file_group_close(level, frame.kind().group_text(), frame.entered_line());
-    processor.retire();
+    drop(processor);
 }
 
 /// Releases the single pending after-assignment token only after the typed
 /// assignment has committed. TeX82 §1269 assigns it to `cur_tok` and invokes
 /// §325 `back_input`, so it must use the ordinary canonical backup level.
 pub(in crate::main_control) fn schedule_afterassignment<G>(
-    command: &mut PersistentInterpreter<G>,
+    command: &mut CommandState<G>,
     fuel: &mut tex_command::CommandFuel,
     capabilities: &mut CommandHostCapabilities,
     host_facts: &mut dyn tex_command::CommandHostFacts<G>,
@@ -222,7 +222,6 @@ pub(in crate::main_control) fn schedule_afterassignment<G>(
 ) -> Result<(), ExecError> {
     let token = {
         command
-            .state_mut()
             .take_afterassignment(stores)
             .expect("afterassignment uses the synchronized command generation")
     };
@@ -1001,7 +1000,7 @@ pub(in crate::main_control) fn append_shifted_box<G>(
         modes,
         stores,
         command.diagnostic_effects,
-        command.state.state(),
+        command.state,
     )
 }
 

@@ -60,7 +60,6 @@ use crate::font_support::{
     FontLoadFailure, GlyphToUnicodeParse, parse_glyph_to_unicode, report_font_capacity,
     report_font_not_loadable_with_context, warn_pdf_destination_duplicate,
 };
-use crate::interpreter::{InterpreterProcessor, PersistentInterpreter};
 use crate::mode::{AlignColumn, AlignState, AlignmentKind, AlignmentPackSpec};
 use crate::vertical::is_outer_vertical;
 use crate::{ExecError, Mode, ModeNest};
@@ -260,7 +259,7 @@ pub struct MainControl<G> {
     /// The one session-lived canonical input, expansion, and scanner owner.
     /// Individual [`CommandProcessor`] values are borrow-only facades over
     /// this interpreter and cannot survive semantic or host barriers.
-    command: PersistentInterpreter<G>,
+    command: CommandState<G>,
     /// Operational memo service owned by the execution/session layer.
     pure_memo: Arc<std::sync::Mutex<tex_state::PureMemoRuntime>>,
     pure_memo_initialized: bool,
@@ -809,7 +808,7 @@ pub enum DiagnosticStepResult {
 /// takes this instead, so passing the command machine along costs one
 /// parameter instead of four.
 struct CommandMachine<'a, 'provider, G> {
-    state: &'a mut PersistentInterpreter<G>,
+    state: &'a mut CommandState<G>,
     fuel: &'a mut tex_command::CommandFuel,
     capabilities: &'a mut CommandHostCapabilities,
     resource_provider: Option<&'provider mut dyn ResourceProvider<G>>,
@@ -913,12 +912,39 @@ struct PendingShowCompletion {
     context: String,
 }
 
+fn new_command_state<G>(profile: CommandProfile) -> CommandState<G> {
+    #[cfg(feature = "profiling")]
+    tex_state::measurement::record_hot_core_interpreter_construction();
+    #[cfg(feature = "profiling")]
+    let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
+        tex_state::measurement::HotCoreAllocationOwner::InterpreterConstruction,
+    );
+    CommandState::new(profile)
+}
+
+fn open_command_processor<'episode, 'admission, G>(
+    command: &'episode mut CommandState<G>,
+    state: &'episode mut CommandContext<'admission, G>,
+    host: CommandHostContext<'episode, G>,
+    fuel: &'episode mut tex_command::CommandFuel,
+    observer: Option<&'episode mut dyn CommandObserver>,
+    diagnostic_effects: &'episode mut DiagnosticEffects,
+) -> CommandProcessor<'episode, 'admission, G> {
+    #[cfg(feature = "profiling")]
+    tex_state::measurement::record_hot_core_interpreter_operation_entry();
+    #[cfg(feature = "profiling")]
+    let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
+        tex_state::measurement::HotCoreAllocationOwner::InterpreterBorrow,
+    );
+    CommandProcessor::new(command, state, host, fuel, observer, diagnostic_effects)
+}
+
 impl<G> CommandMachine<'_, '_, G> {
     fn with_processor_for_modes<R>(
         &mut self,
         context: &mut tex_state::CommandContext<'_, G>,
         modes: &ModeNest,
-        use_processor: impl FnOnce(&mut InterpreterProcessor<'_, '_, G>) -> R,
+        use_processor: impl FnOnce(&mut CommandProcessor<'_, '_, G>) -> R,
     ) -> R {
         let Self {
             state,
@@ -946,8 +972,14 @@ impl<G> CommandMachine<'_, '_, G> {
                     ),
                     None => CommandHostContext::with_facts(capabilities, facts),
                 };
-                let mut processor =
-                    state.processor(context, host, fuel, observer, diagnostic_effects);
+                let mut processor = open_command_processor(
+                    state,
+                    context,
+                    host,
+                    fuel,
+                    observer,
+                    diagnostic_effects,
+                );
                 processor.set_output_routine_active(*output_routine_active);
                 use_processor(&mut processor)
             }
@@ -972,8 +1004,14 @@ impl<G> CommandMachine<'_, '_, G> {
                     ),
                     None => CommandHostContext::with_facts(capabilities, &mut facts),
                 };
-                let mut processor =
-                    state.processor(context, host, fuel, observer, diagnostic_effects);
+                let mut processor = open_command_processor(
+                    state,
+                    context,
+                    host,
+                    fuel,
+                    observer,
+                    diagnostic_effects,
+                );
                 processor.set_output_routine_active(*output_routine_active);
                 use_processor(&mut processor)
             }
@@ -988,7 +1026,7 @@ impl<G> CommandMachine<'_, '_, G> {
         context: &mut tex_state::CommandContext<'_, G>,
         modes: &ModeNest,
         diagnostic_effects: &mut DiagnosticEffects,
-        use_processor: impl FnOnce(&mut InterpreterProcessor<'_, '_, G>) -> R,
+        use_processor: impl FnOnce(&mut CommandProcessor<'_, '_, G>) -> R,
     ) -> R {
         let Self {
             state,
@@ -1015,8 +1053,14 @@ impl<G> CommandMachine<'_, '_, G> {
                     ),
                     None => CommandHostContext::with_facts(capabilities, facts),
                 };
-                let mut processor =
-                    state.processor(context, host, fuel, observer, diagnostic_effects);
+                let mut processor = open_command_processor(
+                    state,
+                    context,
+                    host,
+                    fuel,
+                    observer,
+                    diagnostic_effects,
+                );
                 processor.set_output_routine_active(*output_routine_active);
                 use_processor(&mut processor)
             }
@@ -1041,8 +1085,14 @@ impl<G> CommandMachine<'_, '_, G> {
                     ),
                     None => CommandHostContext::with_facts(capabilities, &mut facts),
                 };
-                let mut processor =
-                    state.processor(context, host, fuel, observer, diagnostic_effects);
+                let mut processor = open_command_processor(
+                    state,
+                    context,
+                    host,
+                    fuel,
+                    observer,
+                    diagnostic_effects,
+                );
                 processor.set_output_routine_active(*output_routine_active);
                 use_processor(&mut processor)
             }
@@ -1072,7 +1122,7 @@ impl<G> CommandMachine<'_, '_, G> {
     fn processor<'episode, 'admission>(
         &'episode mut self,
         context: &'episode mut tex_state::CommandContext<'admission, G>,
-    ) -> InterpreterProcessor<'episode, 'admission, G> {
+    ) -> CommandProcessor<'episode, 'admission, G> {
         let observer = self
             .observations
             .as_mut()
@@ -1086,9 +1136,14 @@ impl<G> CommandMachine<'_, '_, G> {
             ),
             None => CommandHostContext::with_facts(self.capabilities, &mut self.host_facts),
         };
-        let mut processor =
-            self.state
-                .processor(context, host, self.fuel, observer, self.diagnostic_effects);
+        let mut processor = open_command_processor(
+            self.state,
+            context,
+            host,
+            self.fuel,
+            observer,
+            self.diagnostic_effects,
+        );
         processor.set_output_routine_active(self.output_routine_active);
         processor
     }
@@ -1142,18 +1197,19 @@ impl<G> CommandMachine<'_, '_, G> {
 }
 
 fn command_processor<'episode, 'admission, G>(
-    command: &'episode mut PersistentInterpreter<G>,
+    command: &'episode mut CommandState<G>,
     fuel: &'episode mut tex_command::CommandFuel,
     capabilities: &'episode mut CommandHostCapabilities,
     host_facts: &'episode mut dyn tex_command::CommandHostFacts<G>,
     observations: &'episode mut ObservationSlot,
     diagnostic_effects: &'episode mut DiagnosticEffects,
     stores: &'episode mut CommandContext<'admission, G>,
-) -> InterpreterProcessor<'episode, 'admission, G> {
+) -> CommandProcessor<'episode, 'admission, G> {
     let observer = observations
         .as_mut()
         .map(|buffer| buffer as &mut dyn CommandObserver);
-    command.processor(
+    open_command_processor(
+        command,
         stores,
         CommandHostContext::with_facts(capabilities, host_facts),
         fuel,
@@ -1164,7 +1220,7 @@ fn command_processor<'episode, 'admission, G>(
 
 #[allow(clippy::too_many_arguments)] // each argument is a distinct replay owner
 fn command_processor_with_resource_provider<'episode, 'admission, G>(
-    command: &'episode mut PersistentInterpreter<G>,
+    command: &'episode mut CommandState<G>,
     fuel: &'episode mut tex_command::CommandFuel,
     capabilities: &'episode mut CommandHostCapabilities,
     host_facts: &'episode mut dyn tex_command::CommandHostFacts<G>,
@@ -1173,11 +1229,12 @@ fn command_processor_with_resource_provider<'episode, 'admission, G>(
     observations: &'episode mut ObservationSlot,
     diagnostic_effects: &'episode mut DiagnosticEffects,
     stores: &'episode mut CommandContext<'admission, G>,
-) -> InterpreterProcessor<'episode, 'admission, G> {
+) -> CommandProcessor<'episode, 'admission, G> {
     let observer = observations
         .as_mut()
         .map(|buffer| buffer as &mut dyn CommandObserver);
-    command.processor(
+    open_command_processor(
+        command,
         stores,
         CommandHostContext::with_facts_and_resource_provider(
             capabilities,
@@ -1196,14 +1253,14 @@ fn command_processor_with_resource_provider<'episode, 'admission, G>(
 /// preflight; this name keeps its hot admission call distinct in the source
 /// delivery module without creating an alternate semantic path.
 fn main_source_processor<'episode, 'admission, G>(
-    command: &'episode mut PersistentInterpreter<G>,
+    command: &'episode mut CommandState<G>,
     fuel: &'episode mut tex_command::CommandFuel,
     capabilities: &'episode mut CommandHostCapabilities,
     host_facts: &'episode mut dyn tex_command::CommandHostFacts<G>,
     observations: &'episode mut ObservationSlot,
     diagnostic_effects: &'episode mut DiagnosticEffects,
     stores: &'episode mut CommandContext<'admission, G>,
-) -> InterpreterProcessor<'episode, 'admission, G> {
+) -> CommandProcessor<'episode, 'admission, G> {
     command_processor(
         command,
         fuel,
@@ -1216,7 +1273,7 @@ fn main_source_processor<'episode, 'admission, G>(
 }
 
 fn publish_named_token_list_pushes<G>(
-    command: &mut PersistentInterpreter<G>,
+    command: &mut CommandState<G>,
     context: &mut CommandContext<'_, G>,
     diagnostic_effects: &mut DiagnosticEffects,
     observations: &mut ObservationSlot,
@@ -1230,7 +1287,7 @@ fn publish_named_token_list_pushes<G>(
 impl<G> Default for MainControl<G> {
     fn default() -> Self {
         Self {
-            command: PersistentInterpreter::default(),
+            command: new_command_state(CommandProfile::default()),
             pure_memo: Arc::default(),
             pure_memo_initialized: false,
             fuel: tex_command::CommandFuelLedger::default(),
@@ -1325,7 +1382,7 @@ impl<G> MainControl<G> {
 
     pub(crate) fn from_checkpoint_fork(command: CommandState<G>, modes: ModeNest) -> Self {
         Self {
-            command: PersistentInterpreter::from_state(command),
+            command,
             modes,
             job_start_eligibility: None,
             ..Self::default()
@@ -1344,7 +1401,6 @@ impl<G> MainControl<G> {
             tex_state::measurement::HotCoreAllocationOwner::GenerationBoundary,
         );
         let Self { command, modes, .. } = self;
-        let command = command.into_state();
         (command, PreparedCheckpointControl { modes })
     }
 
@@ -1354,7 +1410,7 @@ impl<G> MainControl<G> {
     /// their rootless mode summaries and the live terminal mode nest can drop.
     pub(crate) fn into_independent_parked_command(self) -> CommandState<G> {
         debug_assert!(self.command.named_boundary_is_quiescent());
-        self.command.into_state()
+        self.command
     }
 
     /// Convenience barrier used by owner-local tests. Aggregate callers use
@@ -1383,7 +1439,7 @@ impl<G> MainControl<G> {
             tex_state::measurement::HotCoreAllocationOwner::GenerationBoundary,
         );
         self.modes.accept_checkpoint_candidate_in_place();
-        self.command.state_mut().accept_checkpoint_candidate();
+        self.command.accept_checkpoint_candidate();
         self
     }
 
@@ -1538,7 +1594,7 @@ impl<G> MainControl<G> {
             &mut command_context,
         );
         let context = processor.error_context();
-        processor.retire();
+        drop(processor);
         let result = crate::error_report::report_error(
             &mut command_context,
             &mut diagnostic_effects,
@@ -1656,7 +1712,7 @@ impl<G> MainControl<G> {
     #[must_use]
     pub fn with_profile(profile: CommandProfile) -> Self {
         Self {
-            command: PersistentInterpreter::new(profile),
+            command: new_command_state(profile),
             ..Self::default()
         }
     }
@@ -1666,7 +1722,7 @@ impl<G> MainControl<G> {
     #[must_use]
     pub fn prepared_initex(profile: CommandProfile) -> Self {
         Self {
-            command: PersistentInterpreter::new(profile),
+            command: new_command_state(profile),
             next_alignment_identity: 1,
             initex: true,
             ..Self::default()
@@ -1682,7 +1738,7 @@ impl<G> MainControl<G> {
         tex_command::install_tex82_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         let mut control = Self {
-            command: PersistentInterpreter::new(CommandProfile::TEX82),
+            command: new_command_state(CommandProfile::TEX82),
             next_alignment_identity: 1,
             initex: true,
             ..Self::default()
@@ -1707,14 +1763,14 @@ impl<G> MainControl<G> {
     /// Borrows command state for source registration and snapshots.
     #[must_use]
     pub fn command_mut(&mut self) -> &mut CommandState<G> {
-        self.command.state_mut()
+        &mut self.command
     }
 
     /// Demand-free command checkpoint ownership and settlement work.
     #[doc(hidden)]
     #[must_use]
     pub fn command_timeline_counters(&self) -> tex_command::CommandTimelineCounters {
-        self.command.state().profile_timeline_counters()
+        self.command.profile_timeline_counters()
     }
 
     /// Returns the number of live TeX input levels.
@@ -1726,7 +1782,7 @@ impl<G> MainControl<G> {
     /// Returns the immutable profile of this command processor.
     #[must_use]
     pub fn command_profile(&self) -> CommandProfile {
-        self.command.state().profile()
+        self.command.profile()
     }
 
     /// Replaces the command-work ledger before or during a run.
@@ -2791,7 +2847,7 @@ impl<G> MainControl<G> {
                 preparation,
                 &context,
                 &self.boxes,
-                self.command.state(),
+                &self.command,
                 self.command_profile(),
             );
             preparation
@@ -2809,9 +2865,7 @@ impl<G> MainControl<G> {
     ) -> bool {
         let pdf_output = frame
             .current_option()
-            .filter(|command| {
-                crate::transaction_protocol::command_uses_pdf_output(command.meaning())
-            })
+            .filter(|command| command_uses_pdf_output(command.meaning()))
             .map(|_| {
                 stores
                     .command_context()
@@ -3034,10 +3088,8 @@ impl<G> MainControl<G> {
             } else {
                 operation_barrier(host_preparation.delivery(), &command_episode)
             };
-            if matches!(
-                barrier,
-                Some(crate::transaction_protocol::CommandBarrier::Resource)
-            ) && !(matches!(host_preparation.delivery(), OperationDelivery::Command)
+            if matches!(barrier, Some(CommandBarrier::Resource))
+                && !(matches!(host_preparation.delivery(), OperationDelivery::Command)
                 && command_episode.current_option().is_some_and(|command| {
                     matches!(
                         command.meaning(),
@@ -3081,7 +3133,6 @@ impl<G> MainControl<G> {
                                 operation_mark,
                                 command_episode,
                                 cold_operation,
-                                barrier,
                                 &mut diagnostic_effects,
                             );
                             if matches!(result, Ok(StepResult::Suspended(_))) {
@@ -3199,11 +3250,9 @@ impl<G> MainControl<G> {
                 return Ok(StepResult::Progress(step));
             }
 
-            if matches!(
-                barrier,
-                Some(crate::transaction_protocol::CommandBarrier::Transaction(_))
-            ) || (!applied_directly
-                && self.command_requires_transaction(stores, &command_episode))
+            if matches!(barrier, Some(CommandBarrier::Transaction))
+                || (!applied_directly
+                    && self.command_requires_transaction(stores, &command_episode))
             {
                 if operations != 0 {
                     self.record_direct_episode_commit(
@@ -3216,13 +3265,6 @@ impl<G> MainControl<G> {
                     );
                 }
                 let tracked_mark = episode_tracked_mark.take();
-                if let Some(crate::transaction_protocol::CommandBarrier::Transaction(transaction)) =
-                    barrier
-                {
-                    transaction
-                        .admit(transaction.projection())
-                        .expect("direct dispatch owns the exact narrow projection");
-                }
                 let applied = match self.execute_typed_operation(
                     stores,
                     &mut host_preparation,
@@ -3243,7 +3285,6 @@ impl<G> MainControl<G> {
                                 operation_mark,
                                 command_episode,
                                 cold_operation,
-                                barrier,
                                 &mut diagnostic_effects,
                             );
                             return result;
@@ -3429,7 +3470,6 @@ impl<G> MainControl<G> {
                                 operation_mark,
                                 command_episode,
                                 cold_operation,
-                                barrier,
                                 &mut diagnostic_effects,
                             );
                         }
@@ -4216,7 +4256,7 @@ impl<G> MainControl<G> {
                 crate::page_builder::build_page(
                     &mut context,
                     diagnostic_effects,
-                    self.command.state(),
+                    &self.command,
                 )?;
                 pending.fire_up = context.page_fire_up();
                 pending.resume_after_output = false;
@@ -6665,7 +6705,6 @@ impl<G> MainControl<G> {
                 let alignment = *alignment;
                 let preamble = match self
                     .command
-                    .state_mut()
                     .take_completed_alignment_preamble(alignment)
                 {
                     Ok(preamble) => preamble,
@@ -6692,7 +6731,7 @@ impl<G> MainControl<G> {
             .unwrap_or_default();
         if prepare_cold_operation(
             operation,
-            self.command.state_mut(),
+            &mut self.command,
             stores,
             &mut alignment_roots,
         )
@@ -6833,7 +6872,7 @@ impl<G> MainControl<G> {
             host_preparation,
             context,
             &self.boxes,
-            self.command.state(),
+            &self.command,
             self.command_profile(),
         );
         // These are exactly §1211's assignment leaves. Unlike group
@@ -7141,7 +7180,6 @@ impl<G> MainControl<G> {
             .executes_nested_operations()
             .then(|| {
                 self.command
-                    .state_mut()
                     .transient_snapshot(stores)
                     .map_err(|_| ExecError::MissingToken {
                         context: "nested operation rollback snapshot",
@@ -7168,11 +7206,9 @@ impl<G> MainControl<G> {
                 self.finish_host_owned_step(applied, output_start, stores, diagnostic_effects);
             if let Some(snapshot) = nested_snapshot {
                 let settled = if result.as_ref().is_err_and(execution_error_is_resource) {
-                    self.command
-                        .state_mut()
-                        .rollback_transient(snapshot, stores)
+                    self.command.rollback_transient(snapshot, stores)
                 } else {
-                    self.command.state_mut().commit_transient(snapshot, stores)
+                    self.command.commit_transient(snapshot, stores)
                 };
                 settled.map_err(|_| ExecError::MissingToken {
                     context: "nested operation command settlement",

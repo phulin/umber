@@ -20,7 +20,6 @@ mod error_report;
 mod execution_receipt;
 mod font_support;
 mod geometry;
-mod interpreter;
 mod job;
 mod job_output;
 mod main_control;
@@ -39,7 +38,6 @@ mod session_api;
 mod shipout;
 mod splitting;
 mod timing;
-pub mod transaction_protocol;
 pub(crate) mod typeset_context;
 mod vertical;
 

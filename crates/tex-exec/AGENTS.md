@@ -151,14 +151,6 @@ Command operands are scanned by `tex-command` into typed request and result valu
   page/PDF projection, and non-clone effects-before-artifacts publication with
   exact suffix retry. Prepared openout replacements move complete artifact
   receipts and share their immutable bytes with the matching PDF page rows.
-- `src/transaction_protocol.rs` and `src/transaction_protocol/tests.rs`:
-  exhaustive uncommon-barrier classification for direct canonical dispatch.
-  Ordinary commands produce no value; the resource and explicit late-failure
-  transaction cases alone materialize a barrier, while the PDF family is a
-  compile-time predicate used to demand-read `\pdfoutput`. Compatibility
-  assertions over exact owner/mark projections, admission variants, and
-  runtime layout are retired; external rollback and parity tests are the
-  migration authority.
 - `src/assignments/`: the `AssignmentCommitter` authority for scoped writes,
   e-TeX redundant-local decisions, tracing, and typed mutation receipts, plus
   primitive registration delegated from `tex-command`'s integrated catalogue.

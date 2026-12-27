@@ -781,7 +781,6 @@ pub(in crate::main_control) fn replay_text<G>(
     let mut text = String::new();
     let expanded = command
         .state
-        .state()
         .attempt_token_words(expanded)
         .map_err(|_| ExecError::MissingToken {
             context: "expanded output replay",
@@ -845,7 +844,6 @@ pub(in crate::main_control) fn replay_write<G>(
     let mut text = String::new();
     let words = command
         .state
-        .state()
         .attempt_token_words(expanded.tokens)
         .map_err(|_| ExecError::MissingToken {
             context: "expanded write replay",
@@ -1589,7 +1587,6 @@ pub(in crate::main_control) fn shipout_replay_box<G>(
         let mut command = command_cell.borrow_mut();
         let child_scope = command
             .state
-            .state_mut()
             .begin_attempt_child_scope()
             .map_err(|_| ExecError::MissingToken {
                 context: "deferred write child scope",
@@ -1666,7 +1663,6 @@ pub(in crate::main_control) fn shipout_replay_box<G>(
             let expanded_words =
                 command
                     .state
-                    .state()
                     .attempt_token_words(tokens)
                     .map_err(|_| ExecError::MissingToken {
                         context: "expanded deferred write",
@@ -1695,7 +1691,6 @@ pub(in crate::main_control) fn shipout_replay_box<G>(
         // in the parent operation for §1335 final cleanup.
         command
             .state
-            .state_mut()
             .close_attempt_child_scope(child_scope)
             .map_err(|_| ExecError::MissingToken {
                 context: "deferred write child scope close",
