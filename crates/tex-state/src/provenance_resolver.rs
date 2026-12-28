@@ -40,18 +40,18 @@ pub struct DiagnosticOriginRequest<'a> {
 /// One generation-local live coordinate selected for cold resolution.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
-pub struct DiagnosticProvenanceCoordinate<G> {
+pub struct DiagnosticProvenanceCoordinate {
     pub role: Option<RelatedLocationRole>,
-    pub coordinate: ProvenanceId<G>,
+    pub coordinate: ProvenanceId,
 }
 
 /// Explicit typed roots for one diagnostic presentation build.
 #[cfg(test)]
 #[derive(Debug)]
-pub struct DiagnosticProvenanceRequest<'a, G> {
-    pub primary: Option<ProvenanceId<G>>,
-    pub related: &'a [DiagnosticProvenanceCoordinate<G>],
-    pub expansion: &'a [ProvenanceId<G>],
+pub struct DiagnosticProvenanceRequest<'a> {
+    pub primary: Option<ProvenanceId>,
+    pub related: &'a [DiagnosticProvenanceCoordinate],
+    pub expansion: &'a [ProvenanceId],
 }
 
 /// Owned physical source range. It contains no source id or engine owner.
@@ -100,31 +100,31 @@ pub struct DetachedOriginDiagnostic {
 }
 
 /// Resolver which allocates presentation only after explicit cold admission.
-pub struct ProvenanceResolver<'a, G> {
+pub struct ProvenanceResolver<'a> {
     #[cfg(test)]
-    universe: Option<&'a Universe<G>>,
+    universe: Option<&'a Universe>,
     _demand: ColdProvenanceDemand,
     #[cfg(test)]
     trace_depth: usize,
-    _brand: core::marker::PhantomData<&'a G>,
+    _lifetime: core::marker::PhantomData<&'a ()>,
 }
 
-impl<'a, G> ProvenanceResolver<'a, G> {
+impl<'a> ProvenanceResolver<'a> {
     #[cfg(test)]
     #[must_use]
-    pub const fn new(universe: &'a Universe<G>, demand: ColdProvenanceDemand) -> Self {
+    pub const fn new(universe: &'a Universe, demand: ColdProvenanceDemand) -> Self {
         Self {
             universe: Some(universe),
             _demand: demand,
             trace_depth: DEFAULT_TRACE_DEPTH,
-            _brand: core::marker::PhantomData,
+            _lifetime: core::marker::PhantomData,
         }
     }
 
     #[cfg(test)]
     #[must_use]
     pub const fn with_trace_depth(
-        universe: &'a Universe<G>,
+        universe: &'a Universe,
         demand: ColdProvenanceDemand,
         trace_depth: usize,
     ) -> Self {
@@ -132,7 +132,7 @@ impl<'a, G> ProvenanceResolver<'a, G> {
             universe: Some(universe),
             _demand: demand,
             trace_depth,
-            _brand: core::marker::PhantomData,
+            _lifetime: core::marker::PhantomData,
         }
     }
 
@@ -149,7 +149,7 @@ impl<'a, G> ProvenanceResolver<'a, G> {
             _demand: demand,
             #[cfg(test)]
             trace_depth: DEFAULT_TRACE_DEPTH,
-            _brand: core::marker::PhantomData,
+            _lifetime: core::marker::PhantomData,
         }
     }
 
@@ -180,10 +180,7 @@ impl<'a, G> ProvenanceResolver<'a, G> {
     /// Detaches one live coordinate to an owned source presentation.
     #[cfg(test)]
     #[must_use]
-    pub fn resolve_coordinate(
-        &self,
-        coordinate: ProvenanceId<G>,
-    ) -> Option<ResolvedSourceLocation> {
+    pub fn resolve_coordinate(&self, coordinate: ProvenanceId) -> Option<ResolvedSourceLocation> {
         let record = self.record(coordinate)?;
         self.resolve_record(record)
     }
@@ -207,7 +204,7 @@ impl<'a, G> ProvenanceResolver<'a, G> {
     #[must_use]
     pub fn detach_diagnostic(
         &self,
-        request: &DiagnosticProvenanceRequest<'_, G>,
+        request: &DiagnosticProvenanceRequest<'_>,
     ) -> DetachedDiagnosticPresentation {
         let primary_record = request.primary.and_then(|id| self.record(id));
         let primary = request.primary.and_then(|id| self.resolve_coordinate(id));
@@ -250,7 +247,7 @@ impl<'a, G> ProvenanceResolver<'a, G> {
     }
 
     #[cfg(test)]
-    fn record(&self, coordinate: ProvenanceId<G>) -> Option<OriginRecord> {
+    fn record(&self, coordinate: ProvenanceId) -> Option<OriginRecord> {
         Some(self.universe?.provenance_record(coordinate))
     }
 
@@ -488,7 +485,7 @@ fn synthetic_kind_label(kind: SyntheticOriginKind) -> &'static str {
     }
 }
 
-impl<G> fmt::Debug for ProvenanceResolver<'_, G> {
+impl fmt::Debug for ProvenanceResolver<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut debug = formatter.debug_struct("ProvenanceResolver");
         debug.field("demand", &self._demand);

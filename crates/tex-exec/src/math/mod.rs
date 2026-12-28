@@ -41,7 +41,7 @@ impl MathFontFailure {
     }
 }
 
-pub(super) fn math_font_failure<G>(stores: &mut CommandContext<'_, G>) -> Option<MathFontFailure> {
+pub(super) fn math_font_failure(stores: &mut CommandContext<'_>) -> Option<MathFontFailure> {
     const SIZES: [MathFontSize; 3] = [
         MathFontSize::Text,
         MathFontSize::Script,
@@ -70,8 +70,8 @@ pub(super) fn math_font_failure<G>(stores: &mut CommandContext<'_, G>) -> Option
     None
 }
 
-pub(crate) fn reject_invalid_math_fonts<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn reject_invalid_math_fonts(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     context: String,
 ) -> Result<bool, crate::ExecError> {
@@ -90,8 +90,8 @@ pub(crate) fn reject_invalid_math_fonts<G>(
 /// barrier releases admission, publishes the detached prefix, then opens a
 /// fresh admitted report context. No printer or output-offset state crosses
 /// the boundary.
-pub(crate) fn reject_invalid_math_fonts_at_outer_barrier<G>(
-    stores: &mut tex_state::Universe<G>,
+pub(crate) fn reject_invalid_math_fonts_at_outer_barrier(
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     context: String,
 ) -> Result<bool, crate::ExecError> {

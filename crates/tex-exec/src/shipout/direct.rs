@@ -30,21 +30,21 @@ use crate::output_provenance::{ArtifactSourceResolver, OutputProvenanceBuilder};
 
 const MAX_SHIPOUT_DEPTH: usize = 4096;
 
-pub(crate) type WriteExpander<'a, G> = dyn FnMut(
-        &mut Universe<G>,
+pub(crate) type WriteExpander<'a> = dyn FnMut(
+        &mut Universe,
         &mut tex_state::diagnostic::DiagnosticEffects,
         PrintSink,
-        tex_state::ShipoutTokenSource<G>,
+        tex_state::ShipoutTokenSource,
     ) -> Result<crate::shipout::ExpandedWrite, ExecError>
     + 'a;
 
 pub(crate) use crate::shipout::ReplayTextKind;
 
-pub(crate) type ReplayTextExpander<'a, G> = dyn FnMut(
-        &mut Universe<G>,
+pub(crate) type ReplayTextExpander<'a> = dyn FnMut(
+        &mut Universe,
         &mut tex_state::diagnostic::DiagnosticEffects,
         ReplayTextKind,
-        tex_state::ShipoutTokenSource<G>,
+        tex_state::ShipoutTokenSource,
     ) -> Result<crate::shipout::ExpandedReplayText, ExecError>
     + 'a;
 
@@ -80,12 +80,12 @@ pub(crate) struct BaseWhatsitVisit {
     pub(crate) kind: BaseWhatsitVisitKind,
 }
 
-pub(crate) fn stage_form<G>(
-    form: tex_state::PdfFormRecord<G>,
-    stores: &mut Universe<G>,
+pub(crate) fn stage_form(
+    form: tex_state::PdfFormRecord,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    write_expander: &mut WriteExpander<'_, G>,
-    replay_expander: &mut ReplayTextExpander<'_, G>,
+    write_expander: &mut WriteExpander<'_>,
+    replay_expander: &mut ReplayTextExpander<'_>,
 ) -> Result<tex_state::PdfFormArtifact, ExecError> {
     let color_rollback = stores
         .command_context()
@@ -107,12 +107,12 @@ pub(crate) fn stage_form<G>(
     result
 }
 
-fn stage_form_inner<G>(
-    form: tex_state::PdfFormRecord<G>,
-    stores: &mut Universe<G>,
+fn stage_form_inner(
+    form: tex_state::PdfFormRecord,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    write_expander: &mut WriteExpander<'_, G>,
-    replay_expander: &mut ReplayTextExpander<'_, G>,
+    write_expander: &mut WriteExpander<'_>,
+    replay_expander: &mut ReplayTextExpander<'_>,
 ) -> Result<tex_state::PdfFormArtifact, ExecError> {
     let root_list = stores
         .copy_pdf_form_to_page(form.object())
@@ -228,18 +228,18 @@ fn stage_form_inner<G>(
 }
 
 #[allow(clippy::too_many_arguments)] // Shipout staging capabilities remain explicit at this seam.
-pub(crate) fn stage_shipout<G>(
+pub(crate) fn stage_shipout(
     source: ShipoutRoot,
     origin: super::ShipoutOrigin,
     pending_effect_end: usize,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source_resolver: &dyn ArtifactSourceResolver,
     provenance_demand: tex_state::ProvenanceDemand,
     provenance_budget_bytes: usize,
     emit_dvi: bool,
-    write_expander: &mut WriteExpander<'_, G>,
-    replay_expander: &mut ReplayTextExpander<'_, G>,
+    write_expander: &mut WriteExpander<'_>,
+    replay_expander: &mut ReplayTextExpander<'_>,
 ) -> Result<StagedShipout, ExecError> {
     let super::ShipoutOrigin {
         output_open_context,
@@ -443,10 +443,7 @@ fn needs_positioned_shipout(effects: &[PageEffect]) -> bool {
     })
 }
 
-fn ensure_pdf_font_resources<G>(
-    stores: &mut Universe<G>,
-    fonts: &[FontId],
-) -> Result<(), ExecError> {
+fn ensure_pdf_font_resources(stores: &mut Universe, fonts: &[FontId]) -> Result<(), ExecError> {
     for &font in fonts {
         let (first_use, move_chars) = {
             let mut command = stores
@@ -480,8 +477,8 @@ fn ensure_pdf_font_resources<G>(
     Ok(())
 }
 
-fn saved_position<G>(
-    stores: &Universe<G>,
+fn saved_position(
+    stores: &Universe,
     root: &PageBoxNode,
     position: (tex_state::scaled::Scaled, tex_state::scaled::Scaled),
 ) -> Result<(tex_state::scaled::Scaled, tex_state::scaled::Scaled), ExecError> {
@@ -581,15 +578,15 @@ struct EmissionState<'a> {
     source_resolver: Option<&'a dyn ArtifactSourceResolver>,
 }
 
-trait ShipoutPayload<G> {
+trait ShipoutPayload {
     type List: Clone;
     type Glue: Copy;
     type Tokens;
 
     fn child(list: Self::List) -> ShipoutListId;
-    fn glue(stores: &CommandContext<'_, G>, glue: Self::Glue) -> tex_state::glue::GlueSpec;
+    fn glue(stores: &CommandContext<'_>, glue: Self::Glue) -> tex_state::glue::GlueSpec;
     fn visit_tokens<E>(
-        stores: &CommandContext<'_, G>,
+        stores: &CommandContext<'_>,
         tokens: &Self::Tokens,
         visit: impl FnMut(TokenWord) -> Result<(), E>,
     ) -> Result<(), E>;
@@ -598,7 +595,7 @@ trait ShipoutPayload<G> {
 struct PagePayload;
 struct ScratchPayload;
 
-impl<G> ShipoutPayload<G> for PagePayload {
+impl ShipoutPayload for PagePayload {
     type List = PageListId;
     type Glue = tex_state::glue::GlueSpec;
     type Tokens = tex_state::node::NodeTokenKey;
@@ -606,11 +603,11 @@ impl<G> ShipoutPayload<G> for PagePayload {
     fn child(list: Self::List) -> ShipoutListId {
         ShipoutListId::Page(list)
     }
-    fn glue(_stores: &CommandContext<'_, G>, glue: Self::Glue) -> tex_state::glue::GlueSpec {
+    fn glue(_stores: &CommandContext<'_>, glue: Self::Glue) -> tex_state::glue::GlueSpec {
         glue
     }
     fn visit_tokens<E>(
-        stores: &CommandContext<'_, G>,
+        stores: &CommandContext<'_>,
         tokens: &Self::Tokens,
         mut visit: impl FnMut(TokenWord) -> Result<(), E>,
     ) -> Result<(), E> {
@@ -623,7 +620,7 @@ impl<G> ShipoutPayload<G> for PagePayload {
     }
 }
 
-impl<G> ShipoutPayload<G> for ScratchPayload {
+impl ShipoutPayload for ScratchPayload {
     type List = tex_state::ShipoutScratchListId;
     type Glue = tex_state::glue::GlueSpec;
     type Tokens = tex_state::node::NodeTokenKey;
@@ -631,11 +628,11 @@ impl<G> ShipoutPayload<G> for ScratchPayload {
     fn child(list: Self::List) -> ShipoutListId {
         ShipoutListId::Scratch(list)
     }
-    fn glue(_stores: &CommandContext<'_, G>, glue: Self::Glue) -> tex_state::glue::GlueSpec {
+    fn glue(_stores: &CommandContext<'_>, glue: Self::Glue) -> tex_state::glue::GlueSpec {
         glue
     }
     fn visit_tokens<E>(
-        stores: &CommandContext<'_, G>,
+        stores: &CommandContext<'_>,
         tokens: &Self::Tokens,
         mut visit: impl FnMut(TokenWord) -> Result<(), E>,
     ) -> Result<(), E> {
@@ -648,7 +645,7 @@ impl<G> ShipoutPayload<G> for ScratchPayload {
     }
 }
 
-fn shipout_list_len<G>(stores: &CommandContext<'_, G>, list: &ShipoutListId) -> usize {
+fn shipout_list_len(stores: &CommandContext<'_>, list: &ShipoutListId) -> usize {
     match list {
         ShipoutListId::Page(list) => stores
             .page_node_list(list)
@@ -735,8 +732,8 @@ impl<'a> EmissionState<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_node_list<G>(
-    stores: &CommandContext<'_, G>,
+fn emit_node_list(
+    stores: &CommandContext<'_>,
     overlay: &PageOverlay,
     list: &ShipoutListId,
     output: &mut ArtifactNodeListEmitter<'_>,
@@ -832,8 +829,8 @@ fn emit_node_list<G>(
     Ok(())
 }
 
-fn shipout_kern<G>(
-    stores: &CommandContext<'_, G>,
+fn shipout_kern(
+    stores: &CommandContext<'_>,
     list: &ShipoutListId,
     index: usize,
 ) -> Option<(tex_state::scaled::Scaled, StateKernKind)> {
@@ -851,8 +848,8 @@ fn shipout_kern<G>(
     }
 }
 
-fn emit_char_run<G>(
-    stores: &CommandContext<'_, G>,
+fn emit_char_run(
+    stores: &CommandContext<'_>,
     run: tex_state::node_view::CharRun<'_>,
     output: &mut ArtifactNodeListEmitter<'_>,
     dvi: &mut DviPagePlanCoEmitter,
@@ -866,8 +863,8 @@ fn emit_char_run<G>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_direct_character<G>(
-    stores: &CommandContext<'_, G>,
+fn emit_direct_character(
+    stores: &CommandContext<'_>,
     font: FontId,
     code: u8,
     origin: OriginId,
@@ -925,8 +922,8 @@ fn emit_direct_character<G>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_index<G>(
-    stores: &CommandContext<'_, G>,
+fn emit_index(
+    stores: &CommandContext<'_>,
     overlay: &PageOverlay,
     list: &ShipoutListId,
     index: usize,
@@ -937,7 +934,7 @@ fn emit_index<G>(
     depth: usize,
 ) -> Result<(), ExecError> {
     match list {
-        ShipoutListId::Page(list_id) => emit_resolved_index::<G, PagePayload>(
+        ShipoutListId::Page(list_id) => emit_resolved_index::<PagePayload>(
             stores,
             overlay,
             list,
@@ -953,7 +950,7 @@ fn emit_index<G>(
             suppress_deferred_streams,
             depth,
         ),
-        ShipoutListId::Scratch(list_id) => emit_resolved_index::<G, ScratchPayload>(
+        ShipoutListId::Scratch(list_id) => emit_resolved_index::<ScratchPayload>(
             stores,
             overlay,
             list,
@@ -975,8 +972,8 @@ fn emit_index<G>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_resolved_page_index<G>(
-    stores: &CommandContext<'_, G>,
+fn emit_resolved_page_index(
+    stores: &CommandContext<'_>,
     overlay: &PageOverlay,
     list: &ShipoutListId,
     index: usize,
@@ -1007,7 +1004,7 @@ fn emit_resolved_page_index<G>(
     {
         return emit_direct_character(stores, font, code, origin, output, dvi, emission);
     }
-    emit_node_ref::<G, PagePayload>(
+    emit_node_ref::<PagePayload>(
         stores,
         overlay,
         node,
@@ -1020,8 +1017,8 @@ fn emit_resolved_page_index<G>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_resolved_index<G, P: ShipoutPayload<G>>(
-    stores: &CommandContext<'_, G>,
+fn emit_resolved_index<P: ShipoutPayload>(
+    stores: &CommandContext<'_>,
     overlay: &PageOverlay,
     list: &ShipoutListId,
     index: usize,
@@ -1047,7 +1044,7 @@ fn emit_resolved_index<G, P: ShipoutPayload<G>>(
             depth + 1,
         );
     }
-    emit_node_ref::<G, P>(
+    emit_node_ref::<P>(
         stores,
         overlay,
         node,
@@ -1060,8 +1057,8 @@ fn emit_resolved_index<G, P: ShipoutPayload<G>>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_node_ref<G, P: ShipoutPayload<G>>(
-    stores: &CommandContext<'_, G>,
+fn emit_node_ref<P: ShipoutPayload>(
+    stores: &CommandContext<'_>,
     overlay: &PageOverlay,
     node: NodeView<'_, P::List, P::Glue, P::Tokens>,
     output: &mut ArtifactNodeListEmitter<'_>,
@@ -1117,7 +1114,7 @@ fn emit_node_ref<G, P: ShipoutPayload<G>>(
         } => {
             let spec = lower_glue(P::glue(stores, spec));
             let kind = lower_glue_kind(kind);
-            emit_glue::<G, P>(
+            emit_glue::<P>(
                 stores, overlay, output, dvi, emission, spec, kind, leader, depth,
             )?;
         }
@@ -1135,7 +1132,7 @@ fn emit_node_ref<G, P: ShipoutPayload<G>>(
             dvi.rule(width, height, depth).map_err(invalid_artifact)?;
         }
         NodeView::HList(box_node) => {
-            emit_box::<G, P>(
+            emit_box::<P>(
                 stores,
                 overlay,
                 output,
@@ -1148,7 +1145,7 @@ fn emit_node_ref<G, P: ShipoutPayload<G>>(
             )?;
         }
         NodeView::VList(box_node) => {
-            emit_box::<G, P>(
+            emit_box::<P>(
                 stores,
                 overlay,
                 output,
@@ -1307,8 +1304,8 @@ fn emit_node_ref<G, P: ShipoutPayload<G>>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_box<G, P: ShipoutPayload<G>>(
-    stores: &CommandContext<'_, G>,
+fn emit_box<P: ShipoutPayload>(
+    stores: &CommandContext<'_>,
     overlay: &PageOverlay,
     output: &mut ArtifactNodeListEmitter<'_>,
     dvi: &mut DviPagePlanCoEmitter,
@@ -1344,8 +1341,8 @@ fn emit_box<G, P: ShipoutPayload<G>>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_glue<G, P: ShipoutPayload<G>>(
-    stores: &CommandContext<'_, G>,
+fn emit_glue<P: ShipoutPayload>(
+    stores: &CommandContext<'_>,
     overlay: &PageOverlay,
     output: &mut ArtifactNodeListEmitter<'_>,
     dvi: &mut DviPagePlanCoEmitter,
@@ -1467,8 +1464,8 @@ fn omitted_whatsit(overlay: &PageOverlay, list: &ShipoutListId, index: usize) ->
         .any(|(candidate, candidate_index)| candidate == list && *candidate_index == index)
 }
 
-fn font_resource_id<G>(
-    stores: &CommandContext<'_, G>,
+fn font_resource_id(
+    stores: &CommandContext<'_>,
     font: FontId,
     emission: &mut EmissionState<'_>,
 ) -> u32 {
@@ -1496,8 +1493,8 @@ struct GlyphProjection {
     right: tex_state::scaled::Scaled,
 }
 
-fn glyph_projection<G>(
-    stores: &CommandContext<'_, G>,
+fn glyph_projection(
+    stores: &CommandContext<'_>,
     font: FontId,
     ch: u32,
     logical_width: tex_state::scaled::Scaled,
@@ -1544,8 +1541,8 @@ fn glyph_projection<G>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_glyph<G>(
-    stores: &CommandContext<'_, G>,
+fn emit_glyph(
+    stores: &CommandContext<'_>,
     font: FontId,
     ch: u32,
     logical_width: tex_state::scaled::Scaled,
@@ -1565,8 +1562,8 @@ fn emit_glyph<G>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_ligature<G>(
-    stores: &CommandContext<'_, G>,
+fn emit_ligature(
+    stores: &CommandContext<'_>,
     font: FontId,
     ch: u32,
     source: &[char],
@@ -1623,8 +1620,8 @@ fn round_scaled_ratio(
     ))
 }
 
-fn register_font_resource<G>(
-    stores: &CommandContext<'_, G>,
+fn register_font_resource(
+    stores: &CommandContext<'_>,
     font: FontId,
     emission: &mut EmissionState<'_>,
 ) -> u32 {
@@ -1709,8 +1706,8 @@ fn register_font_resource<G>(
     id
 }
 
-fn glyph<G>(
-    stores: &CommandContext<'_, G>,
+fn glyph(
+    stores: &CommandContext<'_>,
     font: FontId,
     ch: char,
 ) -> Result<(u32, tex_state::scaled::Scaled), ExecError> {

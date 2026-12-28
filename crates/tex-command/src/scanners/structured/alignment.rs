@@ -1,6 +1,6 @@
 use super::*;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     fn push_alignment_live_token(
         &mut self,
         builder: TokenBuilderId,
@@ -23,7 +23,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     pub(crate) fn abort_alignment_preamble(
         &mut self,
-        pending: AlignmentPreambleState<G>,
+        pending: AlignmentPreambleState,
     ) -> Result<(), CommandError> {
         self.finish_scanner_episode(pending.scanner_episode);
         self.command
@@ -232,7 +232,6 @@ impl<G> CommandProcessor<'_, '_, G> {
                     .allocate_token_buffer()
                     .map_err(|_| CommandError::input_invariant())?,
                 phase: AlignmentPreamblePhase::UTemplate,
-                _generation: PhantomData,
             }
         };
         loop {
@@ -478,7 +477,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// raw so their meanings are resolved when each cell is executed.
     fn get_preamble_token(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         let delivery = self.get_token_into(destination)?;
         if delivery == DeliveryStatus::End {
@@ -555,7 +554,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// same destination with the following token.
     fn continue_preamble_after_span_expansion(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         // `request_expansion_into` consumes the expanded command on success;
         // §759 immediately crosses to a fresh raw `get_token` for the span

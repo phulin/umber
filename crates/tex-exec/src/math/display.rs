@@ -27,7 +27,7 @@ fn scaled_mul(factor: i32, value: Scaled) -> Scaled {
     Scaled::from_raw(i32::try_from(product).expect("display-math scaled multiplication overflow"))
 }
 
-fn glue_parameter_value<G>(stores: &CommandContext<'_, G>, parameter: GlueParam) -> GlueSpec {
+fn glue_parameter_value(stores: &CommandContext<'_>, parameter: GlueParam) -> GlueSpec {
     stores
         .glue_param(parameter)
         .map_or(GlueSpec::ZERO, |id| stores.glue(id))
@@ -47,11 +47,11 @@ pub(crate) struct FinishedEqNo {
     pub boxed: BoxNode,
 }
 
-pub(crate) fn finish_eq_no<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn finish_eq_no(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     side: EqNoSide,
     content: tex_state::page_node_arena::PageListId,
     error_context: Option<&MathConversionErrorContext>,
@@ -82,12 +82,12 @@ pub(crate) fn finish_eq_no<G>(
 }
 
 #[allow(clippy::too_many_arguments)] // Display completion keeps nest, pack services, and optional equation state explicit.
-pub(crate) fn finish_display_math<G>(
+pub(crate) fn finish_display_math(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     content: tex_state::page_node_arena::PageListId,
     eq_no: Option<FinishedEqNo>,
     prototype: Option<BoxNode>,
@@ -310,9 +310,9 @@ pub(crate) fn finish_display_math<G>(
     Ok(())
 }
 
-pub(crate) fn finish_display_alignment<G>(
+pub(crate) fn finish_display_alignment(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     finished: crate::align::FinishedAlignment,
 ) -> Result<(), ExecError> {
     append_vertical_contribution(
@@ -433,9 +433,9 @@ const fn tex_half(x: i32) -> i32 {
     }
 }
 
-pub(crate) fn build_page_after_display_resume<G>(
+pub(crate) fn build_page_after_display_resume(
     nest: &ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     error_context: &str,
 ) -> Result<(), ExecError> {
@@ -495,9 +495,9 @@ fn hlist_shrink(nodes: tex_state::node_view::NodeCursor<'_>) -> ShrinkTotals {
     }
 }
 
-fn append_display_list<G>(
+fn append_display_list(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     nodes: tex_state::page_node_arena::PageListId,
 ) {
     if crate::vertical::is_outer_vertical(nest) {
@@ -507,7 +507,7 @@ fn append_display_list<G>(
     }
 }
 
-pub(crate) fn pre_display_size<G>(stores: &CommandContext<'_, G>, line: &BoxNode) -> Scaled {
+pub(crate) fn pre_display_size(stores: &CommandContext<'_>, line: &BoxNode) -> Scaled {
     let quad = stores.font_parameter(stores.current_font(), 6);
     let mut v = line.shift + quad + quad;
     let mut w = Scaled::from_raw(-Scaled::MAX_DIMEN.raw());
@@ -534,8 +534,8 @@ pub(crate) fn pre_display_size<G>(stores: &CommandContext<'_, G>, line: &BoxNode
     w
 }
 
-fn pre_display_node_width<G>(
-    stores: &CommandContext<'_, G>,
+fn pre_display_node_width(
+    stores: &CommandContext<'_>,
     line: &BoxNode,
     node: tex_state::node_view::NodeView<'_>,
 ) -> (Scaled, bool, bool) {

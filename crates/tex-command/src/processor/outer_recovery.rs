@@ -23,10 +23,10 @@ const INCOMPLETE_CONDITIONAL_DIAGNOSTIC: u64 = 0x636f_6e64_0000_0336;
 /// scanning a definition, use, preamble or text.
 pub(crate) const RUNAWAY_SCAN_DIAGNOSTIC: u64 = 0x636f_6e64_0000_0338;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     pub(super) fn check_outer_validity_entry(
         &mut self,
-        command: &mut CurrentCommand<G>,
+        command: &mut CurrentCommand,
     ) -> Result<(), CommandError> {
         if !command.is_outer() || matches!(self.command.scanner.status(), ScannerStatus::Normal) {
             return Ok(());

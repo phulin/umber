@@ -16,7 +16,7 @@ use tex_state::token::{OriginId, TokenWord};
 /// TeX82 §345's invalid source-character report.
 const INVALID_SOURCE_CHARACTER_DIAGNOSTIC: u64 = 0x636f_6e64_0000_0345;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Reads a token from the live source frame; only refill, EOF and recovery
     /// leave through the cold input-transition handler.
     #[inline(always)]
@@ -127,7 +127,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// cold/source boundary remain on the scalar transition below.
     #[cold]
     #[inline(never)]
-    pub(super) fn advance_source_character_step<C: MainCharacterConsumer<G>>(
+    pub(super) fn advance_source_character_step<C: MainCharacterConsumer>(
         &mut self,
         resident_index: usize,
         consume: &mut C,
@@ -277,7 +277,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     pub(super) fn transition_input_frame(
         &mut self,
-        transition: InputFrameTransition<G>,
+        transition: InputFrameTransition,
     ) -> Result<ResidentColdOutcome, CommandError> {
         self.invalidate_delivery_freshness();
         let cold = match transition {

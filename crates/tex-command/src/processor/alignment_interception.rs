@@ -11,7 +11,7 @@ use crate::observation::{AlignmentRecord, CommandObservation};
 use super::CommandProcessor;
 use super::alignment::CELL_ALIGN_STATE;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Delivers one expanded command, separating an intercepted alignment
     /// delimiter from ordinary main-control delivery.
     ///
@@ -44,7 +44,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub fn get_x_alignment_delivery_into(
         &mut self,
         main_loop_active: bool,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<super::DeliveryStatus, CommandError> {
         let delivery = if main_loop_active {
             self.alignment_main_loop_next(destination)?
@@ -60,7 +60,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub fn begin_alignment_v_template(
         &mut self,
         alignment: crate::AlignmentIdentity,
-        event: AlignmentDeliveryEvent<G>,
+        event: AlignmentDeliveryEvent,
     ) -> Result<(), CommandError> {
         let (saved_delimiter, delimiter_line) = match event {
             AlignmentDeliveryEvent::EndTemplate(delimiter) => {
@@ -147,7 +147,7 @@ impl<G> CommandProcessor<'_, '_, G> {
             .map_err(|_| CommandError::input_invariant())
     }
     fn saved_alignment_delimiter(
-        command: &CurrentCommand<G>,
+        command: &CurrentCommand,
     ) -> Result<crate::AlignmentCellDelimiter, CommandError> {
         match command.alignment_adjustment() {
             crate::processor::AlignmentDeliveryAdjustment::Delimiter(
@@ -203,7 +203,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// typed adjustment and never reclassifies its spelling.
     pub(crate) fn begin_scalar_alignment_v_template(
         &mut self,
-        command: &CurrentCommand<G>,
+        command: &CurrentCommand,
     ) -> Result<(), CommandError> {
         let alignment = self
             .command
@@ -228,7 +228,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// a `CurrentCommand` solely for this boundary.
     pub(crate) fn begin_scalar_alignment_v_template_hot(
         &mut self,
-        delivery: &HotCommand<G>,
+        delivery: &HotCommand,
     ) -> Result<(), CommandError> {
         let alignment = self
             .command

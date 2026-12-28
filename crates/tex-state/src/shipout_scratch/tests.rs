@@ -3,7 +3,7 @@ use crate::node::Node;
 
 #[test]
 fn reset_invalidates_ids_without_releasing_warmed_rows() {
-    let mut arena = ShipoutScratchArena::<()>::default();
+    let mut arena = ShipoutScratchArena::default();
     let mark = arena.mark();
     let first = arena.begin_list();
     for _ in 0..64 {
@@ -31,7 +31,7 @@ fn reset_invalidates_ids_without_releasing_warmed_rows() {
 #[cfg(feature = "profiling")]
 #[test]
 fn warmed_direct_build_and_wholesale_reset_allocate_nothing() {
-    let mut arena = ShipoutScratchArena::<()>::default();
+    let mut arena = ShipoutScratchArena::default();
     let mark = arena.mark();
     let warm = arena.begin_list();
     for _ in 0..64 {

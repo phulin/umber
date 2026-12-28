@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl<G> MainControl<G> {
+impl MainControl {
     /// Registers and opens the one root source selected by the host before
     /// main control starts.  Source acquisition is deliberately
     /// complete before this call: the command state retains only immutable
@@ -58,7 +58,7 @@ impl<G> MainControl<G> {
 
     /// Renders the registered root's §537 opening at the driver's startup
     /// boundary without advancing input.
-    pub fn open_registered_root_framing(&mut self, stores: &mut Universe<G>) {
+    pub fn open_registered_root_framing(&mut self, stores: &mut Universe) {
         let source = self
             .root_main_source
             .expect("root framing requires a registered root source");
@@ -84,7 +84,7 @@ impl<G> MainControl<G> {
     /// to main control for ordinary tokenization and fuel accounting. Fatal
     /// EOF is latched as §93's terminal `End`, so no driver can advance the
     /// exhausted source again.
-    pub(super) fn handle_root_end_of_input(&mut self, stores: &mut Universe<G>) -> ReplayStep {
+    pub(super) fn handle_root_end_of_input(&mut self, stores: &mut Universe) -> ReplayStep {
         let previous_line_was_empty = self
             .terminal_line_was_empty
             .unwrap_or(self.startup_terminal_line.is_empty());
@@ -136,7 +136,7 @@ impl<G> MainControl<G> {
     /// after the driver has opened the transcript.
     pub fn register_startup_root_source(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         source: SourceRegistration,
         startup_name: &str,
     ) -> Result<tex_state::SourceId, SourceRegistrationError> {
@@ -167,7 +167,7 @@ impl<G> MainControl<G> {
     /// scan but still crossed §537's opened-name boundary.
     pub fn record_retained_startup_strings(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         requested_name: &str,
         resolved_name: Option<&str>,
     ) {

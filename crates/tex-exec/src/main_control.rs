@@ -116,7 +116,7 @@ fn font_metrics(resource: &FontResource) -> Option<&tex_state::FileContent> {
 }
 
 type PreparedDviPages = Vec<crate::dispatch::PreparedDviPage>;
-type GluePointerSource<G> = Option<(GlueId<G>, Option<GlueId<G>>)>;
+type GluePointerSource = Option<(GlueId, Option<GlueId>)>;
 
 /// TeX82 §1176's live `math_shift_group` context as observed by e-TeX
 /// [49.1292]. Equation-number groups retain §1177's saved side.
@@ -135,7 +135,7 @@ fn take_prepared_dvi_pages(pages: &mut PreparedDviPages) -> Vec<crate::dispatch:
     std::mem::take(pages)
 }
 
-fn static_meaning<G>(meaning: ResolvedMeaning<G>) -> Meaning {
+fn static_meaning(meaning: ResolvedMeaning) -> Meaning {
     match meaning {
         ResolvedMeaning::Static(meaning) => meaning,
         ResolvedMeaning::Macro { .. } => Meaning::Undefined,
@@ -148,9 +148,9 @@ fn static_meaning<G>(meaning: ResolvedMeaning<G>) -> Meaning {
 /// The command core owns every delivery and expansion transition. Main
 /// control owns only this reswitch/prefix classification and never returns a
 /// completed command through an intermediate convenience envelope.
-fn next_non_blank_non_relax_x_token_into<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-    destination: &mut Option<tex_command::CurrentCommand<G>>,
+fn next_non_blank_non_relax_x_token_into(
+    processor: &mut CommandProcessor<'_, '_>,
+    destination: &mut Option<tex_command::CurrentCommand>,
 ) -> Result<tex_command::DeliveryStatus, CommandError> {
     loop {
         match processor.get_x_token_into(destination)? {
@@ -176,9 +176,9 @@ fn next_non_blank_non_relax_x_token_into<G>(
 
 /// Writes TeX82 §406's next nonblank expanded command into the reswitch
 /// destination while preserving `\relax`.
-fn next_non_blank_x_token_into<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-    destination: &mut Option<tex_command::CurrentCommand<G>>,
+fn next_non_blank_x_token_into(
+    processor: &mut CommandProcessor<'_, '_>,
+    destination: &mut Option<tex_command::CurrentCommand>,
 ) -> Result<tex_command::DeliveryStatus, CommandError> {
     loop {
         match processor.get_x_token_into(destination)? {
@@ -239,11 +239,11 @@ enum ActiveMathFieldTarget {
 
 /// Production command main control with command-owned source consumption.
 #[derive(Debug)]
-pub struct MainControl<G> {
+pub struct MainControl {
     /// The one session-lived canonical input, expansion, and scanner owner.
     /// Individual [`CommandProcessor`] values are borrow-only facades over
     /// this interpreter and cannot survive semantic or host barriers.
-    command: CommandState<G>,
+    command: CommandState,
     /// Operational memo service owned by the execution/session layer.
     pure_memo: Arc<std::sync::Mutex<tex_state::PureMemoRuntime>>,
     pure_memo_initialized: bool,
@@ -252,7 +252,7 @@ pub struct MainControl<G> {
     /// Cold-bound direct handles into the immutable primitive registry.
     /// These are process-local accelerators, not TeX state or format data.
     primitive_registry_len: Option<usize>,
-    pdf_ignore_depth: Option<tex_state::PrimitiveHandle<G>>,
+    pdf_ignore_depth: Option<tex_state::PrimitiveHandle>,
     /// Host output capability for shipout traversal. `None` preserves the
     /// profile default: TeX/e-TeX emit DVI, while pdfTeX defers pages to its
     /// PDF driver. Virtual multi-output sessions set this explicitly.
@@ -262,8 +262,8 @@ pub struct MainControl<G> {
     /// diagnostics do not participate in rollback, identity, or formats.
     max_save_stack: usize,
     next_alignment_identity: u64,
-    active_alignment: Option<ActiveReplayAlignment<G>>,
-    boxes: ReplayBoxes<G>,
+    active_alignment: Option<ActiveReplayAlignment>,
+    boxes: ReplayBoxes,
     active_discretionaries: Vec<ActiveDiscretionary>,
     /// TeX82 §1174's `saved(-2)` branch count for each live `\mathchoice`,
     /// outermost first. e-TeX [49.1292] observes it through `\showgroups`.
@@ -281,11 +281,11 @@ pub struct MainControl<G> {
     /// last skip-register definition. The second component is `None` when
     /// scanning allocated a fresh TeX glue node that Umber subsequently
     /// hash-consed with an equal existing node.
-    skip_pointer_sources: Vec<GluePointerSource<G>>,
+    skip_pointer_sources: Vec<GluePointerSource>,
     /// Mu-glue counterpart of [`Self::skip_pointer_sources`]. e-TeX's
     /// `\gluetomu` and `\mutoglue` conversions retain the source pointer, so
     /// the two register banks need the same identity accounting.
-    muskip_pointer_sources: Vec<GluePointerSource<G>>,
+    muskip_pointer_sources: Vec<GluePointerSource>,
     /// True while `main_control` is parked at TeX82 §1034's
     /// `main_loop_lookahead` rather than at §1030's `big_switch`.
     ///
@@ -580,7 +580,7 @@ impl ReplayBoxKind {
 }
 
 #[derive(Clone, Debug)]
-struct ActiveReplayAlignment<G> {
+struct ActiveReplayAlignment {
     identity: AlignmentIdentity,
     kind: AlignmentKind,
     /// TeX82 §774's `save_cs_ptr`: the delivered control sequence whose
@@ -589,7 +589,7 @@ struct ActiveReplayAlignment<G> {
     /// TeX82 §645's `scan_spec` result, kept from `init_align` until §805
     /// packages the preamble prototype box with it.
     packing: AlignmentPackSpec,
-    columns: Vec<PreparedAlignmentCellTemplates<G>>,
+    columns: Vec<PreparedAlignmentCellTemplates>,
     repeat_start: Option<usize>,
     column: usize,
     preamble_opening_pending: bool,
@@ -617,19 +617,19 @@ struct ActiveReplayAlignment<G> {
 }
 
 #[derive(Debug)]
-struct ReplayBoxes<G> {
+struct ReplayBoxes {
     pending_setbox: Option<PendingSetBox>,
     pending_shipout: bool,
     pending_leader: Option<(GlueKind, LeaderPayload)>,
     active_boxes: Vec<ActiveReplayBox>,
-    suspended_alignments: Vec<ActiveReplayAlignment<G>>,
+    suspended_alignments: Vec<ActiveReplayAlignment>,
     recovery_simple_group_pending: bool,
     recovery_simple_group_open: bool,
     output_routine_active: bool,
     output_routine_opening_pending: bool,
 }
 
-impl<G> Default for ReplayBoxes<G> {
+impl Default for ReplayBoxes {
     fn default() -> Self {
         Self {
             pending_setbox: None,
@@ -645,7 +645,7 @@ impl<G> Default for ReplayBoxes<G> {
     }
 }
 
-impl<G> ReplayBoxes<G> {
+impl ReplayBoxes {
     fn format_dump_is_quiescent(&self) -> bool {
         self.pending_setbox.is_none()
             && !self.pending_shipout
@@ -778,13 +778,13 @@ pub enum DiagnosticStepResult {
 /// needs to build a processor of its own -- rather than being handed one --
 /// takes this instead, so passing the command machine along costs one
 /// parameter instead of four.
-struct CommandMachine<'a, 'provider, G> {
-    state: &'a mut CommandState<G>,
+struct CommandMachine<'a, 'provider> {
+    state: &'a mut CommandState,
     fuel: &'a mut tex_command::CommandFuel,
     capabilities: &'a mut CommandHostCapabilities,
-    resource_provider: Option<&'provider mut dyn ResourceProvider<G>>,
+    resource_provider: Option<&'provider mut dyn ResourceProvider>,
     declined_resource_attempt: &'a mut Option<ResourceNeed>,
-    host_facts: CommandMachineHostFacts<'a, G>,
+    host_facts: CommandMachineHostFacts<'a>,
     observations: &'a mut ObservationSlot,
     assignment_receipts: Option<&'a mut Vec<MutationRecord>>,
     diagnostic_effects: &'a mut DiagnosticEffects,
@@ -801,13 +801,13 @@ struct CommandMachine<'a, 'provider, G> {
     output_routine_active: bool,
 }
 
-enum CommandMachineHostFacts<'a, G> {
-    Live(ExecutorHostFacts<'a, G>),
+enum CommandMachineHostFacts<'a> {
+    Live(ExecutorHostFacts<'a>),
     /// Semantic application can perform source-only command operations while
     /// mutating the mode nest. A nested expansion explicitly lends that nest
     /// through `with_processor_for_modes`, so no stale projection is cached.
     Detached {
-        pdf_ignore_depth: Option<tex_state::PrimitiveHandle<G>>,
+        pdf_ignore_depth: Option<tex_state::PrimitiveHandle>,
         telemetry: &'a mut crate::EpisodeTelemetry,
     },
     /// Hot semantic application cannot scan or expand. Keeping that boundary
@@ -816,7 +816,7 @@ enum CommandMachineHostFacts<'a, G> {
     Forbidden,
 }
 
-impl<G> tex_command::CommandHostFacts<G> for CommandMachineHostFacts<'_, G> {
+impl tex_command::CommandHostFacts for CommandMachineHostFacts<'_> {
     fn conditional_state(&mut self) -> tex_command::ConditionalState {
         match self {
             Self::Live(facts) => tex_command::CommandHostFacts::conditional_state(facts),
@@ -837,7 +837,7 @@ impl<G> tex_command::CommandHostFacts<G> for CommandMachineHostFacts<'_, G> {
         }
     }
 
-    fn prev_depth(&mut self, state: &CommandContext<'_, G>) -> Option<Scaled> {
+    fn prev_depth(&mut self, state: &CommandContext<'_>) -> Option<Scaled> {
         match self {
             Self::Live(facts) => tex_command::CommandHostFacts::prev_depth(facts, state),
             Self::Detached { .. } => {
@@ -857,7 +857,7 @@ impl<G> tex_command::CommandHostFacts<G> for CommandMachineHostFacts<'_, G> {
         }
     }
 
-    fn last_node(&mut self, state: &CommandContext<'_, G>) -> Option<tex_command::LastNodeItem> {
+    fn last_node(&mut self, state: &CommandContext<'_>) -> Option<tex_command::LastNodeItem> {
         match self {
             Self::Live(facts) => tex_command::CommandHostFacts::last_node(facts, state),
             Self::Detached { .. } => {
@@ -867,7 +867,7 @@ impl<G> tex_command::CommandHostFacts<G> for CommandMachineHostFacts<'_, G> {
         }
     }
 
-    fn last_node_type(&mut self, state: &CommandContext<'_, G>) -> i32 {
+    fn last_node_type(&mut self, state: &CommandContext<'_>) -> i32 {
         match self {
             Self::Live(facts) => tex_command::CommandHostFacts::last_node_type(facts, state),
             Self::Detached { .. } => {
@@ -883,7 +883,7 @@ struct PendingShowCompletion {
     context: String,
 }
 
-fn new_command_state<G>(profile: CommandProfile) -> CommandState<G> {
+fn new_command_state(profile: CommandProfile) -> CommandState {
     #[cfg(feature = "profiling")]
     tex_state::measurement::record_hot_core_interpreter_construction();
     #[cfg(feature = "profiling")]
@@ -893,14 +893,14 @@ fn new_command_state<G>(profile: CommandProfile) -> CommandState<G> {
     CommandState::new(profile)
 }
 
-fn open_command_processor<'episode, 'admission, G>(
-    command: &'episode mut CommandState<G>,
-    state: &'episode mut CommandContext<'admission, G>,
-    host: CommandHostContext<'episode, G>,
+fn open_command_processor<'episode, 'admission>(
+    command: &'episode mut CommandState,
+    state: &'episode mut CommandContext<'admission>,
+    host: CommandHostContext<'episode>,
     fuel: &'episode mut tex_command::CommandFuel,
     observer: Option<&'episode mut dyn CommandObserver>,
     diagnostic_effects: &'episode mut DiagnosticEffects,
-) -> CommandProcessor<'episode, 'admission, G> {
+) -> CommandProcessor<'episode, 'admission> {
     #[cfg(feature = "profiling")]
     tex_state::measurement::record_hot_core_interpreter_operation_entry();
     #[cfg(feature = "profiling")]
@@ -910,12 +910,12 @@ fn open_command_processor<'episode, 'admission, G>(
     CommandProcessor::new(command, state, host, fuel, observer, diagnostic_effects)
 }
 
-impl<G> CommandMachine<'_, '_, G> {
+impl CommandMachine<'_, '_> {
     fn with_processor_for_modes<R>(
         &mut self,
-        context: &mut tex_state::CommandContext<'_, G>,
+        context: &mut tex_state::CommandContext<'_>,
         modes: &ModeNest,
-        use_processor: impl FnOnce(&mut CommandProcessor<'_, '_, G>) -> R,
+        use_processor: impl FnOnce(&mut CommandProcessor<'_, '_>) -> R,
     ) -> R {
         let Self {
             state,
@@ -994,10 +994,10 @@ impl<G> CommandMachine<'_, '_, G> {
 
     fn with_processor_for_modes_and_diagnostics<R>(
         &mut self,
-        context: &mut tex_state::CommandContext<'_, G>,
+        context: &mut tex_state::CommandContext<'_>,
         modes: &ModeNest,
         diagnostic_effects: &mut DiagnosticEffects,
-        use_processor: impl FnOnce(&mut CommandProcessor<'_, '_, G>) -> R,
+        use_processor: impl FnOnce(&mut CommandProcessor<'_, '_>) -> R,
     ) -> R {
         let Self {
             state,
@@ -1073,7 +1073,7 @@ impl<G> CommandMachine<'_, '_, G> {
         }
     }
 
-    fn publish_named_token_list_pushes(&mut self, context: &mut tex_state::CommandContext<'_, G>) {
+    fn publish_named_token_list_pushes(&mut self, context: &mut tex_state::CommandContext<'_>) {
         let observer = self
             .observations
             .as_mut()
@@ -1092,8 +1092,8 @@ impl<G> CommandMachine<'_, '_, G> {
 
     fn processor<'episode, 'admission>(
         &'episode mut self,
-        context: &'episode mut tex_state::CommandContext<'admission, G>,
-    ) -> CommandProcessor<'episode, 'admission, G> {
+        context: &'episode mut tex_state::CommandContext<'admission>,
+    ) -> CommandProcessor<'episode, 'admission> {
         let observer = self
             .observations
             .as_mut()
@@ -1119,7 +1119,7 @@ impl<G> CommandMachine<'_, '_, G> {
         processor
     }
 
-    fn shipout_geometry_sink(&mut self) -> MainControlShipoutGeometrySink<'_, G> {
+    fn shipout_geometry_sink(&mut self) -> MainControlShipoutGeometrySink<'_> {
         MainControlShipoutGeometrySink {
             command: self.state,
             observations: self.observations,
@@ -1167,15 +1167,15 @@ impl<G> CommandMachine<'_, '_, G> {
     }
 }
 
-fn command_processor<'episode, 'admission, G>(
-    command: &'episode mut CommandState<G>,
+fn command_processor<'episode, 'admission>(
+    command: &'episode mut CommandState,
     fuel: &'episode mut tex_command::CommandFuel,
     capabilities: &'episode mut CommandHostCapabilities,
-    host_facts: &'episode mut dyn tex_command::CommandHostFacts<G>,
+    host_facts: &'episode mut dyn tex_command::CommandHostFacts,
     observations: &'episode mut ObservationSlot,
     diagnostic_effects: &'episode mut DiagnosticEffects,
-    stores: &'episode mut CommandContext<'admission, G>,
-) -> CommandProcessor<'episode, 'admission, G> {
+    stores: &'episode mut CommandContext<'admission>,
+) -> CommandProcessor<'episode, 'admission> {
     let observer = observations
         .as_mut()
         .map(|buffer| buffer as &mut dyn CommandObserver);
@@ -1190,17 +1190,17 @@ fn command_processor<'episode, 'admission, G>(
 }
 
 #[allow(clippy::too_many_arguments)] // each argument is a distinct replay owner
-fn command_processor_with_resource_provider<'episode, 'admission, G>(
-    command: &'episode mut CommandState<G>,
+fn command_processor_with_resource_provider<'episode, 'admission>(
+    command: &'episode mut CommandState,
     fuel: &'episode mut tex_command::CommandFuel,
     capabilities: &'episode mut CommandHostCapabilities,
-    host_facts: &'episode mut dyn tex_command::CommandHostFacts<G>,
-    resource_provider: &'episode mut dyn ResourceProvider<G>,
+    host_facts: &'episode mut dyn tex_command::CommandHostFacts,
+    resource_provider: &'episode mut dyn ResourceProvider,
     declined_resource_attempt: &'episode mut Option<ResourceNeed>,
     observations: &'episode mut ObservationSlot,
     diagnostic_effects: &'episode mut DiagnosticEffects,
-    stores: &'episode mut CommandContext<'admission, G>,
-) -> CommandProcessor<'episode, 'admission, G> {
+    stores: &'episode mut CommandContext<'admission>,
+) -> CommandProcessor<'episode, 'admission> {
     let observer = observations
         .as_mut()
         .map(|buffer| buffer as &mut dyn CommandObserver);
@@ -1223,15 +1223,15 @@ fn command_processor_with_resource_provider<'episode, 'admission, G>(
 /// source path uses the same constructor and ownership surface as ordinary
 /// preflight; this name keeps its hot admission call distinct in the source
 /// delivery module without creating an alternate semantic path.
-fn main_source_processor<'episode, 'admission, G>(
-    command: &'episode mut CommandState<G>,
+fn main_source_processor<'episode, 'admission>(
+    command: &'episode mut CommandState,
     fuel: &'episode mut tex_command::CommandFuel,
     capabilities: &'episode mut CommandHostCapabilities,
-    host_facts: &'episode mut dyn tex_command::CommandHostFacts<G>,
+    host_facts: &'episode mut dyn tex_command::CommandHostFacts,
     observations: &'episode mut ObservationSlot,
     diagnostic_effects: &'episode mut DiagnosticEffects,
-    stores: &'episode mut CommandContext<'admission, G>,
-) -> CommandProcessor<'episode, 'admission, G> {
+    stores: &'episode mut CommandContext<'admission>,
+) -> CommandProcessor<'episode, 'admission> {
     command_processor(
         command,
         fuel,
@@ -1243,9 +1243,9 @@ fn main_source_processor<'episode, 'admission, G>(
     )
 }
 
-fn publish_named_token_list_pushes<G>(
-    command: &mut CommandState<G>,
-    context: &mut CommandContext<'_, G>,
+fn publish_named_token_list_pushes(
+    command: &mut CommandState,
+    context: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     observations: &mut ObservationSlot,
 ) {
@@ -1255,7 +1255,7 @@ fn publish_named_token_list_pushes<G>(
     command.publish_named_token_list_pushes(context, diagnostic_effects, observer);
 }
 
-impl<G> Default for MainControl<G> {
+impl Default for MainControl {
     fn default() -> Self {
         Self {
             command: new_command_state(CommandProfile::default()),
@@ -1319,8 +1319,8 @@ impl<G> Default for MainControl<G> {
     }
 }
 
-impl<G> MainControl<G> {
-    pub(crate) fn from_checkpoint_fork(command: CommandState<G>, modes: ModeNest) -> Self {
+impl MainControl {
+    pub(crate) fn from_checkpoint_fork(command: CommandState, modes: ModeNest) -> Self {
         Self {
             command,
             modes,
@@ -1335,7 +1335,7 @@ impl<G> MainControl<G> {
     #[doc(hidden)]
     pub(crate) fn into_checkpoint_candidate_parts(
         self,
-    ) -> (CommandState<G>, PreparedCheckpointControl) {
+    ) -> (CommandState, PreparedCheckpointControl) {
         #[cfg(feature = "profiling")]
         let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
             tex_state::measurement::HotCoreAllocationOwner::GenerationBoundary,
@@ -1348,7 +1348,7 @@ impl<G> MainControl<G> {
     /// JobStart lane. No mode or command fork exists in this case, so there is
     /// deliberately no settlement receipt: retained checkpoints already own
     /// their rootless mode summaries and the live terminal mode nest can drop.
-    pub(crate) fn into_independent_parked_command(self) -> CommandState<G> {
+    pub(crate) fn into_independent_parked_command(self) -> CommandState {
         debug_assert!(self.command.named_boundary_is_quiescent());
         self.command
     }
@@ -1387,17 +1387,14 @@ impl<G> MainControl<G> {
     /// to its accepted checkpoint lineage. Resource operations are already
     /// fully unwound at the NeedResource boundary, so no command attempt or
     /// caller continuation needs a second settlement path here.
-    pub(crate) fn cancel_external_attempt_for_checkpoint_settlement(
-        &mut self,
-        _stores: &Universe<G>,
-    ) {
+    pub(crate) fn cancel_external_attempt_for_checkpoint_settlement(&mut self, _stores: &Universe) {
         self.pending_first_recoverable_diagnostic = None;
     }
 
     pub(crate) fn into_rejected_checkpoint_command_with_state(
         mut self,
-        stores: &Universe<G>,
-    ) -> CommandState<G> {
+        stores: &Universe,
+    ) -> CommandState {
         self.cancel_external_attempt_for_checkpoint_settlement(stores);
         let (mut command, control) = self.into_checkpoint_candidate_parts();
         control.reject();
@@ -1405,7 +1402,7 @@ impl<G> MainControl<G> {
         command
     }
 
-    pub(crate) fn terminal_is_quiescent(&self, stores: &mut Universe<G>) -> bool {
+    pub(crate) fn terminal_is_quiescent(&self, stores: &mut Universe) -> bool {
         self.command.named_boundary_is_quiescent()
             && self.active_alignment.is_none()
             && self.operation_observations.is_none()
@@ -1427,7 +1424,7 @@ impl<G> MainControl<G> {
     /// ordinary completion still requires the full named-boundary check.
     pub(crate) fn terminal_revision_is_ready(
         &self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         step: MainControlStep,
     ) -> bool {
         if self.ended && self.fatal.is_some() && step == MainControlStep::End {
@@ -1452,7 +1449,7 @@ impl<G> MainControl<G> {
         let runtime = std::mem::take(&mut self.pure_memo);
         self.pure_memo_initialized = false;
         Arc::try_unwrap(runtime)
-            .expect("Universe<G> retains only a weak memo capability")
+            .expect("Universe retains only a weak memo capability")
             .into_inner()
             .expect("memo runtime mutex is not poisoned")
     }
@@ -1467,7 +1464,7 @@ impl<G> MainControl<G> {
 
     /// Attaches this execution-owned service before candidate setup records
     /// carried history outside the command step loop.
-    pub fn attach_pure_memo_capability(&self, stores: &mut Universe<G>) {
+    pub fn attach_pure_memo_capability(&self, stores: &mut Universe) {
         stores.attach_pure_memo_capability(&self.pure_memo);
     }
 
@@ -1492,11 +1489,11 @@ impl<G> MainControl<G> {
         self.episode_telemetry.record_semantic_barrier(barrier);
     }
 
-    /// Samples host cancellation before mutating command, mode, or Universe<G>
+    /// Samples host cancellation before mutating command, mode, or Universe
     /// state.
     pub fn advance_when(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         readiness: AdvanceReadiness,
     ) -> Result<AdvanceOutcome, ExecError> {
         if readiness == AdvanceReadiness::Cancelled {
@@ -1510,7 +1507,7 @@ impl<G> MainControl<G> {
         self.advance(stores).map(AdvanceOutcome::Step)
     }
 
-    fn pause_for_instructions(&mut self, stores: &mut Universe<G>) -> Result<(), ExecError> {
+    fn pause_for_instructions(&mut self, stores: &mut Universe) -> Result<(), ExecError> {
         // tex.web §330: an injected interruption always enters ErrorStop,
         // reports against the live canonical input cursor, and leaves that
         // cursor untouched when the dialog returns.
@@ -1554,10 +1551,10 @@ impl<G> MainControl<G> {
     }
 
     fn local_glue_pointer_reassigned<T, D>(
-        context: &CommandContext<'_, G>,
-        scanned: &ColdOperation<G, T, D>,
-        skip_pointer_sources: &[GluePointerSource<G>],
-        muskip_pointer_sources: &[GluePointerSource<G>],
+        context: &CommandContext<'_>,
+        scanned: &ColdOperation<T, D>,
+        skip_pointer_sources: &[GluePointerSource],
+        muskip_pointer_sources: &[GluePointerSource],
     ) -> bool {
         let (index, value, source_identity, source_is_target, physical, pointer_sources) =
             match scanned {
@@ -1619,10 +1616,10 @@ impl<G> MainControl<G> {
     }
 
     fn etex_redundant_local_glue_assignment<T, D>(
-        context: &CommandContext<'_, G>,
-        scanned: &ColdOperation<G, T, D>,
-        skip_pointer_sources: &[GluePointerSource<G>],
-        muskip_pointer_sources: &[GluePointerSource<G>],
+        context: &CommandContext<'_>,
+        scanned: &ColdOperation<T, D>,
+        skip_pointer_sources: &[GluePointerSource],
+        muskip_pointer_sources: &[GluePointerSource],
     ) -> bool {
         context.int_param(IntParam::ETEX_EXTENDED_MODE) > 0
             && Self::local_glue_pointer_reassigned(
@@ -1635,7 +1632,7 @@ impl<G> MainControl<G> {
 
     pub const DEFAULT_FUEL_LIMIT: u64 = tex_command::DEFAULT_COMMAND_FUEL_LIMIT;
 
-    /// Creates command-owned state without changing the shared `Universe<G>`.
+    /// Creates command-owned state without changing the shared `Universe`.
     ///
     /// Composed sessions use this when their profile/format initializer has
     /// already installed primitive meanings. [`Self::tex82_initex`] remains
@@ -1673,7 +1670,7 @@ impl<G> MainControl<G> {
     /// The primitive definitions are installed from the engine's static TeX82
     /// registries, before any fixture or host source is registered.
     #[must_use]
-    pub fn tex82_initex(stores: &mut Universe<G>) -> Self {
+    pub fn tex82_initex(stores: &mut Universe) -> Self {
         tex_command::install_tex82_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         let mut control = Self {
@@ -1688,12 +1685,12 @@ impl<G> MainControl<G> {
 
     /// Binds process-local accelerators after INITEX installation or format
     /// registry reconstruction has installed the complete driver profile.
-    pub fn bind_primitive_handles(&mut self, stores: &Universe<G>) {
+    pub fn bind_primitive_handles(&mut self, stores: &Universe) {
         self.primitive_registry_len = Some(stores.primitive_registry_len());
         self.pdf_ignore_depth = stores.primitive_handle("pdfignoreddimen");
     }
 
-    fn ensure_primitive_handles(&mut self, stores: &Universe<G>) {
+    fn ensure_primitive_handles(&mut self, stores: &Universe) {
         if self.primitive_registry_len != Some(stores.primitive_registry_len()) {
             self.bind_primitive_handles(stores);
         }
@@ -1701,7 +1698,7 @@ impl<G> MainControl<G> {
 
     /// Borrows command state for source registration and snapshots.
     #[must_use]
-    pub fn command_mut(&mut self) -> &mut CommandState<G> {
+    pub fn command_mut(&mut self) -> &mut CommandState {
         &mut self.command
     }
 
@@ -1778,7 +1775,7 @@ impl<G> MainControl<G> {
     /// exactly once.
     pub fn take_format_dump(
         &mut self,
-        stores: &Universe<G>,
+        stores: &Universe,
     ) -> Result<Option<crate::DetachedFormatDump>, crate::FormatDumpError> {
         if self.dumped_format.is_none() {
             return Ok(None);
@@ -1824,9 +1821,9 @@ impl<G> MainControl<G> {
     /// Consumes this fresh command processor's sole job-start receipt.
     pub fn capture_job_start_checkpoint(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         budget_counters: crate::ExecutionBudgetCounters,
-    ) -> Result<crate::EngineCheckpoint<G>, tex_command::CommandSummaryError> {
+    ) -> Result<crate::EngineCheckpoint, tex_command::CommandSummaryError> {
         if !stores.checkpoint_eligible() {
             return Err(tex_command::CommandSummaryError::CheckpointIneligible);
         }
@@ -1850,10 +1847,10 @@ impl<G> MainControl<G> {
     pub(crate) fn capture_checkpoint_with_identity_demand(
         &mut self,
         eligibility: crate::checkpoint::CheckpointEligibility,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         budget_counters: crate::ExecutionBudgetCounters,
         wants_reachable_state_identity: bool,
-    ) -> Result<crate::EngineCheckpoint<G>, tex_command::CommandSummaryError> {
+    ) -> Result<crate::EngineCheckpoint, tex_command::CommandSummaryError> {
         if !stores.checkpoint_eligible() {
             return Err(tex_command::CommandSummaryError::CheckpointIneligible);
         }
@@ -1871,9 +1868,9 @@ impl<G> MainControl<G> {
     pub(crate) fn capture_checkpoint(
         &mut self,
         boundary: crate::EngineBoundary,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         budget_counters: crate::ExecutionBudgetCounters,
-    ) -> Result<crate::EngineCheckpoint<G>, tex_command::CommandSummaryError> {
+    ) -> Result<crate::EngineCheckpoint, tex_command::CommandSummaryError> {
         let eligibility = match boundary {
             crate::EngineBoundary::JobStart => {
                 crate::checkpoint::CheckpointEligibility::job_start()
@@ -1888,7 +1885,7 @@ impl<G> MainControl<G> {
     /// Selects convergence identity for an incremental session. Mode identity
     /// is computed at each demanded quiescent checkpoint boundary.
     #[doc(hidden)]
-    pub fn enable_reachable_state_identity(&mut self, stores: &mut Universe<G>) {
+    pub fn enable_reachable_state_identity(&mut self, stores: &mut Universe) {
         let _ = self.command.enable_reachable_state_identity();
         stores.enable_reachable_state_identity();
     }
@@ -1898,16 +1895,16 @@ impl<G> MainControl<G> {
     /// rather than serialized into a durable format or editor boundary.
     pub fn restore_checkpoint(
         &mut self,
-        checkpoint: &crate::EngineCheckpoint<G>,
-        stores: &mut Universe<G>,
+        checkpoint: &crate::EngineCheckpoint,
+        stores: &mut Universe,
     ) -> Result<(), crate::CheckpointRestoreError> {
         self.restore_checkpoint_roots(checkpoint, stores)
     }
 
     pub(crate) fn restore_checkpoint_after_replay(
         &mut self,
-        checkpoint: &crate::EngineCheckpoint<G>,
-        stores: &mut Universe<G>,
+        checkpoint: &crate::EngineCheckpoint,
+        stores: &mut Universe,
         output: &mut crate::OutputLedger,
     ) -> Result<(), crate::CheckpointRestoreError> {
         checkpoint.restore_state_after_replay(
@@ -1932,8 +1929,8 @@ impl<G> MainControl<G> {
     /// the restored command, mode, World, and output roots.
     pub fn restore_resource_replay(
         &mut self,
-        checkpoint: &crate::EngineCheckpoint<G>,
-        stores: &mut Universe<G>,
+        checkpoint: &crate::EngineCheckpoint,
+        stores: &mut Universe,
         output: &mut crate::OutputLedger,
     ) -> Result<(), crate::CheckpointRestoreError> {
         self.restore_checkpoint_after_replay(checkpoint, stores, output)?;
@@ -1943,8 +1940,8 @@ impl<G> MainControl<G> {
 
     fn restore_checkpoint_roots(
         &mut self,
-        checkpoint: &crate::EngineCheckpoint<G>,
-        stores: &mut Universe<G>,
+        checkpoint: &crate::EngineCheckpoint,
+        stores: &mut Universe,
     ) -> Result<(), crate::CheckpointRestoreError> {
         checkpoint.restore_state(&mut self.command, &mut self.modes, stores)?;
         self.active_alignment = None;
@@ -2029,7 +2026,7 @@ impl<G> MainControl<G> {
     /// root source (e.g. before [`Self::register_root_source`]), so the
     /// banner and `**` line precede the root file's own `(`. See
     /// [`crate::job`].
-    pub fn begin_job(&mut self, stores: &mut Universe<G>, first_line: &str) {
+    pub fn begin_job(&mut self, stores: &mut Universe, first_line: &str) {
         self.begin_job_for_input(stores, first_line, first_line);
     }
 
@@ -2038,7 +2035,7 @@ impl<G> MainControl<G> {
     /// immutable job name from the separately parsed input filename.
     pub fn begin_job_for_input(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         first_line: &str,
         input_name: &str,
     ) {
@@ -2047,11 +2044,7 @@ impl<G> MainControl<G> {
 
     /// Opens the transcript and catches up §534 after a driver already
     /// emitted §61's terminal headline before interactive root acquisition.
-    pub fn begin_job_after_terminal_headline(
-        &mut self,
-        stores: &mut Universe<G>,
-        first_line: &str,
-    ) {
+    pub fn begin_job_after_terminal_headline(&mut self, stores: &mut Universe, first_line: &str) {
         self.begin_job_after_terminal_headline_for_input(stores, first_line, first_line);
     }
 
@@ -2059,7 +2052,7 @@ impl<G> MainControl<G> {
     /// from the filename selected from it.
     pub fn begin_job_after_terminal_headline_for_input(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         first_line: &str,
         input_name: &str,
     ) {
@@ -2068,7 +2061,7 @@ impl<G> MainControl<G> {
 
     fn begin_job_with_terminal_banner(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         first_line: &str,
         input_name: &str,
         print_terminal_banner: bool,
@@ -2123,13 +2116,13 @@ impl<G> MainControl<G> {
     /// This is TeX82 §537's opening boundary. Keeping its `open_parens`
     /// mutation beside the print lets §1335 close an input abandoned by
     /// `\end` or `\dump`, just as it closes command-opened inputs.
-    pub fn open_startup_input(&mut self, stores: &mut Universe<G>, name: &str) {
+    pub fn open_startup_input(&mut self, stores: &mut Universe, name: &str) {
         crate::job::open_startup_input(stores, name);
     }
 
     /// Records and prints a retained root whose one-shot job framing has
     /// already opened the transcript.
-    pub fn open_startup_input_after_log(&mut self, stores: &mut Universe<G>, name: &str) {
+    pub fn open_startup_input_after_log(&mut self, stores: &mut Universe, name: &str) {
         crate::job::open_startup_input_after_log(stores, name);
     }
 
@@ -2163,7 +2156,7 @@ impl<G> MainControl<G> {
     /// Installs the executable-owned immutable store capacities before a
     /// pre-job aggregate checkpoint is captured. Normal startup repeats this
     /// selection idempotently when it frames the root input.
-    pub fn prepare_job_start_stores(&self, stores: &mut Universe<G>) {
+    pub fn prepare_job_start_stores(&self, stores: &mut Universe) {
         let binary = self.engine_binary.unwrap_or_else(|| {
             crate::job::EngineBinaryIdentity::for_profile(self.command_profile())
         });
@@ -2184,7 +2177,7 @@ impl<G> MainControl<G> {
     /// alternative to refusing here is printing a fabricated number.
     pub fn finish_job(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         dvi: Option<crate::DviJobOutput>,
         pdf: Option<&mut crate::PdfJobFinalizationReport>,
     ) {
@@ -2215,7 +2208,7 @@ impl<G> MainControl<G> {
 
     /// Selects TeX82 §§532--533's lazy DVI output name at the first point a
     /// driver needs to serialize shipped pages.
-    pub fn dvi_output_name(&mut self, stores: &mut Universe<G>) -> Result<String, ExecError> {
+    pub fn dvi_output_name(&mut self, stores: &mut Universe) -> Result<String, ExecError> {
         self.job
             .output
             .dvi_name(stores, self.capabilities.job_name())
@@ -2232,12 +2225,12 @@ impl<G> MainControl<G> {
     /// unfinished conditionals, the "(see the transcript file..." note, and
     /// the `\dump`-outside-INITEX note, in that exact order. The first of
     /// those needs `self`'s job-framing state, which the free function
-    /// `apply_cold_operation` that handles `ColdOperation::<G>::End` does not have; the
+    /// `apply_cold_operation` that handles `ColdOperation::End` does not have; the
     /// other three used to run inside that free function and are moved here,
     /// not copied, so they run after the paren close instead of before it.
     fn end_of_job_final_cleanup(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         dump: bool,
         incomplete_conditions: Vec<tex_command::IncompleteCondition>,
     ) {
@@ -2273,7 +2266,7 @@ impl<G> MainControl<G> {
     /// the `\end` ejection has made the last page and its navigation records
     /// visible. This is deliberately later than TeX82 §1335's generic
     /// `final_cleanup`, matching pdfTeX's `close_files_and_terminate` order.
-    pub fn finalize_pdf_navigation(&mut self, stores: &mut Universe<G>) {
+    pub fn finalize_pdf_navigation(&mut self, stores: &mut Universe) {
         if std::mem::replace(&mut self.pdf_navigation_finalized, true) {
             return;
         }
@@ -2318,15 +2311,15 @@ impl<G> MainControl<G> {
     fn command_machine<'operation>(
         &'operation mut self,
         diagnostic_effects: &'operation mut DiagnosticEffects,
-    ) -> CommandMachine<'operation, 'operation, G> {
+    ) -> CommandMachine<'operation, 'operation> {
         self.command_machine_with_resource_provider(diagnostic_effects, None)
     }
 
     fn command_machine_with_resource_provider<'operation, 'provider>(
         &'operation mut self,
         diagnostic_effects: &'operation mut DiagnosticEffects,
-        resource_provider: Option<&'provider mut dyn ResourceProvider<G>>,
-    ) -> CommandMachine<'operation, 'provider, G> {
+        resource_provider: Option<&'provider mut dyn ResourceProvider>,
+    ) -> CommandMachine<'operation, 'provider> {
         CommandMachine {
             state: &mut self.command,
             fuel: self.fuel.fuel_mut(),
@@ -2362,7 +2355,7 @@ impl<G> MainControl<G> {
     /// two of them can be missing.
     fn suspend_main_control_parking<T, D>(
         &mut self,
-        scanned: &ColdOperation<G, T, D>,
+        scanned: &ColdOperation<T, D>,
     ) -> MainControlParking {
         let parking = MainControlParking {
             character: match scanned {
@@ -2439,7 +2432,7 @@ impl<G> MainControl<G> {
 
     pub(crate) fn take_paragraph_checkpoint(
         &mut self,
-        stores: &Universe<G>,
+        stores: &Universe,
     ) -> Option<(crate::checkpoint::CheckpointEligibility, bool)> {
         if !std::mem::take(&mut self.paragraph_checkpoint_cut) {
             return None;
@@ -2505,7 +2498,7 @@ impl<G> MainControl<G> {
     /// delimiter-classification or source-consumption path.
     pub fn apply_alignment_request(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         request: AlignmentRequest,
     ) -> Result<(), ExecError> {
         self.ensure_resource_replay_boundary()?;
@@ -2565,7 +2558,7 @@ impl<G> MainControl<G> {
     ///
     /// Returns whether this call was the entry, so an observed step publishes
     /// the prologue's push only on the step that produced it.
-    fn enter_main_control(&mut self, stores: &mut CommandContext<'_, G>) -> bool {
+    fn enter_main_control(&mut self, stores: &mut CommandContext<'_>) -> bool {
         // Seeds `line` before the first command is delivered; every step
         // republishes it after delivery (see `apply_operation`).
         if std::mem::replace(&mut self.main_control_entered, true) {
@@ -2582,7 +2575,7 @@ impl<G> MainControl<G> {
     /// Every step-delivery entry point -- unobserved, observed, and alignment
     /// -- routes through this single match, so the host-applied set is stated
     /// exactly once. It used to be an `if let` chain copied into each entry
-    /// point, and the observed copy was missing [`ColdOperation::<G>::MathShift`]:
+    /// point, and the observed copy was missing [`ColdOperation::MathShift`]:
     /// an observed `$` fell through to `apply_cold_operation`'s `unreachable!()`
     /// while the identical unobserved `$` was applied correctly
     /// (umber2-johp.118). Add a host-applied step here, never at a call site.
@@ -2592,11 +2585,11 @@ impl<G> MainControl<G> {
     /// `main_loop` entry, so all of them resume at `big_switch`.
     fn apply_host_owned_step(
         &mut self,
-        scanned: &mut PreparedColdCommand<G>,
-        stores: &mut Universe<G>,
+        scanned: &mut PreparedColdCommand,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         tracked_region_is_active: bool,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Option<Result<ReplayStep, ExecError>> {
         let applied = match scanned {
             ColdOperation::ReplayCompleted(episode) => {
@@ -2729,10 +2722,10 @@ impl<G> MainControl<G> {
     /// Captures TeX's checked save-stack projection into the resident
     /// operation facts while semantic admission is still live.
     fn capture_save_stack_usage(
-        preparation: &mut OperationPreparation<G>,
-        stores: &CommandContext<'_, G>,
-        boxes: &ReplayBoxes<G>,
-        command: &tex_command::CommandState<G>,
+        preparation: &mut OperationPreparation,
+        stores: &CommandContext<'_>,
+        boxes: &ReplayBoxes,
+        command: &tex_command::CommandState,
         profile: CommandProfile,
     ) {
         preparation.record_checked_save_stack_words(Self::save_stack_words(
@@ -2743,9 +2736,9 @@ impl<G> MainControl<G> {
     /// The checked save-stack words §273 would count for the live group,
     /// `\aftergroup`, and active-box state.
     fn save_stack_words(
-        stores: &CommandContext<'_, G>,
-        boxes: &ReplayBoxes<G>,
-        command: &tex_command::CommandState<G>,
+        stores: &CommandContext<'_>,
+        boxes: &ReplayBoxes,
+        command: &tex_command::CommandState,
         profile: CommandProfile,
     ) -> usize {
         // TeX82 §§645/1083 keeps ordinary box specs immediately below their
@@ -2772,8 +2765,8 @@ impl<G> MainControl<G> {
     /// for this missing scalar rather than moving a second facts aggregate.
     fn settle_save_stack_usage(
         &mut self,
-        stores: &mut Universe<G>,
-        preparation: &mut OperationPreparation<G>,
+        stores: &mut Universe,
+        preparation: &mut OperationPreparation,
     ) {
         let checked = if let Some(checked) = preparation.take_checked_save_stack_words() {
             checked
@@ -2794,11 +2787,7 @@ impl<G> MainControl<G> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn command_requires_transaction(
-        &self,
-        stores: &mut Universe<G>,
-        frame: &CommandEpisode<G>,
-    ) -> bool {
+    fn command_requires_transaction(&self, stores: &mut Universe, frame: &CommandEpisode) -> bool {
         let pdf_output = frame
             .current_option()
             .filter(|command| command_uses_pdf_output(command.meaning()))
@@ -2842,10 +2831,10 @@ impl<G> MainControl<G> {
     /// output continuation, or unsettled expansion leaves this path.
     fn execute_direct_episode(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         max_operations: usize,
         mut tracked_region: Option<&mut Option<Result<TrackedRegionRecord, DependencyRegionError>>>,
-        mut resource_provider: Option<&mut dyn ResourceProvider<G>>,
+        mut resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> Result<StepResult, ExecError> {
         self.error_operation_committed = false;
         let initial_effect_pos = stores.world().effect_pos();
@@ -3558,7 +3547,7 @@ impl<G> MainControl<G> {
 
     fn execute_operation(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         max_operations: usize,
         tracked_region: Option<&mut Option<Result<TrackedRegionRecord, DependencyRegionError>>>,
     ) -> Result<StepResult, ExecError> {
@@ -3571,10 +3560,10 @@ impl<G> MainControl<G> {
 
     fn execute_operation_with_resource_provider(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         max_operations: usize,
         tracked_region: Option<&mut Option<Result<TrackedRegionRecord, DependencyRegionError>>>,
-        resource_provider: &mut dyn ResourceProvider<G>,
+        resource_provider: &mut dyn ResourceProvider,
     ) -> Result<StepResult, ExecError> {
         self.job_start_eligibility = None;
         self.execute_direct_episode(
@@ -3591,7 +3580,7 @@ impl<G> MainControl<G> {
     /// direct operation has unwound completely. The outer checkpoint owner
     /// must restore a full checkpoint before entering this control again;
     /// this object never resumes a parked scanner or caller frame.
-    pub fn advance(&mut self, stores: &mut Universe<G>) -> Result<StepResult, ExecError> {
+    pub fn advance(&mut self, stores: &mut Universe) -> Result<StepResult, ExecError> {
         if self.ended {
             return Err(ExecError::ExecutionAlreadyTerminated);
         }
@@ -3616,8 +3605,8 @@ impl<G> MainControl<G> {
     /// only a declined provider result reaches the outer suspension seam.
     pub fn advance_with_resource_provider(
         &mut self,
-        stores: &mut Universe<G>,
-        resource_provider: &mut dyn ResourceProvider<G>,
+        stores: &mut Universe,
+        resource_provider: &mut dyn ResourceProvider,
     ) -> Result<StepResult, ExecError> {
         if self.ended {
             return Err(ExecError::ExecutionAlreadyTerminated);
@@ -3641,7 +3630,7 @@ impl<G> MainControl<G> {
     /// Advances one production driver chunk under a single bounded retry
     /// point. The public one-operation [`Self::advance`] contract remains
     /// available to diagnostic and focused-test callers.
-    pub fn advance_episode(&mut self, stores: &mut Universe<G>) -> Result<StepResult, ExecError> {
+    pub fn advance_episode(&mut self, stores: &mut Universe) -> Result<StepResult, ExecError> {
         if self.ended {
             return Err(ExecError::ExecutionAlreadyTerminated);
         }
@@ -3664,8 +3653,8 @@ impl<G> MainControl<G> {
     /// Provider-aware production-sized episode advance.
     pub fn advance_episode_with_resource_provider(
         &mut self,
-        stores: &mut Universe<G>,
-        resource_provider: &mut dyn ResourceProvider<G>,
+        stores: &mut Universe,
+        resource_provider: &mut dyn ResourceProvider,
     ) -> Result<StepResult, ExecError> {
         if self.ended {
             return Err(ExecError::ExecutionAlreadyTerminated);
@@ -3694,7 +3683,7 @@ impl<G> MainControl<G> {
     /// rejection, and rollback or resource suspension returns no region.
     pub fn advance_with_tracked_region(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
     ) -> Result<TrackedStepResult, ExecError> {
         if self.ended {
             return Err(ExecError::ExecutionAlreadyTerminated);
@@ -3723,8 +3712,8 @@ impl<G> MainControl<G> {
     /// Provider-aware tracked advance used by observed dependency routes.
     pub fn advance_with_tracked_region_and_resource_provider(
         &mut self,
-        stores: &mut Universe<G>,
-        resource_provider: &mut dyn ResourceProvider<G>,
+        stores: &mut Universe,
+        resource_provider: &mut dyn ResourceProvider,
     ) -> Result<TrackedStepResult, ExecError> {
         if self.ended {
             return Err(ExecError::ExecutionAlreadyTerminated);
@@ -3761,7 +3750,7 @@ impl<G> MainControl<G> {
     /// undefined control sequences, are returned to the host with provenance.
     pub fn diagnostic_expand_step(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
     ) -> Result<DiagnosticStepResult, ExecError> {
         self.declined_resource_attempt = None;
         self.diagnostic_expand_step_inner(stores, None)
@@ -3772,8 +3761,8 @@ impl<G> MainControl<G> {
     /// the diagnostic suspension result.
     pub fn diagnostic_expand_step_with_resource_provider(
         &mut self,
-        stores: &mut Universe<G>,
-        resource_provider: &mut dyn ResourceProvider<G>,
+        stores: &mut Universe,
+        resource_provider: &mut dyn ResourceProvider,
     ) -> Result<DiagnosticStepResult, ExecError> {
         self.declined_resource_attempt = None;
         self.diagnostic_expand_step_inner(stores, Some(resource_provider))
@@ -3781,8 +3770,8 @@ impl<G> MainControl<G> {
 
     fn diagnostic_expand_step_inner(
         &mut self,
-        stores: &mut Universe<G>,
-        mut resource_provider: Option<&mut dyn ResourceProvider<G>>,
+        stores: &mut Universe,
+        mut resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> Result<DiagnosticStepResult, ExecError> {
         self.ensure_resource_replay_boundary()?;
         let mut command_episode = CommandEpisode::default();
@@ -3960,11 +3949,11 @@ impl<G> MainControl<G> {
     /// committed `word_define` is not reduced to command/scanner records.
     fn execute_nested_operation(
         &mut self,
-        stores: &mut Universe<G>,
-        settled: Option<tex_command::CurrentCommand<G>>,
+        stores: &mut Universe,
+        settled: Option<tex_command::CurrentCommand>,
         diagnostic_effects: &mut DiagnosticEffects,
         tracked_region_is_active: bool,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         let result = self.apply_operation(
             stores,
@@ -3999,10 +3988,10 @@ impl<G> MainControl<G> {
     fn apply_accent(
         &mut self,
         scanned: ScannedAccent,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         tracked_region_is_active: bool,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         if matches!(
             self.modes.current_mode(),
@@ -4079,10 +4068,10 @@ impl<G> MainControl<G> {
     /// branch backs a command up.
     fn do_assignments_then_accent_base(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         tracked_region_is_active: bool,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<Option<(u8, tex_state::token::OriginId)>, ExecError> {
         // None of §1270's assignments is a §1030 `main_loop` entry.
         self.main_loop_active = false;
@@ -4161,7 +4150,7 @@ impl<G> MainControl<G> {
     /// flush it after that step's own mutation and effect records.
     fn fire_pending_page_output(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         mut pending: PendingPageOutputFacts,
     ) -> Result<(), ExecError> {
@@ -4320,10 +4309,10 @@ impl<G> MainControl<G> {
     /// main-control loop through [`Self::accept_math_field`].
     fn execute_live_math_choice_group(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         tracked_region_is_active: bool,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
         // The depth sampled before `push_math`, not the innermost group
         // kind, is what identifies this group's own closing brace: a nested
@@ -4396,7 +4385,7 @@ impl<G> MainControl<G> {
     /// the math mode level and finishes its mlist (§1184's `fin_mlist`).
     fn finish_math_level(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
         self.main_loop_active = false;
@@ -4450,10 +4439,10 @@ impl<G> MainControl<G> {
     /// body main control reads until `build_choices` closes it.
     fn execute_math_choice_branch(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         tracked_region_is_active: bool,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
         self.command_scan_math_choice_group(stores, diagnostic_effects, resource_provider)?;
         self.execute_live_math_choice_group(
@@ -4476,7 +4465,7 @@ impl<G> MainControl<G> {
         &mut self,
         field: tex_command::MathFieldEpisode,
         target: ActiveMathFieldTarget,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<(), ExecError> {
         let field = match field.body {
@@ -4525,10 +4514,10 @@ impl<G> MainControl<G> {
     fn apply_math_request(
         &mut self,
         request: MathRequest,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         tracked_region_is_active: bool,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         match request {
             MathRequest::Character(value) => {
@@ -4854,9 +4843,9 @@ impl<G> MainControl<G> {
     /// command left by do_assignments.
     fn recover_display_alignment_closer(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         let Some((nodes, aux_prev_depth)) =
             self.modes.current_list_mutation().take_display_alignment()
@@ -4900,9 +4889,9 @@ impl<G> MainControl<G> {
     fn apply_math_shift(
         &mut self,
         pairing: MathShiftPairing,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         match self.modes.current_mode() {
             Mode::Horizontal | Mode::RestrictedHorizontal => {
@@ -5003,7 +4992,7 @@ impl<G> MainControl<G> {
     /// and before §1197 probes for the second display-closing `$`.
     fn prepare_math_list(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
         let math_font_context = self
@@ -5026,7 +5015,7 @@ impl<G> MainControl<G> {
     /// completed display mode before expanding the required second `$`.
     fn prepare_display_math_list(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<
         (
@@ -5047,9 +5036,9 @@ impl<G> MainControl<G> {
 
     fn scan_display_end(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<bool, ExecError> {
         // TeX82 §§1185/1194's `fin_mlist` has already popped the display
         // level. Publish that live nest before §1197's nested expansion
@@ -5083,7 +5072,7 @@ impl<G> MainControl<G> {
     fn enter_math_level(
         &mut self,
         display: bool,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<(), ExecError> {
         let mut context = stores.command_context().expect("live generation");
@@ -5119,7 +5108,7 @@ impl<G> MainControl<G> {
 
     fn enter_display(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<(), ExecError> {
         let (paragraph, dimensions, pre_display_size, prototype, extended) = {
@@ -5202,7 +5191,7 @@ impl<G> MainControl<G> {
 
     fn finish_inline_math(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<(), ExecError> {
         let mut content = take_finished_math_list(&mut self.modes, stores)?;
@@ -5262,7 +5251,7 @@ impl<G> MainControl<G> {
 
     fn finish_equation_number_mlist(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<crate::mode::DisplayEqNo, ExecError> {
         let mut level = crate::box_runtime::commit_current_list(
@@ -5283,7 +5272,7 @@ impl<G> MainControl<G> {
 
     fn finish_equation_number_group(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         eq: crate::mode::DisplayEqNo,
         content: tex_state::page_node_arena::PageListId,
@@ -5337,10 +5326,10 @@ impl<G> MainControl<G> {
 
     fn finish_display_alignment(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         finished: crate::align::FinishedAlignment,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<(), ExecError> {
         self.finish_display_alignment_inner(
             stores,
@@ -5353,11 +5342,11 @@ impl<G> MainControl<G> {
 
     fn finish_display_alignment_inner(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         finished: crate::align::FinishedAlignment,
         scan_optional_space: bool,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<(), ExecError> {
         let mut context = stores
             .command_context()
@@ -5404,13 +5393,13 @@ impl<G> MainControl<G> {
     #[allow(clippy::too_many_arguments)] // display completion owns independent mode/PDF/replay state
     fn finish_display_math_content(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         mut content: tex_state::page_node_arena::PageListId,
         eq_no: Option<crate::math::display::FinishedEqNo>,
         fonts_checked: bool,
         display_level: Option<crate::mode::ModeLevelSummary>,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<(), ExecError> {
         let diagnostic_text = self
             .command
@@ -5496,10 +5485,10 @@ impl<G> MainControl<G> {
 
     fn resume_display(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         directions: Vec<tex_state::node::Direction>,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<(), ExecError> {
         self.resume_display_inner(
             stores,
@@ -5512,11 +5501,11 @@ impl<G> MainControl<G> {
 
     fn resume_display_inner(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         directions: Vec<tex_state::node::Direction>,
         scan_optional_space: bool,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<(), ExecError> {
         let prev = self
             .modes
@@ -5576,9 +5565,9 @@ impl<G> MainControl<G> {
     /// following the display is expanded here exactly as TeX82 expands it.
     fn scan_optional_space(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<(), ExecError> {
         let mode = self.modes.current_mode();
         let shown_mode = self.shown_mode;
@@ -5635,7 +5624,7 @@ impl<G> MainControl<G> {
         drop(context);
         // §1200 performs this expanded fetch synchronously before §1125's
         // page builder. Diagnostics produced by expansion therefore belong
-        // to this nested scanner boundary; leaving them on CommandState<G> lets
+        // to this nested scanner boundary; leaving them on CommandState lets
         // the following outer main-control step report them only after
         // build_page has emitted its tracingpages state.
         self.capture_first_causal_context(stores, &diagnostics);
@@ -5645,7 +5634,7 @@ impl<G> MainControl<G> {
     fn apply_math_delimiter(
         &mut self,
         boundary: MathDelimiterBoundary,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<ReplayStep, ExecError> {
         match boundary.kind {
@@ -5811,9 +5800,9 @@ impl<G> MainControl<G> {
 
     fn command_scan_math_field(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<tex_command::MathFieldEpisode, ExecError> {
         let mut context = stores.command_context().expect("live generation");
         let mut host_facts = ExecutorHostFacts {
@@ -5852,9 +5841,9 @@ impl<G> MainControl<G> {
     /// diagnostic has completed, as required by §1110's text-accent path.
     fn command_scan_math_character(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<tex_command::ScannedMathCharacter, ExecError> {
         let mut context = stores.command_context().expect("live generation");
         let mut host_facts = ExecutorHostFacts {
@@ -5893,9 +5882,9 @@ impl<G> MainControl<G> {
     /// diagnostic only.
     fn command_scan_math_choice_group(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<bool, ExecError> {
         let mut context = stores.command_context().expect("live generation");
         let mut host_facts = ExecutorHostFacts {
@@ -5934,7 +5923,7 @@ impl<G> MainControl<G> {
     /// until both command delivery and executor application have committed.
     pub fn advance_with_observer(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         observer: &mut dyn CommandObserver,
     ) -> Result<StepResult, ExecError> {
         self.advance_with_observer_inner(stores, observer, None)
@@ -5945,18 +5934,18 @@ impl<G> MainControl<G> {
     /// declined answer is returned as the ordinary resource suspension.
     pub fn advance_with_observer_and_resource_provider(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         observer: &mut dyn CommandObserver,
-        resource_provider: &mut dyn ResourceProvider<G>,
+        resource_provider: &mut dyn ResourceProvider,
     ) -> Result<StepResult, ExecError> {
         self.advance_with_observer_inner(stores, observer, Some(resource_provider))
     }
 
     fn advance_with_observer_inner(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         observer: &mut dyn CommandObserver,
-        mut resource_provider: Option<&mut dyn ResourceProvider<G>>,
+        mut resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> Result<StepResult, ExecError> {
         if self.ended {
             return Err(ExecError::ExecutionAlreadyTerminated);
@@ -6115,11 +6104,11 @@ impl<G> MainControl<G> {
 
     fn apply_operation(
         &mut self,
-        stores: &mut Universe<G>,
-        command: Option<tex_command::CurrentCommand<G>>,
+        stores: &mut Universe,
+        command: Option<tex_command::CurrentCommand>,
         diagnostic_effects: &mut DiagnosticEffects,
         tracked_region_is_active: bool,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         let mut frame = CommandEpisode::default();
         let mut cold = ColdOperationSlot::default();
@@ -6146,7 +6135,7 @@ impl<G> MainControl<G> {
 
     fn apply_error_stop_transition(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<(), ExecError> {
         let Some(request) = diagnostic_effects.take_error_stop_recovery() else {
@@ -6182,13 +6171,13 @@ impl<G> MainControl<G> {
     #[allow(clippy::too_many_arguments)] // typed dispatch keeps each rollback owner explicit
     fn execute_typed_operation(
         &mut self,
-        stores: &mut Universe<G>,
-        host_preparation: &mut OperationPreparation<G>,
+        stores: &mut Universe,
+        host_preparation: &mut OperationPreparation,
         diagnostic_effects: &mut DiagnosticEffects,
-        frame: &mut CommandEpisode<G>,
-        cold: &mut ColdOperationSlot<G>,
+        frame: &mut CommandEpisode,
+        cold: &mut ColdOperationSlot,
         tracked_region_is_active: bool,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, TypedOperationError> {
         let result = self.dispatch_typed_operation(
             stores,
@@ -6211,13 +6200,13 @@ impl<G> MainControl<G> {
     #[allow(clippy::too_many_arguments)] // typed dispatch keeps each rollback owner explicit
     fn dispatch_typed_operation(
         &mut self,
-        stores: &mut Universe<G>,
-        host_preparation: &mut OperationPreparation<G>,
+        stores: &mut Universe,
+        host_preparation: &mut OperationPreparation,
         diagnostic_effects: &mut DiagnosticEffects,
-        frame: &mut CommandEpisode<G>,
-        cold: &mut ColdOperationSlot<G>,
+        frame: &mut CommandEpisode,
+        cold: &mut ColdOperationSlot,
         tracked_region_is_active: bool,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, TypedOperationError> {
         let delivery = host_preparation.take_delivery();
         // Resource retries replay the aggregate checkpoint. No scanner or
@@ -6381,7 +6370,7 @@ impl<G> MainControl<G> {
                 let display_alignment_tail = matches!(&delivery, OperationDelivery::Replay)
                     && mode == Mode::DisplayMath
                     && self.modes.current_list().has_display_alignment();
-                let scanned = (|| -> Result<ScannedOperation<G>, ExecError> {
+                let scanned = (|| -> Result<ScannedOperation, ExecError> {
                     Ok(match delivery {
                         OperationDelivery::Command => scan_preflight_command(
                             &mut processor,
@@ -6434,15 +6423,13 @@ impl<G> MainControl<G> {
                                         retain_cold_operation(
                                             frame,
                                             cold,
-                                            ColdOperation::<G>::DisplayAlignmentRecovery,
+                                            ColdOperation::DisplayAlignmentRecovery,
                                         )
                                     }
                                 },
-                                None => retain_cold_operation(
-                                    frame,
-                                    cold,
-                                    ColdOperation::<G>::EndOfInput,
-                                ),
+                                None => {
+                                    retain_cold_operation(frame, cold, ColdOperation::EndOfInput)
+                                }
                             }
                         }
                         OperationDelivery::Replay => scan_replay_step(
@@ -6553,13 +6540,13 @@ impl<G> MainControl<G> {
     #[allow(clippy::too_many_arguments)] // cold execution owns separate scan, output, and provider state
     fn execute_scanned_cold_episode(
         &mut self,
-        stores: &mut Universe<G>,
-        host_preparation: &mut OperationPreparation<G>,
+        stores: &mut Universe,
+        host_preparation: &mut OperationPreparation,
         diagnostic_effects: &mut DiagnosticEffects,
-        frame: &mut CommandEpisode<G>,
-        cold: &mut ColdOperationSlot<G>,
+        frame: &mut CommandEpisode,
+        cold: &mut ColdOperationSlot,
         output_start: OperationOutputStart,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, TypedOperationError> {
         let immediate_pdf_retry = match frame.unavailable_mut(cold) {
             ColdOperation::ImmediateExtension(RootedImmediateExtension::PdfExtensionInDviMode(
@@ -6594,11 +6581,11 @@ impl<G> MainControl<G> {
 
     fn prepare_cold_execution_episode<'operation>(
         &mut self,
-        stores: &mut Universe<G>,
-        operation: &'operation mut PreparedColdCommand<G>,
+        stores: &mut Universe,
+        operation: &'operation mut PreparedColdCommand,
         output_start: OperationOutputStart,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
-    ) -> Result<ColdExecutionEpisode<'operation, G>, TypedOperationError> {
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+    ) -> Result<ColdExecutionEpisode<'operation>, TypedOperationError> {
         let font_resource = self
             .resolve_font_resource(operation, stores, resource_provider)
             .map_err(TypedOperationError::Preparation)?;
@@ -6683,10 +6670,10 @@ impl<G> MainControl<G> {
     /// remain the same ones that performed delivery and scanning.
     fn apply_hot_operation(
         &mut self,
-        stores: &mut Universe<G>,
-        host_preparation: &mut OperationPreparation<G>,
+        stores: &mut Universe,
+        host_preparation: &mut OperationPreparation,
         diagnostic_effects: &mut DiagnosticEffects,
-        operation: &mut hot_apply::HotOperation<G>,
+        operation: &mut hot_apply::HotOperation,
         output_start: OperationOutputStart,
     ) -> Result<ReplayStep, ExecError> {
         let admission = {
@@ -6713,10 +6700,10 @@ impl<G> MainControl<G> {
 
     fn apply_hot_operation_admitted(
         &mut self,
-        context: &mut CommandContext<'_, G>,
-        host_preparation: &mut OperationPreparation<G>,
+        context: &mut CommandContext<'_>,
+        host_preparation: &mut OperationPreparation,
         diagnostic_effects: &mut DiagnosticEffects,
-        operation: &mut hot_apply::HotOperation<G>,
+        operation: &mut hot_apply::HotOperation,
     ) -> HotApplyAdmission {
         self.main_loop_active = false;
         #[cfg(feature = "profiling")]
@@ -6859,10 +6846,10 @@ impl<G> MainControl<G> {
     /// result slot and no retained command or execution frame is created.
     fn apply_direct_cold_operation(
         &mut self,
-        context: &mut CommandContext<'_, G>,
-        host_preparation: &mut OperationPreparation<G>,
+        context: &mut CommandContext<'_>,
+        host_preparation: &mut OperationPreparation,
         diagnostic_effects: &mut DiagnosticEffects,
-        operation: &mut PreparedColdCommand<G>,
+        operation: &mut PreparedColdCommand,
     ) -> HotApplyAdmission {
         let scalar_assignment = operation.is_admitted_scalar_assignment();
         let settles = operation.settles_in_admission();
@@ -6958,8 +6945,8 @@ impl<G> MainControl<G> {
 
     fn finish_hot_operation_admission(
         &mut self,
-        stores: &mut Universe<G>,
-        _host_preparation: &mut OperationPreparation<G>,
+        stores: &mut Universe,
+        _host_preparation: &mut OperationPreparation,
         diagnostic_effects: &mut DiagnosticEffects,
         admission: HotApplyAdmission,
         output_start: OperationOutputStart,
@@ -7063,11 +7050,11 @@ impl<G> MainControl<G> {
     #[allow(clippy::too_many_arguments)] // cold execution keeps host preparation and provider borrows distinct
     fn execute_cold_episode(
         &mut self,
-        stores: &mut Universe<G>,
-        host_preparation: &mut OperationPreparation<G>,
-        episode: ColdExecutionEpisode<'_, G>,
+        stores: &mut Universe,
+        host_preparation: &mut OperationPreparation,
+        episode: ColdExecutionEpisode<'_>,
         diagnostic_effects: &mut DiagnosticEffects,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         let mut operation_resource_provider = resource_provider.take();
         let ColdExecutionEpisode {
@@ -7784,7 +7771,7 @@ impl<G> MainControl<G> {
     /// path, retaining every committed observation for the caller.
     pub fn scan_startup_file_name(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         observer: &mut dyn CommandObserver,
     ) -> Result<String, ExecError> {
         self.operation_observations = Some(ObservationBuffer::default());
@@ -7802,7 +7789,7 @@ impl<G> MainControl<G> {
 
     fn scan_startup_file_name_once(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<String, ExecError> {
         let filename = {
@@ -7938,8 +7925,8 @@ impl PreparedCheckpointControl {
 /// TeX82 §1121's improper-discretionary report. The completed part is
 /// frozen before validation so its detached node list remains available to
 /// `show_box` even though recovery rejects the enclosing discretionary.
-fn report_improper_discretionary<G>(
-    stores: &mut CommandContext<'_, G>,
+fn report_improper_discretionary(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     deleted: tex_state::page_node_arena::PageListId,
     context: String,
@@ -7995,8 +7982,8 @@ pub enum RootCompletionPolicy {
 // see `MainControlStep`.
 type ReplayStep = MainControlStep;
 
-fn math_char<G>(
-    stores: &CommandContext<'_, G>,
+fn math_char(
+    stores: &CommandContext<'_>,
     code: u32,
     origin: tex_state::token::OriginId,
 ) -> Result<(NoadClass, MathChar), ExecError> {
@@ -8033,9 +8020,9 @@ fn math_char<G>(
     ))
 }
 
-fn append_math_char<G>(
+fn append_math_char(
     mut list: crate::mode::ModeListMutation<'_>,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     code: u32,
     origin: tex_state::token::OriginId,
 ) -> Result<(), ExecError> {
@@ -8073,12 +8060,12 @@ fn append_math_char<G>(
 /// bound `\mathchar` and `\mathaccent` to fifteen bits, and §437's
 /// `scan_twenty_seven_bit_int` bounds `\delimiter`'s `cur_val div @'10000`
 /// to the same range, so those callers append unconditionally.
-fn set_math_char<G>(
+fn set_math_char(
     ch: char,
     origin: tex_state::token::OriginId,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     modes: &mut ModeNest,
-    command: &mut CommandMachine<'_, '_, G>,
+    command: &mut CommandMachine<'_, '_>,
 ) -> Result<(), ExecError> {
     let code = stores.mathcode(ch);
     stores.observe_command_projection(
@@ -8149,9 +8136,9 @@ pub(crate) struct ScriptTarget {
 /// precedes every side effect of the field scan, and material appended while a
 /// recovered or nested field executes cannot move the eventual attachment to a
 /// newer tail.
-pub(crate) fn reserve_script_target<G>(
+pub(crate) fn reserve_script_target(
     mut list: crate::mode::ModeListMutation<'_>,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     kind: MathScriptKind,
 ) -> Result<ScriptTarget, ExecError> {
@@ -8210,9 +8197,9 @@ pub(crate) fn reserve_script_target<G>(
     Ok(ScriptTarget { node_index, kind })
 }
 
-pub(crate) fn fill_script_target<G>(
+pub(crate) fn fill_script_target(
     mut list: crate::mode::ModeListMutation<'_>,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     target: ScriptTarget,
     field: MathField,
 ) {
@@ -8229,9 +8216,9 @@ pub(crate) fn fill_script_target<G>(
 
 /// Applies §1151/§1186's finished field to the parent list position saved by
 /// the opener. The mode level containing the field has already been popped.
-fn fill_math_field_target<G>(
+fn fill_math_field_target(
     modes: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     target: ActiveMathFieldTarget,
     field: MathField,
 ) {
@@ -8280,9 +8267,9 @@ fn fill_math_field_target<G>(
     }
 }
 
-fn apply_limits<G>(
+fn apply_limits(
     mut list: crate::mode::ModeListMutation<'_>,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     kind: MathLimitKind,
 ) -> bool {
     // TeX82 §1159's `math_limit_switch`: the subtype is set only when
@@ -8308,9 +8295,9 @@ fn apply_limits<G>(
     .unwrap_or(false)
 }
 
-fn start_fraction<G>(
+fn start_fraction(
     mut list: crate::mode::ModeListMutation<'_>,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     fraction: tex_command::ScannedMathFraction,
 ) -> bool {
     if list.incomplete_fraction().is_some() {
@@ -8333,10 +8320,10 @@ fn start_fraction<G>(
     true
 }
 
-fn finish_math_list<G>(
+fn finish_math_list(
     output: tex_state::page_node_arena::PageListId,
     incomplete: Option<crate::mode::IncompleteFraction>,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
 ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
     if let Some(fraction) = incomplete {
         let denominator = output;
@@ -8389,8 +8376,8 @@ fn finish_math_list<G>(
 /// `handle_right_brace` removes braces around exactly one undecorated Ord
 /// noad by copying its nucleus field into the destination. This preserves an
 /// author box as `sub_box` instead of wrapping it in a second natural hpack.
-fn collapse_singleton_math_group<G>(
-    stores: &CommandContext<'_, G>,
+fn collapse_singleton_math_group(
+    stores: &CommandContext<'_>,
     list: tex_state::page_node_arena::PageListId,
 ) -> MathField {
     let nodes = stores
@@ -8408,9 +8395,9 @@ fn collapse_singleton_math_group<G>(
     MathField::SubMlist(list)
 }
 
-fn take_finished_math_list<G>(
+fn take_finished_math_list(
     modes: &mut ModeNest,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
 ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
     let (nodes, incomplete) = {
         let mut list = modes.current_list_mutation();
@@ -8437,8 +8424,8 @@ const OFF_SAVE_HELP: [&str; 5] = [
 ///
 /// Spelling the control sequence with `print_esc` rather than a literal
 /// backslash is what keeps the report honest under a changed `\escapechar`.
-fn report_escaped_error<G>(
-    stores: &mut CommandContext<'_, G>,
+fn report_escaped_error(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     prefix: &str,
     escaped: &str,
@@ -8458,10 +8445,10 @@ fn report_escaped_error<G>(
 /// §1084 reports through `back_error`, and every caller here has already had
 /// the rejected command backed up during scanning, so only the report is
 /// left.
-fn report_missing_box<G>(
-    command: &CommandState<G>,
+fn report_missing_box(
+    command: &CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
 ) -> Result<(), ExecError> {
     let context = command.output_open_context(stores);
     crate::error_report::report_error(
@@ -8479,9 +8466,9 @@ fn report_missing_box<G>(
 }
 
 /// TeX82 §1084's `box_context < box_flag` recovery for `\setbox`.
-fn report_improper_setbox<G>(
+fn report_improper_setbox(
     context: String,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
 ) -> Result<(), ExecError> {
     // TeX82 §1084 reaches `box_error` only after `scan_box` has finished
@@ -8503,10 +8490,10 @@ fn report_improper_setbox<G>(
 }
 
 /// TeX82 §1082's `scan_keyword("to")` recovery in `\vsplit`.
-fn report_missing_vsplit_to<G>(
+fn report_missing_vsplit_to(
     context: &str,
     diagnostic_effects: &mut DiagnosticEffects,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
 ) -> Result<(), ExecError> {
     crate::error_report::report_error(
         stores,
@@ -8526,10 +8513,10 @@ fn report_missing_vsplit_to<G>(
 /// §1197 reaches this through `back_error`, and the scanner's probe
 /// (`scan_display_end_math_shift`) has already put the offending token back,
 /// so only the report itself is left to issue.
-fn report_unpaired_display_end<G>(
-    command: &CommandState<G>,
+fn report_unpaired_display_end(
+    command: &CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
 ) -> Result<(), ExecError> {
     let mut stores = stores
         .command_context()
@@ -8548,7 +8535,7 @@ fn report_unpaired_display_end<G>(
     Ok(())
 }
 
-fn left_group_open<G>(modes: &ModeNest, stores: &mut Universe<G>) -> bool {
+fn left_group_open(modes: &ModeNest, stores: &mut Universe) -> bool {
     // e-TeX etex.ch [48.1192] admits `\middle` through the same
     // `math_left_group` case as `\right`.  Seeing a leading left noad is not
     // sufficient: a simple group nested inside that left/right group is an
@@ -8613,7 +8600,7 @@ impl MainControlParking {
     /// §1036's `main_loop_move+2` issues `char_warning`, frees the would-be
     /// node, and jumps to `big_switch`. With `\nullfont` selected -- §552
     /// gives it `font_bc=1`, `font_ec=0` -- that is every character.
-    fn post_apply<G>(self, mode: Mode, context: &CommandContext<'_, G>) -> Option<bool> {
+    fn post_apply(self, mode: Mode, context: &CommandContext<'_>) -> Option<bool> {
         if self.resumes_interrupted_fetch {
             return None;
         }
@@ -8649,7 +8636,7 @@ struct HotApplyAdmission {
 }
 
 impl PendingPageOutputFacts {
-    fn capture<G>(context: &CommandContext<'_, G>) -> Self {
+    fn capture(context: &CommandContext<'_>) -> Self {
         Self {
             fire_up: context.page_fire_up(),
             resume_after_output: context.page_builder_resume_after_output_pending(),
@@ -8669,11 +8656,7 @@ struct PostApplyFacts {
 }
 
 impl PostApplyFacts {
-    fn capture<G>(
-        parking: MainControlParking,
-        mode: Mode,
-        context: &CommandContext<'_, G>,
-    ) -> Self {
+    fn capture(parking: MainControlParking, mode: Mode, context: &CommandContext<'_>) -> Self {
         Self {
             main_loop_active: parking.post_apply(mode, context),
             page_output: PendingPageOutputFacts::capture(context),

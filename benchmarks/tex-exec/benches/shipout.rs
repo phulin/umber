@@ -68,7 +68,7 @@ fn run_shipout(shape: Shape) {
     .expect("shipout benchmark universe");
 }
 
-fn install_box<G>(stores: &mut Universe<G>, nodes: Vec<Node>) {
+fn install_box(stores: &mut Universe, nodes: Vec<Node>) {
     let mut context = stores.command_context().expect("command context");
     let children = context.publish_page_nodes(nodes);
     let root = Node::HList(BoxNode::new(BoxNodeFields {
@@ -88,7 +88,7 @@ fn install_box<G>(stores: &mut Universe<G>, nodes: Vec<Node>) {
         .expect("benchmark box promotes");
 }
 
-fn shipout_input<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn shipout_input(stores: &mut Universe) -> MainControl {
     let mut control = MainControl::tex82_initex(stores);
     control
         .register_root_source(SourceRegistration::new(

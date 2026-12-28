@@ -187,36 +187,36 @@ struct ScanToksConfig {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ScannedToksStorage<G> {
+enum ScannedToksStorage {
     Tokens {
         parameter: AttemptTokenListId,
         replacement: AttemptTokenListId,
     },
-    Definition(tex_state::DefinitionRef<G>),
+    Definition(tex_state::DefinitionRef),
     AttemptDefinition(AttemptDefinitionId),
     ReplayInputBuilder {
-        builder: crate::input::ReplayInputBuilderId<G>,
+        builder: crate::input::ReplayInputBuilderId,
         len: u32,
     },
     ReplayInput {
-        replay: crate::input::ReplayPayloadId<G>,
+        replay: crate::input::ReplayPayloadId,
         len: u32,
     },
 }
 
-enum ScannedWords<'a, G> {
+enum ScannedWords<'a> {
     Traced(crate::attempt::AttemptTokenListView<'a>),
     Semantic(&'a [TokenWord]),
-    DefinitionParameter(tex_state::DefinitionView<'a, G>),
-    DefinitionReplacement(tex_state::DefinitionView<'a, G>),
+    DefinitionParameter(tex_state::DefinitionView<'a>),
+    DefinitionReplacement(tex_state::DefinitionView<'a>),
     ReplayBuilder {
-        lane: &'a crate::input::ReplayLane<G>,
-        builder: crate::input::ReplayInputBuilderId<G>,
+        lane: &'a crate::input::ReplayLane,
+        builder: crate::input::ReplayInputBuilderId,
         len: u32,
     },
 }
 
-impl<G> ScannedWords<'_, G> {
+impl ScannedWords<'_> {
     fn len(&self) -> usize {
         match self {
             Self::Traced(words) => words.len(),
@@ -273,7 +273,7 @@ enum CollectorExpansionOutcome {
 }
 
 #[inline(always)]
-fn is_expandable_hot_command<G>(command: &HotCommand<G>) -> bool {
+fn is_expandable_hot_command(command: &HotCommand) -> bool {
     match command.command_word().class() {
         CommandClass::Macro => true,
         CommandClass::Expandable => command
@@ -430,14 +430,14 @@ pub(crate) struct ScannedToks {
 
 /// Scanner-completed buffers before an owning publication policy is chosen.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ScannedToksBuffers<G> {
-    storage: ScannedToksStorage<G>,
+pub(crate) struct ScannedToksBuffers {
+    storage: ScannedToksStorage,
     pub(crate) primary: OriginId,
     pub(crate) malformed_parameter: bool,
 }
 
-impl<G> ScannedToksBuffers<G> {
-    pub(crate) fn definition(self) -> Option<tex_state::DefinitionRef<G>> {
+impl ScannedToksBuffers {
+    pub(crate) fn definition(self) -> Option<tex_state::DefinitionRef> {
         match self.storage {
             ScannedToksStorage::Definition(definition) => Some(definition),
             ScannedToksStorage::Tokens { .. }
@@ -447,7 +447,7 @@ impl<G> ScannedToksBuffers<G> {
         }
     }
 
-    pub(crate) fn replay_input(self) -> Option<PackedTokenSpanHandle<G>> {
+    pub(crate) fn replay_input(self) -> Option<PackedTokenSpanHandle> {
         match self.storage {
             ScannedToksStorage::ReplayInput { replay, len } => {
                 Some(PackedTokenSpanHandle::Replay { replay, len })
@@ -465,14 +465,14 @@ impl<G> ScannedToksBuffers<G> {
 // Boxing the delivered command would add a heap allocation to the scanner's
 // ordinary left-brace path; the large arm is consumed immediately.
 #[allow(clippy::large_enum_variant)]
-pub(crate) enum ScannedLeftBrace<G> {
+pub(crate) enum ScannedLeftBrace {
     /// A real source or replay token supplied the brace.
-    Consumed(crate::CurrentCommand<G>),
+    Consumed(crate::CurrentCommand),
     /// §403 inserted the brace after backing up the offending command.
     Inserted,
 }
 
-impl<G> ScannedLeftBrace<G> {
+impl ScannedLeftBrace {
     pub(crate) fn origin(&self) -> OriginId {
         match self {
             Self::Consumed(command) => command.origin(),
@@ -498,7 +498,7 @@ enum MacroParameterDiagnostic {
 
 const FILE_ENDED_WITHIN_READ_DIAGNOSTIC: u64 = 0x7265_6164_0000_0486;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Admits only the destination-specific storage needed by one collector.
     ///
     /// The collector itself is initialized by its caller before this fallible
@@ -507,7 +507,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// complete `TokenCollector` result.
     fn prepare_scan_toks_collector(
         &mut self,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
         grammar: ScanToksGrammar,
         destination: ScanToksDestination,
         observed: bool,
@@ -583,7 +583,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         grammar: ScanToksGrammar,
         destination: ScanToksDestination,
         observed: bool,
-    ) -> Result<TokenCollector<G>, CommandError> {
+    ) -> Result<TokenCollector, CommandError> {
         let mut collector = TokenCollector::default();
         self.prepare_scan_toks_collector(&mut collector, grammar, destination, observed)?;
         Ok(collector)
@@ -594,7 +594,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// fresh scanner and repeats this ordinary admission from the checkpoint.
     fn admit_scan_toks_definition_writer(
         &mut self,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
     ) -> Result<(), CommandError> {
         let definition = match collector.destination() {
             TokenCollectorDestination::Definition { definition } => *definition,
@@ -620,7 +620,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// rollback, or error path can retain the collector.
     fn release_scan_toks_definition_writer(
         &mut self,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
     ) -> Result<(), CommandError> {
         let Some(writer) = collector.take_definition_writer() else {
             return Ok(());
@@ -633,7 +633,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn discard_scan_toks_collector(
         &mut self,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
     ) -> Result<(), CommandError> {
         self.release_scan_toks_definition_writer(collector)?;
         if let TokenCollectorDestination::ReplayInput { builder, .. } = collector.destination() {
@@ -652,7 +652,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn push_scan_toks_word(
         &mut self,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
         word: TracedTokenWord,
     ) -> Result<(), CommandError> {
         let phase = collector.phase();
@@ -754,7 +754,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn finish_scan_toks_parameters(
         &mut self,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
     ) -> Result<(), CommandError> {
         if collector.phase() != TokenCollectorPhase::Parameter {
             return Err(CommandError::input_invariant());
@@ -800,9 +800,9 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn finish_scan_toks_collector(
         &mut self,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
         origin: OriginId,
-    ) -> Result<ScannedToksStorage<G>, CommandError> {
+    ) -> Result<ScannedToksStorage, CommandError> {
         if collector.phase() != TokenCollectorPhase::Replacement {
             return Err(CommandError::input_invariant());
         }
@@ -880,8 +880,8 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn scanned_parameter_words(
         &self,
-        scanned: &ScannedToksBuffers<G>,
-    ) -> Result<ScannedWords<'_, G>, CommandError> {
+        scanned: &ScannedToksBuffers,
+    ) -> Result<ScannedWords<'_>, CommandError> {
         let arena = self.command.attempt.arena();
         match scanned.storage {
             ScannedToksStorage::Tokens { parameter, .. } => arena
@@ -902,8 +902,8 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn scanned_replacement_words(
         &self,
-        scanned: &ScannedToksBuffers<G>,
-    ) -> Result<ScannedWords<'_, G>, CommandError> {
+        scanned: &ScannedToksBuffers,
+    ) -> Result<ScannedWords<'_>, CommandError> {
         let arena = self.command.attempt.arena();
         match scanned.storage {
             ScannedToksStorage::Tokens { replacement, .. } => arena
@@ -965,7 +965,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub(crate) fn scan_toks_buffers(
         &mut self,
         mode: ScanToksMode,
-    ) -> Result<ScannedToksBuffers<G>, CommandError> {
+    ) -> Result<ScannedToksBuffers, CommandError> {
         let config = ScanToksConfig::parse(mode);
         // Token collection is an ordinary synchronous scanner.  A resource
         // miss is cleaned up below and propagated to the host checkpoint; no
@@ -1108,7 +1108,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// the scope first and separately truncates the exact pre-sink suffix.
     fn settle_failed_scan_toks(
         &mut self,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
         episode: ScannerEpisode,
         scope: crate::attempt::OwnedAttemptScope,
         attempt_opening: Option<AttemptMark>,
@@ -1146,7 +1146,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         config: ScanToksConfig,
         diagnostic_start: usize,
-        result: &ScannedToksBuffers<G>,
+        result: &ScannedToksBuffers,
     ) -> Result<(), CommandError> {
         let expected_heading = match config.grammar {
             ScanToksGrammar::General => "Runaway text?",
@@ -1212,10 +1212,10 @@ impl<G> CommandProcessor<'_, '_, G> {
     fn scan_toks_inner(
         &mut self,
         config: ScanToksConfig,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
         episode: &ScannerEpisode,
         phase: &mut ScanToksStage,
-    ) -> Result<ScannedToksBuffers<G>, CommandError> {
+    ) -> Result<ScannedToksBuffers, CommandError> {
         // `macro_parameters` is TeX82 §477's `macro_def` flag carried together
         // with §479's `t`: `Some(highest)` selects the parameter-character
         // rule and bounds a legal parameter number, `None` leaves parameter
@@ -1331,7 +1331,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub(crate) fn scan_left_brace(
         &mut self,
         expanded: bool,
-    ) -> Result<ScannedLeftBrace<G>, CommandError> {
+    ) -> Result<ScannedLeftBrace, CommandError> {
         let mut destination = None;
         loop {
             let status = if expanded {
@@ -1396,7 +1396,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// representation; doubled hashes remain literal parameter characters.
     fn scan_parameter_text(
         &mut self,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
     ) -> Result<ScannedParameterText, CommandError> {
         let mut next_parameter = 1_u8;
         let mut primary = OriginId::UNKNOWN;
@@ -1533,8 +1533,8 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         route: CollectorExpansionRoute,
         episode: &ScannerEpisode,
-        collector: &mut TokenCollector<G>,
-        destination: &mut Option<HotCommand<G>>,
+        collector: &mut TokenCollector,
+        destination: &mut Option<HotCommand>,
     ) -> Result<CollectorExpansionOutcome, CommandError> {
         if route == CollectorExpansionRoute::The {
             // TeX82 §478 handles `\the` directly in `scan_toks` instead of
@@ -1615,7 +1615,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         expansion: ScanToksExpansion,
         macro_parameters: Option<(u8, Option<Symbol>)>,
         episode: &ScannerEpisode,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
     ) -> Result<(), CommandError> {
         if !expansion.is_expanded() {
             return self.collect_unexpanded_replacement(macro_parameters, collector);
@@ -1690,7 +1690,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub(crate) fn accept_replacement_word(
         &mut self,
         macro_parameters: Option<(u8, Option<Symbol>)>,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
         token: crate::token_collector::ClassifiedToken,
         backup: impl FnOnce(&mut Self) -> Result<(), CommandError>,
     ) -> Result<bool, CommandError> {
@@ -1763,7 +1763,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn push_replacement_token(
         &mut self,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
         word: TracedTokenWord,
     ) -> Result<(), CommandError> {
         self.push_scan_toks_word(collector, word)
@@ -1852,8 +1852,8 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// The target alone is read; no input from after that target is examined.
     fn append_direct_the_toks(
         &mut self,
-        collector: &mut TokenCollector<G>,
-        target: &mut Option<HotCommand<G>>,
+        collector: &mut TokenCollector,
+        target: &mut Option<HotCommand>,
     ) -> Result<bool, CommandError> {
         if target.is_none()
             && self.request_expanded_hot_token(target)? != crate::DeliveryStatus::Command
@@ -1943,7 +1943,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// e-TeX `\unexpanded` uses the same direct-splice rule.  Its balanced
     /// text is scanned raw and attached without parameter conversion or
     /// recursive expansion.
-    fn append_unexpanded(&mut self, collector: &mut TokenCollector<G>) -> Result<(), CommandError> {
+    fn append_unexpanded(&mut self, collector: &mut TokenCollector) -> Result<(), CommandError> {
         let scanned = self.scan_toks(ScanToksMode::GeneralText {
             purpose: "unexpanded",
         })?;
@@ -2006,7 +2006,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// attached directly, just like §478's ordinary `\the` result. It must
     /// not become a §470 `conv_toks` inserted input level whose characters
     /// are fetched again one by one.
-    fn append_detokenize(&mut self, collector: &mut TokenCollector<G>) -> Result<(), CommandError> {
+    fn append_detokenize(&mut self, collector: &mut TokenCollector) -> Result<(), CommandError> {
         let scanned = self.scan_toks(ScanToksMode::GeneralText {
             purpose: "detokenize",
         })?;
@@ -2073,9 +2073,9 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 }
 
-fn append_runaway_words<G>(
-    state: &tex_state::CommandContext<'_, G>,
-    tokens: &ScannedWords<'_, G>,
+fn append_runaway_words(
+    state: &tex_state::CommandContext<'_>,
+    tokens: &ScannedWords<'_>,
     match_marker: &mut char,
     partial: &mut String,
 ) {
@@ -2106,11 +2106,7 @@ fn append_runaway_words<G>(
     }
 }
 
-fn append_runaway_character<G>(
-    state: &tex_state::CommandContext<'_, G>,
-    ch: char,
-    partial: &mut String,
-) {
+fn append_runaway_character(state: &tex_state::CommandContext<'_>, ch: char, partial: &mut String) {
     state.append_token_selector_text(
         Token::Char {
             ch,
@@ -2211,7 +2207,7 @@ fn token_char(token: Token) -> Option<char> {
 /// _lines_ rather than a brace-balanced group, disables alignment delimiters
 /// for its whole duration, and continues across a brace imbalance instead of
 /// ending at a closing brace. It shares only the frozen-list result.
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Collects TeX82 §482's `read_toks` list.
     ///
     /// `begin scanner_status:=defining; warning_index:=r; def_ref:=get_avail;
@@ -2307,7 +2303,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         stream: i32,
         target: tex_state::interner::Symbol,
         raw_catcodes: bool,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
     ) -> Result<(), CommandError> {
         // §482: `if (n<0)or(n>15) then m:=16 else m:=n`. Stream 16 is never
         // open, so §483 always takes §484's terminal branch for it.
@@ -2336,7 +2332,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         target: tex_state::interner::Symbol,
         raw_catcodes: bool,
         prompt_number: &mut i32,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
     ) -> Result<(), CommandError> {
         // §483 calls `begin_file_reading` before §484-§486 acquire the line.
         // §328 establishes that new level with `name:=0`; the selected
@@ -2503,7 +2499,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     fn collect_read_line_verbatim(
         &mut self,
         level: crate::input::InputLevelId,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
     ) -> Result<(), CommandError> {
         self.acquire_source_line(false)?;
         while let Some(character) = self.command.next_source_character() {
@@ -2529,7 +2525,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn read_runaway_words(
         &self,
-        collector: &TokenCollector<G>,
+        collector: &TokenCollector,
     ) -> Result<Vec<TracedTokenWord>, CommandError> {
         let definition = match (collector.destination(), collector.phase()) {
             (

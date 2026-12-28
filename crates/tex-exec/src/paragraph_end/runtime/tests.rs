@@ -49,8 +49,8 @@ fn test_post_line_break_params(width: i32) -> PostLineBreakParams {
     }
 }
 
-fn normalize_test_paragraph<G>(
-    stores: &mut CommandContext<'_, G>,
+fn normalize_test_paragraph(
+    stores: &mut CommandContext<'_>,
     source: tex_state::page_node_arena::PageListId,
 ) -> tex_state::page_node_arena::PageListId {
     let mut params = snapshot_paragraph_params(&ModeNest::new(), stores);

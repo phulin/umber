@@ -63,25 +63,25 @@ impl ExpandedWrite {
 
 pub(crate) struct ExpandedReplayText(pub(crate) Vec<u8>);
 
-pub(crate) type WriteReplayHost<'a, G> = dyn FnMut(
-        &mut Universe<G>,
+pub(crate) type WriteReplayHost<'a> = dyn FnMut(
+        &mut Universe,
         &mut tex_state::diagnostic::DiagnosticEffects,
         PrintSink,
-        tex_state::ShipoutTokenSource<G>,
+        tex_state::ShipoutTokenSource,
     ) -> Result<ExpandedWrite, ExecError>
     + 'a;
-pub(crate) type TextReplayHost<'a, G> = dyn FnMut(
-        &mut Universe<G>,
+pub(crate) type TextReplayHost<'a> = dyn FnMut(
+        &mut Universe,
         &mut tex_state::diagnostic::DiagnosticEffects,
         ReplayTextKind,
-        tex_state::ShipoutTokenSource<G>,
+        tex_state::ShipoutTokenSource,
     ) -> Result<ExpandedReplayText, ExecError>
     + 'a;
 
 /// Staging capabilities borrowed for one atomic page/form traversal.
-pub(crate) struct ShipoutTransaction<'a, G> {
-    write: &'a mut WriteReplayHost<'a, G>,
-    replay: &'a mut TextReplayHost<'a, G>,
+pub(crate) struct ShipoutTransaction<'a> {
+    write: &'a mut WriteReplayHost<'a>,
+    replay: &'a mut TextReplayHost<'a>,
     source_resolver: &'a dyn crate::output_provenance::ArtifactSourceResolver,
     provenance_demand: tex_state::ProvenanceDemand,
     provenance_budget_bytes: usize,
@@ -89,10 +89,10 @@ pub(crate) struct ShipoutTransaction<'a, G> {
     diagnostic_effects: tex_state::diagnostic::DiagnosticEffects,
 }
 
-impl<'a, G> ShipoutTransaction<'a, G> {
+impl<'a> ShipoutTransaction<'a> {
     pub(crate) fn new(
-        write: &'a mut WriteReplayHost<'a, G>,
-        replay: &'a mut TextReplayHost<'a, G>,
+        write: &'a mut WriteReplayHost<'a>,
+        replay: &'a mut TextReplayHost<'a>,
         source_resolver: &'a dyn crate::output_provenance::ArtifactSourceResolver,
         provenance_demand: tex_state::ProvenanceDemand,
         provenance_budget_bytes: usize,
@@ -118,7 +118,7 @@ impl<'a, G> ShipoutTransaction<'a, G> {
         source: direct::ShipoutRoot,
         origin: ShipoutOrigin,
         pending_effect_end: usize,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         emit_dvi: bool,
     ) -> Result<Option<CommittedPagePublication>, ExecError> {
         let prior_attempt = stores.world().active_effect_output_attempt();
@@ -159,8 +159,8 @@ impl<'a, G> ShipoutTransaction<'a, G> {
 
     pub(crate) fn stage_form(
         &mut self,
-        form: PdfFormRecord<G>,
-        stores: &mut Universe<G>,
+        form: PdfFormRecord,
+        stores: &mut Universe,
     ) -> Result<PdfFormArtifact, ExecError> {
         transaction::stage_form(
             form,

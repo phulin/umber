@@ -271,7 +271,7 @@ impl OutputLedger {
         self.accepted_prefixes = prior_prefixes;
     }
 
-    fn collect_prepared_pages<G>(&mut self, control: &mut MainControl<G>) {
+    fn collect_prepared_pages(&mut self, control: &mut MainControl) {
         let prepared = control.take_prepared_dvi_pages();
         if prepared.is_empty() {
             return;
@@ -293,10 +293,10 @@ impl OutputLedger {
     /// Returns the terminal capability armed by this ledger's canonical
     /// runner. A guessed step or a partial/non-quiescent execution is rejected
     /// without changing either the ledger or the executor.
-    pub fn terminal_receipt<G>(
+    pub fn terminal_receipt(
         &self,
-        control: &MainControl<G>,
-        universe: &mut Universe<G>,
+        control: &MainControl,
+        universe: &mut Universe,
         step: MainControlStep,
     ) -> Result<TerminalRevisionReceipt, crate::EngineCompletionError> {
         if self.terminal_closed
@@ -313,9 +313,9 @@ impl OutputLedger {
 
     /// Visits the terminal revision's retained DVI plans without moving or
     /// duplicating the sole output-ledger page owner.
-    pub fn visit_terminal_dvi_pages<G>(
+    pub fn visit_terminal_dvi_pages(
         &mut self,
-        control: &mut MainControl<G>,
+        control: &mut MainControl,
         receipt: &TerminalRevisionReceipt,
         visit: &mut dyn FnMut(&tex_out::dvi::DviPagePlan),
     ) -> Result<usize, crate::EngineCompletionError> {
@@ -335,10 +335,10 @@ impl OutputLedger {
     /// Closes all executor-owned output ledgers after a terminal committed
     /// step. Suspension never calls this method and therefore cannot expose a
     /// partial revision patch.
-    pub fn close_revision<G>(
+    pub fn close_revision(
         &mut self,
-        control: &mut MainControl<G>,
-        universe: &mut Universe<G>,
+        control: &mut MainControl,
+        universe: &mut Universe,
         receipt: &TerminalRevisionReceipt,
         demand: crate::EngineCompletionDemand,
         artifact_base: usize,
@@ -398,10 +398,10 @@ impl OutputLedger {
     /// incremental owner will reject this generation after joining the
     /// detached prefix to an accepted suffix.
     #[doc(hidden)]
-    pub fn detach_checkpoint_prefix<G>(
+    pub fn detach_checkpoint_prefix(
         &mut self,
-        control: &mut MainControl<G>,
-        universe: &mut Universe<G>,
+        control: &mut MainControl,
+        universe: &mut Universe,
     ) -> Result<crate::DetachedEngineCompletion, crate::EngineCompletionError> {
         self.collect_prepared_pages(control);
         let world = universe.world();
@@ -428,11 +428,11 @@ impl OutputLedger {
         )
     }
 
-    pub fn commit_job_start<G>(
+    pub fn commit_job_start(
         &mut self,
-        control: &mut MainControl<G>,
-        universe: &mut Universe<G>,
-        sink: &mut dyn CheckpointSink<G>,
+        control: &mut MainControl,
+        universe: &mut Universe,
+        sink: &mut dyn CheckpointSink,
     ) -> Result<bool, CommandSummaryError> {
         if std::mem::replace(&mut self.job_start_committed, true) {
             return Ok(false);
@@ -449,9 +449,9 @@ impl OutputLedger {
         Ok(true)
     }
 
-    pub fn fulfill<G>(
+    pub fn fulfill(
         &mut self,
-        control: &mut MainControl<G>,
+        control: &mut MainControl,
         need: &ResourceNeed,
         fulfillment: ResourceFulfillment,
     ) -> Result<(), Box<ResourceFulfillment>> {
@@ -462,9 +462,9 @@ impl OutputLedger {
     /// observations made while acquiring it into the capability binding.
     /// Those observations are re-recorded by the command/executor lookup when
     /// a later retry hits the retained answer directly.
-    pub fn fulfill_with_effects<G>(
+    pub fn fulfill_with_effects(
         &mut self,
-        control: &mut MainControl<G>,
+        control: &mut MainControl,
         need: &ResourceNeed,
         fulfillment: ResourceFulfillment,
         effects: &[crate::ResourceReplayEffect],
@@ -478,9 +478,9 @@ impl OutputLedger {
         self.fulfill_with_dependencies(control, need, fulfillment, dependencies)
     }
 
-    fn fulfill_with_dependencies<G>(
+    fn fulfill_with_dependencies(
         &mut self,
-        control: &mut MainControl<G>,
+        control: &mut MainControl,
         need: &ResourceNeed,
         fulfillment: ResourceFulfillment,
         dependencies: Option<Vec<tex_state::InputDependency>>,
@@ -493,9 +493,9 @@ impl OutputLedger {
         Ok(())
     }
 
-    pub fn mark_unavailable<G>(
+    pub fn mark_unavailable(
         &mut self,
-        control: &mut MainControl<G>,
+        control: &mut MainControl,
         need: &ResourceNeed,
         register_texinputs_alias: bool,
     ) {
@@ -509,9 +509,9 @@ impl OutputLedger {
 
     /// Settles an authoritative absence while retaining the input facts that
     /// led to it for future cached probe/open hits.
-    pub fn mark_unavailable_with_effects<G>(
+    pub fn mark_unavailable_with_effects(
         &mut self,
-        control: &mut MainControl<G>,
+        control: &mut MainControl,
         need: &ResourceNeed,
         register_texinputs_alias: bool,
         effects: &[crate::ResourceReplayEffect],
@@ -528,9 +528,9 @@ impl OutputLedger {
         );
     }
 
-    fn mark_unavailable_with_dependencies<G>(
+    fn mark_unavailable_with_dependencies(
         &mut self,
-        control: &mut MainControl<G>,
+        control: &mut MainControl,
         need: &ResourceNeed,
         register_texinputs_alias: bool,
         dependencies: Vec<tex_state::InputDependency>,
@@ -543,11 +543,11 @@ impl OutputLedger {
         control.acknowledge_resource_need();
     }
 
-    fn publish<G>(
+    fn publish(
         &mut self,
-        control: &mut MainControl<G>,
-        universe: &mut Universe<G>,
-        sink: &mut dyn CheckpointSink<G>,
+        control: &mut MainControl,
+        universe: &mut Universe,
+        sink: &mut dyn CheckpointSink,
         checkpoint: Option<(crate::checkpoint::CheckpointEligibility, bool)>,
     ) -> Result<(), CommandSummaryError> {
         self.collect_prepared_pages(control);
@@ -576,16 +576,16 @@ impl Drop for OutputLedger {
 }
 
 /// Borrow-scoped driver for one bounded canonical engine operation.
-pub struct CanonicalStepRunner<'a, G> {
-    control: &'a mut MainControl<G>,
-    universe: &'a mut Universe<G>,
+pub struct CanonicalStepRunner<'a> {
+    control: &'a mut MainControl,
+    universe: &'a mut Universe,
     ledger: &'a mut OutputLedger,
 }
 
-impl<'a, G> CanonicalStepRunner<'a, G> {
+impl<'a> CanonicalStepRunner<'a> {
     pub fn new(
-        control: &'a mut MainControl<G>,
-        universe: &'a mut Universe<G>,
+        control: &'a mut MainControl,
+        universe: &'a mut Universe,
         ledger: &'a mut OutputLedger,
     ) -> Self {
         Self {
@@ -597,7 +597,7 @@ impl<'a, G> CanonicalStepRunner<'a, G> {
 
     pub fn step(
         &mut self,
-        sink: &mut dyn CheckpointSink<G>,
+        sink: &mut dyn CheckpointSink,
         cancellation: &Cancellation,
     ) -> CanonicalStepResult {
         let result = self.step_inner(sink, cancellation, None, None);
@@ -615,9 +615,9 @@ impl<'a, G> CanonicalStepRunner<'a, G> {
     /// decline reaches the outer suspension seam.
     pub fn step_with_resource_provider(
         &mut self,
-        sink: &mut dyn CheckpointSink<G>,
+        sink: &mut dyn CheckpointSink,
         cancellation: &Cancellation,
-        resource_provider: &mut dyn ResourceProvider<G>,
+        resource_provider: &mut dyn ResourceProvider,
     ) -> CanonicalStepResult {
         let result = self.step_inner(sink, cancellation, None, Some(resource_provider));
         if let Some(error) = self.control.captured_fatal_error() {
@@ -637,7 +637,7 @@ impl<'a, G> CanonicalStepRunner<'a, G> {
     /// fatal into terminal completion so §1333 cleanup can run.
     pub fn step_completing_fatal(
         &mut self,
-        sink: &mut dyn CheckpointSink<G>,
+        sink: &mut dyn CheckpointSink,
         cancellation: &Cancellation,
     ) -> CanonicalStepResult {
         let result = self.step_inner(sink, cancellation, None, None);
@@ -662,9 +662,9 @@ impl<'a, G> CanonicalStepRunner<'a, G> {
     /// complete-job cleanup path.
     pub fn step_completing_fatal_with_resource_provider(
         &mut self,
-        sink: &mut dyn CheckpointSink<G>,
+        sink: &mut dyn CheckpointSink,
         cancellation: &Cancellation,
-        resource_provider: &mut dyn ResourceProvider<G>,
+        resource_provider: &mut dyn ResourceProvider,
     ) -> CanonicalStepResult {
         let result = self.step_inner(sink, cancellation, None, Some(resource_provider));
         match result {
@@ -684,7 +684,7 @@ impl<'a, G> CanonicalStepRunner<'a, G> {
 
     pub fn step_with_observer(
         &mut self,
-        sink: &mut dyn CheckpointSink<G>,
+        sink: &mut dyn CheckpointSink,
         cancellation: &Cancellation,
         observer: &mut dyn CommandObserver,
     ) -> CanonicalStepResult {
@@ -694,20 +694,20 @@ impl<'a, G> CanonicalStepRunner<'a, G> {
     /// Observed canonical operation with the cold resource provider enabled.
     pub fn step_with_observer_and_resource_provider(
         &mut self,
-        sink: &mut dyn CheckpointSink<G>,
+        sink: &mut dyn CheckpointSink,
         cancellation: &Cancellation,
         observer: &mut dyn CommandObserver,
-        resource_provider: &mut dyn ResourceProvider<G>,
+        resource_provider: &mut dyn ResourceProvider,
     ) -> CanonicalStepResult {
         self.step_inner(sink, cancellation, Some(observer), Some(resource_provider))
     }
 
     fn step_inner(
         &mut self,
-        sink: &mut dyn CheckpointSink<G>,
+        sink: &mut dyn CheckpointSink,
         cancellation: &Cancellation,
         observer: Option<&mut dyn CommandObserver>,
-        resource_provider: Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> CanonicalStepResult {
         if cancellation.is_cancelled() {
             self.control

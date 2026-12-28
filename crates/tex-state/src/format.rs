@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::generation::{GenerationBrand, with_generation};
+use crate::generation::with_generation;
 use crate::interner::InternerBudget;
 use crate::pdf::PdfState;
 use crate::session_epoch::SessionInternerEpoch;
@@ -143,17 +143,17 @@ struct DecodedFormat {
     cells: Vec<FormatCell>,
 }
 
-struct FormatNodeCollector<'a, G> {
-    core: &'a crate::stores::StateCore<G>,
+struct FormatNodeCollector<'a> {
+    core: &'a crate::stores::StateCore,
     token_lists: &'a mut Vec<Vec<u32>>,
     glue: &'a mut Vec<FormatGlue>,
     rows: Vec<FormatNodeList>,
     list_indices: std::collections::HashMap<crate::page_node_arena::PageListId, u32>,
 }
 
-impl<'a, G> FormatNodeCollector<'a, G> {
+impl<'a> FormatNodeCollector<'a> {
     fn new(
-        core: &'a crate::stores::StateCore<G>,
+        core: &'a crate::stores::StateCore,
         token_lists: &'a mut Vec<Vec<u32>>,
         glue: &'a mut Vec<FormatGlue>,
     ) -> Self {
@@ -272,7 +272,7 @@ impl DetachedFormatImage {
         self.bytes
     }
 
-    pub(crate) fn capture<G>(universe: &Universe<G>) -> Result<Self, FormatError> {
+    pub(crate) fn capture(universe: &Universe) -> Result<Self, FormatError> {
         let captured_names = universe.command_session.interner().capture_format_names();
         let names = encode_rows(captured_names.clone())?;
         let names_lookup =
@@ -1215,7 +1215,7 @@ fn validate_pdf_format_roots(
     node_count: usize,
     capacities: Option<crate::PdfEngineCapacities>,
 ) -> Result<(), FormatError> {
-    PdfState::<()>::restore_format_bytes(
+    PdfState::restore_format_bytes(
         bytes,
         capacities,
         |recipe| {
@@ -1301,15 +1301,15 @@ fn prepare_format_interner(
 }
 
 /// One fresh opaque destination for a single staged image.
-pub struct FormatDestination<G> {
+pub struct FormatDestination {
     identity: u64,
     budget: InternerBudget,
-    generation: Option<crate::generation::Generation<G>>,
+    generation: Option<crate::generation::Generation>,
     world: Option<World>,
     provenance: FormatMaterializationConfig,
 }
 
-impl<G> FormatDestination<G> {
+impl FormatDestination {
     /// Sets the explicit cold provenance policy before staging.
     pub fn set_provenance_config(&mut self, config: FormatMaterializationConfig) {
         self.provenance = config;
@@ -1318,7 +1318,7 @@ impl<G> FormatDestination<G> {
     /// Consumes and rewrites a validated image into this destination's fresh
     /// generation. Encoded bytes are released before destination construction,
     /// and decoded rows are drained into their final owners.
-    pub fn stage(&mut self, image: DetachedFormatImage) -> Result<FormatStaging<G>, FormatError> {
+    pub fn stage(&mut self, image: DetachedFormatImage) -> Result<FormatStaging, FormatError> {
         let epoch = SessionInternerEpoch::new(self.budget);
         let interner = epoch.lease().map_err(|_| FormatError::AllocationFailed)?;
         drop(epoch);
@@ -1329,7 +1329,7 @@ impl<G> FormatDestination<G> {
         &mut self,
         image: DetachedFormatImage,
         epoch: &SessionInternerEpoch,
-    ) -> Result<FormatStaging<G>, FormatError> {
+    ) -> Result<FormatStaging, FormatError> {
         let interner = epoch.lease().map_err(|error| {
             FormatError::InvalidState(format!("session epoch is not available: {error:?}"))
         })?;
@@ -1340,7 +1340,7 @@ impl<G> FormatDestination<G> {
         &mut self,
         image: DetachedFormatImage,
         interner: crate::session_epoch::InternerLease,
-    ) -> Result<FormatStaging<G>, FormatError> {
+    ) -> Result<FormatStaging, FormatError> {
         let DetachedFormatImage { bytes, decoded } = image;
         let mut interner = interner;
         prepare_format_interner(&mut interner, &decoded)?;
@@ -1371,8 +1371,8 @@ impl<G> FormatDestination<G> {
     /// Atomically moves a complete candidate through the identity barrier.
     pub fn materialize<R>(
         &mut self,
-        staging: FormatStaging<G>,
-        use_universe: impl FnOnce(&mut Universe<G>) -> R,
+        staging: FormatStaging,
+        use_universe: impl FnOnce(&mut Universe) -> R,
     ) -> Result<R, FormatPublicationError> {
         if staging.destination != self.identity {
             return Err(FormatPublicationError::ForeignDestination);
@@ -1390,9 +1390,9 @@ impl<G> FormatDestination<G> {
 }
 
 /// Complete unpublished destination-local state. Deliberately non-Clone.
-pub struct FormatStaging<G> {
+pub struct FormatStaging {
     destination: u64,
-    universe: Universe<G>,
+    universe: Universe,
 }
 
 /// Rejection at the final destination-identity barrier.
@@ -1405,9 +1405,7 @@ pub enum FormatPublicationError {
 pub fn with_format_destination<R>(
     budget: InternerBudget,
     world: World,
-    use_destination: impl for<'id> FnOnce(
-        &mut FormatDestination<GenerationBrand<'id>>,
-    ) -> Result<R, FormatError>,
+    use_destination: impl FnOnce(&mut FormatDestination) -> Result<R, FormatError>,
 ) -> Result<R, FormatError> {
     with_generation(|generation| {
         let identity = NEXT_DESTINATION
@@ -1434,7 +1432,7 @@ pub fn with_materialized_format<R>(
     budget: InternerBudget,
     world: World,
     image: DetachedFormatImage,
-    use_universe: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
+    use_universe: impl FnOnce(&mut Universe) -> R,
 ) -> Result<R, FormatError> {
     with_format_destination(budget, world, |destination| {
         #[cfg(feature = "profiling")]
@@ -1455,7 +1453,7 @@ pub fn with_materialized_format_in_epoch<R>(
     world: World,
     epoch: &SessionInternerEpoch,
     image: DetachedFormatImage,
-    use_universe: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
+    use_universe: impl FnOnce(&mut Universe) -> R,
 ) -> Result<R, FormatError> {
     with_format_destination(budget, world, |destination| {
         let staging = destination.stage_in_epoch(image, epoch)?;
@@ -1465,13 +1463,13 @@ pub fn with_materialized_format_in_epoch<R>(
     })
 }
 
-pub(crate) fn materialize_retained_format<G>(
+pub(crate) fn materialize_retained_format(
     interner: crate::session_epoch::InternerLease,
-    generation: crate::generation::Generation<G>,
+    generation: crate::generation::Generation,
     world: World,
     image: DetachedFormatImage,
     wants_page_node_semantic_identity: bool,
-) -> Result<Universe<G>, FormatError> {
+) -> Result<Universe, FormatError> {
     let DetachedFormatImage { bytes, decoded } = image;
     let mut interner = interner;
     prepare_format_interner(&mut interner, &decoded)?;
@@ -1513,7 +1511,7 @@ pub(crate) fn materialize_retained_format<G>(
     Ok(universe)
 }
 
-impl<G> Universe<G> {
+impl Universe {
     fn validate_format_capture_state(&self) -> Result<(), FormatError> {
         let core = self
             .core
@@ -1532,7 +1530,7 @@ impl<G> Universe<G> {
 
     pub(crate) fn new_format_candidate(
         interner: crate::session_epoch::InternerLease,
-        core: StateCore<G>,
+        core: StateCore,
     ) -> Self {
         Self::new(interner, core)
     }
@@ -1540,7 +1538,7 @@ impl<G> Universe<G> {
     fn install_format_pdf(
         &mut self,
         bytes: &[u8],
-        token_lists: &[crate::TokenListId<G>],
+        token_lists: &[crate::TokenListId],
         node_lists: &[crate::page_node_arena::PageListId],
     ) -> Result<(), FormatError> {
         let mut owners = Vec::new();
@@ -1707,8 +1705,8 @@ impl<G> Universe<G> {
     fn install_format_node_lists(
         &mut self,
         rows: Vec<FormatNodeList>,
-        token_lists: &[crate::TokenListId<G>],
-        glue: &[crate::GlueId<G>],
+        token_lists: &[crate::TokenListId],
+        glue: &[crate::GlueId],
         fonts: &[crate::ids::FontId],
     ) -> Result<Vec<crate::page_node_arena::PageListId>, FormatError> {
         let mut installed: Vec<crate::page_node_arena::PageListId> = Vec::with_capacity(rows.len());

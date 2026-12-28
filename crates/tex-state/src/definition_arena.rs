@@ -1,12 +1,10 @@
 //! Immutable, generation-branded macro-definition storage.
 
-use core::marker::PhantomData;
 use core::num::NonZeroU32;
 use core::num::NonZeroU64;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
 
-use crate::generation::ArenaToken;
 use crate::macro_definition::{
     MacroParameterPattern, MacroParameterPatternBuilder, MacroParameterProgramError,
 };
@@ -17,8 +15,6 @@ use crate::token::TokenWord;
 #[cfg(test)]
 #[path = "definition_arena/tests.rs"]
 mod tests;
-
-pub(super) enum DefinitionNamespace {}
 
 const DEFINITION_IDENTITY_V2_DOMAIN: u64 = 0x6465_6669_6e69_7432;
 const PARAMETER_START: u8 = 0;
@@ -240,9 +236,8 @@ impl DefinitionBuilder {
 /// The packed region and row are private to this store. Callers may copy and
 /// compare the reference, but cannot decode or manufacture storage
 /// coordinates.
-pub struct DefinitionRef<G> {
+pub struct DefinitionRef {
     packed: NonZeroU64,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
 #[cfg(any(test, feature = "profiling", feature = "testing"))]
@@ -256,51 +251,47 @@ pub fn definition_retain_count() -> u64 {
     DEFINITION_RETAIN_COUNT.with(Cell::get)
 }
 
-impl<G> Clone for DefinitionRef<G> {
+impl Clone for DefinitionRef {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for DefinitionRef<G> {}
+impl Copy for DefinitionRef {}
 
-impl<G> PartialEq for DefinitionRef<G> {
+impl PartialEq for DefinitionRef {
     fn eq(&self, other: &Self) -> bool {
         self.packed == other.packed
     }
 }
 
-impl<G> Eq for DefinitionRef<G> {}
+impl Eq for DefinitionRef {}
 
-impl<G> core::hash::Hash for DefinitionRef<G> {
+impl core::hash::Hash for DefinitionRef {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.packed.hash(state);
     }
 }
 
-impl<G> core::fmt::Debug for DefinitionRef<G> {
+impl core::fmt::Debug for DefinitionRef {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("DefinitionRef(..)")
     }
 }
 
-impl<G> DefinitionRef<G> {
+impl DefinitionRef {
     pub(crate) const fn runtime_word(self) -> NonZeroU64 {
         self.packed
     }
 
     pub(crate) const fn from_runtime_word(packed: NonZeroU64) -> Self {
-        Self {
-            packed,
-            _brand: PhantomData,
-        }
+        Self { packed }
     }
 
     fn new(region: u32, row: NonZeroU32) -> Self {
         let packed = (u64::from(region) << 32) | u64::from(row.get());
         Self {
             packed: NonZeroU64::new(packed).expect("definition reference is nonzero"),
-            _brand: PhantomData,
         }
     }
 
@@ -1223,14 +1214,12 @@ pub enum DefinitionDestination {
     Local,
 }
 
-pub struct DefinitionBuildKey<G> {
+pub struct DefinitionBuildKey {
     serial: NonZeroU32,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
-struct LocalRegionPin<G> {
+struct LocalRegionPin {
     region: Option<LocalDefinitionRegionLease>,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
 /// Exact structural work performed by one resident replacement cursor.
@@ -1334,8 +1323,8 @@ pub fn resident_macro_body_read_counters() -> ResidentMacroBodyReadCounters {
 /// sole logical position; ordinary delivery reads the retained chunk directly,
 /// and only a physical crossing reborrows the region's flat directory in the
 /// cold helper below.
-pub struct ResidentMacroBody<G> {
-    definition: DefinitionRef<G>,
+pub struct ResidentMacroBody {
+    definition: DefinitionRef,
     owner: Rc<DefinitionRegionOwner>,
     parameter_start: u32,
     start: u32,
@@ -1354,21 +1343,21 @@ pub struct ResidentMacroBody<G> {
 /// exceptional observed or recovery path explicitly requests the traditional
 /// empty input row. Nonempty simple and matching definitions carry the exact
 /// resident body owner acquired by this admission.
-pub enum AdmittedMacroDefinition<G> {
+pub enum AdmittedMacroDefinition {
     SimpleMacro {
         pattern: MacroParameterPattern,
-        body: Option<ResidentMacroBody<G>>,
+        body: Option<ResidentMacroBody>,
     },
     MatchingMacro {
         pattern: MacroParameterPattern,
         parameter_len: usize,
-        body: ResidentMacroBody<G>,
+        body: ResidentMacroBody,
     },
 }
 
-impl<G> ResidentMacroBody<G> {
+impl ResidentMacroBody {
     #[must_use]
-    pub const fn definition_ref(&self) -> DefinitionRef<G> {
+    pub const fn definition_ref(&self) -> DefinitionRef {
         self.definition
     }
 
@@ -1633,13 +1622,13 @@ fn record_chunk_boundary_transition() {
     });
 }
 
-impl<G> core::fmt::Debug for ResidentMacroBody<G> {
+impl core::fmt::Debug for ResidentMacroBody {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("ResidentMacroBody(..)")
     }
 }
 
-impl<G> PartialEq for ResidentMacroBody<G> {
+impl PartialEq for ResidentMacroBody {
     fn eq(&self, other: &Self) -> bool {
         self.definition == other.definition
             && self.start == other.start
@@ -1648,9 +1637,9 @@ impl<G> PartialEq for ResidentMacroBody<G> {
     }
 }
 
-impl<G> Eq for ResidentMacroBody<G> {}
+impl Eq for ResidentMacroBody {}
 
-impl<G> core::hash::Hash for ResidentMacroBody<G> {
+impl core::hash::Hash for ResidentMacroBody {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.definition.hash(state);
         self.start.hash(state);
@@ -1664,11 +1653,11 @@ struct LocalDefinitionRegionLease {
     key: u32,
 }
 
-pub(crate) struct DefinitionCheckpointLease<G> {
-    region: LocalRegionPin<G>,
+pub(crate) struct DefinitionCheckpointLease {
+    region: LocalRegionPin,
 }
 
-impl<G> Clone for DefinitionCheckpointLease<G> {
+impl Clone for DefinitionCheckpointLease {
     fn clone(&self) -> Self {
         Self {
             region: self.region.clone(),
@@ -1676,7 +1665,7 @@ impl<G> Clone for DefinitionCheckpointLease<G> {
     }
 }
 
-impl<G> Clone for LocalRegionPin<G> {
+impl Clone for LocalRegionPin {
     fn clone(&self) -> Self {
         if let Some(region) = &self.region {
             assert!(region.slots.acquire(region.key));
@@ -1689,12 +1678,11 @@ impl<G> Clone for LocalRegionPin<G> {
                     slots: Rc::clone(&region.slots),
                     key: region.key,
                 }),
-            _brand: PhantomData,
         }
     }
 }
 
-impl<G> Drop for LocalRegionPin<G> {
+impl Drop for LocalRegionPin {
     fn drop(&mut self) {
         if let Some(region) = self.region.take() {
             region.slots.release(region.key);
@@ -1702,13 +1690,13 @@ impl<G> Drop for LocalRegionPin<G> {
     }
 }
 
-impl<G> core::fmt::Debug for LocalRegionPin<G> {
+impl core::fmt::Debug for LocalRegionPin {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("LocalRegionPin(..)")
     }
 }
 
-impl<G> PartialEq for LocalRegionPin<G> {
+impl PartialEq for LocalRegionPin {
     fn eq(&self, other: &Self) -> bool {
         match (&self.region, &other.region) {
             (Some(left), Some(right)) => {
@@ -1720,9 +1708,9 @@ impl<G> PartialEq for LocalRegionPin<G> {
     }
 }
 
-impl<G> Eq for LocalRegionPin<G> {}
+impl Eq for LocalRegionPin {}
 
-impl<G> core::hash::Hash for LocalRegionPin<G> {
+impl core::hash::Hash for LocalRegionPin {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.region
             .as_ref()
@@ -1751,27 +1739,27 @@ struct DefinitionBuildMark {
     owner_present: bool,
 }
 
-impl<G> Clone for DefinitionBuildKey<G> {
+impl Clone for DefinitionBuildKey {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for DefinitionBuildKey<G> {}
+impl Copy for DefinitionBuildKey {}
 
-impl<G> core::fmt::Debug for DefinitionBuildKey<G> {
+impl core::fmt::Debug for DefinitionBuildKey {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("DefinitionBuildKey(..)")
     }
 }
 
-impl<G> PartialEq for DefinitionBuildKey<G> {
+impl PartialEq for DefinitionBuildKey {
     fn eq(&self, other: &Self) -> bool {
         self.serial == other.serial
     }
 }
 
-impl<G> Eq for DefinitionBuildKey<G> {}
+impl Eq for DefinitionBuildKey {}
 
 #[derive(Debug, Eq, PartialEq)]
 struct ActiveDefinitionBuild {
@@ -1793,7 +1781,7 @@ struct ActiveDefinitionBuild {
 /// are intentionally ephemeral: the writer is returned to the arena before a
 /// scanner can suspend, roll back, or report an error.
 #[doc(hidden)]
-pub struct DefinitionBuildWriter<G> {
+pub struct DefinitionBuildWriter {
     build: ActiveDefinitionBuild,
     owner: Rc<DefinitionRegionOwner>,
     current_chunk: DefinitionChunkHandle,
@@ -1802,10 +1790,9 @@ pub struct DefinitionBuildWriter<G> {
     chunk_slot: usize,
     remaining_in_chunk: u32,
     owner_was_present: bool,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> core::fmt::Debug for DefinitionBuildWriter<G> {
+impl core::fmt::Debug for DefinitionBuildWriter {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_struct("DefinitionBuildWriter")
@@ -1820,7 +1807,7 @@ impl<G> core::fmt::Debug for DefinitionBuildWriter<G> {
     }
 }
 
-impl<G> PartialEq for DefinitionBuildWriter<G> {
+impl PartialEq for DefinitionBuildWriter {
     fn eq(&self, other: &Self) -> bool {
         self.build == other.build
             && Rc::ptr_eq(&self.owner, &other.owner)
@@ -1833,9 +1820,9 @@ impl<G> PartialEq for DefinitionBuildWriter<G> {
     }
 }
 
-impl<G> Eq for DefinitionBuildWriter<G> {}
+impl Eq for DefinitionBuildWriter {}
 
-impl<G> DefinitionBuildWriter<G> {
+impl DefinitionBuildWriter {
     #[must_use]
     pub const fn phase(&self) -> DefinitionBuildPhase {
         self.build.phase
@@ -1958,7 +1945,7 @@ pub enum DefinitionAllocationError {
 }
 
 /// Revision-owned packed definition headers and words.
-pub(crate) struct DefinitionArena<G> {
+pub(crate) struct DefinitionArena {
     format: DefinitionRegion,
     global: DefinitionRegion,
     local_slots: Rc<LocalDefinitionSlots>,
@@ -1969,14 +1956,13 @@ pub(crate) struct DefinitionArena<G> {
     accounting: MemoryAccounting,
     #[cfg(any(test, feature = "profiling", feature = "testing"))]
     retirement_counters: Rc<DefinitionRetirementCounterCells>,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
-fn admit_resident_macro_body<G>(
-    id: DefinitionRef<G>,
+fn admit_resident_macro_body(
+    id: DefinitionRef,
     region: DefinitionRegionRef<'_>,
     header: DefinitionHeader,
-) -> Option<ResidentMacroBody<G>> {
+) -> Option<ResidentMacroBody> {
     let replacement_start = header.start.checked_add(header.parameter_len)?;
     let replacement_len = header.end.checked_sub(replacement_start)?;
     if header.start > replacement_start || header.end > region.word_head {
@@ -2024,11 +2010,11 @@ fn admit_resident_macro_body<G>(
     })
 }
 
-impl<G> DefinitionArena<G> {
+impl DefinitionArena {
     pub(crate) fn admit_macro_definition(
         &self,
-        id: DefinitionRef<G>,
-    ) -> Option<AdmittedMacroDefinition<G>> {
+        id: DefinitionRef,
+    ) -> Option<AdmittedMacroDefinition> {
         let region_id = id.region();
         let region = self.region(region_id)?;
         let header = *region.headers.get(id.row_index() as usize)?;
@@ -2057,8 +2043,8 @@ impl<G> DefinitionArena<G> {
 
     pub(crate) fn admit_macro_body(
         &self,
-        id: DefinitionRef<G>,
-    ) -> Option<(MacroParameterPattern, usize, ResidentMacroBody<G>)> {
+        id: DefinitionRef,
+    ) -> Option<(MacroParameterPattern, usize, ResidentMacroBody)> {
         let region_id = id.region();
         let region = self.region(region_id)?;
         let header = *region.headers.get(id.row_index() as usize)?;
@@ -2068,15 +2054,11 @@ impl<G> DefinitionArena<G> {
         Some((pattern, parameter_len, body))
     }
 
-    fn try_get(&self, id: DefinitionRef<G>) -> Option<DefinitionView<'_, G>> {
+    fn try_get(&self, id: DefinitionRef) -> Option<DefinitionView<'_>> {
         let region = self.region(id.region())?;
         let row = id.row_index() as usize;
         region.headers.get(row)?;
-        Some(DefinitionView {
-            region,
-            row,
-            _brand: PhantomData,
-        })
+        Some(DefinitionView { region, row })
     }
 
     fn raw_contents_equal(
@@ -2094,7 +2076,7 @@ impl<G> DefinitionArena<G> {
             && left_replacement.iter().eq(right_replacement.iter())
     }
 
-    pub(crate) fn contents_equal(&self, left: DefinitionRef<G>, right: DefinitionRef<G>) -> bool {
+    pub(crate) fn contents_equal(&self, left: DefinitionRef, right: DefinitionRef) -> bool {
         if left == right {
             return true;
         }
@@ -2114,12 +2096,9 @@ impl<G> DefinitionArena<G> {
         )
     }
 
-    fn pin_active_region(&self, key: u32) -> LocalRegionPin<G> {
+    fn pin_active_region(&self, key: u32) -> LocalRegionPin {
         if key == 0 {
-            return LocalRegionPin {
-                region: None,
-                _brand: PhantomData,
-            };
+            return LocalRegionPin { region: None };
         }
         assert!(self.local_slots.acquire(key));
         LocalRegionPin {
@@ -2127,7 +2106,6 @@ impl<G> DefinitionArena<G> {
                 slots: Rc::clone(&self.local_slots),
                 key,
             }),
-            _brand: PhantomData,
         }
     }
 
@@ -2166,10 +2144,7 @@ impl<G> DefinitionArena<G> {
                     }))
     }
 
-    pub(super) fn new(
-        _token: ArenaToken<G, DefinitionNamespace>,
-        accounting: MemoryAccounting,
-    ) -> Self {
+    pub(super) fn new(accounting: MemoryAccounting) -> Self {
         #[cfg(any(test, feature = "profiling", feature = "testing"))]
         let retirement_counters = Rc::new(DefinitionRetirementCounterCells::default());
         let local_slots = Rc::new(LocalDefinitionSlots::new(
@@ -2188,7 +2163,6 @@ impl<G> DefinitionArena<G> {
             accounting,
             #[cfg(any(test, feature = "profiling", feature = "testing"))]
             retirement_counters,
-            _brand: PhantomData,
         }
     }
 
@@ -2196,7 +2170,7 @@ impl<G> DefinitionArena<G> {
         &mut self,
         parameter_text: &[TokenWord],
         replacement_text: &[TokenWord],
-    ) -> Result<DefinitionRef<G>, DefinitionAllocationError> {
+    ) -> Result<DefinitionRef, DefinitionAllocationError> {
         if self.active_build.is_some() || self.active_writer.is_some() {
             return Err(DefinitionAllocationError::InvalidDefinition);
         }
@@ -2210,7 +2184,7 @@ impl<G> DefinitionArena<G> {
         &mut self,
         parameter_text: Parameters,
         replacement_text: Replacement,
-    ) -> Result<DefinitionRef<G>, DefinitionAllocationError>
+    ) -> Result<DefinitionRef, DefinitionAllocationError>
     where
         Parameters: ExactSizeIterator<Item = TokenWord>,
         Replacement: ExactSizeIterator<Item = TokenWord>,
@@ -2233,7 +2207,7 @@ impl<G> DefinitionArena<G> {
     pub(crate) fn publish(
         &mut self,
         builder: &mut DefinitionBuilder,
-    ) -> Result<DefinitionRef<G>, DefinitionAllocationError> {
+    ) -> Result<DefinitionRef, DefinitionAllocationError> {
         if self.active_build.is_some() || self.active_writer.is_some() {
             return Err(DefinitionAllocationError::InvalidDefinition);
         }
@@ -2245,7 +2219,7 @@ impl<G> DefinitionArena<G> {
     pub(crate) fn publish_prevalidated(
         &mut self,
         builder: &mut DefinitionBuilder,
-    ) -> DefinitionRef<G> {
+    ) -> DefinitionRef {
         self.publish_prevalidated_to(builder, GLOBAL_REGION)
     }
 
@@ -2254,7 +2228,7 @@ impl<G> DefinitionArena<G> {
     pub(crate) fn publish_format_row(
         &mut self,
         row: &crate::format::schema::FormatDefinition,
-    ) -> Result<DefinitionRef<G>, DefinitionAllocationError> {
+    ) -> Result<DefinitionRef, DefinitionAllocationError> {
         if self.active_build.is_some() || self.active_writer.is_some() {
             return Err(DefinitionAllocationError::InvalidDefinition);
         }
@@ -2311,7 +2285,7 @@ impl<G> DefinitionArena<G> {
         &mut self,
         builder: &mut DefinitionBuilder,
         region_id: u32,
-    ) -> DefinitionRef<G> {
+    ) -> DefinitionRef {
         let accounting = self.accounting.clone();
         let mut region = self
             .region_mut(region_id)
@@ -2429,7 +2403,7 @@ impl<G> DefinitionArena<G> {
         self.local_slots.retire(child);
     }
 
-    pub(crate) fn checkpoint_lease(&self) -> DefinitionCheckpointLease<G> {
+    pub(crate) fn checkpoint_lease(&self) -> DefinitionCheckpointLease {
         if self.active_local != 0 {
             #[cfg(any(test, feature = "profiling", feature = "testing"))]
             self.retirement_counters.checkpoint_region_inspections.set(
@@ -2445,7 +2419,7 @@ impl<G> DefinitionArena<G> {
     }
 
     #[cfg(test)]
-    fn lease(&self, id: DefinitionRef<G>) -> LocalRegionPin<G> {
+    fn lease(&self, id: DefinitionRef) -> LocalRegionPin {
         let region = (id.region() >= 3).then(|| {
             assert!(self.local_slots.acquire(id.region()));
             LocalDefinitionRegionLease {
@@ -2453,17 +2427,14 @@ impl<G> DefinitionArena<G> {
                 key: id.region(),
             }
         });
-        LocalRegionPin {
-            region,
-            _brand: PhantomData,
-        }
+        LocalRegionPin { region }
     }
 
     pub(crate) fn begin_build(
         &mut self,
         destination: DefinitionDestination,
         origin: crate::token::OriginId,
-    ) -> Result<DefinitionBuildKey<G>, DefinitionAllocationError> {
+    ) -> Result<DefinitionBuildKey, DefinitionAllocationError> {
         if self.active_build.is_some() || self.active_writer.is_some() {
             return Err(DefinitionAllocationError::InvalidDefinition);
         }
@@ -2497,10 +2468,7 @@ impl<G> DefinitionArena<G> {
             origin,
             phase: DefinitionBuildPhase::OpenParameters,
         });
-        Ok(DefinitionBuildKey {
-            serial,
-            _brand: PhantomData,
-        })
+        Ok(DefinitionBuildKey { serial })
     }
 
     /// Admits one synchronous definition scan against its current physical
@@ -2509,9 +2477,9 @@ impl<G> DefinitionArena<G> {
     /// rollback, or publication.
     pub(crate) fn admit_build_writer(
         &mut self,
-        key: DefinitionBuildKey<G>,
+        key: DefinitionBuildKey,
         phase: DefinitionBuildPhase,
-    ) -> Result<DefinitionBuildWriter<G>, DefinitionBuildError> {
+    ) -> Result<DefinitionBuildWriter, DefinitionBuildError> {
         if self.active_writer.is_some() {
             return Err(DefinitionBuildError::InvalidPhase);
         }
@@ -2595,7 +2563,6 @@ impl<G> DefinitionArena<G> {
             chunk_slot,
             remaining_in_chunk,
             owner_was_present,
-            _brand: PhantomData,
         })
     }
 
@@ -2604,8 +2571,8 @@ impl<G> DefinitionArena<G> {
     /// chunk handles are dropped with the episode.
     pub(crate) fn release_build_writer(
         &mut self,
-        writer: DefinitionBuildWriter<G>,
-    ) -> Result<DefinitionBuildKey<G>, DefinitionBuildError> {
+        writer: DefinitionBuildWriter,
+    ) -> Result<DefinitionBuildKey, DefinitionBuildError> {
         let DefinitionBuildWriter {
             build,
             next_word,
@@ -2615,7 +2582,6 @@ impl<G> DefinitionArena<G> {
             chunk_slot: _,
             remaining_in_chunk: _,
             owner_was_present,
-            _brand: _,
         } = writer;
         if self.active_writer != Some(build.serial) || self.active_build.is_some() {
             self.active_writer = None;
@@ -2645,15 +2611,12 @@ impl<G> DefinitionArena<G> {
         record_definition_build_write(|counters| {
             counters.episode_releases = counters.episode_releases.saturating_add(1);
         });
-        Ok(DefinitionBuildKey {
-            serial,
-            _brand: PhantomData,
-        })
+        Ok(DefinitionBuildKey { serial })
     }
 
     fn active_build_mut(
         &mut self,
-        key: DefinitionBuildKey<G>,
+        key: DefinitionBuildKey,
     ) -> Result<&mut ActiveDefinitionBuild, DefinitionBuildError> {
         self.active_build
             .as_mut()
@@ -2663,7 +2626,7 @@ impl<G> DefinitionArena<G> {
 
     pub(crate) fn push_parameter(
         &mut self,
-        key: DefinitionBuildKey<G>,
+        key: DefinitionBuildKey,
         word: TokenWord,
     ) -> Result<(), DefinitionBuildError> {
         let build = self.active_build_mut(key)?;
@@ -2688,7 +2651,7 @@ impl<G> DefinitionArena<G> {
 
     pub(crate) fn finish_parameters(
         &mut self,
-        key: DefinitionBuildKey<G>,
+        key: DefinitionBuildKey,
     ) -> Result<(), DefinitionBuildError> {
         let build = self.active_build_mut(key)?;
         if build.phase != DefinitionBuildPhase::OpenParameters {
@@ -2700,7 +2663,7 @@ impl<G> DefinitionArena<G> {
 
     pub(crate) fn set_build_origin(
         &mut self,
-        key: DefinitionBuildKey<G>,
+        key: DefinitionBuildKey,
         origin: crate::token::OriginId,
     ) -> Result<(), DefinitionBuildError> {
         self.active_build_mut(key)?.origin = origin;
@@ -2709,7 +2672,7 @@ impl<G> DefinitionArena<G> {
 
     pub(crate) fn push_replacement(
         &mut self,
-        key: DefinitionBuildKey<G>,
+        key: DefinitionBuildKey,
         word: TokenWord,
     ) -> Result<(), DefinitionBuildError> {
         let build = self.active_build_mut(key)?;
@@ -2732,8 +2695,8 @@ impl<G> DefinitionArena<G> {
 
     pub(crate) fn seal_build(
         &mut self,
-        key: DefinitionBuildKey<G>,
-    ) -> Result<DefinitionRef<G>, DefinitionBuildError> {
+        key: DefinitionBuildKey,
+    ) -> Result<DefinitionRef, DefinitionBuildError> {
         let Some(build) = self
             .active_build
             .as_ref()
@@ -2780,7 +2743,7 @@ impl<G> DefinitionArena<G> {
         Ok(DefinitionRef::new(region_id, row))
     }
 
-    pub(crate) fn abort_build(&mut self, key: DefinitionBuildKey<G>) {
+    pub(crate) fn abort_build(&mut self, key: DefinitionBuildKey) {
         if self
             .active_build
             .as_ref()
@@ -2816,8 +2779,8 @@ impl<G> DefinitionArena<G> {
 
     pub(crate) fn promote_global(
         &mut self,
-        id: DefinitionRef<G>,
-    ) -> Result<DefinitionRef<G>, DefinitionAllocationError> {
+        id: DefinitionRef,
+    ) -> Result<DefinitionRef, DefinitionAllocationError> {
         if self.active_build.is_some() || self.active_writer.is_some() {
             return Err(DefinitionAllocationError::InvalidDefinition);
         }
@@ -2881,12 +2844,11 @@ impl<G> DefinitionArena<G> {
 
     #[must_use]
     #[inline(always)]
-    pub(crate) fn get(&self, id: DefinitionRef<G>) -> DefinitionView<'_, G> {
+    pub(crate) fn get(&self, id: DefinitionRef) -> DefinitionView<'_> {
         let region = self.region(id.region()).expect("definition region is live");
         DefinitionView {
             region,
             row: id.row_index() as usize,
-            _brand: PhantomData,
         }
     }
 
@@ -2952,10 +2914,9 @@ fn definition_memory_words(word_len: usize) -> usize {
         .expect("validated definition length has a canonical word count")
 }
 
-pub struct DefinitionView<'a, G> {
+pub struct DefinitionView<'a> {
     region: DefinitionRegionRef<'a>,
     row: usize,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
 #[derive(Clone, Copy)]
@@ -3049,7 +3010,7 @@ impl Iterator for DefinitionWordIter<'_> {
 
 impl ExactSizeIterator for DefinitionWordIter<'_> {}
 
-impl<'a, G> DefinitionView<'a, G> {
+impl<'a> DefinitionView<'a> {
     fn header(&self) -> &DefinitionHeader {
         &self.region.headers[self.row]
     }

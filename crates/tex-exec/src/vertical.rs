@@ -8,9 +8,9 @@ use tex_state::scaled::Scaled;
 
 use crate::{ExecError, Mode, ModeNest};
 
-pub(crate) fn append_node_to_current_list<G>(
+pub(crate) fn append_node_to_current_list(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     node: Node,
 ) -> Result<(), ExecError> {
     if matches!(nest.current_mode(), Mode::Vertical | Mode::InternalVertical) {
@@ -21,9 +21,9 @@ pub(crate) fn append_node_to_current_list<G>(
     }
 }
 
-pub(crate) fn append_node_to_vertical_list<G>(
+pub(crate) fn append_node_to_vertical_list(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     node: Node,
 ) -> Result<(), ExecError> {
     append_vertical_baseline_glue(nest, stores, &node)?;
@@ -33,9 +33,9 @@ pub(crate) fn append_node_to_vertical_list<G>(
 
 /// TeX82 §679's glue between consecutive boxes. A newly constructed box
 /// publishes this page-owned node before sealing its transferable wrapper.
-pub(crate) fn append_vertical_baseline_glue<G>(
+pub(crate) fn append_vertical_baseline_glue(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     node: &Node,
 ) -> Result<(), ExecError> {
     let Some((height, _)) = vertical_baseline_dimensions(node) else {
@@ -96,9 +96,9 @@ pub(crate) fn append_vertical_baseline_glue<G>(
     Ok(())
 }
 
-pub(crate) fn append_vertical_node_after_baseline<G>(
+pub(crate) fn append_vertical_node_after_baseline(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     node: Node,
 ) {
     let depth = vertical_baseline_dimensions(&node).map(|(_, depth)| depth);
@@ -108,9 +108,9 @@ pub(crate) fn append_vertical_node_after_baseline<G>(
     }
 }
 
-pub(crate) fn append_vertical_contribution<G>(
+pub(crate) fn append_vertical_contribution(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     node: Node,
 ) {
     if is_outer_vertical(nest) {
@@ -120,9 +120,9 @@ pub(crate) fn append_vertical_contribution<G>(
     }
 }
 
-pub(crate) fn build_page_if_outer_vertical_with_error_context<G>(
+pub(crate) fn build_page_if_outer_vertical_with_error_context(
     nest: &ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     error_context: &str,
 ) -> Result<(), ExecError> {
@@ -136,11 +136,11 @@ pub(crate) fn build_page_if_outer_vertical_with_error_context<G>(
     Ok(())
 }
 
-pub(crate) fn build_page_if_outer_vertical_with_diagnostic_context<G>(
+pub(crate) fn build_page_if_outer_vertical_with_diagnostic_context(
     nest: &ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-    diagnostic_context: &crate::diagnostics::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::diagnostics::ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
     if is_outer_vertical(nest) {
         crate::page_builder::build_page_with_diagnostic_context(
@@ -152,11 +152,11 @@ pub(crate) fn build_page_if_outer_vertical_with_diagnostic_context<G>(
     Ok(())
 }
 
-pub(crate) fn build_page_if_outer_vertical<G>(
+pub(crate) fn build_page_if_outer_vertical(
     nest: &ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-    command: &tex_command::CommandState<G>,
+    command: &tex_command::CommandState,
 ) -> Result<(), ExecError> {
     if is_outer_vertical(nest) {
         crate::page_builder::build_page(stores, diagnostic_effects, command)?;

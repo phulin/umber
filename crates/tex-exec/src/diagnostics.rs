@@ -23,12 +23,12 @@ mod tests;
 /// borrow that command and render its context only when a report asks for
 /// it. Contexts that cross a suspension or publication boundary carry text
 /// rendered at that boundary.
-pub(crate) enum DiagnosticOutputContext<'a, G> {
+pub(crate) enum DiagnosticOutputContext<'a> {
     Rendered(String),
-    Live(&'a tex_command::CommandState<G>),
+    Live(&'a tex_command::CommandState),
 }
 
-impl<G> Clone for DiagnosticOutputContext<'_, G> {
+impl Clone for DiagnosticOutputContext<'_> {
     fn clone(&self) -> Self {
         match self {
             Self::Rendered(text) => Self::Rendered(text.clone()),
@@ -37,7 +37,7 @@ impl<G> Clone for DiagnosticOutputContext<'_, G> {
     }
 }
 
-impl<G> std::fmt::Debug for DiagnosticOutputContext<'_, G> {
+impl std::fmt::Debug for DiagnosticOutputContext<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Rendered(text) => f.debug_tuple("Rendered").field(text).finish(),
@@ -52,14 +52,14 @@ impl<G> std::fmt::Debug for DiagnosticOutputContext<'_, G> {
 /// carry the value beside their admitted [`CommandContext`] and never recover
 /// input, source, or mode ownership while reporting.
 #[derive(Debug)]
-pub(crate) struct ExecutionDiagnosticContext<'a, G> {
+pub(crate) struct ExecutionDiagnosticContext<'a> {
     pub(crate) current_line: i32,
     pub(crate) pack_begin_line: i32,
     pub(crate) output_routine_active: bool,
-    output_context: DiagnosticOutputContext<'a, G>,
+    output_context: DiagnosticOutputContext<'a>,
 }
 
-impl<G> Clone for ExecutionDiagnosticContext<'_, G> {
+impl Clone for ExecutionDiagnosticContext<'_> {
     fn clone(&self) -> Self {
         Self {
             current_line: self.current_line,
@@ -70,13 +70,13 @@ impl<G> Clone for ExecutionDiagnosticContext<'_, G> {
     }
 }
 
-impl<G> Default for ExecutionDiagnosticContext<'_, G> {
+impl Default for ExecutionDiagnosticContext<'_> {
     fn default() -> Self {
         Self::source_free(String::new())
     }
 }
 
-impl<'a, G> ExecutionDiagnosticContext<'a, G> {
+impl<'a> ExecutionDiagnosticContext<'a> {
     pub(crate) const fn packing(&self) -> crate::pack_report::PackDiagnosticContext {
         crate::pack_report::PackDiagnosticContext {
             current_line: self.current_line,
@@ -103,7 +103,7 @@ impl<'a, G> ExecutionDiagnosticContext<'a, G> {
     pub(crate) fn live(
         current_line: i32,
         output_routine_active: bool,
-        command: &'a tex_command::CommandState<G>,
+        command: &'a tex_command::CommandState,
     ) -> Self {
         Self {
             current_line,
@@ -129,12 +129,12 @@ impl<'a, G> ExecutionDiagnosticContext<'a, G> {
         }
     }
 
-    pub(crate) const fn output_context(&self) -> &DiagnosticOutputContext<'a, G> {
+    pub(crate) const fn output_context(&self) -> &DiagnosticOutputContext<'a> {
         &self.output_context
     }
 
     /// Materializes §311's context text for one report.
-    pub(crate) fn output_text(&self, stores: &CommandContext<'_, G>) -> String {
+    pub(crate) fn output_text(&self, stores: &CommandContext<'_>) -> String {
         match &self.output_context {
             DiagnosticOutputContext::Rendered(text) => text.clone(),
             DiagnosticOutputContext::Live(command) => command.output_open_context(stores),
@@ -151,8 +151,8 @@ impl<'a, G> ExecutionDiagnosticContext<'a, G> {
 /// typed errors below main control, so the one `jump_out` boundary must
 /// compose their report while the triggering command's input context is
 /// still live.
-pub(crate) fn report_irrecoverable_error<G>(
-    stores: &mut Universe<G>,
+pub(crate) fn report_irrecoverable_error(
+    stores: &mut Universe,
     fatal: FatalError,
     context: String,
 ) {
@@ -201,8 +201,8 @@ pub(crate) fn report_irrecoverable_error<G>(
 /// the message line rather than as a second report.
 /// Reports a bad interaction mode with the command processor's live input
 /// context carried across the scan/apply boundary.
-pub(crate) fn report_bad_interaction_mode_with_context<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_bad_interaction_mode_with_context(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     value: i32,
     context: String,
@@ -222,8 +222,8 @@ pub(crate) fn report_bad_interaction_mode_with_context<G>(
 
 /// TeX82 §581's missing-character warning, including e-TeX 2.6 change
 /// section 17.516's level-two terminal routing.
-pub(crate) fn report_missing_character_warning<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_missing_character_warning(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     font: tex_state::ids::FontId,
     ch: char,
@@ -253,8 +253,8 @@ pub(crate) fn report_missing_character_warning<G>(
 }
 
 /// TeX82 §1049's `you_cant` message followed by §1050's `report_illegal_case`.
-pub(crate) fn report_illegal_case_with_context<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_illegal_case_with_context(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     token: Token,
     mode: Mode,
@@ -267,8 +267,8 @@ pub(crate) fn report_illegal_case_with_context<G>(
 /// the delivered command was still live. Cold forbidden cases such as a
 /// standalone `\badness` retain this site because their typed operation no
 /// longer owns the original `CurrentCommand` at application time.
-pub(crate) fn report_illegal_case_with_site<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_illegal_case_with_site(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     token: Token,
     mode: Mode,
@@ -278,8 +278,8 @@ pub(crate) fn report_illegal_case_with_site<G>(
     report_illegal_case(stores, diagnostic_effects, token, mode, context, site)
 }
 
-fn report_illegal_case<G>(
-    stores: &mut CommandContext<'_, G>,
+fn report_illegal_case(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     token: Token,
     mode: Mode,
@@ -326,8 +326,8 @@ use crate::{Mode, ModeNest};
 /// A caller that cannot supply that display passes `None` rather than an
 /// empty string, so the report omits the context instead of printing a blank
 /// one.
-pub(crate) fn report_undefined_control_sequence<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_undefined_control_sequence(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     context: Option<String>,
     site: Option<tex_state::diagnostic::DiagnosticSite>,
@@ -348,8 +348,8 @@ pub(crate) fn report_undefined_control_sequence<G>(
 }
 
 /// TeX82 §1128's no-alignment-in-progress branch of `align_error`.
-pub(crate) fn report_misplaced_alignment_delimiter<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_misplaced_alignment_delimiter(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     token: Token,
     context: Option<String>,
@@ -399,8 +399,8 @@ pub(crate) fn report_misplaced_alignment_delimiter<G>(
 }
 
 /// TeX82 §1129's misplaced `\noalign` and `\omit` diagnostics.
-pub(crate) fn report_misplaced_alignment_command<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_misplaced_alignment_command(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     name: &str,
     help: &[&str],
@@ -456,8 +456,8 @@ pub(crate) fn render_showgroups(diagnostic: &ShowGroupsDiagnostic) -> String {
 
 /// Emits e-TeX 2.6 [49.1292]'s `show_save_groups` display through the shared
 /// §245 diagnostic selector, followed by §1293's ordinary show completion.
-pub(crate) fn execute_showgroups<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn execute_showgroups(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     diagnostic: &ShowGroupsDiagnostic,
 ) {
@@ -487,8 +487,8 @@ pub(crate) fn group_kind_text(kind: tex_state::GroupKind) -> &'static str {
     kind.group_text()
 }
 
-pub(crate) fn execute_showbox<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn execute_showbox(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     profile: tex_command::CommandProfile,
@@ -525,8 +525,8 @@ pub(crate) fn execute_showbox<G>(
 /// Every `\show` family member ends here. `long` selects §1298, which only
 /// the two `begin_diagnostic` forms (`\showbox`, `\showlists`) fall through
 /// to; `\show` and `\showthe` `goto common_ending` and skip it.
-pub(crate) fn complete_show<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn complete_show(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     long: bool,
     context: Option<String>,
@@ -582,8 +582,8 @@ pub(crate) fn complete_show<G>(
     Ok(())
 }
 
-pub(crate) fn execute_showlists<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn execute_showlists(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     nest: &ModeNest,
     profile: tex_command::CommandProfile,
@@ -727,8 +727,8 @@ struct PageActivitySnapshot {
 
 /// Detaches the page-builder evidence before diagnostic formatting can call
 /// back into the live engine. No page-arena borrow crosses the observer seam.
-fn page_activity_snapshot<G>(
-    stores: &CommandContext<'_, G>,
+fn page_activity_snapshot(
+    stores: &CommandContext<'_>,
     output_routine_active: bool,
 ) -> Result<PageActivitySnapshot, ExecError> {
     let dimension =
@@ -779,8 +779,8 @@ enum ShowlistsNodes<'a> {
     Mode(tex_state::node_view::NodeCursor<'a>),
 }
 
-fn showlists_level_nodes<'a, G>(
-    stores: &'a CommandContext<'_, G>,
+fn showlists_level_nodes<'a>(
+    stores: &'a CommandContext<'_>,
     levels: &'a [crate::mode::ModeLevelSummary],
     index: usize,
 ) -> Option<ShowlistsNodes<'a>> {
@@ -854,10 +854,7 @@ fn mode_text(mode: Mode) -> &'static str {
     }
 }
 
-pub(crate) fn report_dimension_diagnostic<G>(
-    stores: &mut Universe<G>,
-    diagnostic: DimensionDiagnostic,
-) {
+pub(crate) fn report_dimension_diagnostic(stores: &mut Universe, diagnostic: DimensionDiagnostic) {
     match diagnostic {
         DimensionDiagnostic::IllegalMagnification { attempted } => {
             write_diagnostic(stores, &format!("\n! {diagnostic} ({attempted}).\n"))
@@ -874,10 +871,10 @@ pub(crate) fn report_dimension_diagnostic<G>(
 
 /// TeX82 §1004's `<Update the current page measurements with respect to the
 /// glue or kern specified by node p>`.
-pub(crate) fn report_page_infinite_shrinkage<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_page_infinite_shrinkage(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-    context: &ExecutionDiagnosticContext<'_, G>,
+    context: &ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
     // TeX82 §1004 reaches §82's `error` while handling the command that
     // contributed this glue. Synchronous page building renders from that
@@ -900,10 +897,10 @@ pub(crate) fn report_page_infinite_shrinkage<G>(
 }
 
 /// TeX82 §825's once-per-paragraph infinite-shrink recovery.
-pub(crate) fn report_paragraph_infinite_shrinkage<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_paragraph_infinite_shrinkage(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-    context: &ExecutionDiagnosticContext<'_, G>,
+    context: &ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
     let output_context = context.output_text(stores);
     crate::error_report::report_error(
@@ -924,10 +921,10 @@ pub(crate) fn report_paragraph_infinite_shrinkage<G>(
 
 /// TeX82 §976's `<Update the current height and depth measurements with
 /// respect to a glue or kern node p>`.
-pub(crate) fn report_split_infinite_shrinkage<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_split_infinite_shrinkage(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-    context: &ExecutionDiagnosticContext<'_, G>,
+    context: &ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
     if stores.int_param(IntParam::IGNORE_PRIMITIVE_ERROR) & 1 != 0 {
         let mut diagnostic = stores.begin_online_diagnostic(diagnostic_effects);
@@ -956,11 +953,11 @@ pub(crate) fn report_split_infinite_shrinkage<G>(
 }
 
 /// TeX82 §1009's `<Subtract the natural width of the insertion ...>`.
-pub(crate) fn report_insertion_skip_infinite_shrinkage<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_insertion_skip_infinite_shrinkage(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     class: u16,
-    context: &ExecutionDiagnosticContext<'_, G>,
+    context: &ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
     let output_context = context.output_text(stores);
     crate::error_report::report_ordered_error(
@@ -979,15 +976,11 @@ pub(crate) fn report_insertion_skip_infinite_shrinkage<G>(
 
 /// Appends TeX82's printable token form, including the separator that
 /// `print_cs` emits after a control word.
-pub(crate) fn append_token_show_text<G>(
-    stores: &CommandContext<'_, G>,
-    token: Token,
-    text: &mut String,
-) {
+pub(crate) fn append_token_show_text(stores: &CommandContext<'_>, token: Token, text: &mut String) {
     stores.append_token_show_text(token, text);
 }
 
-pub(crate) fn print_text_with_newlinechar<G>(stores: &CommandContext<'_, G>, text: &str) -> String {
+pub(crate) fn print_text_with_newlinechar(stores: &CommandContext<'_>, text: &str) -> String {
     let newlinechar = stores.int_param(IntParam::NEWLINE_CHAR);
     let Some(newline) = u32::try_from(newlinechar)
         .ok()
@@ -1001,7 +994,7 @@ pub(crate) fn print_text_with_newlinechar<G>(stores: &CommandContext<'_, G>, tex
         .collect()
 }
 
-fn write_diagnostic<G>(stores: &mut Universe<G>, text: &str) {
+fn write_diagnostic(stores: &mut Universe, text: &str) {
     stores
         .world_mut()
         .write_text(PrintSink::TerminalAndLog, text);

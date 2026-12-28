@@ -15,7 +15,7 @@ use crate::CommandContext;
 use crate::GroupKind;
 use crate::env::banks::IntParam;
 
-impl<G> CommandContext<'_, G> {
+impl CommandContext<'_> {
     /// e-TeX 2.6 [19.274]'s `group_trace(false)`, called when
     /// [`Self::enter_group_with_kind_at_line`] opens a new save level.
     ///

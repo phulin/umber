@@ -129,7 +129,7 @@ fn source_checkpoint_and_probe_paths_cannot_clone_variable_owners() {
     assert!(!levels.contains("LogicalStackElement for InputLevel"));
     assert!(history.contains("enum InputUndo"));
     assert!(history.contains("pub(crate) struct InputStack"));
-    assert!(history.contains("source_slots: PayloadSlab<SourceSlot<G>>"));
+    assert!(history.contains("source_slots: PayloadSlab<SourceSlot>"));
     assert!(levels.contains("struct RowRollbackMarker"));
     assert_eq!(
         levels
@@ -364,14 +364,14 @@ fn attempt_promotion_preflights_then_writes_the_resident_destination_once() {
         .and_then(|tail| tail.split("fn promote_value_streams_from<").next())
         .expect("locate resident destination promotion");
     let resident_writer = operation
-        .split("struct ColdOperationPromotion<'a, G>")
+        .split("struct ColdOperationPromotion<'a>")
         .nth(1)
-        .and_then(|tail| tail.split("impl<G> ColdOperation<G>").next())
+        .and_then(|tail| tail.split("impl ColdOperation").next())
         .expect("locate cold-operation resident writer");
     let preparation = operation
-        .split("pub(in crate::main_control) fn prepare_cold_operation<G>(")
+        .split("pub(in crate::main_control) fn prepare_cold_operation(")
         .nth(1)
-        .and_then(|tail| tail.split("struct ColdOperationPromotion<'a, G>").next())
+        .and_then(|tail| tail.split("struct ColdOperationPromotion<'a>").next())
         .expect("locate resident cold-operation preparation");
 
     assert!(promotion.contains("universe.promote_resident_batch(&mut batch)?"));
@@ -419,11 +419,11 @@ fn command_episode_stays_inline_and_allocation_free() {
         fs::read_to_string(repository.join("crates/tex-exec/src/main_control/command_episode.rs"))
             .expect("read main-control continuation architecture");
     let command_episode = main_control
-        .split("struct CommandEpisode<G>")
+        .split("struct CommandEpisode")
         .nth(1)
-        .and_then(|tail| tail.split("impl<G> Default for CommandEpisode<G>").next())
+        .and_then(|tail| tail.split("impl Default for CommandEpisode").next())
         .expect("locate singular resident command episode");
-    assert!(command_episode.contains("command: Option<tex_command::CurrentCommand<G>>"));
+    assert!(command_episode.contains("command: Option<tex_command::CurrentCommand>"));
     assert!(command_episode.contains("phase: Option<PreflightCommandPhase>"));
     assert!(!command_episode.contains("OperationPayload"));
     for forbidden in ["Box<", "Vec<", "Arc<", "VecDeque", "HashMap"] {

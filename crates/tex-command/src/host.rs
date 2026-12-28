@@ -1303,7 +1303,7 @@ impl CommandHostCapabilities {
 /// owner when called; they must not prefill a whole-operation cache. The
 /// command processor retains this borrow only for its synchronous episode, so
 /// no mode/list owner or fact payload can enter command state or suspension.
-pub trait CommandHostFacts<G> {
+pub trait CommandHostFacts {
     fn conditional_state(&mut self) -> ConditionalState;
     fn space_factor(&mut self) -> Option<i32>;
     /// Returns the executor mode name at a cold diagnostic report boundary.
@@ -1312,10 +1312,10 @@ pub trait CommandHostFacts<G> {
     fn diagnostic_mode_name(&mut self) -> &'static str {
         "vertical mode"
     }
-    fn prev_depth(&mut self, state: &tex_state::CommandContext<'_, G>) -> Option<Scaled>;
+    fn prev_depth(&mut self, state: &tex_state::CommandContext<'_>) -> Option<Scaled>;
     fn prev_graf(&mut self) -> Option<i32>;
-    fn last_node(&mut self, state: &tex_state::CommandContext<'_, G>) -> Option<LastNodeItem>;
-    fn last_node_type(&mut self, state: &tex_state::CommandContext<'_, G>) -> i32;
+    fn last_node(&mut self, state: &tex_state::CommandContext<'_>) -> Option<LastNodeItem>;
+    fn last_node_type(&mut self, state: &tex_state::CommandContext<'_>) -> i32;
 }
 
 /// Cold-only provider for resources that are absent from command capabilities.
@@ -1325,10 +1325,10 @@ pub trait CommandHostFacts<G> {
 /// those already-recorded facts so an initial installation does not apply the
 /// same World mutation twice. A later capability hit records the retained
 /// dependencies as a normal semantic reuse.
-pub trait ResourceProvider<G> {
+pub trait ResourceProvider {
     fn resolve(
         &mut self,
-        state: &mut tex_state::CommandContext<'_, G>,
+        state: &mut tex_state::CommandContext<'_>,
         need: &ResourceNeed,
     ) -> ResourceResolution;
 }
@@ -1341,7 +1341,7 @@ pub trait ResourceProvider<G> {
 #[derive(Debug, Default)]
 struct InitialCommandHostFacts;
 
-impl<G> CommandHostFacts<G> for InitialCommandHostFacts {
+impl CommandHostFacts for InitialCommandHostFacts {
     fn conditional_state(&mut self) -> ConditionalState {
         ConditionalState::new(ConditionalMode::Vertical, false)
     }
@@ -1354,7 +1354,7 @@ impl<G> CommandHostFacts<G> for InitialCommandHostFacts {
         "vertical mode"
     }
 
-    fn prev_depth(&mut self, _state: &tex_state::CommandContext<'_, G>) -> Option<Scaled> {
+    fn prev_depth(&mut self, _state: &tex_state::CommandContext<'_>) -> Option<Scaled> {
         None
     }
 
@@ -1362,11 +1362,11 @@ impl<G> CommandHostFacts<G> for InitialCommandHostFacts {
         Some(0)
     }
 
-    fn last_node(&mut self, _state: &tex_state::CommandContext<'_, G>) -> Option<LastNodeItem> {
+    fn last_node(&mut self, _state: &tex_state::CommandContext<'_>) -> Option<LastNodeItem> {
         None
     }
 
-    fn last_node_type(&mut self, _state: &tex_state::CommandContext<'_, G>) -> i32 {
+    fn last_node_type(&mut self, _state: &tex_state::CommandContext<'_>) -> i32 {
         -1
     }
 }
@@ -1419,19 +1419,19 @@ fn trim_current_directory_prefix(mut name: &str) -> &str {
 ///
 /// The mutable borrow makes the capability scope explicit and prevents the
 /// context from entering owned command state, snapshots, or formats.
-pub struct CommandHostContext<'a, G> {
+pub struct CommandHostContext<'a> {
     capabilities: &'a mut CommandHostCapabilities,
-    facts: CommandHostFactAccess<'a, G>,
-    resource_provider: Option<&'a mut dyn ResourceProvider<G>>,
+    facts: CommandHostFactAccess<'a>,
+    resource_provider: Option<&'a mut dyn ResourceProvider>,
     attempted_resource: Option<&'a mut Option<ResourceNeed>>,
 }
 
-enum CommandHostFactAccess<'a, G> {
+enum CommandHostFactAccess<'a> {
     Initial(InitialCommandHostFacts),
-    Borrowed(&'a mut dyn CommandHostFacts<G>),
+    Borrowed(&'a mut dyn CommandHostFacts),
 }
 
-impl<'a, G> CommandHostContext<'a, G> {
+impl<'a> CommandHostContext<'a> {
     /// Borrows resource capabilities for a processor outside an executor.
     /// Such processors observe TeX's exact initial outer-vertical facts.
     #[must_use]
@@ -1449,7 +1449,7 @@ impl<'a, G> CommandHostContext<'a, G> {
     #[must_use]
     pub fn with_facts(
         capabilities: &'a mut CommandHostCapabilities,
-        facts: &'a mut dyn CommandHostFacts<G>,
+        facts: &'a mut dyn CommandHostFacts,
     ) -> Self {
         Self {
             capabilities,
@@ -1466,8 +1466,8 @@ impl<'a, G> CommandHostContext<'a, G> {
     #[must_use]
     pub fn with_facts_and_resource_provider(
         capabilities: &'a mut CommandHostCapabilities,
-        facts: &'a mut dyn CommandHostFacts<G>,
-        resource_provider: &'a mut dyn ResourceProvider<G>,
+        facts: &'a mut dyn CommandHostFacts,
+        resource_provider: &'a mut dyn ResourceProvider,
         attempted_resource: &'a mut Option<ResourceNeed>,
     ) -> Self {
         Self {
@@ -1482,7 +1482,7 @@ impl<'a, G> CommandHostContext<'a, G> {
     #[must_use]
     pub fn with_resource_provider(
         capabilities: &'a mut CommandHostCapabilities,
-        resource_provider: &'a mut dyn ResourceProvider<G>,
+        resource_provider: &'a mut dyn ResourceProvider,
         attempted_resource: &'a mut Option<ResourceNeed>,
     ) -> Self {
         Self {
@@ -1498,7 +1498,7 @@ impl<'a, G> CommandHostContext<'a, G> {
     /// borrow survives this call.
     pub(crate) fn resolve_resource(
         &mut self,
-        state: &mut tex_state::CommandContext<'_, G>,
+        state: &mut tex_state::CommandContext<'_>,
         need: &ResourceNeed,
     ) -> Option<ResourceResolution> {
         let provider = self.resource_provider.as_deref_mut()?;
@@ -1516,7 +1516,7 @@ impl<'a, G> CommandHostContext<'a, G> {
     /// preserve their ordinary missing-capability path.
     pub(crate) fn resolve_and_install_resource(
         &mut self,
-        state: &mut tex_state::CommandContext<'_, G>,
+        state: &mut tex_state::CommandContext<'_>,
         need: &ResourceNeed,
         register_texinputs_alias: bool,
     ) -> Result<Option<ResourceInstallOutcome>, crate::CommandError> {
@@ -1613,7 +1613,7 @@ impl<'a, G> CommandHostContext<'a, G> {
     pub(crate) fn conditional_state(&mut self) -> ConditionalState {
         match &mut self.facts {
             CommandHostFactAccess::Initial(facts) => {
-                <InitialCommandHostFacts as CommandHostFacts<G>>::conditional_state(facts)
+                <InitialCommandHostFacts as CommandHostFacts>::conditional_state(facts)
             }
             CommandHostFactAccess::Borrowed(facts) => facts.conditional_state(),
         }
@@ -1623,7 +1623,7 @@ impl<'a, G> CommandHostContext<'a, G> {
     pub(crate) fn space_factor(&mut self) -> Option<i32> {
         match &mut self.facts {
             CommandHostFactAccess::Initial(facts) => {
-                <InitialCommandHostFacts as CommandHostFacts<G>>::space_factor(facts)
+                <InitialCommandHostFacts as CommandHostFacts>::space_factor(facts)
             }
             CommandHostFactAccess::Borrowed(facts) => facts.space_factor(),
         }
@@ -1633,17 +1633,14 @@ impl<'a, G> CommandHostContext<'a, G> {
     pub(crate) fn diagnostic_mode_name(&mut self) -> &'static str {
         match &mut self.facts {
             CommandHostFactAccess::Initial(facts) => {
-                <InitialCommandHostFacts as CommandHostFacts<G>>::diagnostic_mode_name(facts)
+                <InitialCommandHostFacts as CommandHostFacts>::diagnostic_mode_name(facts)
             }
             CommandHostFactAccess::Borrowed(facts) => facts.diagnostic_mode_name(),
         }
     }
 
     #[must_use]
-    pub(crate) fn prev_depth(
-        &mut self,
-        state: &tex_state::CommandContext<'_, G>,
-    ) -> Option<Scaled> {
+    pub(crate) fn prev_depth(&mut self, state: &tex_state::CommandContext<'_>) -> Option<Scaled> {
         match &mut self.facts {
             CommandHostFactAccess::Initial(facts) => facts.prev_depth(state),
             CommandHostFactAccess::Borrowed(facts) => facts.prev_depth(state),
@@ -1654,7 +1651,7 @@ impl<'a, G> CommandHostContext<'a, G> {
     pub(crate) fn prev_graf(&mut self) -> Option<i32> {
         match &mut self.facts {
             CommandHostFactAccess::Initial(facts) => {
-                <InitialCommandHostFacts as CommandHostFacts<G>>::prev_graf(facts)
+                <InitialCommandHostFacts as CommandHostFacts>::prev_graf(facts)
             }
             CommandHostFactAccess::Borrowed(facts) => facts.prev_graf(),
         }
@@ -1663,7 +1660,7 @@ impl<'a, G> CommandHostContext<'a, G> {
     #[must_use]
     pub(crate) fn last_node(
         &mut self,
-        state: &tex_state::CommandContext<'_, G>,
+        state: &tex_state::CommandContext<'_>,
     ) -> Option<LastNodeItem> {
         match &mut self.facts {
             CommandHostFactAccess::Initial(facts) => facts.last_node(state),
@@ -1672,7 +1669,7 @@ impl<'a, G> CommandHostContext<'a, G> {
     }
 
     #[must_use]
-    pub(crate) fn last_node_type(&mut self, state: &tex_state::CommandContext<'_, G>) -> i32 {
+    pub(crate) fn last_node_type(&mut self, state: &tex_state::CommandContext<'_>) -> i32 {
         match &mut self.facts {
             CommandHostFactAccess::Initial(facts) => facts.last_node_type(state),
             CommandHostFactAccess::Borrowed(facts) => facts.last_node_type(state),

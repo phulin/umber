@@ -2315,8 +2315,8 @@ fn direct_source_control_sequences_preserve_creation_policy_after_compact_delive
 }
 
 #[cfg(feature = "profiling")]
-fn assert_warmed_single_character_control_sequence_is_allocation_free<G>(
-    universe: &mut tex_state::Universe<G>,
+fn assert_warmed_single_character_control_sequence_is_allocation_free(
+    universe: &mut tex_state::Universe,
     name: &str,
     profile: crate::CommandProfile,
     create_control_sequences: bool,
@@ -2469,7 +2469,7 @@ fn assert_warmed_control_word_delivery_allocates_zero(create: bool) {
             &mut diagnostic_effects,
         );
 
-        let deliver = |processor: &mut crate::CommandProcessor<'_, '_, _>| {
+        let deliver = |processor: &mut crate::CommandProcessor<'_, '_>| {
             let delivered = if create {
                 crate::test_harness::expect_token_command(processor)
             } else {

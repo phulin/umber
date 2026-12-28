@@ -16,8 +16,8 @@ use tex_state::token::{PackedCommandTarget, PackedMeaningResolution};
 
 /// Only the meaning selected by one dense lookup. No spelling, delivery
 /// record, recovery geometry, or independent ownership enters this value.
-pub(super) struct TokenMeaning<G> {
-    pub(super) word: MeaningWord<G>,
+pub(super) struct TokenMeaning {
+    pub(super) word: MeaningWord,
     pub(super) control_sequence: Option<Symbol>,
 }
 
@@ -49,7 +49,7 @@ pub(super) enum ExpansionCandidate {
     Finished(DeliveryStatus),
 }
 
-impl<G> TokenMeaning<G> {
+impl TokenMeaning {
     #[inline(always)]
     pub(super) fn empty() -> Self {
         Self {
@@ -68,7 +68,7 @@ impl<G> TokenMeaning<G> {
     }
 
     #[inline(always)]
-    fn install(&self, destination: &mut HotCommand<G>) {
+    fn install(&self, destination: &mut HotCommand) {
         destination.write_control_sequence(self.control_sequence);
         match &self.word {
             MeaningWord::Static(word) => destination.write_static_meaning_word(*word),
@@ -80,7 +80,7 @@ impl<G> TokenMeaning<G> {
     }
 }
 
-impl<G> PackedCommandTarget<G> for TokenMeaning<G> {
+impl PackedCommandTarget for TokenMeaning {
     #[inline(always)]
     fn write_control_sequence(&mut self, control_sequence: Option<Symbol>) {
         self.control_sequence = control_sequence;
@@ -94,11 +94,7 @@ impl<G> PackedCommandTarget<G> for TokenMeaning<G> {
         self.word = MeaningWord::Font(font);
     }
     #[inline(always)]
-    fn write_macro_meaning(
-        &mut self,
-        flags: MeaningFlags,
-        definition: tex_state::DefinitionRef<G>,
-    ) {
+    fn write_macro_meaning(&mut self, flags: MeaningFlags, definition: tex_state::DefinitionRef) {
         self.word = MeaningWord::Macro { flags, definition };
     }
 }
@@ -107,7 +103,7 @@ impl ResidentWord {
     /// Materialize only when a consumer needs a full command. This operation
     /// is pure: diagnostic construction must not replace backup authority.
     #[inline(always)]
-    pub(super) fn materialize<G>(&self, meaning: &TokenMeaning<G>) -> HotCommand<G> {
+    pub(super) fn materialize(&self, meaning: &TokenMeaning) -> HotCommand {
         let line = match self.site {
             ReadSite::Source(line) => line,
             _ => None,
@@ -127,7 +123,7 @@ impl ResidentWord {
     }
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// TeX.web §494's raw skip consumer. Literal resident characters that
     /// cannot affect skipping share one physical-frame admission. A run that
     /// ends at its frame's end or at a parameter reference settles that input
@@ -135,7 +131,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// returned by the same reader for normal settlement.
     pub(crate) fn get_next_skipping_into(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
         nested_conditions: &mut u32,
     ) -> Result<DeliveryStatus, CommandError> {
         if self.is_observed()
@@ -208,7 +204,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     fn skip_resident_run(
         &mut self,
         nested_conditions: &mut u32,
-    ) -> Option<ControlFlow<(), ResidentWordRead<G>>> {
+    ) -> Option<ControlFlow<(), ResidentWordRead>> {
         let index = self.command.roots.input.levels.top.checked_sub(1)?;
         let Some(InputLevel::Resident(row)) = self.command.roots.input.levels.rows.get(index)
         else {
@@ -305,7 +301,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// lookup and no delivery record.
     #[inline(always)]
     fn skipped_command(
-        state: &tex_state::CommandContext<'_, G>,
+        state: &tex_state::CommandContext<'_>,
         word: tex_state::token::TokenWord,
         nested_conditions: u32,
     ) -> SkippedWord {
@@ -355,7 +351,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         const PREFLIGHT_FIRST: bool,
     >(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Result<ExpansionCandidate, CommandError> {
         let word = match self.read_raw_word(self.create_source_control_sequences)? {
             ResidentColdOutcome::Word(word) => word,
@@ -404,7 +400,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub(super) fn resolve_read(
         &self,
         word: &ResidentWord,
-    ) -> (TokenMeaning<G>, PackedMeaningResolution) {
+    ) -> (TokenMeaning, PackedMeaningResolution) {
         let mut meaning = TokenMeaning::empty();
         let resolution = self
             .state
@@ -438,7 +434,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 
     #[inline(always)]
-    pub(super) fn admit_materialized_read(&mut self, word: &ResidentWord, command: &HotCommand<G>) {
+    pub(super) fn admit_materialized_read(&mut self, word: &ResidentWord, command: &HotCommand) {
         #[cfg(test)]
         match word.storage_kind {
             super::ResidentStorageKind::Stored => {
@@ -469,7 +465,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         const STOP_PROTECTED: bool,
     >(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
         initial_action: Option<ExpandedCommandAction>,
     ) -> Result<DeliveryStatus, CommandError> {
         let mut expanded = false;
@@ -529,7 +525,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// The command has already crossed its raw boundary; returning it here
     /// deliberately skips TeX82's terminal expanded observation.
     #[inline(always)]
-    fn protected_terminal(command: &HotCommand<G>, action: ExpandedCommandAction) -> bool {
+    fn protected_terminal(command: &HotCommand, action: ExpandedCommandAction) -> bool {
         matches!(action, ExpandedCommandAction::Return)
             || matches!(
                 action,
@@ -549,7 +545,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         spelling: tex_state::token::TracedTokenWord,
         flags: MeaningFlags,
-        definition: tex_state::DefinitionRef<G>,
+        definition: tex_state::DefinitionRef,
         name: Symbol,
     ) -> Result<(), CommandError> {
         self.invalidate_delivery_freshness();
@@ -570,7 +566,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn consume_supplied_command<const OBSERVED: bool>(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
         action: Option<ExpandedCommandAction>,
     ) -> Result<Option<DeliveryStatus>, CommandError> {
         let mut command = destination.take().expect("supplied expansion command");
@@ -587,7 +583,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(always)]
     fn finish_terminal_expansion<const OBSERVED: bool>(
         &mut self,
-        command: &mut HotCommand<G>,
+        command: &mut HotCommand,
         action: ExpandedCommandAction,
         expanded: bool,
     ) -> DeliveryStatus {

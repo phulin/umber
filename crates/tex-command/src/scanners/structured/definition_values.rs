@@ -58,13 +58,13 @@ pub struct ExpandedWriteText {
 
 /// One checked attempt-local macro-definition builder.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ScannedMacroDefinition<G> {
+pub struct ScannedMacroDefinition {
     /// The raw control-sequence (or active-character) target accepted by
     /// TeX82's `prefixed_command`.  Target delivery is command-owned so the
     /// executor never has to reopen raw input between the primitive and its
     /// single-builder parameter/replacement scan.
     pub target: Symbol,
-    pub definition: tex_state::DefinitionRef<G>,
+    pub definition: tex_state::DefinitionRef,
     pub provenance: StructuredProvenance,
 }
 
@@ -75,10 +75,10 @@ pub struct ScannedMacroDefinition<G> {
 /// control receives no token or input capability: it only applies the
 /// assignment's effective scope and reports the recovery diagnostic.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ScannedCharacterDefinition<G> {
+pub struct ScannedCharacterDefinition {
     pub target: Symbol,
     /// The meaning replaced by §1224's scanner-time provisional `\relax`.
-    pub provisional_old: ResolvedMeaning<G>,
+    pub provisional_old: ResolvedMeaning,
     /// The restricted class §1224 selects for this primitive.
     pub class: RestrictedIntegerClass,
     /// `cur_val` after §434/§436's recovery.
@@ -96,10 +96,10 @@ pub struct ScannedCharacterDefinition<G> {
 /// receives only the chosen target and register selector to apply with the
 /// already determined assignment scope.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ScannedRegisterDefinition<G> {
+pub struct ScannedRegisterDefinition {
     pub target: Symbol,
     /// The meaning replaced by §1224's scanner-time provisional `\relax`.
-    pub provisional_old: ResolvedMeaning<G>,
+    pub provisional_old: ResolvedMeaning,
     pub index: u16,
 }
 

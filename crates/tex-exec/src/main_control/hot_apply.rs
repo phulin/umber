@@ -16,16 +16,16 @@ use super::*;
 /// release `CommandProcessor`'s borrow of `Universe` before stomach mutation.
 /// Keeping the scanned definition inline preserves the allocation-free common
 /// command path despite the deliberate variant size difference.
-pub(super) enum HotOperation<G> {
+pub(super) enum HotOperation {
     MacroDefinition {
         target: Symbol,
-        definition: tex_state::DefinitionRef<G>,
+        definition: tex_state::DefinitionRef,
         flags: MeaningFlags,
         global: bool,
     },
     Let {
         target: Symbol,
-        meaning: tex_state::meaning::ResolvedMeaning<G>,
+        meaning: tex_state::meaning::ResolvedMeaning,
         global: bool,
     },
     CatCode {
@@ -40,7 +40,7 @@ pub(super) enum HotOperation<G> {
     },
 }
 
-impl<G> HotOperation<G> {
+impl HotOperation {
     pub(super) const fn begin_ordinary_group() -> Self {
         Self::EnterGroup(GroupKind::Simple)
     }
@@ -66,13 +66,13 @@ impl<G> HotOperation<G> {
 
 /// Scans a ranked common command after §1211's prefix loop and all contextual
 /// mode/group cases have selected the ordinary assignment arm.
-pub(super) fn scan<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-    meaning: tex_state::meaning::ResolvedMeaning<G>,
+pub(super) fn scan(
+    processor: &mut CommandProcessor<'_, '_>,
+    meaning: tex_state::meaning::ResolvedMeaning,
     global: bool,
     flags: MeaningFlags,
     innermost_group: Option<GroupKind>,
-) -> Result<Option<HotOperation<G>>, ExecError> {
+) -> Result<Option<HotOperation>, ExecError> {
     let operation = match meaning {
         tex_state::meaning::ResolvedMeaning::Static(Meaning::CharToken {
             cat: Catcode::BeginGroup,
@@ -129,10 +129,10 @@ pub(super) fn scan<G>(
     Ok(Some(operation))
 }
 
-pub(super) fn scan_catcode_assignment<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
+pub(super) fn scan_catcode_assignment(
+    processor: &mut CommandProcessor<'_, '_>,
     global: bool,
-) -> Result<HotOperation<G>, ExecError> {
+) -> Result<HotOperation, ExecError> {
     let (character, value) = scan_code_table_operands(processor)?;
     Ok(HotOperation::CatCode {
         character,
@@ -142,11 +142,11 @@ pub(super) fn scan_catcode_assignment<G>(
 }
 
 /// Applies one measured common operation to canonical state and journals.
-pub(super) fn apply<G>(
-    operation: &mut HotOperation<G>,
-    stores: &mut tex_state::CommandContext<'_, G>,
+pub(super) fn apply(
+    operation: &mut HotOperation,
+    stores: &mut tex_state::CommandContext<'_>,
     modes: &mut ModeNest,
-    command: &mut CommandMachine<'_, '_, G>,
+    command: &mut CommandMachine<'_, '_>,
 ) -> Result<ReplayStep, ExecError> {
     // TeX82 §§1034--1038 finishes the character/ligature loop when its
     // lookahead reaches any unexpandable command.  These common assignments
@@ -186,13 +186,13 @@ pub(super) fn apply<G>(
     }
 }
 
-fn apply_macro_definition<G>(
+fn apply_macro_definition(
     target: Symbol,
-    definition: tex_state::DefinitionRef<G>,
+    definition: tex_state::DefinitionRef,
     flags: MeaningFlags,
     global: bool,
-    stores: &mut tex_state::CommandContext<'_, G>,
-    command: &mut CommandMachine<'_, '_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
+    command: &mut CommandMachine<'_, '_>,
 ) -> Result<ReplayStep, ExecError> {
     let observed_definition = command.observes_mutations().then_some(definition);
     commit_macro_definition(
@@ -242,12 +242,12 @@ fn apply_macro_definition<G>(
 }
 
 /// Commits §1218's macro definition and its §1211 assignment trace.
-pub(super) fn commit_macro_definition<G>(
+pub(super) fn commit_macro_definition(
     target: Symbol,
-    definition: tex_state::DefinitionRef<G>,
+    definition: tex_state::DefinitionRef,
     flags: MeaningFlags,
     global: bool,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
 ) {
     assignment_tracing::trace_meaning_write(
@@ -268,12 +268,12 @@ pub(super) fn commit_macro_definition<G>(
     );
 }
 
-fn apply_let<G>(
+fn apply_let(
     target: Symbol,
-    meaning: tex_state::meaning::ResolvedMeaning<G>,
+    meaning: tex_state::meaning::ResolvedMeaning,
     global: bool,
-    stores: &mut tex_state::CommandContext<'_, G>,
-    command: &mut CommandMachine<'_, '_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
+    command: &mut CommandMachine<'_, '_>,
 ) -> Result<ReplayStep, ExecError> {
     let committed = commit_let(target, meaning, global, stores, command.diagnostic_effects)?;
     if let Some(meaning) = committed
@@ -295,13 +295,13 @@ fn apply_let<G>(
 /// Commits §1221's `\let` through §277's `eq_define`, returning the
 /// meaning it wrote, or `None` when e-TeX suppressed a redundant local
 /// definition.
-pub(super) fn commit_let<G>(
+pub(super) fn commit_let(
     target: Symbol,
-    mut meaning: tex_state::meaning::ResolvedMeaning<G>,
+    mut meaning: tex_state::meaning::ResolvedMeaning,
     global: bool,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-) -> Result<Option<tex_state::meaning::ResolvedMeaning<G>>, ExecError> {
+) -> Result<Option<tex_state::meaning::ResolvedMeaning>, ExecError> {
     if global && let tex_state::meaning::ResolvedMeaning::Macro { definition, .. } = &mut meaning {
         *definition = stores.promote_definition_global(*definition).map_err(|_| {
             ExecError::Command(tex_command::CommandError::Fatal(
@@ -336,12 +336,12 @@ pub(super) fn commit_let<G>(
     Ok(committed.then_some(meaning))
 }
 
-fn apply_catcode<G>(
+fn apply_catcode(
     character: char,
     raw_value: i32,
     global: bool,
-    stores: &mut tex_state::CommandContext<'_, G>,
-    command: &mut CommandMachine<'_, '_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
+    command: &mut CommandMachine<'_, '_>,
 ) -> Result<ReplayStep, ExecError> {
     let value =
         recover_code_table_value(UnexpandablePrimitive::CatCode, raw_value, stores, command)?;
@@ -373,11 +373,11 @@ fn apply_catcode<G>(
 
 /// Commits §1232's validated category code through §277's `eq_define`,
 /// returning whether the code table changed.
-pub(super) fn commit_catcode<G>(
+pub(super) fn commit_catcode(
     character: char,
     catcode: Catcode,
     global: bool,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
 ) -> bool {
     let old = stores.catcode(character);
@@ -434,11 +434,11 @@ pub(super) fn catcode_from_value(value: i32) -> Result<Catcode, ExecError> {
     }
 }
 
-fn leave_group<G>(
+fn leave_group(
     kind: GroupKind,
     context: &'static str,
-    stores: &mut LinearCommandContext<'_, '_, G>,
-    command: &mut CommandMachine<'_, '_, G>,
+    stores: &mut LinearCommandContext<'_, '_>,
+    command: &mut CommandMachine<'_, '_>,
 ) -> Result<ReplayStep, ExecError> {
     warn_cross_file_group_close(stores, command);
     let aftergroup = leave_group_payloads(stores, command.state, command.diagnostic_effects, kind)

@@ -12,17 +12,17 @@ use crate::{ExecError, Mode, ModeNest};
 
 use crate::box_runtime::hmode::flush_pending_hchars;
 
-pub(crate) fn execute_scanned_unbox_with_error_context<G, F>(
+pub(crate) fn execute_scanned_unbox_with_error_context<F>(
     primitive: UnexpandablePrimitive,
     index: u16,
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
     error_context: F,
 ) -> Result<(), ExecError>
 where
-    F: FnOnce(&CommandContext<'_, G>) -> Result<String, ExecError>,
+    F: FnOnce(&CommandContext<'_>) -> Result<String, ExecError>,
 {
     execute_scanned_unbox_impl(
         primitive,
@@ -35,17 +35,17 @@ where
     )
 }
 
-fn execute_scanned_unbox_impl<G, F>(
+fn execute_scanned_unbox_impl<F>(
     primitive: UnexpandablePrimitive,
     index: u16,
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
     error_context: F,
 ) -> Result<(), ExecError>
 where
-    F: FnOnce(&CommandContext<'_, G>) -> Result<String, ExecError>,
+    F: FnOnce(&CommandContext<'_>) -> Result<String, ExecError>,
 {
     let destructive = matches!(
         primitive,
@@ -95,10 +95,10 @@ where
 /// The primitive shares TeX82's `un_vbox` command code, but its modifier is
 /// above `copy_code`, so `unpackage` takes this operand-free branch before
 /// scanning a register and clears the saved-list pointer as it detaches it.
-pub(crate) fn execute_scanned_saved_vertical_discards<G>(
+pub(crate) fn execute_scanned_saved_vertical_discards(
     primitive: UnexpandablePrimitive,
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
@@ -116,16 +116,16 @@ pub(crate) fn execute_scanned_saved_vertical_discards<G>(
     Ok(())
 }
 
-pub(crate) fn execute_delete_last<G, F>(
+pub(crate) fn execute_delete_last<F>(
     primitive: UnexpandablePrimitive,
     error_context: F,
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError>
 where
-    F: FnOnce(&CommandContext<'_, G>) -> Result<String, ExecError>,
+    F: FnOnce(&CommandContext<'_>) -> Result<String, ExecError>,
 {
     flush_pending_hchars(nest, stores, diagnostic_effects, fuel)?;
     if is_outer_vertical(nest) {
@@ -160,14 +160,14 @@ where
     Ok(())
 }
 
-fn execute_delete_last_outer_vertical<G, F>(
+fn execute_delete_last_outer_vertical<F>(
     primitive: UnexpandablePrimitive,
     error_context: F,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
 ) -> Result<(), ExecError>
 where
-    F: FnOnce(&CommandContext<'_, G>) -> Result<String, ExecError>,
+    F: FnOnce(&CommandContext<'_>) -> Result<String, ExecError>,
 {
     let Some(tail) = crate::effective_tail::EffectiveTail::find(stores.page_contributions().iter())
     else {
@@ -213,10 +213,10 @@ where
 /// This must not escape as an `ExecError`: tex.web calls `error` and resumes
 /// main control with the following token. The final help line is selected by
 /// the requested node type.
-fn report_cannot_delete_from_page<G>(
+fn report_cannot_delete_from_page(
     primitive: UnexpandablePrimitive,
     error_context: &str,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
 ) -> Result<(), ExecError> {
     let command = match primitive {
@@ -276,9 +276,9 @@ pub(crate) struct PreparedBoxAppend {
     migrated: tex_state::page_node_arena::PageListId,
 }
 
-pub(crate) fn prepare_box_append<G>(
+pub(crate) fn prepare_box_append(
     mode: Mode,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     mut node: Node,
 ) -> PreparedBoxAppend {
     let (pre_migrated, migrated) = if matches!(mode, Mode::Vertical | Mode::InternalVertical) {
@@ -305,17 +305,17 @@ pub(crate) fn prepare_box_append<G>(
     }
 }
 
-pub(crate) fn append_prepared_box_pre_migrations<G>(
+pub(crate) fn append_prepared_box_pre_migrations(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     prepared: &mut PreparedBoxAppend,
 ) {
     append_migration_list(nest, stores, std::mem::take(&mut prepared.pre_migrated));
 }
 
-pub(crate) fn append_prepared_box_wrapper<G>(
+pub(crate) fn append_prepared_box_wrapper(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     prepared: &mut PreparedBoxAppend,
     baseline_prepared: bool,
@@ -336,9 +336,9 @@ pub(crate) fn append_prepared_box_wrapper<G>(
     Ok(wrapper)
 }
 
-pub(crate) fn append_prepared_box_post_migrations<G>(
+pub(crate) fn append_prepared_box_post_migrations(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     prepared: PreparedBoxAppend,
 ) {
     append_migration_list(nest, stores, prepared.migrated);
@@ -350,9 +350,9 @@ pub(crate) fn append_prepared_box_post_migrations<G>(
     }
 }
 
-pub(crate) fn append_box_node_to_current_list<G>(
+pub(crate) fn append_box_node_to_current_list(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     node: Node,
     fuel: &mut tex_command::CommandFuel,
@@ -365,8 +365,8 @@ pub(crate) fn append_box_node_to_current_list<G>(
     Ok(wrapper)
 }
 
-fn extract_box_migrations<G>(
-    stores: &mut CommandContext<'_, G>,
+fn extract_box_migrations(
+    stores: &mut CommandContext<'_>,
     node: &mut Node,
 ) -> (
     tex_state::page_node_arena::PageListId,
@@ -396,9 +396,9 @@ fn extract_box_migrations<G>(
     (pre_migrated, migrated)
 }
 
-fn append_migration_list<G>(
+fn append_migration_list(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     nodes: tex_state::page_node_arena::PageListId,
 ) {
     if nodes.is_empty() {
@@ -420,8 +420,8 @@ fn append_migration_list<G>(
 /// caller that packs a horizontal list with `adjust_tail` non-null -- §1076's
 /// `\hbox` contribution to a vertical list, §796's alignment column -- performs
 /// exactly this split, and differs only in where the migrated material lands.
-pub(crate) fn split_hpack_migrations<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn split_hpack_migrations(
+    stores: &mut CommandContext<'_>,
     nodes: tex_state::page_node_arena::PageListId,
 ) -> (
     tex_state::page_node_arena::PageListId,
@@ -451,9 +451,9 @@ pub(crate) fn split_hpack_migrations<G>(
     )
 }
 
-fn append_unboxed<G>(
+fn append_unboxed(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     children: tex_state::page_node_arena::PageListId,
     fuel: &mut tex_command::CommandFuel,
@@ -475,8 +475,8 @@ fn append_unboxed<G>(
 /// TeX.web §1110's `unpackage` refusal, which leaves the register alone.
 ///
 /// The completed register scan owns the live §82 context for this command.
-fn report_incompatible_unbox<G>(
-    stores: &mut CommandContext<'_, G>,
+fn report_incompatible_unbox(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     error_context: &str,
 ) -> Result<(), ExecError> {

@@ -12,30 +12,26 @@ use tex_state::node::{
 use tex_state::scaled::{GlueSetRatio, Scaled};
 use tex_state::token::{Catcode, Token};
 
-fn with_context<R>(
-    test: impl for<'id> FnOnce(&mut tex_state::CommandContext<'_, tex_state::GenerationBrand<'id>>) -> R,
-) -> R {
+fn with_context<R>(test: impl FnOnce(&mut tex_state::CommandContext<'_>) -> R) -> R {
     crate::test_harness::with_nonstop_tex82_universe(|universe| {
         crate::test_harness::with_admitted(universe, test)
     })
 }
 
-fn with_plain_context<R>(
-    test: impl for<'id> FnOnce(&mut tex_state::CommandContext<'_, tex_state::GenerationBrand<'id>>) -> R,
-) -> R {
+fn with_plain_context<R>(test: impl FnOnce(&mut tex_state::CommandContext<'_>) -> R) -> R {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         crate::test_harness::with_admitted(universe, test)
     })
 }
 
-fn assign_int<G>(context: &mut tex_state::CommandContext<'_, G>, parameter: IntParam, value: i32) {
+fn assign_int(context: &mut tex_state::CommandContext<'_>, parameter: IntParam, value: i32) {
     context
         .assign_int_param(parameter, value, tex_state::AssignmentScope::Global)
         .expect("node-dump fixture integer assignment");
 }
 
-fn node_tokens<G>(
-    context: &mut tex_state::CommandContext<'_, G>,
+fn node_tokens(
+    context: &mut tex_state::CommandContext<'_>,
     tokens: impl IntoIterator<Item = Token>,
 ) -> tex_state::node::NodeTokenKey {
     context
@@ -48,7 +44,7 @@ fn node_tokens<G>(
         .expect("test node token list")
 }
 
-fn page_vec<G>(context: &tex_state::CommandContext<'_, G>, root: PageListId) -> Vec<Node> {
+fn page_vec(context: &tex_state::CommandContext<'_>, root: PageListId) -> Vec<Node> {
     context
         .page_node_list(&root)
         .expect("test list belongs to the page arena")
@@ -399,7 +395,7 @@ fn ligature_dump_marks_left_and_right_boundaries() {
 /// Builds the `\hbox{\kern1pt}` box register from bd `umber2-alfh.6`'s
 /// reproduction (`tests/corpus/command-semantic/main-control/show-box/show-box.tex`):
 /// `\setbox0=\hbox{\kern1pt}`.
-fn hbox_with_one_point_kern<G>(context: &mut tex_state::CommandContext<'_, G>) -> PageListId {
+fn hbox_with_one_point_kern(context: &mut tex_state::CommandContext<'_>) -> PageListId {
     let kern = Node::Kern {
         amount: Scaled::from_raw(Scaled::UNITY),
         kind: KernKind::Explicit,
@@ -2007,7 +2003,7 @@ fn subsidiary_markers_propagate_through_nested_boxes_and_adjacent_noads() {
 #[test]
 fn math_dump_depth_and_choice_arms() {
     with_context(|context| {
-        let arm = |context: &mut tex_state::CommandContext<'_, _>, ch| {
+        let arm = |context: &mut tex_state::CommandContext<'_>, ch| {
             context.publish_page_nodes(vec![Node::MathNoad(MathNoad::new(
                 NoadKind::Normal(NoadClass::Ord),
                 MathField::MathChar(math_char(0, ch)),

@@ -117,8 +117,8 @@ pub enum FontParameterError {
 }
 
 impl FrozenDiagnosticContext {
-    pub(crate) fn capture<G>(
-        stores: &CommandContext<'_, G>,
+    pub(crate) fn capture(
+        stores: &CommandContext<'_>,
         input_context: (usize, Vec<&'static str>),
         cause_kind: &'static str,
     ) -> Self {
@@ -932,9 +932,9 @@ impl ExecError {
 
     /// Freezes the primary diagnostic origin without retaining speculative
     /// provenance arena entries past rollback.
-    pub(crate) fn freeze_diagnostic_origin<G>(
+    pub(crate) fn freeze_diagnostic_origin(
         mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         input_context: (usize, Vec<&'static str>),
     ) -> Self {
         if let Self::Captured { site, frozen, .. } = &mut self
@@ -1005,7 +1005,7 @@ impl ExecError {
 
     /// Renders this error with lazy provenance context from the live universe.
     #[must_use]
-    pub fn format_with_provenance<G>(&self, stores: &mut CommandContext<'_, G>) -> String {
+    pub fn format_with_provenance(&self, stores: &mut CommandContext<'_>) -> String {
         let message = self.message_with_token_names(stores);
         let Some(origin) = self.diagnostic_site().primary_origin() else {
             return message;
@@ -1021,7 +1021,7 @@ impl ExecError {
             .map_or(message, |diagnostic| diagnostic.rendered_site)
     }
 
-    fn message_with_token_names<G>(&self, stores: &CommandContext<'_, G>) -> String {
+    fn message_with_token_names(&self, stores: &CommandContext<'_>) -> String {
         match self {
             Self::Captured { error, .. } => error.message_with_token_names(stores),
             Self::UnimplementedTypesetting {
@@ -1038,8 +1038,8 @@ impl ExecError {
     }
 }
 
-pub(crate) fn freeze_diagnostic_origin<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn freeze_diagnostic_origin(
+    stores: &mut CommandContext<'_>,
     origin: OriginId,
 ) -> Option<FrozenDiagnosticOrigin> {
     let detached = stores
@@ -1058,8 +1058,8 @@ pub(crate) fn freeze_diagnostic_origin<G>(
     }
 }
 
-fn freeze_diagnostic_context<G>(
-    stores: &CommandContext<'_, G>,
+fn freeze_diagnostic_context(
+    stores: &CommandContext<'_>,
     input_context: (usize, Vec<&'static str>),
     cause_kind: &'static str,
 ) -> FrozenDiagnosticContext {

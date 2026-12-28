@@ -11,7 +11,7 @@ fn scalar_key(index: usize) -> u64 {
     ((index as u64) << 32) | u64::from(u32::MAX)
 }
 
-impl<G> DenseState<G> {
+impl DenseState {
     fn closing_group(&self, expected: GroupKind) -> Result<GroupFrame, StateError> {
         let frame = *self
             .groups
@@ -30,7 +30,7 @@ impl<G> DenseState<G> {
     pub(crate) fn end_group(
         &mut self,
         expected: GroupKind,
-    ) -> Result<GroupRestorations<G>, StateError> {
+    ) -> Result<GroupRestorations, StateError> {
         self.unsave::<false>(self.closing_group(expected)?, None)
     }
 
@@ -38,7 +38,7 @@ impl<G> DenseState<G> {
         &mut self,
         expected: GroupKind,
         owners: &mut DurableBoxState,
-    ) -> Result<GroupRestorations<G>, StateError> {
+    ) -> Result<GroupRestorations, StateError> {
         let frame = self.closing_group(expected)?;
         let mut boxes = owners.begin_unsave(frame.level)?;
         let result = if boxes.len() == 0 {
@@ -54,7 +54,7 @@ impl<G> DenseState<G> {
         &mut self,
         frame: GroupFrame,
         mut boxes: Option<&mut BoxUnsave<'_>>,
-    ) -> Result<GroupRestorations<G>, StateError> {
+    ) -> Result<GroupRestorations, StateError> {
         let end = self.journal().len();
         let mut entries = Vec::new();
         entries
@@ -125,8 +125,8 @@ impl<G> DenseState<G> {
         limit: u64,
         boxes: &mut BoxUnsave<'_>,
         boundary: &mut Option<u64>,
-        sparse: &mut Vec<(usize, Mutation<G>)>,
-        entries: &mut Vec<GroupRestorationEntry<G>>,
+        sparse: &mut Vec<(usize, Mutation)>,
+        entries: &mut Vec<GroupRestorationEntry>,
     ) -> Result<(), StateError> {
         while let Some(key) = boxes.next_key(false).filter(|key| *key > limit) {
             if boundary.is_some_and(|boundary| boundary > key) {
@@ -140,9 +140,9 @@ impl<G> DenseState<G> {
 
     fn restore_sparse(
         &mut self,
-        sparse: &mut Vec<(usize, Mutation<G>)>,
+        sparse: &mut Vec<(usize, Mutation)>,
         mut boxes: Option<&mut BoxUnsave<'_>>,
-        entries: &mut Vec<GroupRestorationEntry<G>>,
+        entries: &mut Vec<GroupRestorationEntry>,
     ) -> Result<(), StateError> {
         for (index, saved) in sparse.drain(..) {
             if let Some(boxes) = boxes.as_deref_mut() {
@@ -167,7 +167,7 @@ impl<G> DenseState<G> {
         &mut self,
         boxes: &mut BoxUnsave<'_>,
         sparse: bool,
-        entries: &mut Vec<GroupRestorationEntry<G>>,
+        entries: &mut Vec<GroupRestorationEntry>,
     ) -> Result<(), StateError> {
         let restored = boxes.restore(sparse)?;
         entries.push(GroupRestorationEntry {

@@ -22,8 +22,8 @@ const SHIPOUT_ENV_HASH_DOMAIN: u64 = 0x7368_6970_656e_7601;
 
 /// Resumes TeX82 §§530 and 1373--1375 after an authoritative output-open
 /// failure retained the failed effect and its following suffix.
-pub fn retry_unavailable_stream_open<G>(
-    stores: &mut Universe<G>,
+pub fn retry_unavailable_stream_open(
+    stores: &mut Universe,
     failed: &tex_state::StreamOpenFailure,
 ) -> Result<std::path::PathBuf, ExecError> {
     let interaction = stores.interaction_mode();
@@ -72,19 +72,19 @@ pub fn retry_unavailable_stream_open<G>(
 /// its owned string here. The live pending-effect offset remains a separate
 /// transaction argument rather than entering that detached value.
 #[allow(clippy::too_many_arguments)] // Shipout is the explicit join of transaction capabilities and page policy.
-pub(crate) fn shipout_node<G>(
+pub(crate) fn shipout_node(
     source: direct::ShipoutRoot,
     origin: ShipoutOrigin,
     pending_effect_end: usize,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     source_resolver: &dyn crate::output_provenance::ArtifactSourceResolver,
     provenance_demand: tex_state::ProvenanceDemand,
     provenance_budget_bytes: usize,
     geometry_sink: &mut dyn ShipoutGeometrySink,
     emit_dvi: bool,
-    write_expander: &mut direct::WriteExpander<'_, G>,
-    replay_expander: &mut direct::ReplayTextExpander<'_, G>,
+    write_expander: &mut direct::WriteExpander<'_>,
+    replay_expander: &mut direct::ReplayTextExpander<'_>,
 ) -> Result<Option<CommittedPagePublication>, ExecError> {
     prepare_pdf_output_policy(stores, diagnostic_effects, &origin.output_open_context)?;
     let geometry = shipout_geometry(&source, stores);
@@ -288,8 +288,8 @@ pub(crate) fn shipout_node<G>(
 /// Positive `\tracingoutput` has already displayed the page at §638. At
 /// zero or below, `ship_out` must identify and display the rejected box here
 /// before its caller prints the closing page marker.
-fn report_huge_page_deleted_box<G>(
-    stores: &mut Universe<G>,
+fn report_huge_page_deleted_box(
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     source: &direct::ShipoutRoot,
     tracing_output: i32,
@@ -313,19 +313,19 @@ fn report_huge_page_deleted_box<G>(
 }
 
 #[allow(clippy::too_many_arguments)] // Staging retains the same explicit capabilities at the replay boundary.
-pub(crate) fn stage_page<G>(
+pub(crate) fn stage_page(
     source: direct::ShipoutRoot,
     origin: ShipoutOrigin,
     pending_effect_end: usize,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     source_resolver: &dyn crate::output_provenance::ArtifactSourceResolver,
     provenance_demand: tex_state::ProvenanceDemand,
     provenance_budget_bytes: usize,
     geometry_sink: &mut dyn ShipoutGeometrySink,
     emit_dvi: bool,
-    write_expander: &mut WriteReplayHost<'_, G>,
-    replay_expander: &mut TextReplayHost<'_, G>,
+    write_expander: &mut WriteReplayHost<'_>,
+    replay_expander: &mut TextReplayHost<'_>,
 ) -> Result<Option<CommittedPagePublication>, ExecError> {
     shipout_node(
         source,
@@ -343,12 +343,12 @@ pub(crate) fn stage_page<G>(
     )
 }
 
-pub(crate) fn stage_form<G>(
-    form: tex_state::PdfFormRecord<G>,
-    stores: &mut Universe<G>,
+pub(crate) fn stage_form(
+    form: tex_state::PdfFormRecord,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    write_expander: &mut WriteReplayHost<'_, G>,
-    replay_expander: &mut TextReplayHost<'_, G>,
+    write_expander: &mut WriteReplayHost<'_>,
+    replay_expander: &mut TextReplayHost<'_>,
 ) -> Result<tex_state::PdfFormArtifact, ExecError> {
     direct::stage_form(
         form,
@@ -359,9 +359,9 @@ pub(crate) fn stage_form<G>(
     )
 }
 
-fn shipout_geometry<G>(
+fn shipout_geometry(
     source: &direct::ShipoutRoot,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
 ) -> Option<ShipoutGeometry> {
     let (width, height, depth) = shipout_box_dimensions(source)?;
     let command = stores
@@ -374,8 +374,8 @@ fn shipout_geometry<G>(
     })
 }
 
-fn prepare_pdf_output_policy<G>(
-    stores: &mut Universe<G>,
+fn prepare_pdf_output_policy(
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     error_context: &str,
 ) -> Result<(), ExecError> {
@@ -466,8 +466,8 @@ fn prepare_pdf_output_policy<G>(
 /// The version is fixed at the first page, long after the command that set it
 /// was scanned, so the caller supplies the already-rendered §82 context owned
 /// by the shipout request.
-fn report_invalid_pdf_version<G>(
-    stores: &mut Universe<G>,
+fn report_invalid_pdf_version(
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     message: &str,
     help: &[&str],
@@ -485,7 +485,7 @@ fn report_invalid_pdf_version<G>(
     Ok(())
 }
 
-fn shipout_key<G>(stores: &mut Universe<G>, root: &Node) -> PureMemoKey {
+fn shipout_key(stores: &mut Universe, root: &Node) -> PureMemoKey {
     let environment = stores.engine_boundary_hash(SHIPOUT_ENV_HASH_DOMAIN, |hash| {
         hash.nodes(std::slice::from_ref(root));
         hash.i32(stores.int_param(IntParam::MAG));
@@ -519,8 +519,8 @@ fn shipout_key<G>(stores: &mut Universe<G>, root: &Node) -> PureMemoKey {
     )
 }
 
-fn effect_free_shipout_graph<G>(stores: &Universe<G>, root: &Node) -> bool {
-    fn visit<G>(stores: &Universe<G>, view: NodeView<'_>) -> bool {
+fn effect_free_shipout_graph(stores: &Universe, root: &Node) -> bool {
+    fn visit(stores: &Universe, view: NodeView<'_>) -> bool {
         if matches!(
             view.kind(),
             NodeKind::Whatsit
@@ -570,7 +570,7 @@ fn shipout_box_dimensions(
     }
 }
 
-fn huge_shipout_box<G>(source: &direct::ShipoutRoot, stores: &Universe<G>) -> bool {
+fn huge_shipout_box(source: &direct::ShipoutRoot, stores: &Universe) -> bool {
     let Some((width, height, depth)) = shipout_box_dimensions(source) else {
         return false;
     };

@@ -4,7 +4,7 @@ use crate::interner::InternerBudget;
 use crate::scaled::Scaled;
 use crate::world::{EffectRecord, PrintSink};
 
-fn routed<G>(universe: &crate::Universe<G>) -> Vec<(PrintSink, String)> {
+fn routed(universe: &crate::Universe) -> Vec<(PrintSink, String)> {
     let mut routed: Vec<(PrintSink, String)> = Vec::new();
     for record in universe.world().effect_records() {
         if let EffectRecord::StreamWrite { sink, text } = record {
@@ -17,9 +17,7 @@ fn routed<G>(universe: &crate::Universe<G>) -> Vec<(PrintSink, String)> {
     routed
 }
 
-fn with_test_universe<R>(
-    use_universe: impl for<'id> FnOnce(&mut crate::Universe<crate::GenerationBrand<'id>>) -> R,
-) -> R {
+fn with_test_universe<R>(use_universe: impl FnOnce(&mut crate::Universe) -> R) -> R {
     let budget = InternerBudget::new(16, 16, 256).expect("budget");
     crate::with_universe(budget, use_universe).expect("fresh universe")
 }

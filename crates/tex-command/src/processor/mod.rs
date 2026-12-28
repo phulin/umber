@@ -58,14 +58,14 @@ pub(crate) use expand_render::{
 /// to preserve the canonical observation-before-backup order; e-TeX's
 /// `get_x_or_protected` terminal path has no expanded observation at all.
 #[derive(Debug)]
-pub enum AlignmentLookahead<G> {
-    Committed(crate::CurrentCommand<G>),
-    PendingExpanded(crate::CurrentCommand<G>),
+pub enum AlignmentLookahead {
+    Committed(crate::CurrentCommand),
+    PendingExpanded(crate::CurrentCommand),
 }
 
-impl<G> AlignmentLookahead<G> {
+impl AlignmentLookahead {
     #[must_use]
-    pub const fn command(&self) -> &crate::CurrentCommand<G> {
+    pub const fn command(&self) -> &crate::CurrentCommand {
         match self {
             Self::Committed(command) | Self::PendingExpanded(command) => command,
         }
@@ -132,10 +132,10 @@ pub enum MainCharacterInput<'run> {
 /// Implementations are monomorphized into the command loop. The ordinary
 /// source path invokes [`Self::admit`] once for a borrowed suffix; scalar
 /// fallback invokes it only at the exceptional character boundary.
-pub trait MainCharacterConsumer<G> {
+pub trait MainCharacterConsumer {
     fn admit<'state, 'admission, 'fuel, 'effects, 'run>(
         &mut self,
-        state: &'state mut tex_state::CommandContext<'admission, G>,
+        state: &'state mut tex_state::CommandContext<'admission>,
         fuel: &'fuel mut crate::CommandFuel,
         diagnostic_effects: &'effects mut tex_state::diagnostic::DiagnosticEffects,
         input: MainCharacterInput<'run>,
@@ -228,10 +228,10 @@ enum DeliveryAuthority {
 /// scanners, conditionals, and primitives operate through this single
 /// aggregate facade.
 #[allow(dead_code)] // later canonical command operations consume every capability
-pub struct CommandProcessor<'episode, 'admission, G> {
-    pub(crate) command: &'episode mut CommandState<G>,
-    pub(crate) state: &'episode mut CommandContext<'admission, G>,
-    pub(crate) host: CommandHostContext<'episode, G>,
+pub struct CommandProcessor<'episode, 'admission> {
+    pub(crate) command: &'episode mut CommandState,
+    pub(crate) state: &'episode mut CommandContext<'admission>,
+    pub(crate) host: CommandHostContext<'episode>,
     observer: Option<&'episode mut dyn CommandObserver>,
     pub(crate) fuel: &'episode mut CommandFuel,
     pub(crate) diagnostic_effects: &'episode mut tex_state::diagnostic::DiagnosticEffects,
@@ -284,7 +284,7 @@ pub struct CommandProcessor<'episode, 'admission, G> {
     pub(crate) output_routine_active: bool,
     /// Canonical glue-node identity retained only while an internal glue or
     /// e-TeX expression result remains pointer-identical to its source.
-    pub(crate) scanned_glue_identity: Option<tex_state::GlueId<G>>,
+    pub(crate) scanned_glue_identity: Option<tex_state::GlueId>,
     pub(crate) scanned_glue_register: Option<(bool, u16)>,
     /// Whether the scanned specification is TeX's shared `zero_glue` pointer.
     pub(crate) scanned_glue_shared_zero: bool,
@@ -300,7 +300,7 @@ pub struct CommandProcessor<'episode, 'admission, G> {
     create_source_control_sequences: bool,
 }
 
-impl<G> Drop for CommandProcessor<'_, '_, G> {
+impl Drop for CommandProcessor<'_, '_> {
     fn drop(&mut self) {
         // Resource misses unwind through the host checkpoint.  The processor
         // owns only call-local expansion/scanner scratch, so dropping the
@@ -321,7 +321,7 @@ impl<G> Drop for CommandProcessor<'_, '_, G> {
 #[derive(Clone, Copy, Debug)]
 pub struct CommandDeliveryCursor(u64);
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Number of transient matched-argument word reads in this generation.
     ///
     /// The profiling gate asserts that ordinary successful macro matching
@@ -355,13 +355,13 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// across its mutation-free preflight seam without backing up or
     /// redelivering the token. The next scanner delivery remains strictly
     /// later than the supplied stamp.
-    pub fn resume_current_command(&mut self, command: &crate::CurrentCommand<G>) {
+    pub fn resume_current_command(&mut self, command: &crate::CurrentCommand) {
         let stamp = command.delivery_stamp();
         self.delivery_authority = DeliveryAuthority::Explicit(stamp);
     }
 
     #[inline(always)]
-    pub(super) fn delivery_is_fresh(&self, command: &crate::CurrentCommand<G>) -> bool {
+    pub(super) fn delivery_is_fresh(&self, command: &crate::CurrentCommand) -> bool {
         let stamp = command.delivery_stamp();
         match self.delivery_authority {
             DeliveryAuthority::Explicit(explicit) => explicit == stamp,
@@ -380,7 +380,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 
     #[inline(always)]
-    fn resident_delivery_is_fresh(&self, command: &crate::CurrentCommand<G>) -> bool {
+    fn resident_delivery_is_fresh(&self, command: &crate::CurrentCommand) -> bool {
         self.resident_delivery_stamp_is_fresh(command.delivery_stamp())
     }
 
@@ -479,7 +479,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[must_use]
     pub fn source_provenance(
         &self,
-        command: &crate::CurrentCommand<G>,
+        command: &crate::CurrentCommand,
     ) -> Option<crate::SourceProvenance> {
         let range = self.state.origin_source_range(command.origin())?;
         Some(crate::SourceProvenance::from_range(
@@ -490,7 +490,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[must_use]
     pub(crate) fn direct_source_provenance(
         &self,
-        command: &crate::CurrentCommand<G>,
+        command: &crate::CurrentCommand,
     ) -> Option<crate::SourceProvenance> {
         command
             .is_direct_source_delivery()
@@ -504,7 +504,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// the origin without materializing `CurrentCommand`.
     pub(crate) fn direct_source_provenance_hot(
         &self,
-        command: &crate::command::HotCommand<G>,
+        command: &crate::command::HotCommand,
     ) -> Option<crate::SourceProvenance> {
         if !command.is_direct_source_delivery() {
             return None;
@@ -544,7 +544,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// Returns the glue node retained by the most recent glue scan when the
     /// result is still pointer-identical to an internal source quantity.
     #[must_use]
-    pub const fn scanned_glue_identity(&self) -> Option<tex_state::GlueId<G>> {
+    pub const fn scanned_glue_identity(&self) -> Option<tex_state::GlueId> {
         self.scanned_glue_identity
     }
 
@@ -582,7 +582,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 }
 
-impl<'episode, 'admission, G> CommandProcessor<'episode, 'admission, G> {
+impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
     pub(crate) fn begin_diagnostic(&mut self) -> tex_state::diagnostic::Diagnostic<'_> {
         self.state.begin_diagnostic(self.diagnostic_effects)
     }
@@ -592,10 +592,10 @@ impl<'episode, 'admission, G> CommandProcessor<'episode, 'admission, G> {
     }
 }
 
-impl<'episode, 'admission, G> CommandProcessor<'episode, 'admission, G> {
+impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
     pub(crate) fn copy_durable_token_list_into_attempt(
         &mut self,
-        tokens: Option<tex_state::TokenListId<G>>,
+        tokens: Option<tex_state::TokenListId>,
     ) -> Result<crate::AttemptTokenListId, CommandError> {
         let arena = self.command.attempt.arena_mut();
         match tokens {
@@ -616,7 +616,7 @@ impl<'episode, 'admission, G> CommandProcessor<'episode, 'admission, G> {
     ///
     /// This must run before operand scanning because restricted scanners can
     /// report recoverable errors of their own before the command completes.
-    pub fn print_command_trace(&mut self, command: PrintCommand<G>) {
+    pub fn print_command_trace(&mut self, command: PrintCommand) {
         let conditional_suffix = self.command_trace_conditional_suffix(command.meaning());
         let mut command_text = String::new();
         expand_render::append_print_cmd_chr_text(self.state, command, &mut command_text);
@@ -627,7 +627,7 @@ impl<'episode, 'admission, G> CommandProcessor<'episode, 'admission, G> {
     /// hot counterpart of [`Self::print_command_trace`]; ordinary expansion
     /// must not materialize a rich command merely for TeX82 §367's observer
     /// text.
-    pub(crate) fn print_hot_command_trace(&mut self, command: &crate::command::HotCommand<G>) {
+    pub(crate) fn print_hot_command_trace(&mut self, command: &crate::command::HotCommand) {
         let command = PrintCommand::from_hot(command);
         let conditional_suffix = self.command_trace_conditional_suffix(command.meaning());
         let mut command_text = String::new();
@@ -636,7 +636,7 @@ impl<'episode, 'admission, G> CommandProcessor<'episode, 'admission, G> {
     }
 
     /// Prints e-TeX §28.498's merged `\unless` conditional command.
-    pub(crate) fn print_unless_command_trace(&mut self, operand: PrintCommand<G>) {
+    pub(crate) fn print_unless_command_trace(&mut self, operand: PrintCommand) {
         let conditional_suffix = self.command_trace_conditional_suffix(operand.meaning());
         let mut command = String::new();
         crate::processor::expand_render::append_print_esc_text(self.state, "unless", &mut command);
@@ -735,8 +735,8 @@ impl<'episode, 'admission, G> CommandProcessor<'episode, 'admission, G> {
     pub fn lane_parts(
         &mut self,
     ) -> (
-        &mut CommandContext<'admission, G>,
-        &mut CommandState<G>,
+        &mut CommandContext<'admission>,
+        &mut CommandState,
         &mut tex_state::diagnostic::DiagnosticEffects,
     ) {
         (
@@ -758,9 +758,9 @@ impl<'episode, 'admission, G> CommandProcessor<'episode, 'admission, G> {
     /// Borrows every ownership domain needed by one command operation.
     #[must_use]
     pub fn new(
-        command: &'episode mut CommandState<G>,
-        state: &'episode mut CommandContext<'admission, G>,
-        host: CommandHostContext<'episode, G>,
+        command: &'episode mut CommandState,
+        state: &'episode mut CommandContext<'admission>,
+        host: CommandHostContext<'episode>,
         fuel: &'episode mut CommandFuel,
         observer: Option<&'episode mut dyn CommandObserver>,
         diagnostic_effects: &'episode mut tex_state::diagnostic::DiagnosticEffects,

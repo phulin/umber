@@ -10,14 +10,14 @@ use tex_state::meaning::{InternalInteger, Meaning, UnexpandablePrimitive};
 #[cfg(test)]
 use tex_state::scaled::Scaled;
 
-pub(crate) fn install_pdftex_layer<G>(stores: &mut Universe<G>) {
+pub(crate) fn install_pdftex_layer(stores: &mut Universe) {
     tex_command::install_pdftex_unexpandable_primitives(stores);
     tex_command::install_pdftex_expandable_primitives(stores);
 }
 
 /// Reconstructs pdfTeX's original primitive table after a format load without
 /// replacing live meanings restored from the format image.
-pub(crate) fn register_pdftex_layer<G>(stores: &mut Universe<G>) {
+pub(crate) fn register_pdftex_layer(stores: &mut Universe) {
     tex_command::register_pdftex_unexpandable_primitives(stores);
     tex_command::register_pdftex_expandable_primitives(stores);
 }
@@ -34,8 +34,7 @@ mod tests {
     use tex_state::meaning::ExpandablePrimitive;
     use tex_state::token::{Catcode, Token};
     use tex_state::{
-        FileModificationDate, GenerationBrand, JobClock, PdfDocumentFragmentKind,
-        ShellEscapePolicy, World,
+        FileModificationDate, JobClock, PdfDocumentFragmentKind, ShellEscapePolicy, World,
     };
 
     #[derive(Clone, Copy)]
@@ -47,7 +46,7 @@ mod tests {
     }
 
     impl StorePreparation {
-        fn apply<G>(self, stores: &mut Universe<G>) {
+        fn apply(self, stores: &mut Universe) {
             match self {
                 Self::Tex => prepare_run_stores(stores),
                 Self::Etex => prepare_etex_run_stores(stores),
@@ -57,26 +56,26 @@ mod tests {
         }
     }
 
-    struct PdftexTestStores<'a, G>(&'a mut Universe<G>);
+    struct PdftexTestStores<'a>(&'a mut Universe);
 
-    impl<G> core::ops::Deref for PdftexTestStores<'_, G> {
-        type Target = Universe<G>;
+    impl core::ops::Deref for PdftexTestStores<'_> {
+        type Target = Universe;
 
         fn deref(&self) -> &Self::Target {
             self.0
         }
     }
 
-    impl<G> core::ops::DerefMut for PdftexTestStores<'_, G> {
+    impl core::ops::DerefMut for PdftexTestStores<'_> {
         fn deref_mut(&mut self) -> &mut Self::Target {
             self.0
         }
     }
 
-    impl<G> PdftexTestStores<'_, G> {
+    impl PdftexTestStores<'_> {
         fn context<R>(
             &mut self,
-            use_context: impl FnOnce(&mut tex_state::CommandContext<'_, G>) -> R,
+            use_context: impl FnOnce(&mut tex_state::CommandContext<'_>) -> R,
         ) -> R {
             let mut context = self.0.command_context().expect("admit pdfTeX test context");
             use_context(&mut context)
@@ -86,10 +85,7 @@ mod tests {
             self.0.intern(name).expect("intern pdfTeX test symbol")
         }
 
-        fn meaning(
-            &mut self,
-            symbol: tex_state::interner::SymbolId,
-        ) -> tex_state::ResolvedMeaning<G> {
+        fn meaning(&mut self, symbol: tex_state::interner::SymbolId) -> tex_state::ResolvedMeaning {
             self.context(|context| context.meaning(symbol.symbol()))
         }
 
@@ -103,11 +99,11 @@ mod tests {
                 .expect("assign pdfTeX test meaning");
         }
 
-        fn snapshot(&mut self) -> tex_state::RuntimeCheckpoint<G> {
+        fn snapshot(&mut self) -> tex_state::RuntimeCheckpoint {
             self.0.runtime_checkpoint().expect("pdfTeX test checkpoint")
         }
 
-        fn rollback(&mut self, checkpoint: &tex_state::RuntimeCheckpoint<G>) {
+        fn rollback(&mut self, checkpoint: &tex_state::RuntimeCheckpoint) {
             self.0
                 .restore_runtime_checkpoint_with_roots(checkpoint, || {})
                 .expect("restore pdfTeX test checkpoint");
@@ -139,7 +135,7 @@ mod tests {
             })
         }
 
-        fn pdf_form(&mut self, object: u32) -> Option<tex_state::PdfFormRecord<G>> {
+        fn pdf_form(&mut self, object: u32) -> Option<tex_state::PdfFormRecord> {
             self.context(|context| context.pdf_form(object))
         }
 
@@ -147,11 +143,11 @@ mod tests {
             self.context(|context| context.pdf_form_artifact(object))
         }
 
-        fn pdf_raw_object(&mut self, object: u32) -> Option<tex_state::PdfRawObjectRecord<G>> {
+        fn pdf_raw_object(&mut self, object: u32) -> Option<tex_state::PdfRawObjectRecord> {
             self.context(|context| context.pdf_raw_object(object))
         }
 
-        fn pdf_catalog_open_action(&mut self) -> Option<tex_state::PdfActionRecord<G>> {
+        fn pdf_catalog_open_action(&mut self) -> Option<tex_state::PdfActionRecord> {
             self.context(|context| context.pdf_catalog_open_action())
         }
 
@@ -250,11 +246,11 @@ mod tests {
             self.context(|context| context.dimen_param(parameter))
         }
 
-        fn tok_param(&mut self, parameter: TokParam) -> Option<TokenListId<G>> {
+        fn tok_param(&mut self, parameter: TokParam) -> Option<TokenListId> {
             self.context(|context| context.token_parameter(parameter).expect("token parameter"))
         }
 
-        fn set_tok_param(&mut self, parameter: TokParam, value: TokenListId<G>) {
+        fn set_tok_param(&mut self, parameter: TokParam, value: TokenListId) {
             self.context(|context| {
                 context
                     .assign_token_parameter(
@@ -266,7 +262,7 @@ mod tests {
             });
         }
 
-        fn intern_token_list(&mut self, tokens: &[Token]) -> TokenListId<G> {
+        fn intern_token_list(&mut self, tokens: &[Token]) -> TokenListId {
             let words = tokens
                 .iter()
                 .copied()
@@ -365,10 +361,7 @@ mod tests {
         tex_command::primitive_parameter_views(tex_command::PrimitiveProfile::Pdftex14029)
     }
 
-    fn run_pdf_memory<G>(
-        source: &str,
-        stores: &mut Universe<G>,
-    ) -> Result<String, crate::SessionError> {
+    fn run_pdf_memory(source: &str, stores: &mut Universe) -> Result<String, crate::SessionError> {
         // Every pinned oracle consumed by this module was generated with
         // `-interaction=nonstopmode`. Own that harness fact here instead of
         // weakening TeX82 §82's ErrorStop dialog or changing the production
@@ -382,9 +375,9 @@ mod tests {
         )
     }
 
-    fn run_pdf_memory_result<G>(
+    fn run_pdf_memory_result(
         source: &str,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
     ) -> Result<crate::RunResult, crate::SessionError> {
         stores.set_interaction_mode(tex_state::InteractionMode::Nonstop);
         crate::run_memory_collecting_artifacts_with_profile(
@@ -395,7 +388,7 @@ mod tests {
         )
     }
 
-    fn complete_memory_terminal<G>(returned: &str, stores: &Universe<G>) -> String {
+    fn complete_memory_terminal(returned: &str, stores: &Universe) -> String {
         let mut terminal =
             String::from_utf8_lossy(stores.world().memory_terminal_output().unwrap_or_default())
                 .into_owned();
@@ -410,16 +403,12 @@ mod tests {
     /// job in `error_stop_mode`: §82 enters §83's dialog on that alone, and
     /// §71 answers a memory terminal that has nothing in it with
     /// `fatal_error`, ending the run at its first recoverable diagnostic.
-    fn with_pdftex_stores<R>(
-        use_stores: impl for<'id> FnOnce(&mut PdftexTestStores<'_, GenerationBrand<'id>>) -> R,
-    ) -> R {
+    fn with_pdftex_stores<R>(use_stores: impl FnOnce(&mut PdftexTestStores<'_>) -> R) -> R {
         crate::with_engine_universe(|universe| use_stores(&mut PdftexTestStores(universe)))
             .expect("fresh pdfTeX test universe")
     }
 
-    fn with_pdftex_oracle_stores<R>(
-        use_stores: impl for<'id> FnOnce(&mut PdftexTestStores<'_, GenerationBrand<'id>>) -> R,
-    ) -> R {
+    fn with_pdftex_oracle_stores<R>(use_stores: impl FnOnce(&mut PdftexTestStores<'_>) -> R) -> R {
         with_pdftex_stores(|stores| {
             stores.set_interaction_mode(tex_state::InteractionMode::Nonstop);
             use_stores(stores)
@@ -2018,7 +2007,7 @@ mod tests {
         });
     }
 
-    fn seed_pdftex_file_facts<G>(stores: &mut Universe<G>) {
+    fn seed_pdftex_file_facts(stores: &mut Universe) {
         stores
             .world_mut()
             .set_memory_file("asset.bin", vec![0x00, 0x41, 0x7f, 0x80, 0xff, 0x0a])
@@ -3022,7 +3011,7 @@ mod tests {
         });
     }
 
-    fn token_list_text<G>(stores: &mut Universe<G>, id: TokenListId<G>) -> String {
+    fn token_list_text(stores: &mut Universe, id: TokenListId) -> String {
         stores
             .command_context()
             .expect("admit test token-list reader")
@@ -3035,7 +3024,7 @@ mod tests {
             .collect()
     }
 
-    fn token_parameter_text<G>(stores: &mut Universe<G>, parameter: TokParam) -> String {
+    fn token_parameter_text(stores: &mut Universe, parameter: TokParam) -> String {
         let context = stores
             .command_context()
             .expect("admit test token-parameter reader");

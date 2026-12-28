@@ -9,12 +9,12 @@ use super::{CommandClass, CommandWord, CurrentCommand, DeliveryStamp, HotCommand
 
 #[test]
 fn command_delivery_layout_stays_compact() {
-    assert_eq!(std::mem::size_of::<CommandWord<()>>(), 16);
-    assert!(std::mem::size_of::<ResolvedMeaning<()>>() <= 32);
+    assert_eq!(std::mem::size_of::<CommandWord>(), 16);
+    assert!(std::mem::size_of::<ResolvedMeaning>() <= 32);
     assert_eq!(std::mem::size_of::<Option<crate::SourceProvenance>>(), 32);
     // Decoded source geometry lives behind the packed origin coordinate, not
     // in every command.
-    assert!(std::mem::size_of::<CurrentCommand<()>>() <= 96);
+    assert!(std::mem::size_of::<CurrentCommand>() <= 96);
     assert!(std::mem::size_of::<crate::DeliveryStatus>() <= 16);
 }
 
@@ -58,7 +58,7 @@ fn packed_meaning_resolution_stays_hot_until_materialization() {
 
 #[test]
 fn packed_main_loop_character_class_excludes_structural_catcodes() {
-    let word = |meaning| CommandWord::<()>::from_meaning(ResolvedMeaning::Static(meaning)).0;
+    let word = |meaning| CommandWord::from_meaning(ResolvedMeaning::Static(meaning)).0;
 
     assert!(word(Meaning::CharGiven('x')).is_main_loop_character());
     assert!(
@@ -93,7 +93,7 @@ fn packed_main_loop_character_class_excludes_structural_catcodes() {
 
 #[test]
 fn compact_character_projections_distinguish_tokens_from_chardef_values() {
-    let literal = CommandWord::<()>::from_meaning(ResolvedMeaning::Static(Meaning::CharToken {
+    let literal = CommandWord::from_meaning(ResolvedMeaning::Static(Meaning::CharToken {
         ch: 'x',
         cat: Catcode::Letter,
     }))
@@ -101,17 +101,16 @@ fn compact_character_projections_distinguish_tokens_from_chardef_values() {
     assert_eq!(literal.character_token(), Some('x'));
     assert_eq!(literal.character_value(), Some('x'));
 
-    let defined =
-        CommandWord::<()>::from_meaning(ResolvedMeaning::Static(Meaning::CharGiven('A'))).0;
+    let defined = CommandWord::from_meaning(ResolvedMeaning::Static(Meaning::CharGiven('A'))).0;
     assert_eq!(defined.character_token(), None);
     assert_eq!(defined.character_value(), Some('A'));
 
-    let relax = CommandWord::<()>::from_meaning(ResolvedMeaning::Static(Meaning::Relax)).0;
+    let relax = CommandWord::from_meaning(ResolvedMeaning::Static(Meaning::Relax)).0;
     assert_eq!(relax.character_token(), None);
     assert_eq!(relax.character_value(), None);
 }
 
-fn resolved<G>(universe: &mut tex_state::Universe<G>, token: Token) -> CurrentCommand<G> {
+fn resolved(universe: &mut tex_state::Universe, token: Token) -> CurrentCommand {
     CurrentCommand::resolve(
         TracedTokenWord::pack(token, OriginId::UNKNOWN),
         DeliveryStamp::new(17, 23),
@@ -216,7 +215,7 @@ fn packed_input_resolution_materializes_only_at_execution() {
 fn compact_font_command_preserves_opaque_runtime_identity() {
     let font = tex_state::ids::FontId::testing_from_words([0x5a17_0042, 7, 11, 23])
         .expect("valid branded font identity");
-    let mut rich = CurrentCommand::<()>::empty();
+    let mut rich = CurrentCommand::empty();
     rich.meaning = ResolvedMeaning::Static(Meaning::Font(font));
 
     let hot = HotCommand::from_current(rich);

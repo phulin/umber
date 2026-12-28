@@ -36,17 +36,17 @@ struct MacroDelimiter {
 /// resident owner; it never asks the command state to rediscover the
 /// definition for each pattern token.
 #[derive(Debug)]
-struct MacroPlan<G> {
+struct MacroPlan {
     flags: MeaningFlags,
     macro_name: tex_state::interner::Symbol,
     call_origin: OriginId,
-    definition: DefinitionRef<G>,
+    definition: DefinitionRef,
     pattern: MacroParameterPattern,
     parameter_len: usize,
-    body: ResidentMacroBody<G>,
+    body: ResidentMacroBody,
 }
 
-impl<G> MacroPlan<G> {
+impl MacroPlan {
     #[inline(always)]
     fn parameter_word(&self, index: usize) -> Result<TokenWord, CommandError> {
         self.body
@@ -126,15 +126,11 @@ fn record_macro_activation_class(activation: MacroActivationClass) {
     });
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// TeX82 §323's diagnostic for a named token-list parameter installed by
     /// `begin_token_list`. Unlike ordinary macro calls, these lists trace only
     /// when `\tracingmacros>1`.
-    pub(crate) fn report_named_token_list(
-        &mut self,
-        name: &str,
-        tokens: tex_state::TokenListId<G>,
-    ) {
+    pub(crate) fn report_named_token_list(&mut self, name: &str, tokens: tex_state::TokenListId) {
         if self.state.int_param(IntParam::TRACING_MACROS) <= 1 {
             return;
         }
@@ -164,7 +160,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[cfg(test)] // Direct scalar-entry tests; production calls macro_call_hot.
     pub(crate) fn macro_call(
         &mut self,
-        call: &mut crate::CurrentCommand<G>,
+        call: &mut crate::CurrentCommand,
     ) -> Result<bool, CommandError> {
         let mut hot = crate::command::HotCommand::from_current_ref(call);
         self.macro_call_hot(&mut hot)
@@ -172,7 +168,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     pub(crate) fn macro_call_hot(
         &mut self,
-        call: &mut crate::command::HotCommand<G>,
+        call: &mut crate::command::HotCommand,
     ) -> Result<bool, CommandError> {
         let Some((flags, definition)) = call.macro_parts() else {
             return Err(CommandError::input_invariant());
@@ -189,7 +185,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub(crate) fn macro_call_parts(
         &mut self,
         flags: MeaningFlags,
-        definition: tex_state::DefinitionRef<G>,
+        definition: tex_state::DefinitionRef,
         macro_name: tex_state::interner::Symbol,
         call_site: OriginId,
         report_prefix_mismatch: impl FnOnce(&mut Self),
@@ -383,7 +379,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// directly, as an empty parameterless macro elides its row.
     fn finish_empty_matching_macro(
         &mut self,
-        matching: Option<PendingArgumentSet<G>>,
+        matching: Option<PendingArgumentSet>,
         episode: Option<ScannerEpisode>,
         parameter_count: usize,
     ) -> Result<bool, CommandError> {
@@ -404,7 +400,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     #[inline(always)]
     #[cold]
-    pub(crate) fn report_macro_prefix_mismatch(&mut self, call: &crate::command::HotCommand<G>) {
+    pub(crate) fn report_macro_prefix_mismatch(&mut self, call: &crate::command::HotCommand) {
         let site = self.capture_hot_diagnostic_site(call);
         self.queue_macro_prefix_mismatch(call.control_sequence().expect("macro name"), site);
         if self.is_observed() {
@@ -418,7 +414,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         spelling: TracedTokenWord,
         flags: MeaningFlags,
-        definition: DefinitionRef<G>,
+        definition: DefinitionRef,
         name: tex_state::interner::Symbol,
     ) {
         let site = self.capture_spelled_diagnostic_site(
@@ -498,7 +494,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         macro_name: tex_state::interner::Symbol,
         call_site: OriginId,
-        body: Option<tex_state::ResidentMacroBody<G>>,
+        body: Option<tex_state::ResidentMacroBody>,
     ) -> Result<bool, CommandError> {
         if let Some(body) = body {
             self.conserve_input_stack_for_descendant()?;
@@ -518,8 +514,8 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn macro_call_scalar(
         &mut self,
-        matching: Option<&PendingArgumentSet<G>>,
-        plan: &MacroPlan<G>,
+        matching: Option<&PendingArgumentSet>,
+        plan: &MacroPlan,
     ) -> Result<(), CommandError> {
         let paragraph_token = self.paragraph_word();
         let parameter_count = plan.pattern.parameter_count();
@@ -629,7 +625,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     fn trace_macro_invocation(
         &mut self,
         macro_name: tex_state::interner::Symbol,
-        definition: &DefinitionRef<G>,
+        definition: &DefinitionRef,
     ) {
         if self.state.int_param(IntParam::TRACING_MACROS) <= 0 {
             return;
@@ -663,7 +659,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         marker: char,
         parameter: usize,
-        argument: &MacroArgumentWriter<G>,
+        argument: &MacroArgumentWriter,
     ) -> Result<(), CommandError> {
         if self.state.int_param(IntParam::TRACING_MACROS) <= 0 {
             return Ok(());
@@ -797,8 +793,8 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// undelimited and delimited branches of §394's parameter matcher.
     fn recover_extra_right_brace_argument(
         &mut self,
-        delivery: HotCommand<G>,
-    ) -> Result<MacroArgumentWriter<G>, CommandError> {
+        delivery: HotCommand,
+    ) -> Result<MacroArgumentWriter, CommandError> {
         self.back_input_hot(delivery)?;
         self.insert_macro_argument_recovery_par()?;
         // §395 ends with `ins_error`, so §82 renders the context with
@@ -818,10 +814,10 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn scan_undelimited_argument(
         &mut self,
-        matching: &PendingArgumentSet<G>,
+        matching: &PendingArgumentSet,
         flags: MeaningFlags,
         paragraph_token: Option<TokenWord>,
-    ) -> Result<MacroArgumentWriter<G>, CommandError> {
+    ) -> Result<MacroArgumentWriter, CommandError> {
         // TeX82 §394 links the opening left brace into the temporary
         // argument list and removes the matching outer pair only after the
         // argument completes.  Keep that ownership here too: §396's
@@ -932,12 +928,12 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// token catcodes, brace depth, and the recovery splice are semantic here.
     fn scan_delimited_argument(
         &mut self,
-        matching: &PendingArgumentSet<G>,
+        matching: &PendingArgumentSet,
         flags: MeaningFlags,
-        plan: &MacroPlan<G>,
+        plan: &MacroPlan,
         delimiter: MacroDelimiter,
         paragraph_token: Option<TokenWord>,
-    ) -> Result<MacroArgumentWriter<G>, CommandError> {
+    ) -> Result<MacroArgumentWriter, CommandError> {
         debug_assert_ne!(delimiter.len, 0);
         // Build immutable KMP failure links once for this delimiter.  The
         // matcher retains only the current state in its writer; overlap
@@ -1101,7 +1097,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// recovery can apply to them.
     fn consume_argument_run(
         &mut self,
-        tokens: &mut MacroArgumentWriter<G>,
+        tokens: &mut MacroArgumentWriter,
         paragraph_token: Option<TokenWord>,
         stop_word: Option<TokenWord>,
     ) -> Result<crate::input::ResidentRun, CommandError> {
@@ -1137,7 +1133,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// token or delimiter copy is created.
     fn build_delimiter_failure(
         &self,
-        plan: &MacroPlan<G>,
+        plan: &MacroPlan,
         delimiter: MacroDelimiter,
         failure: &mut SmallVec<[u32; 32]>,
     ) -> Result<(), CommandError> {
@@ -1167,7 +1163,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// delimiter prefix. Failure links make the fallback linear in the input.
     fn delimiter_overlap(
         &self,
-        plan: &MacroPlan<G>,
+        plan: &MacroPlan,
         delimiter: MacroDelimiter,
         failure: &[u32],
         prefix_len: usize,
@@ -1189,10 +1185,10 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn check_argument_paragraph(
         &mut self,
-        delivery: &HotCommand<G>,
+        delivery: &HotCommand,
         paragraph_token: Option<TokenWord>,
         flags: MeaningFlags,
-        partial: Option<&MacroArgumentWriter<G>>,
+        partial: Option<&MacroArgumentWriter>,
     ) -> Result<(), CommandError> {
         if self.eof_recovered_while_matching && delivery.is_effective_paragraph() {
             // TeX82 §23 calls `check_outer_validity` after source EOF and
@@ -1239,8 +1235,8 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn strip_argument_outer_group(
         &mut self,
-        mut buffer: MacroArgumentWriter<G>,
-    ) -> Result<MacroArgumentWriter<G>, CommandError> {
+        mut buffer: MacroArgumentWriter,
+    ) -> Result<MacroArgumentWriter, CommandError> {
         if buffer.facts().removable_outer_group() {
             buffer
                 .strip_outer_group()
@@ -1249,7 +1245,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         Ok(buffer)
     }
 
-    fn argument_token_count(&self, arguments: ArgumentSetId<G>) -> usize {
+    fn argument_token_count(&self, arguments: ArgumentSetId) -> usize {
         (1..=9)
             .filter_map(|slot| {
                 self.command

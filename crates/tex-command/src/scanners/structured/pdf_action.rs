@@ -1,6 +1,6 @@
 use super::*;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     fn scan_pdf_action_owned_text(&mut self) -> Result<ScannedBalancedText, CommandError> {
         self.scan_balanced_text(true)
     }

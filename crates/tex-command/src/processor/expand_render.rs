@@ -110,14 +110,14 @@ pub(super) fn page_mark(primitive: ExpandablePrimitive) -> PageMark {
     }
 }
 
-pub(crate) fn string_text<G>(state: &tex_state::CommandContext<'_, G>, token: Token) -> String {
+pub(crate) fn string_text(state: &tex_state::CommandContext<'_>, token: Token) -> String {
     let mut text = String::new();
     append_string_text(state, token, &mut text);
     text
 }
 
-pub(crate) fn append_string_text<G>(
-    state: &tex_state::CommandContext<'_, G>,
+pub(crate) fn append_string_text(
+    state: &tex_state::CommandContext<'_>,
     token: Token,
     text: &mut String,
 ) {
@@ -140,8 +140,8 @@ pub(crate) fn append_string_text<G>(
 /// This is distinct from §263's `sprint_cs` spelling used by `\show` before
 /// `=` and from §213's `\string`: named control words and `null_cs` append a
 /// space, while active characters and single nonletter control symbols do not.
-pub(crate) fn print_cs_text<G>(
-    state: &mut tex_state::CommandContext<'_, G>,
+pub(crate) fn print_cs_text(
+    state: &mut tex_state::CommandContext<'_>,
     symbol: tex_state::interner::Symbol,
 ) -> String {
     let mut text = String::new();
@@ -149,8 +149,8 @@ pub(crate) fn print_cs_text<G>(
     text
 }
 
-pub(crate) fn append_print_cs_text<G>(
-    state: &mut tex_state::CommandContext<'_, G>,
+pub(crate) fn append_print_cs_text(
+    state: &mut tex_state::CommandContext<'_>,
     symbol: tex_state::interner::Symbol,
     text: &mut String,
 ) {
@@ -179,9 +179,9 @@ pub(crate) fn append_print_cs_text<G>(
     }
 }
 
-pub(crate) fn meaning_text<G>(
-    state: &mut tex_state::CommandContext<'_, G>,
-    command: &CurrentCommand<G>,
+pub(crate) fn meaning_text(
+    state: &mut tex_state::CommandContext<'_>,
+    command: &CurrentCommand,
 ) -> String {
     let mut text = String::new();
     append_meaning_text_with_token_selector(state, command, false, &mut text);
@@ -193,18 +193,18 @@ pub(crate) fn meaning_text<G>(
 /// `\meaning` builds a string, but `\show` prints a macro or mark token list
 /// directly. Character tokens in the latter path therefore observe the live
 /// `\newlinechar` instead of always using their context-free `^^` spelling.
-pub(crate) fn selector_meaning_text<G>(
-    state: &mut tex_state::CommandContext<'_, G>,
-    command: &CurrentCommand<G>,
+pub(crate) fn selector_meaning_text(
+    state: &mut tex_state::CommandContext<'_>,
+    command: &CurrentCommand,
 ) -> String {
     let mut text = String::new();
     append_meaning_text_with_token_selector(state, command, true, &mut text);
     text
 }
 
-fn append_meaning_text_with_token_selector<G>(
-    state: &mut tex_state::CommandContext<'_, G>,
-    command: &CurrentCommand<G>,
+fn append_meaning_text_with_token_selector(
+    state: &mut tex_state::CommandContext<'_>,
+    command: &CurrentCommand,
     active_selector: bool,
     text: &mut String,
 ) {
@@ -327,8 +327,8 @@ fn append_meaning_text_with_token_selector<G>(
     }
 }
 
-pub(crate) fn append_meaning_token_words<G>(
-    state: &tex_state::CommandContext<'_, G>,
+pub(crate) fn append_meaning_token_words(
+    state: &tex_state::CommandContext<'_>,
     tokens: impl IntoIterator<Item = tex_state::token::TokenWord>,
     active_selector: bool,
     text: &mut String,
@@ -368,18 +368,18 @@ pub(crate) fn append_meaning_token_words<G>(
 
 /// The copyable portion of a delivered command needed by TeX82 §298.
 ///
-/// This is captured from `CurrentCommand<G>`, not reconstructed from `Meaning`,
+/// This is captured from `CurrentCommand`, not reconstructed from `Meaning`,
 /// so the delivered control-sequence identity remains available across the
 /// executor's transactional scan/apply seam.
 #[derive(Debug, Eq, PartialEq)]
-pub struct PrintCommand<G> {
-    meaning: ResolvedMeaning<G>,
+pub struct PrintCommand {
+    meaning: ResolvedMeaning,
     control_sequence: Option<tex_state::interner::Symbol>,
 }
 
-impl<G> PrintCommand<G> {
+impl PrintCommand {
     #[must_use]
-    pub fn from_current(command: &CurrentCommand<G>) -> Self {
+    pub fn from_current(command: &CurrentCommand) -> Self {
         Self {
             meaning: command.meaning(),
             control_sequence: command.control_sequence(),
@@ -390,7 +390,7 @@ impl<G> PrintCommand<G> {
     /// owner.  Tracing is an explicit observer boundary; it must not force a
     /// `HotCommand -> CurrentCommand` bridge just to render `cur_cmd`/`cur_chr`.
     #[must_use]
-    pub(crate) fn from_hot(command: &HotCommand<G>) -> Self {
+    pub(crate) fn from_hot(command: &HotCommand) -> Self {
         Self {
             meaning: command.resolved_meaning(),
             control_sequence: command.control_sequence(),
@@ -398,12 +398,12 @@ impl<G> PrintCommand<G> {
     }
 
     #[must_use]
-    pub(crate) fn meaning(&self) -> ResolvedMeaning<G> {
+    pub(crate) fn meaning(&self) -> ResolvedMeaning {
         self.meaning
     }
 }
 
-impl<G> Clone for PrintCommand<G> {
+impl Clone for PrintCommand {
     fn clone(&self) -> Self {
         Self {
             meaning: self.meaning,
@@ -420,19 +420,16 @@ impl<G> Clone for PrintCommand<G> {
 /// a primitive prints the primitive, while aliases of character commands keep
 /// their character command class.
 #[must_use]
-pub fn print_cmd_chr_text<G>(
-    state: &tex_state::CommandContext<'_, G>,
-    command: PrintCommand<G>,
-) -> String {
+pub fn print_cmd_chr_text(state: &tex_state::CommandContext<'_>, command: PrintCommand) -> String {
     let mut text = String::new();
     append_print_cmd_chr_text(state, command, &mut text);
     text
 }
 
 /// Appends TeX82 §298's `print_cmd_chr` representation to caller-owned text.
-pub fn append_print_cmd_chr_text<G>(
-    state: &tex_state::CommandContext<'_, G>,
-    command: PrintCommand<G>,
+pub fn append_print_cmd_chr_text(
+    state: &tex_state::CommandContext<'_>,
+    command: PrintCommand,
     text: &mut String,
 ) {
     if let ResolvedMeaning::Macro { flags, .. } = command.meaning {
@@ -505,8 +502,8 @@ pub fn append_print_cmd_chr_text<G>(
     }
 }
 
-fn append_escaped_index<G>(
-    state: &tex_state::CommandContext<'_, G>,
+fn append_escaped_index(
+    state: &tex_state::CommandContext<'_>,
     name: &str,
     index: u16,
     text: &mut String,
@@ -515,9 +512,9 @@ fn append_escaped_index<G>(
     write!(text, "{index}").expect("writing to String cannot fail");
 }
 
-fn append_print_command_control_sequence_text<G>(
-    state: &tex_state::CommandContext<'_, G>,
-    command: PrintCommand<G>,
+fn append_print_command_control_sequence_text(
+    state: &tex_state::CommandContext<'_>,
+    command: PrintCommand,
     meaning: Meaning,
     text: &mut String,
 ) {
@@ -531,9 +528,9 @@ fn append_print_command_control_sequence_text<G>(
     }
 }
 
-fn append_meaning_control_sequence_text<G>(
-    state: &tex_state::CommandContext<'_, G>,
-    command: &CurrentCommand<G>,
+fn append_meaning_control_sequence_text(
+    state: &tex_state::CommandContext<'_>,
+    command: &CurrentCommand,
     meaning: Meaning,
     text: &mut String,
 ) {
@@ -610,18 +607,14 @@ fn append_printable_character_text(ch: char, text: &mut String) {
 /// range, which is why the prefix is conditional rather than a hard-coded
 /// backslash.
 #[must_use]
-pub fn print_esc_text<G>(state: &tex_state::CommandContext<'_, G>, name: &str) -> String {
+pub fn print_esc_text(state: &tex_state::CommandContext<'_>, name: &str) -> String {
     let mut text = String::with_capacity(name.len() + 1);
     append_print_esc_text(state, name, &mut text);
     text
 }
 
 /// Appends TeX82 §63's `print_esc` representation.
-pub fn append_print_esc_text<G>(
-    state: &tex_state::CommandContext<'_, G>,
-    name: &str,
-    text: &mut String,
-) {
+pub fn append_print_esc_text(state: &tex_state::CommandContext<'_>, name: &str, text: &mut String) {
     if let Ok(escape) = u8::try_from(state.untracked_int_param(IntParam::ESCAPE_CHAR)) {
         text.push(char::from(escape));
     }
@@ -633,15 +626,15 @@ pub fn append_print_esc_text<G>(
 /// Diagnostics use this same renderer as `\meaning`; consequently Rust enum
 /// spellings cannot leak into ordinary terminal or transcript output.
 #[must_use]
-pub fn command_token_text<G>(state: &mut tex_state::CommandContext<'_, G>, token: Token) -> String {
+pub fn command_token_text(state: &mut tex_state::CommandContext<'_>, token: Token) -> String {
     let mut text = String::new();
     append_command_token_text(state, token, &mut text);
     text
 }
 
 /// Appends TeX82 §298's representation for a delivered token.
-pub fn append_command_token_text<G>(
-    state: &mut tex_state::CommandContext<'_, G>,
+pub fn append_command_token_text(
+    state: &mut tex_state::CommandContext<'_>,
     token: Token,
     text: &mut String,
 ) {
@@ -671,8 +664,8 @@ pub fn append_command_token_text<G>(
 /// character and catcode table. The returned value owns no token-list handle,
 /// so it remains stable when the host replays the enclosing command from a
 /// full checkpoint.
-pub(crate) fn token_slice_string_text<G>(
-    state: &mut tex_state::CommandContext<'_, G>,
+pub(crate) fn token_slice_string_text(
+    state: &mut tex_state::CommandContext<'_>,
     tokens: &[Token],
 ) -> String {
     let mut text = String::new();
@@ -686,17 +679,14 @@ pub(crate) fn token_slice_string_text<G>(
 /// TeX82's `show_token_list` representation used by `\\meaning` distinguishes
 /// a printed control word from following letter tokens with one space.  That
 /// delimiter belongs to the rendered definition, not to source input.
-pub(crate) fn token_list_token_text<G>(
-    state: &tex_state::CommandContext<'_, G>,
-    token: Token,
-) -> String {
+pub(crate) fn token_list_token_text(state: &tex_state::CommandContext<'_>, token: Token) -> String {
     let mut text = String::new();
     append_token_list_token_text(state, token, &mut text);
     text
 }
 
-pub(crate) fn append_token_list_token_text<G>(
-    state: &tex_state::CommandContext<'_, G>,
+pub(crate) fn append_token_list_token_text(
+    state: &tex_state::CommandContext<'_>,
     token: Token,
     text: &mut String,
 ) {

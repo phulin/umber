@@ -8,7 +8,7 @@ use super::{
 };
 
 /// Installs TeX82's enum-backed unexpandable primitive meanings.
-pub fn install_tex82_unexpandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn install_tex82_unexpandable_primitives(universe: &mut Universe) {
     configure_generated(
         universe,
         true,
@@ -25,8 +25,8 @@ pub fn install_tex82_unexpandable_primitives<G>(universe: &mut Universe<G>) {
 }
 
 /// Registers TeX82's enum-backed primitive meanings without shadowing a format.
-pub fn register_tex82_unexpandable_primitives<G>(
-    universe: &mut Universe<G>,
+pub fn register_tex82_unexpandable_primitives(
+    universe: &mut Universe,
 ) -> Result<(), tex_state::FormatError> {
     let nullfont_identifier = universe
         .command_context()
@@ -58,7 +58,7 @@ pub fn register_tex82_unexpandable_primitives<G>(
 }
 
 /// Installs e-TeX's enum-backed unexpandable primitive meanings.
-pub fn install_etex_unexpandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn install_etex_unexpandable_primitives(universe: &mut Universe) {
     configure_generated(
         universe,
         true,
@@ -69,7 +69,7 @@ pub fn install_etex_unexpandable_primitives<G>(universe: &mut Universe<G>) {
 }
 
 /// Registers e-TeX's enum-backed primitive meanings without shadowing a format.
-pub fn register_etex_unexpandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn register_etex_unexpandable_primitives(universe: &mut Universe) {
     configure_generated(
         universe,
         false,
@@ -80,7 +80,7 @@ pub fn register_etex_unexpandable_primitives<G>(universe: &mut Universe<G>) {
 }
 
 /// Installs pdfTeX's enum-backed unexpandable primitive meanings.
-pub fn install_pdftex_unexpandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn install_pdftex_unexpandable_primitives(universe: &mut Universe) {
     configure_generated(
         universe,
         true,
@@ -94,7 +94,7 @@ pub fn install_pdftex_unexpandable_primitives<G>(universe: &mut Universe<G>) {
 }
 
 /// Registers pdfTeX's enum-backed primitive meanings without shadowing a format.
-pub fn register_pdftex_unexpandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn register_pdftex_unexpandable_primitives(universe: &mut Universe) {
     configure_generated(
         universe,
         false,
@@ -108,17 +108,17 @@ pub fn register_pdftex_unexpandable_primitives<G>(universe: &mut Universe<G>) {
 }
 
 /// Installs TeX82's expandable primitive meanings for a fresh INITEX state.
-pub fn install_tex82_expandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn install_tex82_expandable_primitives(universe: &mut Universe) {
     install_parameter_defaults(universe, PrimitiveProfile::Tex82);
     configure_tex82_expandable_primitives(universe, true);
 }
 
 /// Reconstructs TeX82's immutable primitive lookup table after format load.
-pub fn register_tex82_expandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn register_tex82_expandable_primitives(universe: &mut Universe) {
     configure_tex82_expandable_primitives(universe, false);
 }
 
-fn configure_tex82_expandable_primitives<G>(universe: &mut Universe<G>, install: bool) {
+fn configure_tex82_expandable_primitives(universe: &mut Universe, install: bool) {
     configure_generated(
         universe,
         install,
@@ -128,17 +128,17 @@ fn configure_tex82_expandable_primitives<G>(universe: &mut Universe<G>, install:
 }
 
 /// Installs e-TeX 2.6's expandable primitive meanings for a fresh INITEX state.
-pub fn install_etex_expandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn install_etex_expandable_primitives(universe: &mut Universe) {
     install_parameter_defaults(universe, PrimitiveProfile::Etex26);
     configure_etex_expandable_primitives(universe, true);
 }
 
 /// Reconstructs e-TeX 2.6's immutable primitive lookup table after format load.
-pub fn register_etex_expandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn register_etex_expandable_primitives(universe: &mut Universe) {
     configure_etex_expandable_primitives(universe, false);
 }
 
-fn configure_etex_expandable_primitives<G>(universe: &mut Universe<G>, install: bool) {
+fn configure_etex_expandable_primitives(universe: &mut Universe, install: bool) {
     configure_generated(
         universe,
         install,
@@ -150,16 +150,16 @@ fn configure_etex_expandable_primitives<G>(universe: &mut Universe<G>, install: 
 
 /// Installs expandable primitives required by Umber's supported LaTeX
 /// compatibility profile but not provided by e-TeX 2.6 itself.
-pub fn install_latex_expandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn install_latex_expandable_primitives(universe: &mut Universe) {
     configure_latex_expandable_primitives(universe, true);
 }
 
 /// Reconstructs the LaTeX compatibility primitive table after format load.
-pub fn register_latex_expandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn register_latex_expandable_primitives(universe: &mut Universe) {
     configure_latex_expandable_primitives(universe, false);
 }
 
-fn configure_latex_expandable_primitives<G>(universe: &mut Universe<G>, install: bool) {
+fn configure_latex_expandable_primitives(universe: &mut Universe, install: bool) {
     configure_generated(
         universe,
         install,
@@ -169,17 +169,17 @@ fn configure_latex_expandable_primitives<G>(universe: &mut Universe<G>, install:
 }
 
 /// Installs pdfTeX 1.40.29's implemented expandable identity surface.
-pub fn install_pdftex_expandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn install_pdftex_expandable_primitives(universe: &mut Universe) {
     install_parameter_defaults(universe, PrimitiveProfile::Pdftex14029);
     configure_pdftex_expandable_primitives(universe, true);
 }
 
 /// Reconstructs pdfTeX 1.40.29's expandable primitive lookup table after a format load.
-pub fn register_pdftex_expandable_primitives<G>(universe: &mut Universe<G>) {
+pub fn register_pdftex_expandable_primitives(universe: &mut Universe) {
     configure_pdftex_expandable_primitives(universe, false);
 }
 
-fn configure_pdftex_expandable_primitives<G>(universe: &mut Universe<G>, install: bool) {
+fn configure_pdftex_expandable_primitives(universe: &mut Universe, install: bool) {
     configure_generated(
         universe,
         install,
@@ -191,7 +191,7 @@ fn configure_pdftex_expandable_primitives<G>(universe: &mut Universe<G>, install
     });
 }
 
-fn configure_parameters<G>(universe: &mut Universe<G>, install: bool, profile: PrimitiveProfile) {
+fn configure_parameters(universe: &mut Universe, install: bool, profile: PrimitiveProfile) {
     if install {
         install_parameter_defaults(universe, profile);
     }
@@ -200,7 +200,7 @@ fn configure_parameters<G>(universe: &mut Universe<G>, install: bool, profile: P
     }
 }
 
-fn install_parameter_defaults<G>(universe: &mut Universe<G>, profile: PrimitiveProfile) {
+fn install_parameter_defaults(universe: &mut Universe, profile: PrimitiveProfile) {
     let state_profile = match profile {
         PrimitiveProfile::Tex82 => tex_state::FreshParameterProfile::Tex82,
         PrimitiveProfile::Etex26 => tex_state::FreshParameterProfile::Etex26,
@@ -212,8 +212,8 @@ fn install_parameter_defaults<G>(universe: &mut Universe<G>, profile: PrimitiveP
         .expect("fresh primitive profiles install after the TeX82 base");
 }
 
-fn configure_specials<G>(
-    universe: &mut Universe<G>,
+fn configure_specials(
+    universe: &mut Universe,
     install: bool,
     profile: PrimitiveProfile,
     include: impl Fn(&str) -> bool,
@@ -228,7 +228,7 @@ fn configure_specials<G>(
     }
 }
 
-fn configure_nullfont<G>(universe: &mut Universe<G>, install: bool, meaning: Meaning) {
+fn configure_nullfont(universe: &mut Universe, install: bool, meaning: Meaning) {
     // TeX82 §§259/1334 count the ordinary primitive's hash entry even though
     // §222 also gives `frozen_null_font` a fixed alias with the same spelling.
     universe.register_primitive_meaning("nullfont", meaning);
@@ -262,7 +262,7 @@ fn configure_nullfont<G>(universe: &mut Universe<G>, install: bool, meaning: Mea
 /// Registers TeX82's inaccessible outer `\endwrite` sentinel. Its macro
 /// handles are store-local, so the catalogue owns the spelling and policy
 /// while this installation seam constructs the meaning in the target store.
-fn configure_write_stopper<G>(universe: &mut Universe<G>) {
+fn configure_write_stopper(universe: &mut Universe) {
     if universe.primitive_token("endwrite").is_some() {
         return;
     }
@@ -275,7 +275,7 @@ fn configure_write_stopper<G>(universe: &mut Universe<G>) {
     );
 }
 
-fn configure_primitive<G>(universe: &mut Universe<G>, install: bool, name: &str, meaning: Meaning) {
+fn configure_primitive(universe: &mut Universe, install: bool, name: &str, meaning: Meaning) {
     if install {
         universe.install_primitive_meaning(name, meaning);
     } else {
@@ -286,8 +286,8 @@ fn configure_primitive<G>(universe: &mut Universe<G>, install: bool, name: &str,
 #[cfg(test)]
 mod tests;
 
-fn configure_generated<G>(
-    universe: &mut Universe<G>,
+fn configure_generated(
+    universe: &mut Universe,
     install: bool,
     profile: PrimitiveProfile,
     expansion: ExpansionClass,

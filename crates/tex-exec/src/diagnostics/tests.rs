@@ -5,7 +5,7 @@ use tex_state::world::{EffectRecord, PrintSink};
 
 use super::ExecutionDiagnosticContext;
 
-fn writes<G>(universe: &tex_state::Universe<G>) -> Vec<(PrintSink, String)> {
+fn writes(universe: &tex_state::Universe) -> Vec<(PrintSink, String)> {
     universe
         .world()
         .effect_records()

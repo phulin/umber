@@ -430,7 +430,7 @@ impl EngineMode {
     /// `\nonstopmode` is what a host with no terminal passes on the command
     /// line, and is the same thing this crate's `-interaction=nonstopmode`
     /// reference captures run under.
-    pub fn prepare_fresh<G>(self, stores: &mut Universe<G>) {
+    pub fn prepare_fresh(self, stores: &mut Universe) {
         stores.set_interaction_mode(tex_state::InteractionMode::Nonstop);
         match self {
             Self::Tex82 => prepare_run_stores(stores),
@@ -445,7 +445,7 @@ impl EngineMode {
     ///
     /// Unlike [`Self::prepare_fresh`], this preserves TeX82's initial
     /// category-code table while the format source is tokenized.
-    pub fn prepare_initex<G>(self, stores: &mut Universe<G>) {
+    pub fn prepare_initex(self, stores: &mut Universe) {
         // Same non-interactive host as [`Self::prepare_fresh`].
         stores.set_interaction_mode(tex_state::InteractionMode::Nonstop);
         crate::prepare_initex_stores(stores);
@@ -472,10 +472,7 @@ impl EngineMode {
     }
 
     /// Restores driver-owned primitive implementations after a format load.
-    pub fn install_after_format<G>(
-        self,
-        stores: &mut Universe<G>,
-    ) -> Result<(), tex_state::FormatError> {
+    pub fn install_after_format(self, stores: &mut Universe) -> Result<(), tex_state::FormatError> {
         match self {
             Self::Tex82 => {
                 tex_exec::register_unexpandable_primitives(stores)?;

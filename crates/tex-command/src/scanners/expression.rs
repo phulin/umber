@@ -49,7 +49,7 @@ impl ExpressionKind {
         }
     }
 
-    fn zero<G>(self) -> ExpressionValue<G> {
+    fn zero(self) -> ExpressionValue {
         match self {
             Self::Integer | Self::Dimension => ExpressionValue::Number(0),
             Self::Glue | Self::MuGlue => ExpressionValue::Glue(ExpressionGlue::ZERO),
@@ -58,26 +58,26 @@ impl ExpressionKind {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct ExpressionGlue<G> {
+pub(crate) struct ExpressionGlue {
     width: i64,
     stretch: i64,
     stretch_order: Order,
     shrink: i64,
     shrink_order: Order,
-    identity: Option<GlueId<G>>,
+    identity: Option<GlueId>,
     source_register: Option<(bool, u16)>,
     shared_zero: bool,
 }
 
-impl<G> Clone for ExpressionGlue<G> {
+impl Clone for ExpressionGlue {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for ExpressionGlue<G> {}
+impl Copy for ExpressionGlue {}
 
-impl<G> ExpressionGlue<G> {
+impl ExpressionGlue {
     const ZERO: Self = Self {
         width: 0,
         stretch: 0,
@@ -91,7 +91,7 @@ impl<G> ExpressionGlue<G> {
 
     fn from_spec(
         spec: GlueSpec,
-        identity: Option<GlueId<G>>,
+        identity: Option<GlueId>,
         source_register: Option<(bool, u16)>,
         shared_zero: bool,
     ) -> Self {
@@ -130,20 +130,20 @@ impl<G> ExpressionGlue<G> {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum ExpressionValue<G> {
+pub(crate) enum ExpressionValue {
     Number(i64),
-    Glue(ExpressionGlue<G>),
+    Glue(ExpressionGlue),
 }
 
-impl<G> Clone for ExpressionValue<G> {
+impl Clone for ExpressionValue {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for ExpressionValue<G> {}
+impl Copy for ExpressionValue {}
 
-impl<G> ExpressionValue<G> {
+impl ExpressionValue {
     fn integer(self) -> i64 {
         let Self::Number(value) = self else {
             unreachable!("e-TeX expression multipliers are integer-valued")
@@ -169,25 +169,25 @@ impl ExpressionOperator {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct ExpressionFrame<G> {
+pub(crate) struct ExpressionFrame {
     kind: ExpressionKind,
     expression_operator: ExpressionOperator,
-    expression: ExpressionValue<G>,
+    expression: ExpressionValue,
     term_operator: ExpressionOperator,
-    term: ExpressionValue<G>,
+    term: ExpressionValue,
     scale_numerator: i64,
     factor_negative: bool,
 }
 
-impl<G> Clone for ExpressionFrame<G> {
+impl Clone for ExpressionFrame {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for ExpressionFrame<G> {}
+impl Copy for ExpressionFrame {}
 
-impl<G> ExpressionFrame<G> {
+impl ExpressionFrame {
     fn new(kind: ExpressionKind) -> Self {
         Self {
             kind,
@@ -210,13 +210,13 @@ impl<G> ExpressionFrame<G> {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum ExpressionPhase<G> {
+pub(crate) enum ExpressionPhase {
     FactorLeading,
     FactorScalar,
-    Operator { factor: ExpressionValue<G> },
+    Operator { factor: ExpressionValue },
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// e-TeX 2.6 `scan_expr`, from the already-delivered expression primitive
     /// through its committed typed result (etex.ch [53a.4945--5360]).
     pub(crate) fn scan_expression_primitive(
@@ -281,7 +281,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     fn scan_expression(
         &mut self,
         kind: ExpressionKind,
-    ) -> Result<(ExpressionValue<G>, bool), CommandError> {
+    ) -> Result<(ExpressionValue, bool), CommandError> {
         let stack_mark = self.command.scratch.expression_stack_len();
         let mut frame = ExpressionFrame::new(kind);
         let mut overflow = false;
@@ -500,7 +500,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         Ok(())
     }
 
-    fn observe_expression(&mut self, kind: ExpressionKind, value: ExpressionValue<G>) {
+    fn observe_expression(&mut self, kind: ExpressionKind, value: ExpressionValue) {
         let value = match value {
             ExpressionValue::Number(value) => match kind {
                 ExpressionKind::Integer => ObservationValue::Integer(value),
@@ -516,7 +516,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 }
 
-fn is_other_character<G>(command: &CurrentCommand<G>, expected: char) -> bool {
+fn is_other_character(command: &CurrentCommand, expected: char) -> bool {
     matches!(
         static_meaning(command.meaning()),
         Meaning::CharToken {
@@ -526,19 +526,19 @@ fn is_other_character<G>(command: &CurrentCommand<G>, expected: char) -> bool {
     )
 }
 
-fn static_meaning<G>(meaning: ResolvedMeaning<G>) -> Meaning {
+fn static_meaning(meaning: ResolvedMeaning) -> Meaning {
     match meaning {
         ResolvedMeaning::Static(meaning) => meaning,
         ResolvedMeaning::Macro { .. } => Meaning::Undefined,
     }
 }
 
-fn validate_factor<G>(
-    factor: ExpressionValue<G>,
+fn validate_factor(
+    factor: ExpressionValue,
     kind: ExpressionKind,
     term_operator: ExpressionOperator,
     overflow: &mut bool,
-) -> ExpressionValue<G> {
+) -> ExpressionValue {
     let limit = if term_operator.continues_term() {
         INTEGER_LIMIT
     } else {
@@ -557,7 +557,7 @@ fn validate_factor<G>(
     }
 }
 
-fn negate_value<G>(value: ExpressionValue<G>) -> ExpressionValue<G> {
+fn negate_value(value: ExpressionValue) -> ExpressionValue {
     match value {
         ExpressionValue::Number(value) => ExpressionValue::Number(value.saturating_neg()),
         ExpressionValue::Glue(mut value) => {
@@ -581,9 +581,9 @@ fn bounded_number(value: i64, limit: i64, overflow: &mut bool) -> i64 {
     }
 }
 
-fn apply_factor<G>(
-    frame: &mut ExpressionFrame<G>,
-    factor: ExpressionValue<G>,
+fn apply_factor(
+    frame: &mut ExpressionFrame,
+    factor: ExpressionValue,
     mut operator: ExpressionOperator,
     overflow: &mut bool,
 ) -> ExpressionOperator {
@@ -629,7 +629,7 @@ fn apply_factor<G>(
     operator
 }
 
-fn evaluate_term<G>(frame: &mut ExpressionFrame<G>, next: ExpressionOperator, overflow: &mut bool) {
+fn evaluate_term(frame: &mut ExpressionFrame, next: ExpressionOperator, overflow: &mut bool) {
     frame.expression = match frame.expression_operator {
         ExpressionOperator::None => frame.term,
         ExpressionOperator::Add => {
@@ -646,13 +646,13 @@ fn evaluate_term<G>(frame: &mut ExpressionFrame<G>, next: ExpressionOperator, ov
     frame.expression_operator = next;
 }
 
-fn add_value<G>(
-    left: ExpressionValue<G>,
-    right: ExpressionValue<G>,
+fn add_value(
+    left: ExpressionValue,
+    right: ExpressionValue,
     subtract: bool,
     kind: ExpressionKind,
     overflow: &mut bool,
-) -> ExpressionValue<G> {
+) -> ExpressionValue {
     match (left, right) {
         (ExpressionValue::Number(left), ExpressionValue::Number(right)) => {
             let right = if subtract { -right } else { right };
@@ -712,46 +712,46 @@ fn add_ordered_component(
     }
 }
 
-fn multiply_value<G>(
-    value: ExpressionValue<G>,
+fn multiply_value(
+    value: ExpressionValue,
     factor: i64,
     kind: ExpressionKind,
     overflow: &mut bool,
-) -> ExpressionValue<G> {
+) -> ExpressionValue {
     map_components(value, kind.limit(), overflow, |component, limit| {
         bounded_i128(i128::from(component) * i128::from(factor), limit)
     })
 }
 
-fn divide_value<G>(
-    value: ExpressionValue<G>,
+fn divide_value(
+    value: ExpressionValue,
     divisor: i64,
     kind: ExpressionKind,
     overflow: &mut bool,
-) -> ExpressionValue<G> {
+) -> ExpressionValue {
     map_components(value, kind.limit(), overflow, |component, limit| {
         rounded_fraction(component, 1, divisor, limit)
     })
 }
 
-fn scale_value<G>(
-    value: ExpressionValue<G>,
+fn scale_value(
+    value: ExpressionValue,
     numerator: i64,
     denominator: i64,
     kind: ExpressionKind,
     overflow: &mut bool,
-) -> ExpressionValue<G> {
+) -> ExpressionValue {
     map_components(value, kind.limit(), overflow, |component, limit| {
         rounded_fraction(component, numerator, denominator, limit)
     })
 }
 
-fn map_components<G>(
-    value: ExpressionValue<G>,
+fn map_components(
+    value: ExpressionValue,
     number_limit: i64,
     overflow: &mut bool,
     mut map: impl FnMut(i64, i64) -> Option<i64>,
-) -> ExpressionValue<G> {
+) -> ExpressionValue {
     let mut apply = |value, limit| match map(value, limit) {
         Some(value) => value,
         None => {
@@ -799,7 +799,7 @@ fn rounded_fraction(value: i64, numerator: i64, denominator: i64, limit: i64) ->
     bounded_i128(quotient, limit)
 }
 
-fn expression_internal_value<G>(kind: ExpressionKind, value: ExpressionValue<G>) -> InternalValue {
+fn expression_internal_value(kind: ExpressionKind, value: ExpressionValue) -> InternalValue {
     match (kind, value) {
         (ExpressionKind::Integer, ExpressionValue::Number(value)) => {
             InternalValue::Integer(i32::try_from(value).expect("checked integer fits i32"))

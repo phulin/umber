@@ -208,18 +208,18 @@ pub enum GroupRestorationFontRuntimeCell {
 /// The value is owned and contains no borrow or coarse owner. Generation
 /// coordinates are deliberately retained because the executor consumes the
 /// value synchronously under the same [`crate::CommandContext`].
-pub enum GroupRestorationValue<G> {
-    Meaning(ResolvedMeaning<G>),
+pub enum GroupRestorationValue {
+    Meaning(ResolvedMeaning),
     Integer(i32),
     Dimension(Scaled),
-    TokenList(Option<TokenListId<G>>),
-    Glue(Option<GlueId<G>>),
+    TokenList(Option<TokenListId>),
+    Glue(Option<GlueId>),
     NodeList(Option<DurableNodeMetadata>),
     Font(FontId),
     Code(i64),
 }
 
-impl<G> Clone for GroupRestorationValue<G> {
+impl Clone for GroupRestorationValue {
     fn clone(&self) -> Self {
         match self {
             Self::Meaning(value) => Self::Meaning(*value),
@@ -234,7 +234,7 @@ impl<G> Clone for GroupRestorationValue<G> {
     }
 }
 
-impl<G> core::fmt::Debug for GroupRestorationValue<G> {
+impl core::fmt::Debug for GroupRestorationValue {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Meaning(value) => value.fmt(formatter),
@@ -252,7 +252,7 @@ impl<G> core::fmt::Debug for GroupRestorationValue<G> {
     }
 }
 
-impl<G> PartialEq for GroupRestorationValue<G> {
+impl PartialEq for GroupRestorationValue {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Meaning(left), Self::Meaning(right)) => left == right,
@@ -268,7 +268,7 @@ impl<G> PartialEq for GroupRestorationValue<G> {
     }
 }
 
-impl<G> Eq for GroupRestorationValue<G> {}
+impl Eq for GroupRestorationValue {}
 
 /// Whether TeX restored the saved word or retained a later global word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -313,27 +313,27 @@ impl GroupRestorationTraceState {
 
 /// One entry in TeX82 §283's top-down `unsave` restoration order.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GroupRestorationEntry<G> {
+pub struct GroupRestorationEntry {
     cell: GroupRestorationCell,
-    saved: GroupRestorationValue<G>,
-    live: GroupRestorationValue<G>,
+    saved: GroupRestorationValue,
+    live: GroupRestorationValue,
     outcome: GroupRestorationOutcome,
     trace: GroupRestorationTraceState,
 }
 
-impl<G> GroupRestorationEntry<G> {
+impl GroupRestorationEntry {
     #[must_use]
     pub const fn cell(&self) -> GroupRestorationCell {
         self.cell
     }
 
     #[must_use]
-    pub fn saved_value(&self) -> GroupRestorationValue<G> {
+    pub fn saved_value(&self) -> GroupRestorationValue {
         self.saved.clone()
     }
 
     #[must_use]
-    pub fn live_value(&self) -> GroupRestorationValue<G> {
+    pub fn live_value(&self) -> GroupRestorationValue {
         self.live.clone()
     }
 
@@ -353,35 +353,35 @@ impl<G> GroupRestorationEntry<G> {
 /// Consumers render these restorations synchronously within the producing
 /// generation, before replaying the group's `\aftergroup` input.
 #[derive(Debug, Eq, PartialEq)]
-pub struct GroupRestorations<G> {
+pub struct GroupRestorations {
     frame: GroupFrame,
-    entries: Vec<GroupRestorationEntry<G>>,
+    entries: Vec<GroupRestorationEntry>,
 }
 
-impl<G> GroupRestorations<G> {
+impl GroupRestorations {
     #[must_use]
     pub const fn frame(&self) -> GroupFrame {
         self.frame
     }
 
     #[must_use]
-    pub fn entries(&self) -> &[GroupRestorationEntry<G>] {
+    pub fn entries(&self) -> &[GroupRestorationEntry] {
         &self.entries
     }
 }
 
 /// One packed scalar or typed generation coordinate stored by a bank/journal.
-pub(crate) enum StateWord<G> {
-    Meaning(MeaningWord<G>),
+pub(crate) enum StateWord {
+    Meaning(MeaningWord),
     Integer(i32),
     Dimension(Scaled),
-    TokenList(Option<TokenListId<G>>),
-    Glue(Option<GlueId<G>>),
+    TokenList(Option<TokenListId>),
+    Glue(Option<GlueId>),
     Font(FontId),
     Code(i64),
 }
 
-impl<G> Clone for StateWord<G> {
+impl Clone for StateWord {
     fn clone(&self) -> Self {
         match self {
             Self::Meaning(value) => Self::Meaning(*value),
@@ -395,7 +395,7 @@ impl<G> Clone for StateWord<G> {
     }
 }
 
-impl<G> core::fmt::Debug for StateWord<G> {
+impl core::fmt::Debug for StateWord {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Meaning(value) => value.fmt(formatter),
@@ -411,7 +411,7 @@ impl<G> core::fmt::Debug for StateWord<G> {
     }
 }
 
-impl<G> PartialEq for StateWord<G> {
+impl PartialEq for StateWord {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Meaning(left), Self::Meaning(right)) => left == right,
@@ -426,7 +426,7 @@ impl<G> PartialEq for StateWord<G> {
     }
 }
 
-impl<G> Eq for StateWord<G> {}
+impl Eq for StateWord {}
 
 /// Rejected state construction, access, grouping, or restoration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -454,19 +454,19 @@ impl From<BankError> for StateError {
 }
 
 /// All eqtb-equivalent current-value banks for one revision generation.
-pub(crate) struct DenseState<G> {
+pub(crate) struct DenseState {
     owner: u64,
     /// Hot meaning words indexed directly by compact session Symbols.
-    meanings: MeaningBank<MeaningWord<G>>,
+    meanings: MeaningBank<MeaningWord>,
     counts: RegisterBank<i32>,
     dimensions: RegisterBank<Scaled>,
-    token_registers: RegisterBank<Option<TokenListId<G>>>,
-    glue_registers: RegisterBank<Option<GlueId<G>>>,
-    mu_glue_registers: RegisterBank<Option<GlueId<G>>>,
+    token_registers: RegisterBank<Option<TokenListId>>,
+    glue_registers: RegisterBank<Option<GlueId>>,
+    mu_glue_registers: RegisterBank<Option<GlueId>>,
     integer_parameters: DenseBank<i32>,
     dimension_parameters: DenseBank<Scaled>,
-    token_parameters: DenseBank<Option<TokenListId<G>>>,
-    glue_parameters: DenseBank<Option<GlueId<G>>>,
+    token_parameters: DenseBank<Option<TokenListId>>,
+    glue_parameters: DenseBank<Option<GlueId>>,
     current_font: BankCell<FontId>,
     math_family_fonts: DenseBank<FontId>,
     catcodes: PagedDenseBank<i64>,
@@ -477,24 +477,24 @@ pub(crate) struct DenseState<G> {
     delcodes: PagedDenseBank<i64>,
     font_runtime: FontRuntimeBank,
     fresh_parameter_profiles: u8,
-    journal: Option<SaveJournal<G>>,
+    journal: Option<SaveJournal>,
     groups: Vec<GroupFrame>,
     next_group_lineage: u64,
     mutation_version: u64,
     reachable_state_identity_enabled: bool,
 }
 
-struct DenseStateSnapshot<G> {
-    meanings: MeaningBank<MeaningWord<G>>,
+struct DenseStateSnapshot {
+    meanings: MeaningBank<MeaningWord>,
     counts: RegisterBank<i32>,
     dimensions: RegisterBank<Scaled>,
-    token_registers: RegisterBank<Option<TokenListId<G>>>,
-    glue_registers: RegisterBank<Option<GlueId<G>>>,
-    mu_glue_registers: RegisterBank<Option<GlueId<G>>>,
+    token_registers: RegisterBank<Option<TokenListId>>,
+    glue_registers: RegisterBank<Option<GlueId>>,
+    mu_glue_registers: RegisterBank<Option<GlueId>>,
     integer_parameters: DenseBank<i32>,
     dimension_parameters: DenseBank<Scaled>,
-    token_parameters: DenseBank<Option<TokenListId<G>>>,
-    glue_parameters: DenseBank<Option<GlueId<G>>>,
+    token_parameters: DenseBank<Option<TokenListId>>,
+    glue_parameters: DenseBank<Option<GlueId>>,
     current_font: BankCell<FontId>,
     math_family_fonts: DenseBank<FontId>,
     catcodes: PagedDenseBank<i64>,
@@ -511,12 +511,12 @@ struct DenseStateSnapshot<G> {
 
 /// Copy-on-write snapshot of one generation's dense TeX state.
 #[doc(hidden)]
-pub struct DenseStateCheckpoint<G> {
+pub struct DenseStateCheckpoint {
     owner: u64,
-    snapshot: Arc<DenseStateSnapshot<G>>,
+    snapshot: Arc<DenseStateSnapshot>,
 }
 
-impl<G> Clone for DenseStateCheckpoint<G> {
+impl Clone for DenseStateCheckpoint {
     fn clone(&self) -> Self {
         Self {
             owner: self.owner,
@@ -525,17 +525,17 @@ impl<G> Clone for DenseStateCheckpoint<G> {
     }
 }
 
-impl<G> core::fmt::Debug for DenseStateCheckpoint<G> {
+impl core::fmt::Debug for DenseStateCheckpoint {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("DenseStateCheckpoint(..)")
     }
 }
 
-impl<G> DenseState<G> {
+impl DenseState {
     pub(crate) fn definition_meanings_match_accepted_checkpoint(
         &self,
-        prior: &DenseStateCheckpoint<G>,
-        mut definitions_equal: impl FnMut(crate::DefinitionRef<G>, crate::DefinitionRef<G>) -> bool,
+        prior: &DenseStateCheckpoint,
+        mut definitions_equal: impl FnMut(crate::DefinitionRef, crate::DefinitionRef) -> bool,
     ) -> bool {
         if self.owner != prior.owner {
             return false;
@@ -574,19 +574,19 @@ impl<G> DenseState<G> {
         true
     }
 
-    fn journal(&self) -> &SaveJournal<G> {
+    fn journal(&self) -> &SaveJournal {
         self.journal
             .as_ref()
             .expect("dense state journal is not recursively borrowed")
     }
 
-    fn journal_mut(&mut self) -> &mut SaveJournal<G> {
+    fn journal_mut(&mut self) -> &mut SaveJournal {
         self.journal
             .as_mut()
             .expect("dense state journal is not recursively borrowed")
     }
 
-    fn capture_snapshot(&self) -> DenseStateSnapshot<G> {
+    fn capture_snapshot(&self) -> DenseStateSnapshot {
         DenseStateSnapshot {
             meanings: self.meanings.clone(),
             counts: self.counts.clone(),
@@ -613,7 +613,7 @@ impl<G> DenseState<G> {
         }
     }
 
-    fn restore_snapshot(&mut self, snapshot: &DenseStateSnapshot<G>) {
+    fn restore_snapshot(&mut self, snapshot: &DenseStateSnapshot) {
         self.meanings = snapshot.meanings.clone();
         self.counts = snapshot.counts.clone();
         self.dimensions = snapshot.dimensions.clone();
@@ -638,7 +638,7 @@ impl<G> DenseState<G> {
         self.mutation_version = snapshot.mutation_version;
     }
 
-    pub(crate) fn visit_dynamic_memory_roots(&self, mut visit: impl FnMut(DynamicMemoryRoot<G>)) {
+    pub(crate) fn visit_dynamic_memory_roots(&self, mut visit: impl FnMut(DynamicMemoryRoot)) {
         for meaning in self.meanings.values() {
             if let MeaningWord::Macro { definition, .. } = meaning {
                 visit(DynamicMemoryRoot::Definition(definition));
@@ -686,7 +686,7 @@ impl<G> DenseState<G> {
 
     pub(crate) fn capture_format_cells(
         &self,
-        mut definition_row: impl FnMut(crate::DefinitionRef<G>) -> Result<u32, String>,
+        mut definition_row: impl FnMut(crate::DefinitionRef) -> Result<u32, String>,
         _node_row: impl FnMut(DurableNodeMetadata) -> Result<u32, String>,
     ) -> Result<Vec<crate::format::schema::FormatCell>, String> {
         use crate::format::schema::{FormatCell, FormatMeaning};
@@ -804,9 +804,9 @@ impl<G> DenseState<G> {
     pub(crate) fn install_format_cells(
         &mut self,
         cells: &[crate::format::schema::FormatCell],
-        definitions: &[Option<crate::DefinitionRef<G>>],
-        token_lists: &[crate::TokenListId<G>],
-        glue_values: &[crate::GlueId<G>],
+        definitions: &[Option<crate::DefinitionRef>],
+        token_lists: &[crate::TokenListId],
+        glue_values: &[crate::GlueId],
         _node_lists: &[crate::page_node_arena::PageListId],
         fonts: &[FontId],
     ) -> Result<(), &'static str> {
@@ -966,7 +966,7 @@ impl<G> DenseState<G> {
         Self::new_with_meanings(MeaningBank::new(meaning_capacity, MeaningWord::UNDEFINED)?)
     }
 
-    fn new_with_meanings(meanings: MeaningBank<MeaningWord<G>>) -> Result<Self, StateError> {
+    fn new_with_meanings(meanings: MeaningBank<MeaningWord>) -> Result<Self, StateError> {
         let owner = NEXT_DENSE_STATE_OWNER
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 next.checked_add(1)
@@ -977,9 +977,9 @@ impl<G> DenseState<G> {
             meanings,
             counts: RegisterBank::new(zero_i32)?,
             dimensions: RegisterBank::new(zero_scaled)?,
-            token_registers: RegisterBank::new(no_token_list::<G>)?,
-            glue_registers: RegisterBank::new(no_glue::<G>)?,
-            mu_glue_registers: RegisterBank::new(no_glue::<G>)?,
+            token_registers: RegisterBank::new(no_token_list)?,
+            glue_registers: RegisterBank::new(no_glue)?,
+            mu_glue_registers: RegisterBank::new(no_glue)?,
             integer_parameters: DenseBank::fixed(PARAMETER_COUNT, 0, LEVEL_ONE)?,
             dimension_parameters: DenseBank::fixed(
                 PARAMETER_COUNT,
@@ -1033,14 +1033,14 @@ impl<G> DenseState<G> {
 
     pub(crate) fn reachable_state_identity_root(
         &self,
-        mut definition_identity: impl FnMut(crate::DefinitionRef<G>) -> Option<u64>,
+        mut definition_identity: impl FnMut(crate::DefinitionRef) -> Option<u64>,
     ) -> Option<u64> {
         if !self.reachable_state_identity_enabled {
             return None;
         }
         let mut root = crate::state_hash::SemanticMapIdentity::empty(0x636f_7265_5f65_6e76);
         let mut complete = true;
-        let mut include = |cell, word: StateWord<G>| match state_word_semantic_contribution(
+        let mut include = |cell, word: StateWord| match state_word_semantic_contribution(
             cell,
             &word,
             &mut definition_identity,
@@ -1245,20 +1245,20 @@ impl<G> DenseState<G> {
     }
 
     #[inline(always)]
-    pub(crate) fn meaning(&self, symbol: Symbol) -> Result<ResolvedMeaning<G>, StateError> {
+    pub(crate) fn meaning(&self, symbol: Symbol) -> Result<ResolvedMeaning, StateError> {
         Ok(self.meaning_word(symbol)?.resolve())
     }
 
     /// Borrows one admitted meaning row without acquiring its semantic owner.
     #[inline(always)]
-    pub(crate) fn meaning_word(&self, symbol: Symbol) -> Result<&MeaningWord<G>, StateError> {
+    pub(crate) fn meaning_word(&self, symbol: Symbol) -> Result<&MeaningWord, StateError> {
         Ok(self.meanings.get_ref(symbol.raw())?)
     }
 
     pub(crate) fn assign_meaning(
         &mut self,
         symbol: Symbol,
-        value: MeaningWord<G>,
+        value: MeaningWord,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         let index = symbol.raw();
@@ -1351,14 +1351,14 @@ impl<G> DenseState<G> {
     pub(crate) fn glue_parameter(
         &self,
         parameter: banks::GlueParam,
-    ) -> Result<Option<GlueId<G>>, StateError> {
+    ) -> Result<Option<GlueId>, StateError> {
         Ok(self.glue_parameters.get(u32::from(parameter.raw()))?.value)
     }
 
     pub(crate) fn assign_glue_parameter(
         &mut self,
         parameter: banks::GlueParam,
-        value: Option<GlueId<G>>,
+        value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         self.assign(
@@ -1371,7 +1371,7 @@ impl<G> DenseState<G> {
     pub(crate) fn assign_mu_glue_register(
         &mut self,
         index: u16,
-        value: Option<GlueId<G>>,
+        value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         self.assign(
@@ -1381,7 +1381,7 @@ impl<G> DenseState<G> {
         )
     }
 
-    pub(crate) fn mu_glue_register(&self, index: u16) -> Result<Option<GlueId<G>>, StateError> {
+    pub(crate) fn mu_glue_register(&self, index: u16) -> Result<Option<GlueId>, StateError> {
         Ok(self.mu_glue_registers.get(index)?.value)
     }
 
@@ -1407,7 +1407,7 @@ impl<G> DenseState<G> {
     }
 
     #[inline(always)]
-    pub(crate) fn token_register(&self, index: u16) -> Result<Option<TokenListId<G>>, StateError> {
+    pub(crate) fn token_register(&self, index: u16) -> Result<Option<TokenListId>, StateError> {
         Ok(self.token_registers.get(index)?.value)
     }
 
@@ -1415,14 +1415,14 @@ impl<G> DenseState<G> {
     pub(crate) fn token_parameter(
         &self,
         parameter: banks::TokParam,
-    ) -> Result<Option<TokenListId<G>>, StateError> {
+    ) -> Result<Option<TokenListId>, StateError> {
         Ok(self.token_parameters.get(u32::from(parameter.raw()))?.value)
     }
 
     pub(crate) fn assign_token_register(
         &mut self,
         index: u16,
-        value: Option<TokenListId<G>>,
+        value: Option<TokenListId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         self.assign(
@@ -1435,7 +1435,7 @@ impl<G> DenseState<G> {
     pub(crate) fn assign_token_parameter(
         &mut self,
         parameter: banks::TokParam,
-        value: Option<TokenListId<G>>,
+        value: Option<TokenListId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         self.assign(
@@ -1657,14 +1657,14 @@ impl<G> DenseState<G> {
     }
 
     #[inline(always)]
-    pub(crate) fn glue_register(&self, index: u16) -> Result<Option<GlueId<G>>, StateError> {
+    pub(crate) fn glue_register(&self, index: u16) -> Result<Option<GlueId>, StateError> {
         Ok(self.glue_registers.get(index)?.value)
     }
 
     pub(crate) fn assign_glue_register(
         &mut self,
         index: u16,
-        value: Option<GlueId<G>>,
+        value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         self.assign(
@@ -1694,7 +1694,7 @@ impl<G> DenseState<G> {
     }
 
     #[must_use = "handle the checkpoint admission result"]
-    pub(crate) fn journal_cursor(&self) -> Result<JournalCursor<G>, StateError> {
+    pub(crate) fn journal_cursor(&self) -> Result<JournalCursor, StateError> {
         if !self.checkpoint_eligible() {
             return Err(StateError::CheckpointIneligible);
         }
@@ -1702,7 +1702,7 @@ impl<G> DenseState<G> {
     }
 
     #[must_use = "handle the checkpoint admission result"]
-    pub(crate) fn capture_checkpoint(&self) -> Result<DenseStateCheckpoint<G>, StateError> {
+    pub(crate) fn capture_checkpoint(&self) -> Result<DenseStateCheckpoint, StateError> {
         if !self.checkpoint_eligible() {
             return Err(StateError::CheckpointIneligible);
         }
@@ -1802,8 +1802,8 @@ impl<G> DenseState<G> {
 
     fn restore_group_mutation(
         &mut self,
-        saved: Mutation<G>,
-        entries: &mut Vec<GroupRestorationEntry<G>>,
+        saved: Mutation,
+        entries: &mut Vec<GroupRestorationEntry>,
     ) -> Result<(), StateError> {
         let cell = saved.cell();
         let current = self.read_cell(cell)?;
@@ -1848,10 +1848,7 @@ impl<G> DenseState<G> {
     }
 
     /// Atomically restores all banks and open-group state to `checkpoint`.
-    pub(crate) fn restore(
-        &mut self,
-        checkpoint: &DenseStateCheckpoint<G>,
-    ) -> Result<(), StateError> {
+    pub(crate) fn restore(&mut self, checkpoint: &DenseStateCheckpoint) -> Result<(), StateError> {
         self.validate_restore(checkpoint)?;
         self.restore_snapshot(&checkpoint.snapshot);
         self.groups.clear();
@@ -1863,7 +1860,7 @@ impl<G> DenseState<G> {
     /// requested a resource has been discarded.
     pub(crate) fn restore_after_replay(
         &mut self,
-        checkpoint: &DenseStateCheckpoint<G>,
+        checkpoint: &DenseStateCheckpoint,
     ) -> Result<(), StateError> {
         self.validate_restore_after_replay(checkpoint)?;
         self.restore_snapshot(&checkpoint.snapshot);
@@ -1876,7 +1873,7 @@ impl<G> DenseState<G> {
     /// modifying `self`.
     pub(crate) fn fork_checkpoint(
         &self,
-        checkpoint: &DenseStateCheckpoint<G>,
+        checkpoint: &DenseStateCheckpoint,
     ) -> Result<Self, StateError> {
         self.validate_restore(checkpoint)?;
         let snapshot = &checkpoint.snapshot;
@@ -1910,7 +1907,7 @@ impl<G> DenseState<G> {
         })
     }
 
-    pub(crate) fn begin_state_transaction(&mut self) -> StateOperation<G> {
+    pub(crate) fn begin_state_transaction(&mut self) -> StateOperation {
         let group_depth = self.groups.len();
         let save_stack = self.journal().current_save_stack();
         let save_position = self.journal().current_save_position();
@@ -1931,7 +1928,7 @@ impl<G> DenseState<G> {
     /// Settles the operation's state suffix and reopens it in place at the
     /// current group coordinate, without ending the enclosing transaction.
     #[inline]
-    pub(crate) fn roll_state_transaction(&mut self, operation: &mut StateOperation<G>) {
+    pub(crate) fn roll_state_transaction(&mut self, operation: &mut StateOperation) {
         let group_depth = self.groups.len();
         let mutation_version = self.mutation_version;
         let journal = self.journal_mut();
@@ -1954,7 +1951,7 @@ impl<G> DenseState<G> {
 
     pub(crate) fn rollback_state_transaction(
         &mut self,
-        operation: &StateOperation<G>,
+        operation: &StateOperation,
     ) -> Result<(), StateError> {
         let position = operation.transaction_position();
         let suffix_len = self.journal().transaction_len();
@@ -2006,7 +2003,7 @@ impl<G> DenseState<G> {
     fn assign(
         &mut self,
         cell: StateCell,
-        value: StateWord<G>,
+        value: StateWord,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         let before = self.read_cell(cell)?;
@@ -2040,7 +2037,7 @@ impl<G> DenseState<G> {
         self.groups.last().map_or(LEVEL_ONE, |frame| frame.level)
     }
 
-    fn read_cell(&self, cell: StateCell) -> Result<BankCell<StateWord<G>>, StateError> {
+    fn read_cell(&self, cell: StateCell) -> Result<BankCell<StateWord>, StateError> {
         let value = match cell {
             StateCell::Meaning(index) => {
                 let (value, level) = self.meanings.row(index)?;
@@ -2089,7 +2086,7 @@ impl<G> DenseState<G> {
     fn write_cell(
         &mut self,
         cell: StateCell,
-        value: BankCell<StateWord<G>>,
+        value: BankCell<StateWord>,
     ) -> Result<(), StateError> {
         let BankCell { value, level } = value;
         match (cell, value) {
@@ -2146,7 +2143,7 @@ impl<G> DenseState<G> {
 
     pub(crate) fn validate_restore(
         &self,
-        checkpoint: &DenseStateCheckpoint<G>,
+        checkpoint: &DenseStateCheckpoint,
     ) -> Result<(), StateError> {
         if !self.checkpoint_eligible() {
             return Err(StateError::CheckpointIneligible);
@@ -2159,7 +2156,7 @@ impl<G> DenseState<G> {
 
     pub(crate) fn validate_restore_after_replay(
         &self,
-        checkpoint: &DenseStateCheckpoint<G>,
+        checkpoint: &DenseStateCheckpoint,
     ) -> Result<(), StateError> {
         if !self.journal().transaction_idle() {
             return Err(StateError::CheckpointIneligible);
@@ -2170,7 +2167,7 @@ impl<G> DenseState<G> {
         Ok(())
     }
 
-    pub(crate) fn validate_checkpoint_release(&self, checkpoint: &DenseStateCheckpoint<G>) -> bool {
+    pub(crate) fn validate_checkpoint_release(&self, checkpoint: &DenseStateCheckpoint) -> bool {
         self.owner == checkpoint.owner && self.journal().transaction_idle()
     }
 
@@ -2198,9 +2195,9 @@ impl<G> DenseState<G> {
 }
 
 #[derive(Clone)]
-pub(crate) enum DynamicMemoryRoot<G> {
-    Definition(crate::DefinitionRef<G>),
-    TokenList(crate::TokenListId<G>),
+pub(crate) enum DynamicMemoryRoot {
+    Definition(crate::DefinitionRef),
+    TokenList(crate::TokenListId),
 }
 
 impl<T> BankCell<T> {
@@ -2338,10 +2335,10 @@ fn font_runtime_cell_semantic_key(cell: FontRuntimeCell) -> u64 {
     })
 }
 
-fn state_word_semantic_contribution<G>(
+fn state_word_semantic_contribution(
     cell: StateCell,
-    word: &StateWord<G>,
-    definition_identity: &mut impl FnMut(crate::DefinitionRef<G>) -> Option<u64>,
+    word: &StateWord,
+    definition_identity: &mut impl FnMut(crate::DefinitionRef) -> Option<u64>,
 ) -> Result<Option<u64>, ()> {
     let is_default = match (cell, word) {
         (StateCell::Meaning(_), StateWord::Meaning(value)) => value == &MeaningWord::UNDEFINED,
@@ -2428,7 +2425,7 @@ fn is_extended_register_cell(cell: StateCell) -> bool {
     }
 }
 
-fn restoration_value<G>(word: StateWord<G>) -> GroupRestorationValue<G> {
+fn restoration_value(word: StateWord) -> GroupRestorationValue {
     match word {
         StateWord::Meaning(value) => GroupRestorationValue::Meaning(value.resolve()),
         StateWord::Integer(value) => GroupRestorationValue::Integer(value),
@@ -2440,7 +2437,7 @@ fn restoration_value<G>(word: StateWord<G>) -> GroupRestorationValue<G> {
     }
 }
 
-fn word_matches<G>(cell: StateCell, word: &StateWord<G>) -> bool {
+fn word_matches(cell: StateCell, word: &StateWord) -> bool {
     matches!(
         (cell, word),
         (StateCell::Meaning(_), StateWord::Meaning(_))
@@ -2515,10 +2512,10 @@ fn zero_scaled(_: u32) -> Scaled {
     Scaled::from_raw(0)
 }
 
-fn no_token_list<G>(_: u32) -> Option<TokenListId<G>> {
+fn no_token_list(_: u32) -> Option<TokenListId> {
     None
 }
 
-fn no_glue<G>(_: u32) -> Option<GlueId<G>> {
+fn no_glue(_: u32) -> Option<GlueId> {
     None
 }

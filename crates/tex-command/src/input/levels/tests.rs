@@ -18,8 +18,8 @@ fn traced(ch: char) -> TracedTokenWord {
 
 #[test]
 fn transient_payload_is_read_through_its_replay_coordinate() {
-    let mut lane = ReplayLane::<()>::default();
-    let payload = PackedTokenSpanHandle::<()>::transient([traced('a'), traced('b')])
+    let mut lane = ReplayLane::default();
+    let payload = PackedTokenSpanHandle::transient([traced('a'), traced('b')])
         .admit(&mut lane)
         .expect("replay admission");
     assert_eq!(payload.frame_len(), 2);
@@ -32,7 +32,7 @@ fn transient_payload_is_read_through_its_replay_coordinate() {
 
 #[test]
 fn escaping_input_builder_keeps_final_ownership_across_a_snapshot() {
-    let mut lane = ReplayLane::<()>::default();
+    let mut lane = ReplayLane::default();
     let builder = lane.begin_input_builder().expect("escaping input owner");
     lane.push_input_builder_word(builder, traced('a'))
         .expect("first final-owner word");
@@ -73,15 +73,15 @@ fn escaping_input_builder_keeps_final_ownership_across_a_snapshot() {
 
 #[test]
 fn replay_lane_retires_exactly_lifo_and_reuses_its_high_water_segment() {
-    let mut lane = ReplayLane::<()>::default();
-    let first = PackedTokenSpanHandle::<()>::transient([traced('a')])
+    let mut lane = ReplayLane::default();
+    let first = PackedTokenSpanHandle::transient([traced('a')])
         .admit(&mut lane)
         .expect("first replay admission");
     let PackedTokenSpanHandle::Replay { replay: first, .. } = first else {
         panic!("first replay coordinate")
     };
     let high_water = std::sync::Arc::as_ptr(&lane.words.active[0].storage);
-    let second = PackedTokenSpanHandle::<()>::transient([traced('b')])
+    let second = PackedTokenSpanHandle::transient([traced('b')])
         .admit(&mut lane)
         .expect("second replay admission");
     let PackedTokenSpanHandle::Replay { replay: second, .. } = second else {
@@ -96,7 +96,7 @@ fn replay_lane_retires_exactly_lifo_and_reuses_its_high_water_segment() {
     lane.release(second).expect("top replay retires");
     lane.release(first).expect("older replay retires after top");
 
-    let warmed = PackedTokenSpanHandle::<()>::transient([traced('c')])
+    let warmed = PackedTokenSpanHandle::transient([traced('c')])
         .admit(&mut lane)
         .expect("warmed replay admission");
     assert_eq!(
@@ -112,8 +112,8 @@ fn replay_lane_retires_exactly_lifo_and_reuses_its_high_water_segment() {
 
 #[test]
 fn replay_lane_clone_preserves_prior_payload_while_current_reuses_lifo_state() {
-    let mut current = ReplayLane::<()>::default();
-    let prior_payload = PackedTokenSpanHandle::<()>::backed_up([BackedUpToken {
+    let mut current = ReplayLane::default();
+    let prior_payload = PackedTokenSpanHandle::backed_up([BackedUpToken {
         spelling: traced('p'),
     }])
     .admit(&mut current)
@@ -124,7 +124,7 @@ fn replay_lane_clone_preserves_prior_payload_while_current_reuses_lifo_state() {
     let snapshot = current.clone();
 
     current.release(prior).expect("current replay retires");
-    let candidate = PackedTokenSpanHandle::<()>::transient([traced('c')])
+    let candidate = PackedTokenSpanHandle::transient([traced('c')])
         .admit(&mut current)
         .expect("candidate replay admission");
     let PackedTokenSpanHandle::Replay {
@@ -153,7 +153,7 @@ fn packed_cursor_keeps_delivery_retirement_and_trace_orthogonal() {
     let PackedTokenSpanHandle::Replay { replay, .. } = payload else {
         unreachable!("transient input is replay-owned")
     };
-    let cursor: ResidentTokenRow<()> = ResidentTokenRow {
+    let cursor: ResidentTokenRow = ResidentTokenRow {
         header: TokenRowHeader::new(behavior, retirement, trace, frame),
         storage: ResidentTokenStorage::Replay {
             replay,
@@ -185,7 +185,7 @@ fn packed_omit_template_retains_its_trace_through_v_template_behavior() {
     let PackedTokenSpanHandle::Replay { replay, .. } = payload else {
         unreachable!("transient input is replay-owned")
     };
-    let row: ResidentTokenRow<()> = ResidentTokenRow {
+    let row: ResidentTokenRow = ResidentTokenRow {
         header: TokenRowHeader::new(behavior, retirement, trace, frame),
         storage: ResidentTokenStorage::Replay {
             replay,
@@ -205,12 +205,12 @@ fn stored_and_transient_payloads_have_the_same_semantic_words() {
         ch: 'q',
         cat: Catcode::Other,
     };
-    let mut lane = ReplayLane::<()>::default();
-    let stored = PackedTokenSpanHandle::<()>::stored(&[token], [OriginId::UNKNOWN])
+    let mut lane = ReplayLane::default();
+    let stored = PackedTokenSpanHandle::stored(&[token], [OriginId::UNKNOWN])
         .admit(&mut lane)
         .expect("stored admission");
     let transient =
-        PackedTokenSpanHandle::<()>::transient([TracedTokenWord::pack(token, OriginId::UNKNOWN)])
+        PackedTokenSpanHandle::transient([TracedTokenWord::pack(token, OriginId::UNKNOWN)])
             .admit(&mut lane)
             .expect("transient admission");
     assert_eq!(stored.frame_len(), transient.frame_len());
@@ -232,22 +232,22 @@ fn stored_and_transient_payloads_have_the_same_semantic_words() {
 #[test]
 fn replay_coordinates_keep_input_frames_compact() {
     assert_eq!(
-        std::mem::size_of::<crate::execution_scratch::ArgumentSetId<()>>(),
+        std::mem::size_of::<crate::execution_scratch::ArgumentSetId>(),
         8
     );
     assert_eq!(
-        std::mem::size_of::<crate::execution_scratch::MacroArgumentRange<()>>(),
+        std::mem::size_of::<crate::execution_scratch::MacroArgumentRange>(),
         16
     );
-    assert_eq!(std::mem::size_of::<PackedTokenSpanHandle<()>>(), 40);
-    assert_eq!(std::mem::size_of::<TokenRowHeader<()>>(), 40);
+    assert_eq!(std::mem::size_of::<PackedTokenSpanHandle>(), 40);
+    assert_eq!(std::mem::size_of::<TokenRowHeader>(), 40);
     assert_eq!(std::mem::size_of::<super::RowRollbackMarker>(), 8);
-    assert_eq!(std::mem::size_of::<super::MacroBodyCursor<()>>(), 64);
-    assert_eq!(std::mem::size_of::<super::MacroArgumentCursor<()>>(), 24);
-    assert_eq!(std::mem::size_of::<super::ResidentTokenRow<()>>(), 112);
-    assert_eq!(std::mem::size_of::<super::InputLevel<()>>(), 120);
+    assert_eq!(std::mem::size_of::<super::MacroBodyCursor>(), 64);
+    assert_eq!(std::mem::size_of::<super::MacroArgumentCursor>(), 24);
+    assert_eq!(std::mem::size_of::<super::ResidentTokenRow>(), 112);
+    assert_eq!(std::mem::size_of::<super::InputLevel>(), 120);
     assert_eq!(std::mem::size_of::<super::SourceSlotKey>(), 8);
-    assert_eq!(std::mem::size_of::<super::SourceLevel<()>>(), 48);
+    assert_eq!(std::mem::size_of::<super::SourceLevel>(), 48);
     assert!(
         std::mem::size_of::<super::SourceLexExecutionState>() <= 64,
         "source lex state is {} bytes",
@@ -259,11 +259,10 @@ fn replay_coordinates_keep_input_frames_compact() {
 fn sequential_replay_inspects_only_crossed_segment_boundaries() {
     for segments in [1_usize, 64, 4_096] {
         let words = segments * super::REPLAY_SEGMENT_ITEMS;
-        let mut lane = ReplayLane::<()>::default();
-        let payload =
-            PackedTokenSpanHandle::<()>::transient(std::iter::repeat_n(traced('x'), words))
-                .admit(&mut lane)
-                .expect("adversarial replay span admits");
+        let mut lane = ReplayLane::default();
+        let payload = PackedTokenSpanHandle::transient(std::iter::repeat_n(traced('x'), words))
+            .admit(&mut lane)
+            .expect("adversarial replay span admits");
         let PackedTokenSpanHandle::Replay { replay, .. } = payload else {
             unreachable!("transient span is replay-owned")
         };
@@ -294,14 +293,14 @@ fn sequential_replay_inspects_only_crossed_segment_boundaries() {
 
 #[test]
 fn sequential_replay_exhaustion_stops_before_a_mid_segment_read() {
-    let mut lane = ReplayLane::<()>::default();
-    let payload = PackedTokenSpanHandle::<()>::transient(['a', 'b', 'c'].into_iter().map(traced))
+    let mut lane = ReplayLane::default();
+    let payload = PackedTokenSpanHandle::transient(['a', 'b', 'c'].into_iter().map(traced))
         .admit(&mut lane)
         .expect("short replay span admits");
     let PackedTokenSpanHandle::Replay { replay, .. } = payload else {
         unreachable!("transient span is replay-owned")
     };
-    PackedTokenSpanHandle::<()>::transient(['x', 'y'].into_iter().map(traced))
+    PackedTokenSpanHandle::transient(['x', 'y'].into_iter().map(traced))
         .admit(&mut lane)
         .expect("following span shares the active segment");
     let mut cursor = lane.resident_cursor(replay).expect("short resident cursor");
@@ -351,8 +350,8 @@ fn sequential_replay_exhaustion_guard_is_present_in_every_build() {
 
 #[test]
 fn sequential_replay_crosses_prefix_body_and_owned_runs_exactly() {
-    let mut lane = ReplayLane::<()>::default();
-    let payload = PackedTokenSpanHandle::<()>::backed_up(std::iter::repeat_n(
+    let mut lane = ReplayLane::default();
+    let payload = PackedTokenSpanHandle::backed_up(std::iter::repeat_n(
         BackedUpToken {
             spelling: traced('b'),
         },
@@ -423,7 +422,7 @@ fn mixed_sources_share_one_cursor_and_restore_exact_nonzero_positions() {
 
 #[test]
 fn long_macro_argument_crosses_fixed_chunks_with_one_scalar_cursor() {
-    let mut benchmark = super::LongMacroArgumentCursorBenchmark::<()>::new();
+    let mut benchmark = super::LongMacroArgumentCursorBenchmark::new();
     let receipt = benchmark.run(16_390);
     assert_eq!(receipt.calls, 16_390);
     assert_eq!(receipt.retirements, 1);
@@ -433,16 +432,16 @@ fn long_macro_argument_crosses_fixed_chunks_with_one_scalar_cursor() {
 
 #[test]
 fn long_macro_argument_default_matches_new() {
-    let mut constructed = super::LongMacroArgumentCursorBenchmark::<()>::new();
-    let mut defaulted = super::LongMacroArgumentCursorBenchmark::<()>::default();
+    let mut constructed = super::LongMacroArgumentCursorBenchmark::new();
+    let mut defaulted = super::LongMacroArgumentCursorBenchmark::default();
     assert_eq!(defaulted.run(16_390), constructed.run(16_390));
 }
 
 #[test]
 fn resident_macro_cursor_layout_stays_compact_and_wrapper_free() {
-    let body = std::mem::size_of::<super::MacroBodyCursor<()>>();
-    let resident = std::mem::size_of::<tex_state::ResidentMacroBody<()>>();
-    let argument = std::mem::size_of::<super::MacroArgumentCursor<()>>();
+    let body = std::mem::size_of::<super::MacroBodyCursor>();
+    let resident = std::mem::size_of::<tex_state::ResidentMacroBody>();
+    let argument = std::mem::size_of::<super::MacroArgumentCursor>();
     assert_eq!(resident, 48, "resident body keeps only its physical cache");
     assert_eq!(
         body, 64,

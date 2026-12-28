@@ -42,7 +42,7 @@ fn empty_vbox() -> Node {
     }))
 }
 
-fn pending_text<G>(stores: &Universe<G>) -> String {
+fn pending_text(stores: &Universe) -> String {
     stores
         .world()
         .effect_records()
@@ -54,7 +54,7 @@ fn pending_text<G>(stores: &Universe<G>) -> String {
         .collect()
 }
 
-fn assert_aborted_shipout_diagnostic_is_unpublished<G>(stores: &mut Universe<G>) {
+fn assert_aborted_shipout_diagnostic_is_unpublished(stores: &mut Universe) {
     stores
         .world_mut()
         .write_text(tex_state::PrintSink::Terminal, "open terminal line");
@@ -62,22 +62,22 @@ fn assert_aborted_shipout_diagnostic_is_unpublished<G>(stores: &mut Universe<G>)
     let partial_lines = stores.world().printable_lines_are_open();
     let history = stores.world().error_channel().history();
 
-    let mut write = |_: &mut Universe<G>,
+    let mut write = |_: &mut Universe,
                      _: &mut DiagnosticEffects,
                      _: tex_state::PrintSink,
-                     _: tex_state::ShipoutTokenSource<G>|
+                     _: tex_state::ShipoutTokenSource|
      -> Result<crate::shipout::ExpandedWrite, ExecError> {
         unreachable!("the negative control never begins traversal")
     };
-    let mut replay = |_: &mut Universe<G>,
+    let mut replay = |_: &mut Universe,
                       _: &mut DiagnosticEffects,
                       _: crate::shipout::ReplayTextKind,
-                      _: tex_state::ShipoutTokenSource<G>|
+                      _: tex_state::ShipoutTokenSource|
      -> Result<crate::shipout::ExpandedReplayText, ExecError> {
         unreachable!("the negative control never begins traversal")
     };
     let mut geometry = IgnoredGeometry;
-    let mut transaction: crate::shipout::ShipoutTransaction<'_, G> =
+    let mut transaction: crate::shipout::ShipoutTransaction<'_> =
         crate::shipout::ShipoutTransaction::new(
             &mut write,
             &mut replay,

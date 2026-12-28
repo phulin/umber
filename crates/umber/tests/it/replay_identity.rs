@@ -848,9 +848,9 @@ fn prop_cases_for_shard(shard: u32) -> u32 {
 }
 
 #[cfg(feature = "shadow")]
-fn verify_shadow<G>(stores: &Universe<G>) {
+fn verify_shadow(stores: &Universe) {
     stores.verify_shadow();
 }
 
 #[cfg(not(feature = "shadow"))]
-fn verify_shadow<G>(_: &Universe<G>) {}
+fn verify_shadow(_: &Universe) {}

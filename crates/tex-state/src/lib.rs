@@ -207,7 +207,6 @@ pub use env::{
     StateError,
 };
 pub use font::PdfFontCode;
-pub use generation::GenerationBrand;
 pub use input::{AlignmentScannerPhase, LiteralSpanPolicy, SourceId, TokenListReplayKind};
 pub use journal::{JournalCursor, StateOperation};
 pub use meaning::{MeaningWord, ResolvedMeaning};

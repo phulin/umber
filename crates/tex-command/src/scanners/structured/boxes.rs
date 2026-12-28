@@ -1,6 +1,6 @@
 use super::*;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Scans TeX82 §1241's complete `\setbox` assignment operand.
     ///
     /// TeX.web's `prefixed_command` dispatches `set_box` to §433's
@@ -62,8 +62,8 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// §57's `print_ln` does nothing, which is why only this caller breaks
     /// the line.
     fn shown_meaning_text(
-        state: &mut tex_state::CommandContext<'_, G>,
-        command: &crate::CurrentCommand<G>,
+        state: &mut tex_state::CommandContext<'_>,
+        command: &crate::CurrentCommand,
     ) -> String {
         let text = selector_meaning_text(state, command);
         let breaks_after_colon = matches!(command.meaning(), ResolvedMeaning::Macro { .. })

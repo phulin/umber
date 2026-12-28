@@ -230,7 +230,7 @@ fn warmed_keyword_failed_prefix_path_allocates_zero_heap() {
             &mut fuel,
             &mut diagnostic_effects,
         );
-        let run = |processor: &mut crate::CommandProcessor<'_, '_, _>| {
+        let run = |processor: &mut crate::CommandProcessor<'_, '_>| {
             let scanned = processor.scan_keyword("dimension").expect("keyword");
             assert!(!scanned.value);
             for _ in 0..9 {

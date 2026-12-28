@@ -13,52 +13,48 @@ use crate::token::Catcode;
 /// dense slot without losing its namespace and generation. Safe constructors
 /// prevent a caller from manufacturing a definition coordinate.
 #[repr(transparent)]
-pub struct CommandOperandWord<G> {
+pub struct CommandOperandWord {
     raw: u64,
-    _brand: core::marker::PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Clone for CommandOperandWord<G> {
+impl Clone for CommandOperandWord {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for CommandOperandWord<G> {}
+impl Copy for CommandOperandWord {}
 
-impl<G> core::fmt::Debug for CommandOperandWord<G> {
+impl core::fmt::Debug for CommandOperandWord {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("CommandOperandWord(..)")
     }
 }
 
-impl<G> PartialEq for CommandOperandWord<G> {
+impl PartialEq for CommandOperandWord {
     fn eq(&self, other: &Self) -> bool {
         self.raw == other.raw
     }
 }
 
-impl<G> Eq for CommandOperandWord<G> {}
+impl Eq for CommandOperandWord {}
 
-impl<G> core::hash::Hash for CommandOperandWord<G> {
+impl core::hash::Hash for CommandOperandWord {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.raw.hash(state);
     }
 }
 
-impl<G> CommandOperandWord<G> {
+impl CommandOperandWord {
     #[doc(hidden)]
     #[must_use]
     pub const fn scalar(raw: u64) -> Self {
-        Self {
-            raw,
-            _brand: core::marker::PhantomData,
-        }
+        Self { raw }
     }
 
     #[doc(hidden)]
     #[must_use]
-    pub const fn definition(definition: DefinitionRef<G>) -> Self {
+    pub const fn definition(definition: DefinitionRef) -> Self {
         Self::scalar(definition.runtime_word().get())
     }
 
@@ -70,14 +66,14 @@ impl<G> CommandOperandWord<G> {
 
     #[doc(hidden)]
     #[must_use]
-    pub fn definition_value(self) -> DefinitionRef<G> {
+    pub fn definition_value(self) -> DefinitionRef {
         DefinitionRef::from_runtime_word(
             core::num::NonZeroU64::new(self.raw).expect("definition operand is nonzero"),
         )
     }
 }
 
-const _: () = assert!(core::mem::size_of::<CommandOperandWord<()>>() == 8);
+const _: () = assert!(core::mem::size_of::<CommandOperandWord>() == 8);
 
 const OPCODE_SHIFT: u32 = 56;
 const FLAGS_SHIFT: u32 = 48;
@@ -203,12 +199,12 @@ pub enum Meaning {
 /// representation. Meanings that contain live coordinates carry those
 /// coordinates directly: neither a definition nor a font identity may be
 /// reconstructed from a dense slot on an ordinary state read.
-pub enum MeaningWord<G> {
+pub enum MeaningWord {
     Static(u64),
     Font(FontId),
     Macro {
         flags: MeaningFlags,
-        definition: DefinitionRef<G>,
+        definition: DefinitionRef,
     },
 }
 
@@ -260,15 +256,15 @@ pub(crate) fn record_dense_meaning_row_access() {
     });
 }
 
-impl<G> Clone for MeaningWord<G> {
+impl Clone for MeaningWord {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for MeaningWord<G> {}
+impl Copy for MeaningWord {}
 
-impl<G> core::fmt::Debug for MeaningWord<G> {
+impl core::fmt::Debug for MeaningWord {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Static(word) => formatter.debug_tuple("Static").field(word).finish(),
@@ -282,7 +278,7 @@ impl<G> core::fmt::Debug for MeaningWord<G> {
     }
 }
 
-impl<G> PartialEq for MeaningWord<G> {
+impl PartialEq for MeaningWord {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Static(left), Self::Static(right)) => left == right,
@@ -304,9 +300,9 @@ impl<G> PartialEq for MeaningWord<G> {
     }
 }
 
-impl<G> Eq for MeaningWord<G> {}
+impl Eq for MeaningWord {}
 
-impl<G> MeaningWord<G> {
+impl MeaningWord {
     pub(crate) const UNDEFINED: Self = Self::Static(0);
 
     #[must_use]
@@ -318,12 +314,12 @@ impl<G> MeaningWord<G> {
     }
 
     #[must_use]
-    pub const fn macro_definition(flags: MeaningFlags, definition: DefinitionRef<G>) -> Self {
+    pub const fn macro_definition(flags: MeaningFlags, definition: DefinitionRef) -> Self {
         Self::Macro { flags, definition }
     }
 
     #[must_use]
-    pub fn resolve(&self) -> ResolvedMeaning<G> {
+    pub fn resolve(&self) -> ResolvedMeaning {
         match self {
             Self::Static(word) => ResolvedMeaning::Static(Meaning::decode_stored(*word)),
             Self::Font(font) => ResolvedMeaning::Static(Meaning::Font(*font)),
@@ -380,7 +376,7 @@ impl<G> MeaningWord<G> {
     }
 }
 
-impl<G> MeaningWord<G> {
+impl MeaningWord {
     /// Decodes this borrowed canonical row directly into the caller's final
     /// command slot.
     ///
@@ -388,10 +384,7 @@ impl<G> MeaningWord<G> {
     /// copied into the resident slot, while a macro row copies only its compact
     /// non-owning definition key.
     #[inline(always)]
-    pub(crate) fn write_command_into(
-        &self,
-        target: &mut impl crate::token::PackedCommandTarget<G>,
-    ) {
+    pub(crate) fn write_command_into(&self, target: &mut impl crate::token::PackedCommandTarget) {
         #[cfg(any(test, feature = "profiling"))]
         update_direct_command_delivery_counters(|counters| {
             counters.dense_row_decodes = counters.dense_row_decodes.saturating_add(1);
@@ -414,23 +407,23 @@ impl<G> MeaningWord<G> {
 }
 
 /// Decoded meaning returned by an admitted generation borrow.
-pub enum ResolvedMeaning<G> {
+pub enum ResolvedMeaning {
     Static(Meaning),
     Macro {
         flags: MeaningFlags,
-        definition: DefinitionRef<G>,
+        definition: DefinitionRef,
     },
 }
 
-impl<G> Clone for ResolvedMeaning<G> {
+impl Clone for ResolvedMeaning {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for ResolvedMeaning<G> {}
+impl Copy for ResolvedMeaning {}
 
-impl<G> core::fmt::Debug for ResolvedMeaning<G> {
+impl core::fmt::Debug for ResolvedMeaning {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Static(meaning) => formatter.debug_tuple("Static").field(meaning).finish(),
@@ -443,7 +436,7 @@ impl<G> core::fmt::Debug for ResolvedMeaning<G> {
     }
 }
 
-impl<G> PartialEq for ResolvedMeaning<G> {
+impl PartialEq for ResolvedMeaning {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Static(left), Self::Static(right)) => left == right,
@@ -462,21 +455,21 @@ impl<G> PartialEq for ResolvedMeaning<G> {
     }
 }
 
-impl<G> Eq for ResolvedMeaning<G> {}
+impl Eq for ResolvedMeaning {}
 
-impl<G> PartialEq<Meaning> for ResolvedMeaning<G> {
+impl PartialEq<Meaning> for ResolvedMeaning {
     fn eq(&self, other: &Meaning) -> bool {
         matches!(self, Self::Static(meaning) if meaning == other)
     }
 }
 
-impl<G> PartialEq<ResolvedMeaning<G>> for Meaning {
-    fn eq(&self, other: &ResolvedMeaning<G>) -> bool {
+impl PartialEq<ResolvedMeaning> for Meaning {
+    fn eq(&self, other: &ResolvedMeaning) -> bool {
         other == self
     }
 }
 
-impl<G> core::hash::Hash for ResolvedMeaning<G> {
+impl core::hash::Hash for ResolvedMeaning {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         match self {
             Self::Static(meaning) => {

@@ -2,11 +2,11 @@
 
 use super::*;
 
-pub(super) fn recover_code_table_value<G>(
+pub(super) fn recover_code_table_value(
     primitive: UnexpandablePrimitive,
     raw_value: i32,
-    stores: &mut tex_state::CommandContext<'_, G>,
-    command: &mut CommandMachine<'_, '_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
+    command: &mut CommandMachine<'_, '_>,
 ) -> Result<i32, ExecError> {
     let maximum = match primitive {
         UnexpandablePrimitive::CatCode => 15,

@@ -242,7 +242,7 @@ fn hot_state_gate() -> (
     .expect("final state gate universe")
 }
 
-fn direct_reads<G>(context: &tex_state::CommandContext<'_, G>, symbol: Symbol) {
+fn direct_reads(context: &tex_state::CommandContext<'_>, symbol: Symbol) {
     let mut checksum = 0_u64;
     for index in 0..DIRECT_READS {
         checksum ^= match context.meaning(black_box(symbol)) {

@@ -934,12 +934,12 @@ impl PdfOutputParameters {
     }
 }
 
-pub(crate) struct PdfTokenParameter<G> {
-    pub(crate) tokens: TokenListId<G>,
+pub(crate) struct PdfTokenParameter {
+    pub(crate) tokens: TokenListId,
     pub(crate) semantic_id: StateHashFragment,
 }
 
-impl<G> Clone for PdfTokenParameter<G> {
+impl Clone for PdfTokenParameter {
     fn clone(&self) -> Self {
         Self {
             tokens: self.tokens.clone(),
@@ -948,7 +948,7 @@ impl<G> Clone for PdfTokenParameter<G> {
     }
 }
 
-impl<G> std::fmt::Debug for PdfTokenParameter<G> {
+impl std::fmt::Debug for PdfTokenParameter {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("PdfTokenParameter")
@@ -958,43 +958,43 @@ impl<G> std::fmt::Debug for PdfTokenParameter<G> {
     }
 }
 
-impl<G> PartialEq for PdfTokenParameter<G> {
+impl PartialEq for PdfTokenParameter {
     fn eq(&self, other: &Self) -> bool {
         self.tokens == other.tokens && self.semantic_id == other.semantic_id
     }
 }
 
-impl<G> Eq for PdfTokenParameter<G> {}
+impl Eq for PdfTokenParameter {}
 
-impl<G> Hash for PdfTokenParameter<G> {
+impl Hash for PdfTokenParameter {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.tokens.hash(state);
         self.semantic_id.hash(state);
     }
 }
 
-impl<G> PdfTokenParameter<G> {
+impl PdfTokenParameter {
     #[must_use]
-    pub(crate) fn id(&self) -> TokenListId<G> {
+    pub(crate) fn id(&self) -> TokenListId {
         self.tokens.clone()
     }
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub(crate) struct PdfPageParameters<G> {
+pub(crate) struct PdfPageParameters {
     pub(crate) h_origin: Scaled,
     pub(crate) v_origin: Scaled,
     pub(crate) width: Scaled,
     pub(crate) height: Scaled,
     pub(crate) link_margin: Scaled,
-    pub(crate) page_attr: PdfTokenParameter<G>,
-    pub(crate) resources: PdfTokenParameter<G>,
+    pub(crate) page_attr: PdfTokenParameter,
+    pub(crate) resources: PdfTokenParameter,
     /// Raw `\pdfomitprocset` value captured when this page is shipped.
     pub(crate) omit_procset: i32,
     pub(crate) space_font_name: u32,
 }
 
-impl<G> Clone for PdfPageParameters<G> {
+impl Clone for PdfPageParameters {
     fn clone(&self) -> Self {
         Self {
             h_origin: self.h_origin,
@@ -1012,16 +1012,16 @@ impl<G> Clone for PdfPageParameters<G> {
 
 /// Stable object identities assigned to one committed PDF page.
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub struct PdfPageRecord<G> {
+pub struct PdfPageRecord {
     artifact: ContentHash,
     resources_object: u32,
     contents_object: u32,
     page_object: u32,
     font_watermark: u32,
-    parameters: PdfPageParameters<G>,
+    parameters: PdfPageParameters,
 }
 
-impl<G> Clone for PdfPageRecord<G> {
+impl Clone for PdfPageRecord {
     fn clone(&self) -> Self {
         Self {
             artifact: self.artifact,
@@ -1035,19 +1035,19 @@ impl<G> Clone for PdfPageRecord<G> {
 }
 
 /// Immutable captured box and canonical identities for one `\pdfxform`.
-pub struct PdfFormRecord<G> {
+pub struct PdfFormRecord {
     object: u32,
     resource: u32,
     box_semantic_id: StateHashFragment,
     width: Scaled,
     height: Scaled,
     depth: Scaled,
-    attr: Option<PdfTokenParameter<G>>,
-    resources: Option<PdfTokenParameter<G>>,
+    attr: Option<PdfTokenParameter>,
+    resources: Option<PdfTokenParameter>,
     immediate: bool,
 }
 
-impl<G> Clone for PdfFormRecord<G> {
+impl Clone for PdfFormRecord {
     fn clone(&self) -> Self {
         Self {
             object: self.object,
@@ -1063,7 +1063,7 @@ impl<G> Clone for PdfFormRecord<G> {
     }
 }
 
-impl<G> std::fmt::Debug for PdfFormRecord<G> {
+impl std::fmt::Debug for PdfFormRecord {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("PdfFormRecord")
@@ -1080,7 +1080,7 @@ impl<G> std::fmt::Debug for PdfFormRecord<G> {
     }
 }
 
-impl<G> PartialEq for PdfFormRecord<G> {
+impl PartialEq for PdfFormRecord {
     fn eq(&self, other: &Self) -> bool {
         self.object == other.object
             && self.resource == other.resource
@@ -1094,9 +1094,9 @@ impl<G> PartialEq for PdfFormRecord<G> {
     }
 }
 
-impl<G> Eq for PdfFormRecord<G> {}
+impl Eq for PdfFormRecord {}
 
-impl<G> std::hash::Hash for PdfFormRecord<G> {
+impl std::hash::Hash for PdfFormRecord {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.object.hash(state);
         self.resource.hash(state);
@@ -1144,7 +1144,7 @@ impl PdfFormArtifact {
     }
 }
 
-impl<G> PdfFormRecord<G> {
+impl PdfFormRecord {
     #[must_use]
     pub const fn object(&self) -> u32 {
         self.object
@@ -1166,12 +1166,12 @@ impl<G> PdfFormRecord<G> {
         self.depth
     }
     #[must_use]
-    pub fn attr(&self) -> Option<TokenListId<G>> {
-        self.attr.as_ref().map(PdfTokenParameter::<G>::id)
+    pub fn attr(&self) -> Option<TokenListId> {
+        self.attr.as_ref().map(PdfTokenParameter::id)
     }
     #[must_use]
-    pub fn resources(&self) -> Option<TokenListId<G>> {
-        self.resources.as_ref().map(PdfTokenParameter::<G>::id)
+    pub fn resources(&self) -> Option<TokenListId> {
+        self.resources.as_ref().map(PdfTokenParameter::id)
     }
     #[must_use]
     pub const fn immediate(&self) -> bool {
@@ -1179,7 +1179,7 @@ impl<G> PdfFormRecord<G> {
     }
 }
 
-impl<G> PdfPageRecord<G> {
+impl PdfPageRecord {
     #[must_use]
     pub const fn artifact(&self) -> ContentHash {
         self.artifact
@@ -1221,11 +1221,11 @@ impl<G> PdfPageRecord<G> {
         self.parameters.link_margin
     }
     #[must_use]
-    pub fn page_attr(&self) -> TokenListId<G> {
+    pub fn page_attr(&self) -> TokenListId {
         self.parameters.page_attr.id()
     }
     #[must_use]
-    pub fn resources(&self) -> TokenListId<G> {
+    pub fn resources(&self) -> TokenListId {
         self.parameters.resources.id()
     }
     #[must_use]
@@ -1240,15 +1240,15 @@ impl<G> PdfPageRecord<G> {
 
 /// Copy-on-write snapshot of one generation's PDF ledger state.
 #[derive(Debug)]
-pub(crate) struct PdfStateSnapshot<G>(Arc<PdfState<G>>);
+pub(crate) struct PdfStateSnapshot(Arc<PdfState>);
 
-impl<G> Clone for PdfStateSnapshot<G> {
+impl Clone for PdfStateSnapshot {
     fn clone(&self) -> Self {
         Self(Arc::clone(&self.0))
     }
 }
 
-impl<G> PdfStateSnapshot<G> {
+impl PdfStateSnapshot {
     pub(crate) fn form_count(&self) -> usize {
         self.0.forms.len()
     }
@@ -1298,12 +1298,12 @@ impl Default for PdfMatchState {
 
 /// Live PDF allocation state owned by one Universe timeline, with CoW Arc sharing.
 #[derive(Debug)]
-pub(crate) struct PdfState<G> {
+pub(crate) struct PdfState {
     enabled: bool,
     next_object: u32,
-    pages: PdfRows<PdfPageRecord<G>>,
+    pages: PdfRows<PdfPageRecord>,
     output_parameters: Option<PdfOutputParameters>,
-    pk_modes: PdfRows<PdfTokenParameter<G>>,
+    pk_modes: PdfRows<PdfTokenParameter>,
     pk_mode_row: Option<usize>,
     font_operations: PdfRows<PdfFontOperation>,
     font_resources: PdfRows<PdfFontResourceRecord>,
@@ -1312,10 +1312,10 @@ pub(crate) struct PdfState<G> {
     external_images: PdfRows<PdfExternalImageEntry>,
     payloads: PdfPayloadArena,
     external_image_fingerprint: StateHashFragment,
-    raw_objects: PdfRawObjects<G>,
-    document_fragments: PdfDocumentFragments<G>,
+    raw_objects: PdfRawObjects,
+    document_fragments: PdfDocumentFragments,
     document_objects: PdfDocumentObjectIds,
-    catalog_open_actions: PdfRows<PdfActionRecord<G>>,
+    catalog_open_actions: PdfRows<PdfActionRecord>,
     catalog_open_action_row: Option<usize>,
     action_fingerprint: StateHashFragment,
     page_reservations: PdfRows<PdfPageReservation>,
@@ -1324,17 +1324,17 @@ pub(crate) struct PdfState<G> {
     space_font_name_lookup: Arc<BTreeMap<Vec<u8>, u32>>,
     current_space_font_name: u32,
     space_font_name_fingerprint: StateHashFragment,
-    annotations: PdfRows<PdfAnnotationRecord<G>>,
+    annotations: PdfRows<PdfAnnotationRecord>,
     annotation_fingerprint: StateHashFragment,
-    links: PdfRows<PdfLinkRecord<G>>,
+    links: PdfRows<PdfLinkRecord>,
     link_fingerprint: StateHashFragment,
-    open_links: PdfRows<PdfOpenLink<G>>,
+    open_links: PdfRows<PdfOpenLink>,
     open_link_fingerprint: StateHashFragment,
     color_stacks: PdfRows<PdfColorStack>,
     color_stack_fingerprint: StateHashFragment,
     last_position: (Scaled, Scaled),
     snap_reference: (Scaled, Scaled),
-    forms: PdfRows<PdfFormRecord<G>>,
+    forms: PdfRows<PdfFormRecord>,
     form_fingerprint: StateHashFragment,
     next_form_resource: u32,
     form_artifacts: PdfDenseMap<PdfFormArtifactEntry>,
@@ -1346,13 +1346,13 @@ pub(crate) struct PdfState<G> {
     structure_destinations: PdfRows<PdfDestinationRecord>,
     structure_destination_index: Arc<HashMap<PdfDestinationIdentity, usize>>,
     structure_destination_fingerprint: StateHashFragment,
-    outlines: PdfRows<PdfOutlineRecord<G>>,
+    outlines: PdfRows<PdfOutlineRecord>,
     outline_fingerprint: StateHashFragment,
     threads: PdfRows<PdfThreadRecord>,
     thread_fingerprint: StateHashFragment,
 }
 
-impl<G> Clone for PdfState<G> {
+impl Clone for PdfState {
     fn clone(&self) -> Self {
         Self {
             enabled: self.enabled,
@@ -1421,7 +1421,7 @@ fn estimated_destination_index_bytes(map: &HashMap<PdfDestinationIdentity, usize
             .sum::<usize>()
 }
 
-impl<G> PdfState<G> {
+impl PdfState {
     #[cfg(feature = "profiling")]
     pub(crate) fn payload_bytes(&self) -> usize {
         self.payloads.bytes
@@ -1433,7 +1433,7 @@ impl<G> PdfState<G> {
             .saturating_add(
                 self.pages
                     .len()
-                    .saturating_mul(std::mem::size_of::<PdfPageRecord<G>>()),
+                    .saturating_mul(std::mem::size_of::<PdfPageRecord>()),
             )
             .saturating_add(
                 self.font_operations
@@ -1453,12 +1453,12 @@ impl<G> PdfState<G> {
             .saturating_add(
                 self.annotations
                     .len()
-                    .saturating_mul(std::mem::size_of::<PdfAnnotationRecord<G>>()),
+                    .saturating_mul(std::mem::size_of::<PdfAnnotationRecord>()),
             )
             .saturating_add(
                 self.links
                     .len()
-                    .saturating_mul(std::mem::size_of::<PdfLinkRecord<G>>()),
+                    .saturating_mul(std::mem::size_of::<PdfLinkRecord>()),
             )
             .saturating_add(
                 self.color_stacks
@@ -1468,7 +1468,7 @@ impl<G> PdfState<G> {
             .saturating_add(
                 self.forms
                     .len()
-                    .saturating_mul(std::mem::size_of::<PdfFormRecord<G>>()),
+                    .saturating_mul(std::mem::size_of::<PdfFormRecord>()),
             )
             .saturating_add(
                 self.destinations
@@ -1482,7 +1482,7 @@ impl<G> PdfState<G> {
             .saturating_add(
                 self.outlines
                     .len()
-                    .saturating_mul(std::mem::size_of::<PdfOutlineRecord<G>>()),
+                    .saturating_mul(std::mem::size_of::<PdfOutlineRecord>()),
             )
             .saturating_add(
                 self.threads
@@ -1558,12 +1558,12 @@ impl<G> PdfState<G> {
         hasher.usize(self.threads.len());
     }
 
-    pub(crate) fn fork_checkpoint(snapshot: &PdfStateSnapshot<G>) -> Box<Self> {
+    pub(crate) fn fork_checkpoint(snapshot: &PdfStateSnapshot) -> Box<Self> {
         Box::new(snapshot.0.as_ref().clone())
     }
 }
 
-impl<G> Default for PdfState<G> {
+impl Default for PdfState {
     fn default() -> Self {
         let default_space_font = b"pdftexspace".to_vec();
         Self {
@@ -1580,8 +1580,8 @@ impl<G> Default for PdfState<G> {
             external_images: PdfRows::default(),
             payloads: PdfPayloadArena::default(),
             external_image_fingerprint: external_image_base_fingerprint(),
-            raw_objects: PdfRawObjects::<G>::default(),
-            document_fragments: PdfDocumentFragments::<G>::default(),
+            raw_objects: PdfRawObjects::default(),
+            document_fragments: PdfDocumentFragments::default(),
             document_objects: PdfDocumentObjectIds::default(),
             catalog_open_actions: PdfRows::default(),
             catalog_open_action_row: None,
@@ -1594,11 +1594,11 @@ impl<G> Default for PdfState<G> {
             current_space_font_name: 0,
             space_font_name_fingerprint: space_font_name_fingerprint(&default_space_font),
             annotations: PdfRows::default(),
-            annotation_fingerprint: annotation_fingerprint::<G>(&[]),
+            annotation_fingerprint: annotation_fingerprint(&[]),
             links: PdfRows::default(),
             link_fingerprint: StateHasher::new_exact(0x7064_665f_6c69_6e6b).finish_fragment(),
             open_links: PdfRows::default(),
-            open_link_fingerprint: open_link_fingerprint::<G>(&PdfRows::default()),
+            open_link_fingerprint: open_link_fingerprint(&PdfRows::default()),
             color_stacks: PdfRows::default(),
             color_stack_fingerprint: color_stack_fingerprint(&PdfRows::default()),
             last_position: (Scaled::from_raw(0), Scaled::from_raw(0)),
@@ -1617,14 +1617,14 @@ impl<G> Default for PdfState<G> {
             structure_destination_index: Arc::new(HashMap::new()),
             structure_destination_fingerprint: destination_fingerprint(&PdfRows::default(), true),
             outlines: PdfRows::default(),
-            outline_fingerprint: outline_fingerprint::<G>(&[]),
+            outline_fingerprint: outline_fingerprint(&[]),
             threads: PdfRows::default(),
             thread_fingerprint: thread_fingerprint(&PdfRows::default()),
         }
     }
 }
 
-impl<G> PdfState<G> {
+impl PdfState {
     pub(crate) fn enable(&mut self) {
         if self.enabled {
             return;
@@ -1642,7 +1642,7 @@ impl<G> PdfState<G> {
     }
 
     #[must_use]
-    pub(crate) fn pages(&self) -> &PdfRows<PdfPageRecord<G>> {
+    pub(crate) fn pages(&self) -> &PdfRows<PdfPageRecord> {
         &self.pages
     }
 
@@ -1666,7 +1666,7 @@ impl<G> PdfState<G> {
     }
     pub(crate) fn capture_format(
         &self,
-        mut detach_tokens: impl FnMut(TokenListId<G>) -> Result<Vec<u8>, String>,
+        mut detach_tokens: impl FnMut(TokenListId) -> Result<Vec<u8>, String>,
         mut detach_nodes: impl FnMut(u32) -> Result<Vec<u8>, String>,
     ) -> Result<Option<PdfFormatState>, String> {
         let glyph_to_unicode = self
@@ -1783,7 +1783,7 @@ impl<G> PdfState<G> {
     /// the resulting bytes contain no arena coordinates or generation owner.
     pub(crate) fn capture_format_bytes(
         &self,
-        detach_tokens: impl FnMut(TokenListId<G>) -> Result<Vec<u8>, String>,
+        detach_tokens: impl FnMut(TokenListId) -> Result<Vec<u8>, String>,
         detach_nodes: impl FnMut(u32) -> Result<Vec<u8>, String>,
     ) -> Result<Option<Vec<u8>>, String> {
         self.capture_format(detach_tokens, detach_nodes)?
@@ -1802,7 +1802,7 @@ impl<G> PdfState<G> {
     pub(crate) fn restore_format_bytes(
         bytes: &[u8],
         capacities: Option<crate::PdfEngineCapacities>,
-        import_tokens: impl FnMut(&[u8]) -> Result<PdfTokenParameter<G>, String>,
+        import_tokens: impl FnMut(&[u8]) -> Result<PdfTokenParameter, String>,
         import_nodes: impl FnMut(u32, &[u8]) -> Result<StateHashFragment, String>,
     ) -> Result<Self, String> {
         let format = bincode::deserialize::<PdfFormatState>(bytes)
@@ -1813,7 +1813,7 @@ impl<G> PdfState<G> {
     pub(crate) fn restore_format(
         format: PdfFormatState,
         capacities: Option<crate::PdfEngineCapacities>,
-        mut import_tokens: impl FnMut(&[u8]) -> Result<PdfTokenParameter<G>, String>,
+        mut import_tokens: impl FnMut(&[u8]) -> Result<PdfTokenParameter, String>,
         mut import_nodes: impl FnMut(u32, &[u8]) -> Result<StateHashFragment, String>,
     ) -> Result<Self, String> {
         if format.version != 2 || format.next_object == 0 || format.next_form_resource == 0 {
@@ -1892,7 +1892,7 @@ impl<G> PdfState<G> {
                 state
                     .initialize_raw_object(
                         id,
-                        PdfRawObjectData::<G>::new(data.stream, attr, data.file, body),
+                        PdfRawObjectData::new(data.stream, attr, data.file, body),
                         record.immediate,
                     )
                     .map_err(|_| "invalid PDF raw-object initialization".to_owned())?;
@@ -1963,8 +1963,8 @@ impl<G> PdfState<G> {
         &mut self,
         artifact: ContentHash,
         output: PdfOutputParameters,
-        page: PdfPageParameters<G>,
-        pk_mode: PdfTokenParameter<G>,
+        page: PdfPageParameters,
+        pk_mode: PdfTokenParameter,
         font_watermark: u32,
     ) {
         if !self.enabled {
@@ -2115,9 +2115,9 @@ impl<G> PdfState<G> {
 
     pub(crate) fn reserve_annotation(
         &mut self,
-    ) -> Result<PdfAnnotationRecord<G>, PdfObjectCapacityError> {
+    ) -> Result<PdfAnnotationRecord, PdfObjectCapacityError> {
         let object = self.reserve_document_object()?;
-        let record = PdfAnnotationRecord::<G>::reserved(object);
+        let record = PdfAnnotationRecord::reserved(object);
         self.annotations.push(record.clone());
         self.annotation_fingerprint =
             append_annotation_reservation_fingerprint(self.annotation_fingerprint, object);
@@ -2127,9 +2127,9 @@ impl<G> PdfState<G> {
     pub(crate) fn initialize_annotation(
         &mut self,
         object: u32,
-        data: PdfAnnotationData<G>,
+        data: PdfAnnotationData,
         entries_semantic_id: StateHashFragment,
-    ) -> Result<PdfAnnotationRecord<G>, PdfAnnotationInitializeError> {
+    ) -> Result<PdfAnnotationRecord, PdfAnnotationInitializeError> {
         let row = self
             .annotations
             .iter()
@@ -2149,7 +2149,7 @@ impl<G> PdfState<G> {
     }
 
     #[must_use]
-    pub(crate) fn annotations(&self) -> Vec<PdfAnnotationRecord<G>> {
+    pub(crate) fn annotations(&self) -> Vec<PdfAnnotationRecord> {
         self.annotations.iter().cloned().collect()
     }
 
@@ -2333,16 +2333,16 @@ impl<G> PdfState<G> {
 
     pub(crate) fn create_outline(
         &mut self,
-        attributes: TokenListId<G>,
-        action: PdfActionSpec<G>,
+        attributes: TokenListId,
+        action: PdfActionSpec,
         count: i32,
-        title: TokenListId<G>,
+        title: TokenListId,
         semantic_ids: [StateHashFragment; 3],
-    ) -> Result<PdfOutlineRecord<G>, PdfObjectCapacityError> {
+    ) -> Result<PdfOutlineRecord, PdfObjectCapacityError> {
         let action_object = self.reserve_document_object()?;
         let item_object = self.reserve_document_object()?;
         let title_object = self.reserve_document_object()?;
-        let record = PdfOutlineRecord::<G>::new(
+        let record = PdfOutlineRecord::new(
             action_object,
             item_object,
             title_object,
@@ -2363,7 +2363,7 @@ impl<G> PdfState<G> {
     }
 
     #[cfg(test)]
-    pub(crate) fn outlines(&self) -> &PdfRows<PdfOutlineRecord<G>> {
+    pub(crate) fn outlines(&self) -> &PdfRows<PdfOutlineRecord> {
         &self.outlines
     }
 
@@ -2375,14 +2375,14 @@ impl<G> PdfState<G> {
     pub(crate) fn create_link(
         &mut self,
         dimensions: PdfAnnotationDimensions,
-        attributes: TokenListId<G>,
-        action: PdfActionSpec<G>,
+        attributes: TokenListId,
+        action: PdfActionSpec,
         attributes_semantic_id: StateHashFragment,
         action_semantic_id: StateHashFragment,
         nesting_depth: u32,
-    ) -> Result<PdfLinkRecord<G>, PdfObjectCapacityError> {
+    ) -> Result<PdfLinkRecord, PdfObjectCapacityError> {
         let object = self.reserve_document_object()?;
-        let record = PdfLinkRecord::<G>::new(object, dimensions, attributes, action);
+        let record = PdfLinkRecord::new(object, dimensions, attributes, action);
         self.link_fingerprint = append_link_fingerprint(
             self.link_fingerprint,
             &record,
@@ -2399,7 +2399,7 @@ impl<G> PdfState<G> {
         Ok(record)
     }
 
-    pub(crate) fn end_link(&mut self) -> Option<PdfOpenLink<G>> {
+    pub(crate) fn end_link(&mut self) -> Option<PdfOpenLink> {
         let open = self.open_links.pop()?;
         self.open_link_fingerprint = open_link_fingerprint(&self.open_links);
         Some(open)
@@ -2407,7 +2407,7 @@ impl<G> PdfState<G> {
 
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn links(&self) -> &PdfRows<PdfLinkRecord<G>> {
+    pub(crate) fn links(&self) -> &PdfRows<PdfLinkRecord> {
         &self.links
     }
 
@@ -2418,7 +2418,7 @@ impl<G> PdfState<G> {
 
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn open_links(&self) -> Vec<PdfOpenLink<G>> {
+    pub(crate) fn open_links(&self) -> Vec<PdfOpenLink> {
         self.open_links.iter().cloned().collect()
     }
 
@@ -2650,9 +2650,9 @@ impl<G> PdfState<G> {
         identity: (u32, u32),
         box_semantic_id: StateHashFragment,
         dimensions: (Scaled, Scaled, Scaled),
-        options: (Option<PdfTokenParameter<G>>, Option<PdfTokenParameter<G>>),
+        options: (Option<PdfTokenParameter>, Option<PdfTokenParameter>),
         immediate: bool,
-    ) -> Result<PdfFormRecord<G>, PdfObjectCapacityError> {
+    ) -> Result<PdfFormRecord, PdfObjectCapacityError> {
         let (object, resource) = identity;
         let (attr, resources) = options;
         let record = PdfFormRecord {
@@ -2672,7 +2672,7 @@ impl<G> PdfState<G> {
     }
 
     #[must_use]
-    pub(crate) fn form(&self, object: u32) -> Option<PdfFormRecord<G>> {
+    pub(crate) fn form(&self, object: u32) -> Option<PdfFormRecord> {
         self.forms
             .iter()
             .find(|form| form.object == object)
@@ -2725,7 +2725,7 @@ impl<G> PdfState<G> {
     pub(crate) fn initialize_raw_object(
         &mut self,
         id: PdfRawObjectId,
-        data: PdfRawObjectData<G>,
+        data: PdfRawObjectData,
         immediate: bool,
     ) -> Result<(), PdfRawObjectInitializeError> {
         let record = self
@@ -2740,7 +2740,7 @@ impl<G> PdfState<G> {
     }
 
     #[must_use]
-    pub(crate) fn raw_object(&self, id: PdfRawObjectId) -> Option<PdfRawObjectRecord<G>> {
+    pub(crate) fn raw_object(&self, id: PdfRawObjectId) -> Option<PdfRawObjectRecord> {
         self.raw_objects.record(id)
     }
 
@@ -2758,7 +2758,7 @@ impl<G> PdfState<G> {
         Ok(())
     }
 
-    pub(crate) fn raw_objects(&self) -> impl Iterator<Item = PdfRawObjectRecord<G>> + '_ {
+    pub(crate) fn raw_objects(&self) -> impl Iterator<Item = PdfRawObjectRecord> + '_ {
         self.raw_objects.records().cloned()
     }
 
@@ -2770,7 +2770,7 @@ impl<G> PdfState<G> {
     pub(crate) fn append_document_fragment(
         &mut self,
         kind: PdfDocumentFragmentKind,
-        value: PdfTokenParameter<G>,
+        value: PdfTokenParameter,
     ) {
         self.document_fragments.append(kind, value);
     }
@@ -2778,18 +2778,18 @@ impl<G> PdfState<G> {
     pub(crate) fn document_fragments(
         &self,
         kind: PdfDocumentFragmentKind,
-    ) -> impl Iterator<Item = TokenListId<G>> + '_ {
+    ) -> impl Iterator<Item = TokenListId> + '_ {
         self.document_fragments.values(kind)
     }
 
     pub(crate) fn set_catalog_open_action(
         &mut self,
-        spec: PdfActionSpec<G>,
+        spec: PdfActionSpec,
         fingerprint: StateHashFragment,
         destination_identity: Option<PdfDestinationIdentity>,
         structure_identity: Option<PdfDestinationIdentity>,
         thread_identity: Option<PdfDestinationIdentity>,
-    ) -> Result<PdfActionRecord<G>, PdfObjectCapacityError> {
+    ) -> Result<PdfActionRecord, PdfObjectCapacityError> {
         debug_assert!(self.catalog_open_action_row.is_none());
         let id = self.reserve_document_object()?;
         let target_object = if let Some(identity) = thread_identity {
@@ -2808,7 +2808,7 @@ impl<G> PdfState<G> {
                 .then(|| self.reserve_document_object())
                 .transpose()?
         };
-        if let PdfActionSpec::<G>::GoTo(PdfActionDestination {
+        if let PdfActionSpec::GoTo(PdfActionDestination {
             file: None,
             target: PdfActionTarget::Page { number, .. },
             ..
@@ -2821,7 +2821,7 @@ impl<G> PdfState<G> {
             self.page_reservation_fingerprint =
                 page_reservation_fingerprint(&self.page_reservations);
         }
-        let record = PdfActionRecord::<G>::new(id, spec, target_object, structure_object);
+        let record = PdfActionRecord::new(id, spec, target_object, structure_object);
         let row = self.catalog_open_actions.len();
         self.catalog_open_actions.push(record.clone());
         self.catalog_open_action_row = Some(row);
@@ -2830,7 +2830,7 @@ impl<G> PdfState<G> {
     }
 
     #[must_use]
-    pub(crate) fn catalog_open_action(&self) -> Option<PdfActionRecord<G>> {
+    pub(crate) fn catalog_open_action(&self) -> Option<PdfActionRecord> {
         self.catalog_open_action_row
             .and_then(|row| self.catalog_open_actions.get(row))
             .cloned()
@@ -2852,15 +2852,15 @@ impl<G> PdfState<G> {
     }
 
     #[must_use]
-    pub(crate) fn snapshot(&self) -> PdfStateSnapshot<G> {
+    pub(crate) fn snapshot(&self) -> PdfStateSnapshot {
         PdfStateSnapshot(Arc::new(self.clone()))
     }
 
-    pub(crate) fn snapshot_is_retained(&self, _snapshot: &PdfStateSnapshot<G>) -> bool {
+    pub(crate) fn snapshot_is_retained(&self, _snapshot: &PdfStateSnapshot) -> bool {
         true
     }
 
-    pub(crate) fn rollback(&mut self, snapshot: PdfStateSnapshot<G>) {
+    pub(crate) fn rollback(&mut self, snapshot: PdfStateSnapshot) {
         *self = snapshot.0.as_ref().clone();
     }
 
@@ -3154,7 +3154,7 @@ fn page_reservation_fingerprint(reservations: &PdfRows<PdfPageReservation>) -> S
     hasher.finish_fragment()
 }
 
-fn annotation_fingerprint<G>(_records: &[PdfAnnotationRecord<G>]) -> StateHashFragment {
+fn annotation_fingerprint(_records: &[PdfAnnotationRecord]) -> StateHashFragment {
     StateHasher::new_exact(0x7064_665f_616e_6e6f).finish_fragment()
 }
 
@@ -3184,9 +3184,9 @@ fn append_annotation_data_fingerprint(
     hasher.finish_fragment()
 }
 
-fn append_link_fingerprint<G>(
+fn append_link_fingerprint(
     previous: StateHashFragment,
-    record: &PdfLinkRecord<G>,
+    record: &PdfLinkRecord,
     attributes_semantic_id: StateHashFragment,
     action_semantic_id: StateHashFragment,
 ) -> StateHashFragment {
@@ -3199,7 +3199,7 @@ fn append_link_fingerprint<G>(
     hasher.finish_fragment()
 }
 
-fn open_link_fingerprint<G>(links: &PdfRows<PdfOpenLink<G>>) -> StateHashFragment {
+fn open_link_fingerprint(links: &PdfRows<PdfOpenLink>) -> StateHashFragment {
     let mut hasher = StateHasher::new_exact(0x7064_665f_6f70_6c6e);
     hasher.usize(links.len());
     for link in links.iter() {
@@ -3272,7 +3272,7 @@ fn append_destination_fingerprint(
     hasher.finish_fragment()
 }
 
-fn outline_fingerprint<G>(_records: &[PdfOutlineRecord<G>]) -> StateHashFragment {
+fn outline_fingerprint(_records: &[PdfOutlineRecord]) -> StateHashFragment {
     StateHasher::new_exact(0x7064_665f_6f75_746c).finish_fragment()
 }
 
@@ -3331,9 +3331,9 @@ fn append_thread_bead_fingerprint(
     hasher.finish_fragment()
 }
 
-fn append_outline_fingerprint<G>(
+fn append_outline_fingerprint(
     previous: StateHashFragment,
-    record: &PdfOutlineRecord<G>,
+    record: &PdfOutlineRecord,
     attributes_semantic_id: StateHashFragment,
     action_semantic_id: StateHashFragment,
     title_semantic_id: StateHashFragment,
@@ -3560,7 +3560,7 @@ fn measure_pdf_lifecycle_phase(
 /// a compressed trie walk and is intentionally excluded from lifecycle work.
 #[cfg(all(feature = "profiling", feature = "testing"))]
 pub fn profile_pdf_undo_distance(distance: usize) -> PdfUndoDistanceMeasurement {
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     state.enable();
     state.ensure_default_color_stack();
     state.set_match(vec![0], Vec::new(), 0, false);
@@ -3634,7 +3634,7 @@ pub fn profile_pdf_fork_family(
         HotCoreAllocationOwner, hot_core_allocation_scope, hot_core_thread_allocation_measurement,
     };
 
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     match family {
         PdfForkProfileFamily::PageReservations => {
             state
@@ -3890,10 +3890,7 @@ fn freeze_fingerprint(
     hasher.finish_fragment()
 }
 
-fn append_fingerprint<G>(
-    previous: StateHashFragment,
-    record: &PdfPageRecord<G>,
-) -> StateHashFragment {
+fn append_fingerprint(previous: StateHashFragment, record: &PdfPageRecord) -> StateHashFragment {
     let mut hasher = StateHasher::new_exact(PDF_PAGE_DOMAIN);
     previous.apply(&mut hasher);
     hasher.bytes(&record.artifact.bytes());
@@ -3912,9 +3909,9 @@ fn append_fingerprint<G>(
     hasher.finish_fragment()
 }
 
-fn append_form_fingerprint<G>(
+fn append_form_fingerprint(
     previous: StateHashFragment,
-    record: &PdfFormRecord<G>,
+    record: &PdfFormRecord,
 ) -> StateHashFragment {
     let mut hasher = StateHasher::new_exact(PDF_FORM_DOMAIN);
     previous.apply(&mut hasher);
@@ -3934,9 +3931,9 @@ fn append_form_fingerprint<G>(
     hasher.finish_fragment()
 }
 
-fn freeze_pk_mode_fingerprint<G>(
+fn freeze_pk_mode_fingerprint(
     previous: StateHashFragment,
-    mode: &PdfTokenParameter<G>,
+    mode: &PdfTokenParameter,
 ) -> StateHashFragment {
     let mut hasher = StateHasher::new_exact(PDF_PAGE_DOMAIN);
     previous.apply(&mut hasher);

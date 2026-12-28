@@ -25,14 +25,14 @@ use crate::packing_params::{hpack, hpack_params as read_hpack_params, vpack, vpa
 /// o:=display_indent else o:=0`. It is the shift §807 gives every row and
 /// §806 gives every running rule, so it must be decided once, from the mode
 /// enclosing the alignment level, and applied to both.
-pub(crate) fn finish_alignment<G>(
+pub(crate) fn finish_alignment(
     state: &AlignState,
     rows: PageListId,
     offset: Scaled,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
 ) -> Result<PageListId, ExecError> {
     let resolved = resolution::resolve_widths(
         state,
@@ -79,14 +79,14 @@ struct Prototype {
     box_node: BoxNode,
 }
 
-fn pack_prototype<G>(
+fn pack_prototype(
     state: &AlignState,
     resolved: &ResolvedWidths,
     empty: &PageListId,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
 ) -> Prototype {
     let list = prototype_nodes(state.kind(), resolved, empty, stores);
     let spec = pack_spec(state.pack_spec());
@@ -119,11 +119,11 @@ fn pack_prototype<G>(
     Prototype { box_node }
 }
 
-fn prototype_nodes<G>(
+fn prototype_nodes(
     kind: AlignmentKind,
     resolved: &ResolvedWidths,
     empty: &PageListId,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
 ) -> PageListId {
     let mut builder = PageMaterialActiveListBuilder::vacant();
     stores.open_page_active_list(&mut builder);
@@ -135,7 +135,7 @@ fn prototype_nodes<G>(
     stores.finalize_page_active_list(&mut builder)
 }
 
-fn hpack_params<G>(stores: &CommandContext<'_, G>) -> HpackParams {
+fn hpack_params(stores: &CommandContext<'_>) -> HpackParams {
     let mut params = read_hpack_params(stores);
     params.overfull_rule = Scaled::from_raw(0);
     params

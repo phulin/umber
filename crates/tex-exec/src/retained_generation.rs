@@ -22,15 +22,15 @@ static NEXT_BOUNDARY_LANE_OWNER: AtomicU64 = AtomicU64::new(1);
 pub trait RetainedEngineOperation {
     type Output;
 
-    fn run<G: 'static>(self, admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output;
+    fn run(self, admitted: AdmittedEngineGeneration<'_>) -> Self::Output;
 }
 
 /// Generation-branded engine episode. The generic coordinate cannot appear in
 /// the operation's fixed output type.
-pub struct AdmittedEngineGeneration<'a, G> {
+pub struct AdmittedEngineGeneration<'a> {
     generation: u64,
-    universe: &'a mut Universe<G>,
-    sidecars: &'a mut EngineGenerationSidecars<G>,
+    universe: &'a mut Universe,
+    sidecars: &'a mut EngineGenerationSidecars,
 }
 
 /// Temporarily detached runtime and main-control owners for one admitted
@@ -42,19 +42,19 @@ pub struct AdmittedEngineGeneration<'a, G> {
 /// can always reach command, mode, boundary, ledger, state, page, and PDF
 /// ownership in dependency order.
 #[doc(hidden)]
-pub struct AttachedCheckpointControl<'a, G> {
+pub struct AttachedCheckpointControl<'a> {
     generation: u64,
-    universe: &'a mut Universe<G>,
-    sidecars: &'a mut EngineGenerationSidecars<G>,
+    universe: &'a mut Universe,
+    sidecars: &'a mut EngineGenerationSidecars,
     attachment: Option<Box<dyn Any>>,
-    control: Option<crate::MainControl<G>>,
+    control: Option<crate::MainControl>,
 }
 
-impl<'a, G> AttachedCheckpointControl<'a, G> {
+impl<'a> AttachedCheckpointControl<'a> {
     /// Mutable control slot used while constructing a fresh candidate runtime.
     /// Keeping the slot inside this guard makes every initialization unwind
     /// restore the exact rooted owner before aggregate rejection begins.
-    pub fn control_slot(&mut self) -> &mut Option<crate::MainControl<G>> {
+    pub fn control_slot(&mut self) -> &mut Option<crate::MainControl> {
         &mut self.control
     }
 
@@ -104,10 +104,10 @@ impl<'a, G> AttachedCheckpointControl<'a, G> {
     pub fn initialization_parts(
         &mut self,
     ) -> (
-        &mut Universe<G>,
+        &mut Universe,
         &mut crate::OutputLedger,
-        RetainedCheckpointStore<'_, G>,
-        &mut Option<crate::MainControl<G>>,
+        RetainedCheckpointStore<'_>,
+        &mut Option<crate::MainControl>,
     ) {
         let sidecars = &mut *self.sidecars;
         (
@@ -129,10 +129,10 @@ impl<'a, G> AttachedCheckpointControl<'a, G> {
     pub fn parts<T: 'static>(
         &mut self,
     ) -> (
-        &mut Universe<G>,
+        &mut Universe,
         &mut crate::OutputLedger,
-        RetainedCheckpointStore<'_, G>,
-        &mut crate::MainControl<G>,
+        RetainedCheckpointStore<'_>,
+        &mut crate::MainControl,
         &mut T,
     ) {
         let sidecars = &mut *self.sidecars;
@@ -218,14 +218,14 @@ impl<'a, G> AttachedCheckpointControl<'a, G> {
     }
 }
 
-impl<G> Drop for AttachedCheckpointControl<'_, G> {
+impl Drop for AttachedCheckpointControl<'_> {
     fn drop(&mut self) {
         self.restore();
     }
 }
 
-impl<G> AdmittedEngineGeneration<'_, G> {
-    pub fn universe(&mut self) -> &mut Universe<G> {
+impl AdmittedEngineGeneration<'_> {
+    pub fn universe(&mut self) -> &mut Universe {
         self.universe
     }
 
@@ -249,9 +249,9 @@ impl<G> AdmittedEngineGeneration<'_, G> {
     pub fn parts(
         &mut self,
     ) -> (
-        &mut Universe<G>,
+        &mut Universe,
         &mut crate::OutputLedger,
-        RetainedCheckpointStore<'_, G>,
+        RetainedCheckpointStore<'_>,
     ) {
         (
             self.universe,
@@ -269,7 +269,7 @@ impl<G> AdmittedEngineGeneration<'_, G> {
         )
     }
 
-    pub fn retain_checkpoint(&mut self, checkpoint: EngineCheckpoint<G>) -> RetainedCheckpointKey {
+    pub fn retain_checkpoint(&mut self, checkpoint: EngineCheckpoint) -> RetainedCheckpointKey {
         let mut checkpoint = checkpoint;
         if !checkpoint.has_output_ledger() {
             let output = self
@@ -291,7 +291,7 @@ impl<G> AdmittedEngineGeneration<'_, G> {
     pub fn checkpoint(
         &self,
         key: &RetainedCheckpointKey,
-    ) -> Result<&EngineCheckpoint<G>, RetainedEngineAccessError> {
+    ) -> Result<&EngineCheckpoint, RetainedEngineAccessError> {
         self.sidecars
             .boundaries
             .as_ref()
@@ -315,7 +315,7 @@ impl<G> AdmittedEngineGeneration<'_, G> {
     pub fn attach_with_checkpoint_control<T: 'static>(
         &mut self,
         attachment: T,
-        control: crate::MainControl<G>,
+        control: crate::MainControl,
     ) -> Result<RetainedEngineAttachmentKey, RetainedEngineAccessError> {
         if self.sidecars.control.is_some() || self.sidecars.command.is_some() {
             return Err(RetainedEngineAccessError::LiveAttachment);
@@ -326,7 +326,7 @@ impl<G> AdmittedEngineGeneration<'_, G> {
 
     pub fn take_checkpoint_control(
         &mut self,
-    ) -> Result<crate::MainControl<G>, RetainedEngineAccessError> {
+    ) -> Result<crate::MainControl, RetainedEngineAccessError> {
         self.sidecars
             .control
             .take()
@@ -338,7 +338,7 @@ impl<G> AdmittedEngineGeneration<'_, G> {
     pub fn prepare_attached_checkpoint_control<T: 'static>(
         &mut self,
         key: RetainedEngineAttachmentKey,
-    ) -> Result<AttachedCheckpointControl<'_, G>, RetainedEngineAccessError> {
+    ) -> Result<AttachedCheckpointControl<'_>, RetainedEngineAccessError> {
         validate_attachment_key(self.generation, &key)?;
         let attachment = self
             .sidecars
@@ -364,7 +364,7 @@ impl<G> AdmittedEngineGeneration<'_, G> {
     /// returning the non-generic mode settlement receipt to the caller.
     pub fn prepare_checkpoint_control(
         &mut self,
-        control: crate::MainControl<G>,
+        control: crate::MainControl,
     ) -> Result<crate::PreparedCheckpointControl, RetainedEngineAccessError> {
         if self.sidecars.command.is_some() {
             return Err(RetainedEngineAccessError::LiveAttachment);
@@ -423,29 +423,29 @@ impl<G> AdmittedEngineGeneration<'_, G> {
 }
 
 /// Restricted checkpoint-store borrow used by a synchronous sink.
-pub struct RetainedCheckpointStore<'a, G> {
-    boundaries: &'a mut BoundaryLane<G>,
+pub struct RetainedCheckpointStore<'a> {
+    boundaries: &'a mut BoundaryLane,
 }
 
-impl<G> RetainedCheckpointStore<'_, G> {
+impl RetainedCheckpointStore<'_> {
     pub fn detached_checkpoint_at(
         &self,
         position: usize,
         boundary: crate::EngineBoundary,
         ordinal: u32,
-    ) -> Option<&EngineCheckpoint<G>> {
+    ) -> Option<&EngineCheckpoint> {
         self.boundaries
             .detached_checkpoint_at(position, boundary, ordinal)
     }
 
-    pub fn retain(&mut self, checkpoint: EngineCheckpoint<G>) -> RetainedCheckpointKey {
+    pub fn retain(&mut self, checkpoint: EngineCheckpoint) -> RetainedCheckpointKey {
         let evidence = RetainedBoundaryEvidence::from_checkpoint(0, 0, &checkpoint);
         self.boundaries.append(checkpoint, evidence)
     }
 
     pub fn retain_boundary(
         &mut self,
-        checkpoint: EngineCheckpoint<G>,
+        checkpoint: EngineCheckpoint,
         evidence: RetainedBoundaryEvidence,
     ) -> RetainedCheckpointKey {
         self.boundaries.append(checkpoint, evidence)
@@ -464,7 +464,7 @@ impl<G> RetainedCheckpointStore<'_, G> {
     pub fn release(
         &mut self,
         key: RetainedCheckpointKey,
-    ) -> Result<crate::EngineCheckpointRelease<G>, RetainedEngineAccessError> {
+    ) -> Result<crate::EngineCheckpointRelease, RetainedEngineAccessError> {
         self.boundaries.release_key(key)
     }
 
@@ -476,7 +476,7 @@ impl<G> RetainedCheckpointStore<'_, G> {
     pub fn release_job_start(
         &mut self,
         key: RetainedCheckpointKey,
-    ) -> Result<crate::EngineCheckpointRelease<G>, RetainedEngineAccessError> {
+    ) -> Result<crate::EngineCheckpointRelease, RetainedEngineAccessError> {
         self.boundaries.release_job_start(key)
     }
 
@@ -522,11 +522,7 @@ impl RetainedBoundaryEvidence {
         }
     }
 
-    fn from_checkpoint(
-        revision: u64,
-        ordinal: u32,
-        checkpoint: &EngineCheckpoint<impl Sized>,
-    ) -> Self {
+    fn from_checkpoint(revision: u64, ordinal: u32, checkpoint: &EngineCheckpoint) -> Self {
         Self::new(
             revision,
             checkpoint.root_anchor(),
@@ -1140,16 +1136,15 @@ enum SettleOutputLedger {
 impl RetainedStateCandidateOperation for SettleOutputLedger {
     type Output = Result<(), RetainedStateAccessError>;
 
-    fn run<G: 'static>(
+    fn run(
         self,
-        mut source: RetainedStateAdmission<'_, G>,
-        mut candidate: RetainedStateAdmission<'_, G>,
+        mut source: RetainedStateAdmission<'_>,
+        mut candidate: RetainedStateAdmission<'_>,
     ) -> Self::Output {
         match self {
             Self::Accept => {
                 let (parked_command, control, deferred_releases) = {
-                    let sidecars =
-                        candidate.sole_attachment_mut::<EngineGenerationSidecars<G>>()?;
+                    let sidecars = candidate.sole_attachment_mut::<EngineGenerationSidecars>()?;
                     let deferred_releases = sidecars
                         .boundaries
                         .as_mut()
@@ -1167,7 +1162,7 @@ impl RetainedStateCandidateOperation for SettleOutputLedger {
                         release.apply_to_command(&mut command, candidate.universe());
                     }
                     candidate
-                        .sole_attachment_mut::<EngineGenerationSidecars<G>>()?
+                        .sole_attachment_mut::<EngineGenerationSidecars>()?
                         .command = Some(command);
                 } else {
                     let mut control = control
@@ -1177,10 +1172,10 @@ impl RetainedStateCandidateOperation for SettleOutputLedger {
                         release.apply(&mut control, candidate.universe());
                     }
                     candidate
-                        .sole_attachment_mut::<EngineGenerationSidecars<G>>()?
+                        .sole_attachment_mut::<EngineGenerationSidecars>()?
                         .control = Some(control);
                 }
-                let sidecars = candidate.sole_attachment_mut::<EngineGenerationSidecars<G>>()?;
+                let sidecars = candidate.sole_attachment_mut::<EngineGenerationSidecars>()?;
                 sidecars
                     .boundaries
                     .as_mut()
@@ -1194,8 +1189,7 @@ impl RetainedStateCandidateOperation for SettleOutputLedger {
             }
             Self::Reject => {
                 let (parked_command, control, deferred_releases) = {
-                    let sidecars =
-                        candidate.sole_attachment_mut::<EngineGenerationSidecars<G>>()?;
+                    let sidecars = candidate.sole_attachment_mut::<EngineGenerationSidecars>()?;
                     let deferred_releases = sidecars
                         .boundaries
                         .as_mut()
@@ -1216,7 +1210,7 @@ impl RetainedStateCandidateOperation for SettleOutputLedger {
                         .ok_or(RetainedStateAccessError::StaleAttachment)?
                         .into_rejected_checkpoint_command_with_state(candidate.universe())
                 };
-                let candidate = candidate.sole_attachment_mut::<EngineGenerationSidecars<G>>()?;
+                let candidate = candidate.sole_attachment_mut::<EngineGenerationSidecars>()?;
                 let ledger = candidate
                     .ledger
                     .as_mut()
@@ -1227,7 +1221,7 @@ impl RetainedStateCandidateOperation for SettleOutputLedger {
                     .ok_or(RetainedStateAccessError::StaleAttachment)?
                     .reject();
                 ledger.reject_checkpoint_candidate();
-                let source = source.sole_attachment_mut::<EngineGenerationSidecars<G>>()?;
+                let source = source.sole_attachment_mut::<EngineGenerationSidecars>()?;
                 source.boundaries = candidate.boundaries.take();
                 source.command = Some(command);
                 source.ledger = candidate.ledger.take();
@@ -1248,12 +1242,12 @@ impl RetainedStateForkOperation for ForkCheckpoint<'_> {
     type Output = crate::ExecutionBudgetCounters;
     type Error = RetainedEngineForkError;
 
-    fn run<G: 'static>(
+    fn run(
         self,
-        mut source: RetainedStateAdmission<'_, G>,
-    ) -> Result<RetainedStateForkBuild<G, Self::Output>, Self::Error> {
+        mut source: RetainedStateAdmission<'_>,
+    ) -> Result<RetainedStateForkBuild<Self::Output>, Self::Error> {
         let (universe, sidecars) = source
-            .universe_and_attachment_mut::<EngineGenerationSidecars<G>>(self.sidecars)
+            .universe_and_attachment_mut::<EngineGenerationSidecars>(self.sidecars)
             .map_err(|error| RetainedEngineForkError::Access(error.into()))?;
         if sidecars.generation != self.source_generation {
             return Err(RetainedEngineForkError::Access(
@@ -1299,7 +1293,7 @@ impl RetainedStateForkOperation for ForkCheckpoint<'_> {
         boundaries.begin(self.checkpoint);
         Ok(RetainedStateForkBuild::new(
             universe,
-            Box::new(EngineGenerationSidecars::<G> {
+            Box::new(EngineGenerationSidecars {
                 generation: self.generation,
                 attachment: Some(Box::new(RestoredCheckpointRuntime)),
                 boundaries: Some(boundaries),
@@ -1335,7 +1329,7 @@ struct PreflightBoundaryLane;
 impl RetainedEngineOperation for PreflightBoundaryLane {
     type Output = Result<(), RetainedEngineAccessError>;
 
-    fn run<G: 'static>(self, admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+    fn run(self, admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
         if admitted.sidecars.attachment.is_some() {
             return Err(RetainedEngineAccessError::LiveAttachment);
         }
@@ -1353,7 +1347,7 @@ struct BoundaryLaneCheckpointCount;
 impl RetainedEngineOperation for BoundaryLaneCheckpointCount {
     type Output = usize;
 
-    fn run<G: 'static>(self, admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+    fn run(self, admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
         admitted
             .sidecars
             .boundaries
@@ -1372,7 +1366,7 @@ impl RetainedEngineOperation for SelectBoundary {
         RetainedEngineAccessError,
     >;
 
-    fn run<G: 'static>(self, admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+    fn run(self, admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
         let (key, evidence) = admitted
             .sidecars
             .boundaries
@@ -1400,7 +1394,7 @@ impl RetainedEngineOperation for SelectLatestBoundary {
         RetainedEngineAccessError,
     >;
 
-    fn run<G: 'static>(self, admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+    fn run(self, admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
         let boundaries = admitted
             .sidecars
             .boundaries
@@ -1417,7 +1411,7 @@ impl RetainedEngineOperation for SelectLatestBoundary {
 impl RetainedEngineOperation for RehomeIdenticalRevision {
     type Output = Result<(), RetainedEngineAccessError>;
 
-    fn run<G: 'static>(self, admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+    fn run(self, admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
         admitted
             .sidecars
             .boundaries
@@ -1430,7 +1424,7 @@ impl RetainedEngineOperation for RehomeIdenticalRevision {
 impl RetainedEngineOperation for RehomeEditorRevision<'_> {
     type Output = Result<usize, RetainedEngineAccessError>;
 
-    fn run<G: 'static>(self, admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+    fn run(self, admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
         let RetainedEditorRevisionRehome {
             accepted,
             bytes,
@@ -1468,7 +1462,7 @@ struct PreflightTerminal<'a> {
 impl RetainedEngineOperation for PreflightTerminal<'_> {
     type Output = Result<(), RetainedEngineAccessError>;
 
-    fn run<G: 'static>(self, admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+    fn run(self, admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
         if admitted.sidecars.attachment.is_some() {
             return Err(RetainedEngineAccessError::LiveAttachment);
         }
@@ -1487,7 +1481,7 @@ impl RetainedEngineOperation for PreflightTerminal<'_> {
 impl RetainedEngineOperation for PruneCheckpoints<'_> {
     type Output = Result<CheckpointPruningReceipt, RetainedEngineAccessError>;
 
-    fn run<G: 'static>(self, admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+    fn run(self, admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
         let receipt = admitted
             .sidecars
             .boundaries
@@ -1498,9 +1492,9 @@ impl RetainedEngineOperation for PruneCheckpoints<'_> {
     }
 }
 
-struct BoundaryCell<G> {
+struct BoundaryCell {
     evidence: RetainedBoundaryEvidence,
-    checkpoint: Option<EngineCheckpoint<G>>,
+    checkpoint: Option<EngineCheckpoint>,
 }
 
 const BOUNDARY_ROWS_PER_PAGE: usize = 16;
@@ -1512,13 +1506,13 @@ struct BoundarySlotKey {
     record: u64,
 }
 
-struct BoundarySlot<G> {
+struct BoundarySlot {
     generation: u32,
-    cell: Option<BoundaryCell<G>>,
+    cell: Option<BoundaryCell>,
     free_next: Option<u32>,
 }
 
-impl<G> BoundarySlot<G> {
+impl BoundarySlot {
     const fn vacant(free_next: Option<u32>) -> Self {
         Self {
             generation: 1,
@@ -1528,8 +1522,8 @@ impl<G> BoundarySlot<G> {
     }
 }
 
-struct BoundaryPage<G> {
-    slots: Box<[BoundarySlot<G>]>,
+struct BoundaryPage {
+    slots: Box<[BoundarySlot]>,
 }
 
 enum BoundaryOwnership {
@@ -1541,20 +1535,20 @@ enum BoundaryOwnership {
     },
 }
 
-struct BoundaryLane<G> {
+struct BoundaryLane {
     owner: u64,
     next_record: u64,
-    pages: Vec<BoundaryPage<G>>,
+    pages: Vec<BoundaryPage>,
     free_head: Option<u32>,
     ownership: BoundaryOwnership,
-    deferred_releases: Vec<crate::EngineCheckpointRelease<G>>,
+    deferred_releases: Vec<crate::EngineCheckpointRelease>,
     protected_record: Option<u64>,
     live_roots: usize,
     rows_released: u64,
     rows_reused: u64,
 }
 
-impl<G> Default for BoundaryLane<G> {
+impl Default for BoundaryLane {
     fn default() -> Self {
         Self {
             owner: NEXT_BOUNDARY_LANE_OWNER.fetch_add(1, Ordering::Relaxed),
@@ -1571,13 +1565,13 @@ impl<G> Default for BoundaryLane<G> {
     }
 }
 
-impl<G> BoundaryLane<G> {
+impl BoundaryLane {
     fn detached_checkpoint_at(
         &self,
         position: usize,
         boundary: crate::EngineBoundary,
         ordinal: u32,
-    ) -> Option<&EngineCheckpoint<G>> {
+    ) -> Option<&EngineCheckpoint> {
         let BoundaryOwnership::Forked { detached_prior, .. } = &self.ownership else {
             return None;
         };
@@ -1607,7 +1601,7 @@ impl<G> BoundaryLane<G> {
 
     fn append(
         &mut self,
-        checkpoint: EngineCheckpoint<G>,
+        checkpoint: EngineCheckpoint,
         evidence: RetainedBoundaryEvidence,
     ) -> RetainedCheckpointKey {
         self.append_cell(Some(checkpoint), evidence)
@@ -1619,7 +1613,7 @@ impl<G> BoundaryLane<G> {
 
     fn append_cell(
         &mut self,
-        checkpoint: Option<EngineCheckpoint<G>>,
+        checkpoint: Option<EngineCheckpoint>,
         evidence: RetainedBoundaryEvidence,
     ) -> RetainedCheckpointKey {
         let has_restart = checkpoint.is_some();
@@ -1671,7 +1665,7 @@ impl<G> BoundaryLane<G> {
         self.free_head = free;
     }
 
-    fn allocate(&mut self, cell: BoundaryCell<G>) -> BoundarySlotKey {
+    fn allocate(&mut self, cell: BoundaryCell) -> BoundarySlotKey {
         if self.free_head.is_none() {
             self.add_page();
         }
@@ -1695,12 +1689,12 @@ impl<G> BoundaryLane<G> {
         }
     }
 
-    fn slot_by_index(&self, slot: u32) -> &BoundarySlot<G> {
+    fn slot_by_index(&self, slot: u32) -> &BoundarySlot {
         let slot = slot as usize;
         &self.pages[slot / BOUNDARY_ROWS_PER_PAGE].slots[slot % BOUNDARY_ROWS_PER_PAGE]
     }
 
-    fn slot_by_index_mut(&mut self, slot: u32) -> &mut BoundarySlot<G> {
+    fn slot_by_index_mut(&mut self, slot: u32) -> &mut BoundarySlot {
         let slot = slot as usize;
         &mut self.pages[slot / BOUNDARY_ROWS_PER_PAGE].slots[slot % BOUNDARY_ROWS_PER_PAGE]
     }
@@ -1722,7 +1716,7 @@ impl<G> BoundaryLane<G> {
     fn cell(
         &self,
         key: &RetainedCheckpointKey,
-    ) -> Result<&BoundaryCell<G>, RetainedEngineAccessError> {
+    ) -> Result<&BoundaryCell, RetainedEngineAccessError> {
         let raw = self.raw_key(key)?;
         let row = self
             .pages
@@ -1739,7 +1733,7 @@ impl<G> BoundaryLane<G> {
     fn get(
         &self,
         key: &RetainedCheckpointKey,
-    ) -> Result<&EngineCheckpoint<G>, RetainedEngineAccessError> {
+    ) -> Result<&EngineCheckpoint, RetainedEngineAccessError> {
         self.cell(key)?
             .checkpoint
             .as_ref()
@@ -1749,7 +1743,7 @@ impl<G> BoundaryLane<G> {
     fn release_key(
         &mut self,
         key: RetainedCheckpointKey,
-    ) -> Result<crate::EngineCheckpointRelease<G>, RetainedEngineAccessError> {
+    ) -> Result<crate::EngineCheckpointRelease, RetainedEngineAccessError> {
         self.get(&key)?;
         if self.protected_record == Some(key.record) {
             return Err(RetainedEngineAccessError::ProtectedCheckpoint);
@@ -1773,7 +1767,7 @@ impl<G> BoundaryLane<G> {
     fn release_job_start(
         &mut self,
         key: RetainedCheckpointKey,
-    ) -> Result<crate::EngineCheckpointRelease<G>, RetainedEngineAccessError> {
+    ) -> Result<crate::EngineCheckpointRelease, RetainedEngineAccessError> {
         self.get(&key)?;
         if self.protected_record != Some(key.record) {
             return Err(RetainedEngineAccessError::ProtectedCheckpoint);
@@ -1796,8 +1790,7 @@ impl<G> BoundaryLane<G> {
 
     fn oldest_live_restart_floor(
         &self,
-    ) -> Result<Option<crate::checkpoint::CheckpointReleaseFloor<G>>, RetainedEngineAccessError>
-    {
+    ) -> Result<Option<crate::checkpoint::CheckpointReleaseFloor>, RetainedEngineAccessError> {
         let protected_job_start = self.protected_record;
         let mut oldest = None;
         self.visit_visible(|raw, cell| {
@@ -2149,7 +2142,7 @@ impl<G> BoundaryLane<G> {
     fn release_slot(
         &mut self,
         key: BoundarySlotKey,
-    ) -> Result<BoundaryCell<G>, RetainedEngineAccessError> {
+    ) -> Result<BoundaryCell, RetainedEngineAccessError> {
         let free_head = self.free_head;
         let row = self.slot_by_index_mut(key.slot);
         if row.generation != key.generation {
@@ -2177,7 +2170,7 @@ impl<G> BoundaryLane<G> {
 
     fn visit_visible(
         &self,
-        mut visit: impl FnMut(BoundarySlotKey, &BoundaryCell<G>),
+        mut visit: impl FnMut(BoundarySlotKey, &BoundaryCell),
     ) -> Result<(), RetainedEngineAccessError> {
         let mut visit_lane = |lane: &VecDeque<BoundarySlotKey>| {
             for key in lane {
@@ -2204,7 +2197,7 @@ impl<G> BoundaryLane<G> {
 
     fn visit_visible_cells(
         &self,
-        mut visit: impl FnMut(&BoundaryCell<G>),
+        mut visit: impl FnMut(&BoundaryCell),
     ) -> Result<(), RetainedEngineAccessError> {
         self.visit_visible(|_, cell| visit(cell))
     }
@@ -2227,17 +2220,17 @@ impl<G> BoundaryLane<G> {
         roots
     }
 
-    fn take_deferred_releases(&mut self) -> Vec<crate::EngineCheckpointRelease<G>> {
+    fn take_deferred_releases(&mut self) -> Vec<crate::EngineCheckpointRelease> {
         std::mem::take(&mut self.deferred_releases)
     }
 }
 
-struct EngineGenerationSidecars<G> {
+struct EngineGenerationSidecars {
     generation: u64,
     attachment: Option<Box<dyn Any>>,
-    boundaries: Option<BoundaryLane<G>>,
-    command: Option<tex_command::CommandState<G>>,
-    control: Option<crate::MainControl<G>>,
+    boundaries: Option<BoundaryLane>,
+    command: Option<tex_command::CommandState>,
+    control: Option<crate::MainControl>,
     ledger: Option<crate::OutputLedger>,
 }
 
@@ -2248,8 +2241,8 @@ struct InitializeSidecars {
 impl RetainedStateOperation for InitializeSidecars {
     type Output = RetainedAttachmentKey;
 
-    fn run<G: 'static>(self, mut admitted: RetainedStateAdmission<'_, G>) -> Self::Output {
-        admitted.attach(EngineGenerationSidecars::<G> {
+    fn run(self, mut admitted: RetainedStateAdmission<'_>) -> Self::Output {
+        admitted.attach(EngineGenerationSidecars {
             generation: self.generation,
             attachment: None,
             boundaries: Some(BoundaryLane::default()),
@@ -2269,9 +2262,9 @@ struct EngineOperationAdapter<'a, O> {
 impl<O: RetainedEngineOperation> RetainedStateOperation for EngineOperationAdapter<'_, O> {
     type Output = Result<O::Output, RetainedEngineAccessError>;
 
-    fn run<G: 'static>(self, mut admitted: RetainedStateAdmission<'_, G>) -> Self::Output {
+    fn run(self, mut admitted: RetainedStateAdmission<'_>) -> Self::Output {
         let (universe, sidecars) =
-            admitted.universe_and_attachment_mut::<EngineGenerationSidecars<G>>(self.sidecars)?;
+            admitted.universe_and_attachment_mut::<EngineGenerationSidecars>(self.sidecars)?;
         if sidecars.generation != self.generation {
             return Err(RetainedEngineAccessError::ForeignGeneration);
         }
@@ -2334,7 +2327,7 @@ mod tests {
     impl RetainedEngineOperation for Capture {
         type Output = RetainedCheckpointKey;
 
-        fn run<G: 'static>(self, mut admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
             let parked = admitted.sidecars.command.take();
             let (checkpoint, control) = {
                 let universe = admitted.universe();
@@ -2366,7 +2359,7 @@ mod tests {
     impl RetainedEngineOperation for Read<'_> {
         type Output = Result<crate::EngineBoundary, RetainedEngineAccessError>;
 
-        fn run<G: 'static>(self, admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+        fn run(self, admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
             admitted
                 .checkpoint(self.0)
                 .map(crate::EngineCheckpoint::boundary)
@@ -2378,7 +2371,7 @@ mod tests {
     impl RetainedEngineOperation for CaptureCount {
         type Output = RetainedCheckpointKey;
 
-        fn run<G: 'static>(self, mut admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
             admitted
                 .universe()
                 .assign_count(0, self.0, AssignmentScope::Global)
@@ -2415,7 +2408,7 @@ mod tests {
     impl RetainedEngineOperation for ConsumeFork {
         type Output = (i32, RetainedCheckpointKey);
 
-        fn run<G: 'static>(self, mut admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
             let _runtime = admitted
                 .take_attachment::<RestoredCheckpointRuntime>(self.runtime)
                 .expect("fork owns restored main control");
@@ -2456,7 +2449,7 @@ mod tests {
     impl RetainedEngineOperation for CaptureLoadedFormat {
         type Output = RetainedCheckpointKey;
 
-        fn run<G: 'static>(self, mut admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
             let mut control = crate::MainControl::with_profile(CommandProfile::TEX82);
             let checkpoint = control
                 .capture_checkpoint(
@@ -2478,7 +2471,7 @@ mod tests {
     impl RetainedEngineOperation for CaptureResourceInput {
         type Output = RetainedCheckpointKey;
 
-        fn run<G: 'static>(self, mut admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
             admitted
                 .universe()
                 .assign_count(0, 3, AssignmentScope::Global)
@@ -2510,7 +2503,7 @@ mod tests {
     impl RetainedEngineOperation for BeginResourceAttempt {
         type Output = RetainedCheckpointKey;
 
-        fn run<G: 'static>(self, mut admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
             let _runtime = admitted
                 .take_attachment::<RestoredCheckpointRuntime>(self.0)
                 .expect("fork runtime");
@@ -2555,7 +2548,7 @@ mod tests {
     impl RetainedEngineOperation for ReplayResourceAttempt {
         type Output = crate::StepResult;
 
-        fn run<G: 'static>(self, mut admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
             let command = admitted
                 .sidecars
                 .command
@@ -2610,7 +2603,7 @@ mod tests {
     impl RetainedEngineOperation for ReadCount {
         type Output = i32;
 
-        fn run<G: 'static>(self, admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+        fn run(self, admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
             admitted
                 .universe
                 .command_context()
@@ -2625,14 +2618,14 @@ mod tests {
     impl RetainedEngineOperation for ReleaseCheckpoint {
         type Output = Result<(), RetainedEngineAccessError>;
 
-        fn run<G: 'static>(self, mut admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
             let (_universe, _ledger, mut checkpoints) = admitted.parts();
             checkpoints.release(self.0).map(drop)
         }
     }
 
-    struct RestartFixture<G> {
-        command: CommandState<G>,
+    struct RestartFixture {
+        command: CommandState,
         modes: crate::ModeNest,
     }
 
@@ -2645,7 +2638,7 @@ mod tests {
             RetainedEngineAttachmentKey,
         );
 
-        fn run<G: 'static>(self, mut admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
             let mut command = CommandState::default();
             let mut modes = crate::ModeNest::new();
             let first = {
@@ -2693,7 +2686,7 @@ mod tests {
     impl RetainedEngineOperation for RestoreCount<'_> {
         type Output = i32;
 
-        fn run<G: 'static>(self, admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+        fn run(self, admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
             validate_attachment_key(admitted.generation, self.fixture)
                 .expect("fixture belongs to generation");
             let checkpoint = admitted
@@ -2708,7 +2701,7 @@ mod tests {
                 .attachment
                 .as_deref_mut()
                 .expect("restart fixture")
-                .downcast_mut::<RestartFixture<G>>()
+                .downcast_mut::<RestartFixture>()
                 .expect("restart fixture type");
             checkpoint
                 .restore_state(&mut fixture.command, &mut fixture.modes, admitted.universe)

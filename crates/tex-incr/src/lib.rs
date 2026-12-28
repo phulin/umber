@@ -34,9 +34,9 @@ pub use tex_out::html::RenderedOutputId;
 use tex_state::env::banks::IntParam;
 use tex_state::{
     ArtifactOrigin, AssignmentScope, CodeTableKind, CommittedArtifact, ContentHash,
-    DetachedFormatImage, EditorLayout, EditorLayoutError, EffectRecord, FragmentStore,
-    GenerationBrand, JobClock, LayoutGeneration, LayoutResolvedOrigin, Piece,
-    ResolvedSourceLocation, Universe, World, WorldError,
+    DetachedFormatImage, EditorLayout, EditorLayoutError, EffectRecord, FragmentStore, JobClock,
+    LayoutGeneration, LayoutResolvedOrigin, Piece, ResolvedSourceLocation, Universe, World,
+    WorldError,
 };
 
 mod candidate_lease;
@@ -925,10 +925,7 @@ fn arm_candidate_owner_unwind_for_test() {
 impl tex_exec::RetainedEngineOperation for CandidateRun<'_, '_> {
     type Output = CandidateRunResult;
 
-    fn run<G: 'static>(
-        self,
-        mut admitted: tex_exec::AdmittedEngineGeneration<'_, G>,
-    ) -> Self::Output {
+    fn run(self, mut admitted: tex_exec::AdmittedEngineGeneration<'_>) -> Self::Output {
         let mut attached = match self.runtime_key {
             Some(key) => {
                 match admitted.prepare_attached_checkpoint_control::<CandidateRuntime>(key) {
@@ -1180,7 +1177,7 @@ struct ReadCommandTimelineCounters;
 impl tex_exec::RetainedEngineOperation for ReadCommandTimelineCounters {
     type Output = Result<tex_command::CommandTimelineCounters, tex_exec::RetainedEngineAccessError>;
 
-    fn run<G: 'static>(self, admitted: tex_exec::AdmittedEngineGeneration<'_, G>) -> Self::Output {
+    fn run(self, admitted: tex_exec::AdmittedEngineGeneration<'_>) -> Self::Output {
         admitted.command_timeline_counters()
     }
 }
@@ -1270,10 +1267,7 @@ impl Drop for PreparedCandidateRuntime<'_> {
 impl tex_exec::RetainedEngineOperation for SettleCandidateRuntime {
     type Output = Result<PreparedCandidateControl, tex_exec::RetainedEngineAccessError>;
 
-    fn run<G: 'static>(
-        self,
-        mut admitted: tex_exec::AdmittedEngineGeneration<'_, G>,
-    ) -> Self::Output {
+    fn run(self, mut admitted: tex_exec::AdmittedEngineGeneration<'_>) -> Self::Output {
         let attached =
             admitted.prepare_attached_checkpoint_control::<CandidateRuntime>(self.key)?;
         if self.independent_job_start {
@@ -1617,11 +1611,11 @@ impl LiveHistoryState {
     /// anchor.  A resource miss may occur after a candidate has published one
     /// or more later checkpoints; those rows belong to the discarded suffix,
     /// even though the aggregate engine roots are rewound separately.
-    fn rewind_after_anchor<G>(
+    fn rewind_after_anchor(
         &mut self,
         anchor: &ReplayAnchorLease,
-        retained: &mut tex_exec::RetainedCheckpointStore<'_, G>,
-    ) -> Vec<tex_exec::EngineCheckpointRelease<G>> {
+        retained: &mut tex_exec::RetainedCheckpointStore<'_>,
+    ) -> Vec<tex_exec::EngineCheckpointRelease> {
         let (keep, selected_source) = match anchor.slot {
             ReplayAnchorSlot::History(index) => (
                 index.saturating_add(1).min(self.records.len()),
@@ -1724,10 +1718,10 @@ impl LiveHistoryState {
             .map(|(index, _)| index)
     }
 
-    fn take_budget_release<G>(
+    fn take_budget_release(
         &mut self,
-        retained: &mut tex_exec::RetainedCheckpointStore<'_, G>,
-    ) -> Option<tex_exec::EngineCheckpointRelease<G>> {
+        retained: &mut tex_exec::RetainedCheckpointStore<'_>,
+    ) -> Option<tex_exec::EngineCheckpointRelease> {
         while self.retained_bytes() > self.checkpoint_budget {
             if let Some(victim) = self.restart_victim() {
                 let key = self.checkpoint_keys[victim]
@@ -1758,18 +1752,18 @@ impl LiveHistoryState {
     }
 }
 
-struct LiveHistorySink<'state, 'generation, G> {
+struct LiveHistorySink<'state, 'generation> {
     state: &'state mut LiveHistoryState,
-    retained: tex_exec::RetainedCheckpointStore<'generation, G>,
-    pending_release: Option<tex_exec::EngineCheckpointRelease<G>>,
+    retained: tex_exec::RetainedCheckpointStore<'generation>,
+    pending_release: Option<tex_exec::EngineCheckpointRelease>,
 }
 
-impl<G> CheckpointSink<G> for LiveHistorySink<'_, '_, G> {
+impl CheckpointSink for LiveHistorySink<'_, '_> {
     fn wants_reachable_state_identity(&self, _boundary: EngineBoundary) -> bool {
         true
     }
 
-    fn checkpoint(&mut self, checkpoint: EngineCheckpoint<G>, universe: &tex_state::Universe<G>) {
+    fn checkpoint(&mut self, checkpoint: EngineCheckpoint, universe: &tex_state::Universe) {
         let position = checkpoint.root_anchor();
         let boundary = checkpoint.boundary();
         if boundary == EngineBoundary::OuterParagraphEnd {
@@ -1840,7 +1834,7 @@ impl<G> CheckpointSink<G> for LiveHistorySink<'_, '_, G> {
         self.state.checkpoint_retentions.push(Some(retention));
     }
 
-    fn take_checkpoint_release(&mut self) -> Option<tex_exec::EngineCheckpointRelease<G>> {
+    fn take_checkpoint_release(&mut self) -> Option<tex_exec::EngineCheckpointRelease> {
         self.pending_release
             .take()
             .or_else(|| self.state.take_budget_release(&mut self.retained))
@@ -1851,11 +1845,11 @@ impl<G> CheckpointSink<G> for LiveHistorySink<'_, '_, G> {
     }
 }
 
-impl<G> LiveHistorySink<'_, '_, G> {
+impl LiveHistorySink<'_, '_> {
     fn release_job_start_replay_anchor(
         &mut self,
-        control: &mut MainControl<G>,
-        universe: &mut Universe<G>,
+        control: &mut MainControl,
+        universe: &mut Universe,
     ) {
         let Some(key) = self.state.job_start_replay_anchor.take() else {
             return;
@@ -1868,12 +1862,12 @@ impl<G> LiveHistorySink<'_, '_, G> {
     }
 }
 
-fn initialize_candidate_runtime<G: 'static>(
-    universe: &mut Universe<G>,
+fn initialize_candidate_runtime(
+    universe: &mut Universe,
     ledger: &mut OutputLedger,
-    mut checkpoints: tex_exec::RetainedCheckpointStore<'_, G>,
+    mut checkpoints: tex_exec::RetainedCheckpointStore<'_>,
     candidate: &mut RevisionCandidate<'_>,
-    control: &mut Option<MainControl<G>>,
+    control: &mut Option<MainControl>,
 ) -> Result<CandidateRuntime, SessionError> {
     let rooted_restart = control.is_some()
         && candidate
@@ -2020,11 +2014,11 @@ fn initialize_candidate_runtime<G: 'static>(
 }
 
 #[allow(clippy::too_many_arguments)] // Candidate execution keeps each mutable subsystem owner explicit.
-fn execute_plan<G>(
-    universe: &mut Universe<G>,
+fn execute_plan(
+    universe: &mut Universe,
     ledger: &mut OutputLedger,
-    checkpoints: tex_exec::RetainedCheckpointStore<'_, G>,
-    control: &mut MainControl<G>,
+    checkpoints: tex_exec::RetainedCheckpointStore<'_>,
+    control: &mut MainControl,
     runtime: &mut CandidateRuntime,
     candidate: &RevisionCandidate<'_>,
     host: &mut dyn ResourceHost,
@@ -2049,11 +2043,11 @@ fn execute_plan<G>(
 }
 
 #[allow(clippy::too_many_arguments)] // Candidate execution keeps each mutable subsystem owner explicit.
-fn execute_plan_inner<G>(
-    universe: &mut Universe<G>,
+fn execute_plan_inner(
+    universe: &mut Universe,
     ledger: &mut OutputLedger,
-    checkpoints: tex_exec::RetainedCheckpointStore<'_, G>,
-    control: &mut MainControl<G>,
+    checkpoints: tex_exec::RetainedCheckpointStore<'_>,
+    control: &mut MainControl,
     runtime: &mut CandidateRuntime,
     candidate: &RevisionCandidate<'_>,
     host: &mut dyn ResourceHost,
@@ -2268,8 +2262,8 @@ fn map_terminal_completion_error(
     }
 }
 
-fn register_materialized_primitives<G>(
-    universe: &mut Universe<G>,
+fn register_materialized_primitives(
+    universe: &mut Universe,
     profile: CommandProfile,
     compatibility: CommandCompatibility,
 ) -> Result<(), SessionError> {
@@ -2289,8 +2283,8 @@ fn register_materialized_primitives<G>(
     Ok(())
 }
 
-fn validate_materialized_font_policy<G>(
-    universe: &mut Universe<G>,
+fn validate_materialized_font_policy(
+    universe: &mut Universe,
     required: Option<tex_fonts::FontLayoutPolicy>,
 ) -> Result<(), SessionError> {
     if required == Some(tex_fonts::FontLayoutPolicy::OpenTypePreferred)
@@ -2307,7 +2301,7 @@ fn validate_materialized_font_policy<G>(
     Ok(())
 }
 
-fn install_latex_compatibility<G>(universe: &mut Universe<G>) -> Result<(), SessionError> {
+fn install_latex_compatibility(universe: &mut Universe) -> Result<(), SessionError> {
     tex_command::install_latex_expandable_primitives(universe);
     for character in ['{', '}', '$', '&', '#', '^', '_'] {
         universe
@@ -2322,7 +2316,7 @@ fn install_latex_compatibility<G>(universe: &mut Universe<G>) -> Result<(), Sess
     Ok(())
 }
 
-fn install_plain_catcodes<G>(universe: &mut Universe<G>) -> Result<(), SessionError> {
+fn install_plain_catcodes(universe: &mut Universe) -> Result<(), SessionError> {
     use tex_state::token::Catcode;
 
     for (character, catcode) in [
@@ -2372,10 +2366,10 @@ struct CandidateControlOptions<'a> {
     root_framing_name: Option<&'a str>,
 }
 
-fn prepare_candidate_control<G>(
-    universe: &mut Universe<G>,
+fn prepare_candidate_control(
+    universe: &mut Universe,
     options: &CandidateControlOptions<'_>,
-    control: &mut Option<MainControl<G>>,
+    control: &mut Option<MainControl>,
     materialized_job_start: bool,
 ) -> Result<(), SessionError> {
     if materialized_job_start
@@ -2432,9 +2426,9 @@ fn prepare_candidate_control<G>(
     Ok(())
 }
 
-fn start_candidate_job<G>(
-    universe: &mut Universe<G>,
-    control: &mut MainControl<G>,
+fn start_candidate_job(
+    universe: &mut Universe,
+    control: &mut MainControl,
     options: CandidateControlOptions<'_>,
 ) -> Result<(), SessionError> {
     // tex.web §241 refreshes the four volatile clock cells at the same
@@ -3225,7 +3219,7 @@ impl<'store> Session<'store> {
             root_source_is_byte_projection: self.root_source_is_byte_projection,
             job_clock: self.job_clock,
             completed: None,
-            cumulative_fuel_limit: MainControl::<GenerationBrand<'static>>::DEFAULT_FUEL_LIMIT,
+            cumulative_fuel_limit: MainControl::DEFAULT_FUEL_LIMIT,
             execution_budgets: tex_exec::ExecutionBudgets::default(),
             checkpoint_budget: self.checkpoint_budget,
             provenance_demand: tex_state::ProvenanceDemand::default(),

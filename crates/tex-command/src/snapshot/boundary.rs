@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl<G> CommandState<G> {
+impl CommandState {
     #[doc(hidden)]
     pub fn checkpoint_candidate_active(&self) -> bool {
         self.timeline.checkpoint_candidate_active()
@@ -13,8 +13,8 @@ impl<G> CommandState<G> {
     #[cfg(feature = "profiling")]
     pub fn profile_fork_summary(
         self,
-        summary: &CommandSummary<G>,
-        universe: &Universe<G>,
+        summary: &CommandSummary,
+        universe: &Universe,
     ) -> Result<Self, CommandRestoreError> {
         Self::fork_summary(self, summary, universe, universe)
     }
@@ -25,9 +25,9 @@ impl<G> CommandState<G> {
     #[doc(hidden)]
     pub fn fork_summary(
         mut command: Self,
-        summary: &CommandSummary<G>,
-        source: &Universe<G>,
-        destination: &Universe<G>,
+        summary: &CommandSummary,
+        source: &Universe,
+        destination: &Universe,
     ) -> Result<Self, CommandRestoreError> {
         let source_generation = source
             .generation_owner()
@@ -199,9 +199,9 @@ impl<G> CommandState<G> {
 
     fn resolve_restore(
         &self,
-        owner: &CommandGenerationOwner<G>,
+        owner: &CommandGenerationOwner,
         cursor: CommandSnapshotCursor,
-    ) -> Result<PreparedCommandRestore<G>, CommandRestoreError> {
+    ) -> Result<PreparedCommandRestore, CommandRestoreError> {
         if !owner.addresses_cursor(cursor) || owner.timeline_owner != self.timeline.owner {
             return Err(CommandRestoreError::InvalidCursor);
         }
@@ -231,7 +231,6 @@ impl<G> CommandState<G> {
             timeline: owner.timeline,
             rollback,
             attempt,
-            brand: PhantomData,
         })
     }
 
@@ -247,7 +246,7 @@ impl<G> CommandState<G> {
                 .restore(rollback.suspended_alignment)
     }
 
-    fn begin_prepared_candidate(&mut self, restore: PreparedCommandRestore<G>) {
+    fn begin_prepared_candidate(&mut self, restore: PreparedCommandRestore) {
         debug_assert_eq!(restore.timeline_owner, self.timeline.owner);
         self.timeline
             .begin_checkpoint_candidate(restore.timeline, &mut self.roots);
@@ -277,7 +276,7 @@ impl<G> CommandState<G> {
     /// Consumes the sole physical command owner and opens its prevalidated
     /// accepted/detached-prior/current transaction at `restore`.
     #[doc(hidden)]
-    pub fn begin_checkpoint_candidate(mut self, restore: PreparedCommandRestore<G>) -> Self {
+    pub fn begin_checkpoint_candidate(mut self, restore: PreparedCommandRestore) -> Self {
         self.begin_prepared_candidate(restore);
         self
     }
@@ -309,8 +308,8 @@ impl<G> CommandState<G> {
     /// live root remains exclusively mutable and no accumulated payload moves.
     pub fn snapshot(
         &mut self,
-        universe: &Universe<G>,
-    ) -> Result<CommandStateSnapshot<G>, CommandSummaryError> {
+        universe: &Universe,
+    ) -> Result<CommandStateSnapshot, CommandSummaryError> {
         let generation = universe
             .generation_owner()
             .map_err(|_| CommandSummaryError::GenerationUnavailable)?;
@@ -329,8 +328,8 @@ impl<G> CommandState<G> {
     /// generation owner can escape through a clone, summary, or detached DTO.
     pub fn transient_snapshot(
         &mut self,
-        universe: &Universe<G>,
-    ) -> Result<TransientCommandSnapshot<G>, CommandSummaryError> {
+        universe: &Universe,
+    ) -> Result<TransientCommandSnapshot, CommandSummaryError> {
         let generation = universe
             .generation_owner()
             .map_err(|_| CommandSummaryError::GenerationUnavailable)?;
@@ -352,8 +351,8 @@ impl<G> CommandState<G> {
     /// cloned.
     pub fn publish_summary(
         &mut self,
-        universe: &Universe<G>,
-    ) -> Result<CommandSummary<G>, CommandSummaryError> {
+        universe: &Universe,
+    ) -> Result<CommandSummary, CommandSummaryError> {
         self.validate_summary_quiescence()?;
         let generation = universe
             .generation_owner()
@@ -414,9 +413,9 @@ impl<G> CommandState<G> {
     /// the destination.
     pub fn prepare_summary_restore(
         &self,
-        summary: &CommandSummary<G>,
-        universe: &Universe<G>,
-    ) -> Result<PreparedCommandRestore<G>, CommandRestoreError> {
+        summary: &CommandSummary,
+        universe: &Universe,
+    ) -> Result<PreparedCommandRestore, CommandRestoreError> {
         self.profile()
             .validate_fingerprint(
                 CommandProfileBoundary::Summary,
@@ -442,9 +441,9 @@ impl<G> CommandState<G> {
     /// sibling available for later candidate rejection or acceptance.
     pub fn prepare_summary_restore_after_replay(
         &self,
-        summary: &CommandSummary<G>,
-        universe: &Universe<G>,
-    ) -> Result<PreparedCommandReplayRestore<G>, CommandRestoreError> {
+        summary: &CommandSummary,
+        universe: &Universe,
+    ) -> Result<PreparedCommandReplayRestore, CommandRestoreError> {
         let restore = self.prepare_summary_restore(summary, universe)?;
         let timeline = self.timeline.can_restore_current_roots(restore.timeline);
         let input = self
@@ -478,7 +477,7 @@ impl<G> CommandState<G> {
     /// Applies one current-candidate replay restore after aggregate preflight.
     pub fn apply_prepared_replay_restore(
         &mut self,
-        prepared: PreparedCommandReplayRestore<G>,
+        prepared: PreparedCommandReplayRestore,
     ) -> Result<(), CommandRestoreError> {
         let restore = prepared.restore;
         if restore.timeline_owner != self.timeline.owner {
@@ -523,7 +522,7 @@ impl<G> CommandState<G> {
     /// prepared command root before discarding that suffix.
     pub fn apply_prepared_restore(
         &mut self,
-        restore: PreparedCommandRestore<G>,
+        restore: PreparedCommandRestore,
     ) -> Result<(), CommandRestoreError> {
         if restore.timeline_owner != self.timeline.owner {
             return Err(CommandRestoreError::ForeignGeneration);
@@ -550,8 +549,8 @@ impl<G> CommandState<G> {
     /// Validates and restores one named-boundary summary atomically.
     pub fn restore_summary(
         &mut self,
-        summary: &CommandSummary<G>,
-        universe: &Universe<G>,
+        summary: &CommandSummary,
+        universe: &Universe,
     ) -> Result<(), CommandRestoreError> {
         let restore = self.prepare_summary_restore(summary, universe)?;
         self.apply_prepared_restore(restore)
@@ -567,8 +566,8 @@ impl<G> CommandState<G> {
     #[doc(hidden)]
     pub fn release_checkpoint_summary(
         &mut self,
-        released: &CommandSummary<G>,
-        oldest_retained: Option<&CommandSummary<G>>,
+        released: &CommandSummary,
+        oldest_retained: Option<&CommandSummary>,
     ) -> Result<CommandCheckpointReleaseReceipt, CommandRestoreError> {
         if released.generation().timeline_owner != self.timeline.owner
             || oldest_retained
@@ -625,9 +624,9 @@ impl<G> CommandState<G> {
     /// roots or attempt storage.
     pub fn prepare_snapshot_restore(
         &self,
-        snapshot: &CommandStateSnapshot<G>,
-        universe: &Universe<G>,
-    ) -> Result<PreparedCommandRestore<G>, CommandRestoreError> {
+        snapshot: &CommandStateSnapshot,
+        universe: &Universe,
+    ) -> Result<PreparedCommandRestore, CommandRestoreError> {
         let generation = universe
             .generation_owner()
             .map_err(|_| CommandRestoreError::ForeignGeneration)?;
@@ -644,8 +643,8 @@ impl<G> CommandState<G> {
     /// Restores one exact operation snapshot after complete validation.
     pub fn rollback(
         &mut self,
-        snapshot: &CommandStateSnapshot<G>,
-        universe: &Universe<G>,
+        snapshot: &CommandStateSnapshot,
+        universe: &Universe,
     ) -> Result<(), CommandRestoreError> {
         let restore = self.prepare_snapshot_restore(snapshot, universe)?;
         self.apply_prepared_restore(restore)
@@ -654,8 +653,8 @@ impl<G> CommandState<G> {
     /// Consumes and restores one synchronous nested-episode rollback point.
     pub fn rollback_transient(
         &mut self,
-        snapshot: TransientCommandSnapshot<G>,
-        universe: &Universe<G>,
+        snapshot: TransientCommandSnapshot,
+        universe: &Universe,
     ) -> Result<(), CommandRestoreError> {
         let generation = universe
             .generation_owner()
@@ -685,8 +684,8 @@ impl<G> CommandState<G> {
     /// cloning roots or retaining one frame per command.
     pub fn commit_transient(
         &mut self,
-        snapshot: TransientCommandSnapshot<G>,
-        universe: &Universe<G>,
+        snapshot: TransientCommandSnapshot,
+        universe: &Universe,
     ) -> Result<(), CommandRestoreError> {
         let generation = universe
             .generation_owner()

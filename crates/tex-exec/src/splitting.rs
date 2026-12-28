@@ -11,8 +11,8 @@ use tex_typeset::{INF_BAD, PackSpec, VpackParams};
 
 use crate::ExecError;
 
-pub(crate) fn prune_page_top_list<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn prune_page_top_list(
+    stores: &mut CommandContext<'_>,
     source: PageListId,
     split_top_skip: GlueSpec,
 ) -> PageListId {
@@ -85,8 +85,8 @@ pub(crate) fn prune_page_top_list<G>(
     stores.compose_page_node_sequences(&pieces)
 }
 
-pub(crate) fn prune_page_top_list_with_discards<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn prune_page_top_list_with_discards(
+    stores: &mut CommandContext<'_>,
     source: PageListId,
     split_top_skip: GlueSpec,
 ) -> (PageListId, PageListId) {
@@ -189,11 +189,11 @@ pub(crate) fn is_page_top_discardable(node: NodeView<'_>) -> bool {
     )
 }
 
-pub(crate) fn natural_vlist_size<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn natural_vlist_size(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     content: PageListId,
 ) -> Result<Scaled, ExecError> {
     let packed = vpack_natural(
@@ -209,11 +209,11 @@ pub(crate) fn natural_vlist_size<G>(
         .ok_or(ExecError::ArithmeticOverflow)
 }
 
-pub(crate) fn vpack_natural<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn vpack_natural(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     content: PageListId,
 ) -> BoxNode {
     crate::packing_params::vpack(

@@ -15,9 +15,9 @@ const MIXED_MEANINGS: usize = 9;
 const MACROS_PER_ROUND: u64 = 2;
 
 /// Focused mixed-meaning fixture for direct dense-row command delivery.
-pub struct DirectCommandDeliveryBenchmark<G> {
+pub struct DirectCommandDeliveryBenchmark {
     words: [TokenWord; MIXED_MEANINGS],
-    command: HotCommand<G>,
+    command: HotCommand,
     sequence: u64,
 }
 
@@ -35,10 +35,10 @@ pub struct DirectCommandDeliveryReceipt {
     pub checksum: u64,
 }
 
-impl<G> DirectCommandDeliveryBenchmark<G> {
+impl DirectCommandDeliveryBenchmark {
     /// Installs undefined, primitive, macro/alias, register, font, static
     /// alias, and active-character rows in one admitted meaning table.
-    pub fn new(universe: &mut tex_state::Universe<G>) -> Self {
+    pub fn new(universe: &mut tex_state::Universe) -> Self {
         let symbols: [Symbol; 8] = [
             "deliveryundefined",
             "deliveryprimitive",
@@ -114,11 +114,7 @@ impl<G> DirectCommandDeliveryBenchmark<G> {
     }
 
     /// Delivers `rounds * 9` commands through one reusable final slot.
-    pub fn run(
-        &mut self,
-        state: &CommandContext<'_, G>,
-        rounds: u32,
-    ) -> DirectCommandDeliveryReceipt {
+    pub fn run(&mut self, state: &CommandContext<'_>, rounds: u32) -> DirectCommandDeliveryReceipt {
         let before_meaning = tex_state::meaning::direct_command_delivery_counters();
         let before_command = command_ownership_counters();
         let mut checksum = 0_u64;

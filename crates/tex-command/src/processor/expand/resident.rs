@@ -37,9 +37,9 @@ fn next_word_from_current_frame(
 /// directory transition only after the frame confirms that replacement words
 /// remain.
 #[inline(always)]
-fn next_macro_body_word_from_current_frame<G>(
+fn next_macro_body_word_from_current_frame(
     frame: &mut PackedInputFrame,
-    body: &mut crate::input::MacroBodyCursor<G>,
+    body: &mut crate::input::MacroBodyCursor,
 ) -> Option<LoadedWord> {
     let position = frame.position();
     if position >= frame.limit() {
@@ -89,7 +89,7 @@ fn read_selected_run(
     }
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Settles the input transition that ended a resident run, so the
     /// caller's next run resumes on the newly exposed frame: TeX82 §324's
     /// end of a drained token list, or §357's out-parameter reference in a
@@ -126,7 +126,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 
     #[inline(always)]
-    pub(super) fn read_resident_word(&mut self) -> ResidentWordRead<G> {
+    pub(super) fn read_resident_word(&mut self) -> ResidentWordRead {
         match Self::read_resident_run(self.command, |_, _| ResidentAdmission::Boundary) {
             ControlFlow::Continue(read) => read,
             ControlFlow::Break(()) => unreachable!("single-word admission cannot stop"),
@@ -138,9 +138,9 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// no parallel storage selector needs refresh or invalidation.
     #[inline(always)]
     pub(super) fn read_resident_run(
-        command_state: &mut CommandState<G>,
+        command_state: &mut CommandState,
         mut admit: impl FnMut(TokenWord, OriginId) -> ResidentAdmission,
-    ) -> ControlFlow<(), ResidentWordRead<G>> {
+    ) -> ControlFlow<(), ResidentWordRead> {
         let Some(resident_index) = command_state.roots.input.levels.top.checked_sub(1) else {
             return ControlFlow::Continue(ResidentWordRead::NoResident);
         };

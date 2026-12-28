@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl<'a, G> CommandContext<'a, G> {
+impl<'a> CommandContext<'a> {
     pub fn pdf_uniform_deviate(&mut self, bound: i32) -> i32 {
         self.resident.world.pdf_uniform_deviate(bound)
     }
@@ -44,15 +44,15 @@ impl<'a, G> CommandContext<'a, G> {
 
     pub fn reserve_pdf_annotation(
         &mut self,
-    ) -> Result<crate::PdfAnnotationRecord<G>, crate::PdfObjectCapacityError> {
+    ) -> Result<crate::PdfAnnotationRecord, crate::PdfObjectCapacityError> {
         self.resident.pdf.reserve_annotation()
     }
 
     pub fn initialize_pdf_annotation(
         &mut self,
         object: u32,
-        data: crate::PdfAnnotationData<G>,
-    ) -> Result<crate::PdfAnnotationRecord<G>, crate::PdfAnnotationInitializeError> {
+        data: crate::PdfAnnotationData,
+    ) -> Result<crate::PdfAnnotationRecord, crate::PdfAnnotationInitializeError> {
         let semantic_id = self.token_semantic_id(data.entries.clone());
         self.resident
             .pdf
@@ -61,8 +61,8 @@ impl<'a, G> CommandContext<'a, G> {
 
     pub fn create_pdf_annotation(
         &mut self,
-        data: crate::PdfAnnotationData<G>,
-    ) -> Result<crate::PdfAnnotationRecord<G>, crate::PdfObjectCapacityError> {
+        data: crate::PdfAnnotationData,
+    ) -> Result<crate::PdfAnnotationRecord, crate::PdfObjectCapacityError> {
         let object = self.resident.pdf.reserve_annotation()?.object();
         self.initialize_pdf_annotation(object, data)
             .map_err(|_| crate::PdfObjectCapacityError)
@@ -71,10 +71,10 @@ impl<'a, G> CommandContext<'a, G> {
     pub fn create_pdf_link(
         &mut self,
         dimensions: crate::PdfAnnotationDimensions,
-        attributes: TokenListId<G>,
-        action: crate::PdfActionSpec<G>,
+        attributes: TokenListId,
+        action: crate::PdfActionSpec,
         nesting_depth: usize,
-    ) -> Result<crate::PdfLinkRecord<G>, crate::PdfObjectCapacityError> {
+    ) -> Result<crate::PdfLinkRecord, crate::PdfObjectCapacityError> {
         let attributes_semantic_id = self.token_semantic_id(attributes.clone());
         let action_semantic_id = action.fingerprint(|tokens| self.token_semantic_id(tokens));
         self.resident.pdf.create_link(
@@ -87,17 +87,17 @@ impl<'a, G> CommandContext<'a, G> {
         )
     }
 
-    pub fn end_pdf_link(&mut self) -> Option<crate::PdfOpenLink<G>> {
+    pub fn end_pdf_link(&mut self) -> Option<crate::PdfOpenLink> {
         self.resident.pdf.end_link()
     }
 
     pub fn create_pdf_outline(
         &mut self,
-        attributes: TokenListId<G>,
-        action: crate::PdfActionSpec<G>,
+        attributes: TokenListId,
+        action: crate::PdfActionSpec,
         count: i32,
-        title: TokenListId<G>,
-    ) -> Result<crate::PdfOutlineRecord<G>, crate::PdfObjectCapacityError> {
+        title: TokenListId,
+    ) -> Result<crate::PdfOutlineRecord, crate::PdfObjectCapacityError> {
         let semantic_ids = [
             self.token_semantic_id(attributes.clone()),
             action.fingerprint(|tokens| self.token_semantic_id(tokens)),
@@ -133,7 +133,7 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[must_use]
-    pub fn pdf_raw_object(&self, object: u32) -> Option<crate::PdfRawObjectRecord<G>> {
+    pub fn pdf_raw_object(&self, object: u32) -> Option<crate::PdfRawObjectRecord> {
         self.resident
             .pdf
             .raw_object(crate::PdfRawObjectId::from_allocated(object))
@@ -149,9 +149,9 @@ impl<'a, G> CommandContext<'a, G> {
         &mut self,
         id: crate::PdfRawObjectId,
         stream: bool,
-        stream_attr: Option<TokenListId<G>>,
+        stream_attr: Option<TokenListId>,
         file: bool,
-        data: TokenListId<G>,
+        data: TokenListId,
         immediate: bool,
     ) -> Result<(), crate::PdfRawObjectInitializeError> {
         let stream_attr = stream_attr.map(|tokens| self.pdf_token_parameter(tokens));
@@ -238,7 +238,7 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[must_use]
-    pub fn pdf_form(&self, object: u32) -> Option<crate::PdfFormRecord<G>> {
+    pub fn pdf_form(&self, object: u32) -> Option<crate::PdfFormRecord> {
         self.resident.pdf.form(object)
     }
 
@@ -251,10 +251,10 @@ impl<'a, G> CommandContext<'a, G> {
         identity: (u32, u32),
         box_list: PageListId,
         dimensions: (Scaled, Scaled, Scaled),
-        attr: Option<TokenListId<G>>,
-        resources: Option<TokenListId<G>>,
+        attr: Option<TokenListId>,
+        resources: Option<TokenListId>,
         immediate: bool,
-    ) -> Result<crate::PdfFormRecord<G>, crate::PdfObjectCapacityError> {
+    ) -> Result<crate::PdfFormRecord, crate::PdfObjectCapacityError> {
         let semantic_id = page_list_semantic_id(&self.resident.fonts, &self.admitted, &box_list);
         let attr = attr.map(|tokens| self.pdf_token_parameter(tokens));
         let resources = resources.map(|tokens| self.pdf_token_parameter(tokens));
@@ -276,24 +276,24 @@ impl<'a, G> CommandContext<'a, G> {
     pub fn append_pdf_document_fragment(
         &mut self,
         kind: crate::PdfDocumentFragmentKind,
-        tokens: TokenListId<G>,
+        tokens: TokenListId,
     ) {
         let parameter = self.pdf_token_parameter(tokens);
         self.resident.pdf.append_document_fragment(kind, parameter);
     }
 
     #[must_use]
-    pub fn pdf_catalog_open_action(&self) -> Option<crate::PdfActionRecord<G>> {
+    pub fn pdf_catalog_open_action(&self) -> Option<crate::PdfActionRecord> {
         self.resident.pdf.catalog_open_action()
     }
 
     pub fn set_pdf_catalog_open_action_with_targets(
         &mut self,
-        action: crate::PdfActionSpec<G>,
+        action: crate::PdfActionSpec,
         destination: Option<crate::PdfDestinationIdentity>,
         structure: Option<crate::PdfDestinationIdentity>,
         thread: Option<crate::PdfDestinationIdentity>,
-    ) -> Result<crate::PdfActionRecord<G>, crate::PdfObjectCapacityError> {
+    ) -> Result<crate::PdfActionRecord, crate::PdfObjectCapacityError> {
         let fingerprint = action.fingerprint(|tokens| self.token_semantic_id(tokens));
         self.resident.pdf.set_catalog_open_action(
             action,
@@ -304,7 +304,7 @@ impl<'a, G> CommandContext<'a, G> {
         )
     }
 
-    fn token_semantic_id(&self, tokens: TokenListId<G>) -> crate::state_hash::StateHashFragment {
+    fn token_semantic_id(&self, tokens: TokenListId) -> crate::state_hash::StateHashFragment {
         let words = self.token_list(tokens);
         crate::state_hash::StateHashFragment::from_exact_builder(0x7064_665f_746f_6b70, |hasher| {
             hasher.usize(words.len());
@@ -314,7 +314,7 @@ impl<'a, G> CommandContext<'a, G> {
         })
     }
 
-    fn pdf_token_parameter(&self, tokens: TokenListId<G>) -> crate::pdf::PdfTokenParameter<G> {
+    fn pdf_token_parameter(&self, tokens: TokenListId) -> crate::pdf::PdfTokenParameter {
         crate::pdf::PdfTokenParameter {
             semantic_id: self.token_semantic_id(tokens.clone()),
             tokens,
@@ -396,7 +396,7 @@ impl<'a, G> CommandContext<'a, G> {
         )
     }
 
-    fn pdf_completion_token_bytes(&self, tokens: TokenListId<G>) -> Vec<u8> {
+    fn pdf_completion_token_bytes(&self, tokens: TokenListId) -> Vec<u8> {
         let mut text = String::new();
         for word in self.token_list(tokens) {
             self.append_token_string_text(word.semantic_token(), &mut text);
@@ -453,7 +453,7 @@ impl<'a, G> CommandContext<'a, G> {
     /// only the runtime value and detached emission that genuinely escape.
     pub fn apply_shipout_pdf_color_stack(
         &mut self,
-        source: crate::ShipoutNodeSource<G>,
+        source: crate::ShipoutNodeSource,
         id: u32,
         target: crate::PdfColorStackTarget,
     ) -> Result<crate::PdfColorStackEmission, crate::PdfColorStackApplyError> {

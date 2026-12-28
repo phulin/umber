@@ -99,7 +99,7 @@ fn observed_etex(source: &[u8]) -> (i32, Vec<CommandObservation>) {
     })
 }
 
-fn etex_session<G>(stores: &mut Universe<G>, source: &[u8]) -> MainControl<G> {
+fn etex_session(stores: &mut Universe, source: &[u8]) -> MainControl {
     tex_command::install_tex82_expandable_primitives(stores);
     tex_command::install_etex_expandable_primitives(stores);
     tex_exec::install_unexpandable_primitives(stores);
@@ -688,8 +688,6 @@ fn engine_checkpoint_cannot_be_forged_by_callers() {
         "engine-checkpoint-forgery-forbidden",
         &manifest_dir.join("tests/ui/engine_checkpoint_forgery_forbidden.rs"),
         &dependencies,
-        &[
-            "cannot construct `EngineCheckpoint<_>` with struct literal syntax due to private fields",
-        ],
+        &["cannot construct `EngineCheckpoint` with struct literal syntax due to private fields"],
     );
 }

@@ -23,7 +23,7 @@ trait ResourceWorldBackend {
     ) -> Result<FileContent, WorldError>;
 }
 
-impl<G> ResourceWorldBackend for &mut Universe<G> {
+impl ResourceWorldBackend for &mut Universe {
     fn with_input_read_state(&mut self, operation: &mut dyn FnMut(&mut dyn InputReadState)) {
         operation(&mut self.input_open_context());
     }
@@ -85,7 +85,7 @@ pub struct ResourceWorld<'a> {
 
 impl<'a> ResourceWorld<'a> {
     #[must_use]
-    pub fn new<G>(stores: &'a mut Universe<G>) -> Self {
+    pub fn new(stores: &'a mut Universe) -> Self {
         Self {
             backend: Box::new(stores),
             replay_effects: Vec::new(),
@@ -265,10 +265,10 @@ impl<'a> ResourceHostProvider<'a> {
     }
 }
 
-impl<G> ResourceProvider<G> for ResourceHostProvider<'_> {
+impl ResourceProvider for ResourceHostProvider<'_> {
     fn resolve(
         &mut self,
-        state: &mut tex_state::CommandContext<'_, G>,
+        state: &mut tex_state::CommandContext<'_>,
         need: &ResourceNeed,
     ) -> ResourceResolution {
         let mut effects = Vec::new();

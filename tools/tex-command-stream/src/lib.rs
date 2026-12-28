@@ -1520,9 +1520,9 @@ mod tests {
 
     #[test]
     fn nested_input_snapshot_rollback_replays_the_same_virtual_source_stack() {
-        fn suffix<G>(
-            command: &mut CommandState<G>,
-            universe: &mut tex_state::Universe<G>,
+        fn suffix(
+            command: &mut CommandState,
+            universe: &mut tex_state::Universe,
             capabilities: &mut CommandHostCapabilities,
             fuel: &mut tex_command::CommandFuelLedger,
             diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,

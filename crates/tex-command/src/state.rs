@@ -51,7 +51,7 @@ pub(crate) fn retirement_top_source_checks() -> u64 {
 /// deliberately absent.
 #[derive(Debug)]
 #[doc(hidden)]
-pub struct CommandStateRoots<G> {
+pub struct CommandStateRoots {
     /// Demand latch for fixed-size semantic root publication. The root itself
     /// is read from bounded logical-stack projections at named quiescent
     /// boundaries; no input payload or timeline row is traversed.
@@ -60,10 +60,10 @@ pub struct CommandStateRoots<G> {
     /// profile. Unlike the profile, this is job configuration and is not part
     /// of portable format identity.
     pub(crate) engine_semantics: CommandEngineSemantics,
-    pub(crate) input: InputState<G>,
+    pub(crate) input: InputState,
     pub(crate) scanner: ScannerState,
     pub(crate) conditions: ConditionStack,
-    pub(crate) alignment: AlignmentDeliveryState<G>,
+    pub(crate) alignment: AlignmentDeliveryState,
     pub(crate) profile: CommandProfile,
     pub(crate) transient: TransientState,
     /// Executor-owned replay completion fences, each named by the exact input
@@ -85,13 +85,13 @@ pub struct CommandStateRoots<G> {
     /// TeX82 §§280--282 `insert_token` payloads paired with the exact state
     /// save level that owns them. Frames and words are generation-branded by
     /// this aggregate root; no payload registry or per-value owner exists.
-    pub(crate) group_payloads: crate::timeline::LogicalStack<CommandGroupPayload<G>>,
+    pub(crate) group_payloads: crate::timeline::LogicalStack<CommandGroupPayload>,
     /// Generation-owned append lane addressed by compact group-local spans.
-    pub(crate) aftergroup_payloads: crate::timeline::LogicalStack<CommandPayload<G>>,
+    pub(crate) aftergroup_payloads: crate::timeline::LogicalStack<CommandPayload>,
     /// TeX82 §1269's single pending token. The traced spelling remains in the
     /// same command root as input and group payloads, so rollback cannot leave
     /// an uncheckpointed side value behind.
-    pub(crate) afterassignment: Option<CommandPayload<G>>,
+    pub(crate) afterassignment: Option<CommandPayload>,
     /// TeX82 §527's rollback-coupled `name_in_progress` recursion guard.
     pub(crate) name_in_progress: bool,
     /// A fully scanned `\input` filename waiting for immutable host
@@ -116,7 +116,7 @@ pub struct CommandStateRoots<G> {
     /// waits here until the same operation publishes its trace and other
     /// committed observations.
     pub(crate) named_token_list_pushes:
-        Vec<(InputLevelId, StoredReplayReason, tex_state::TokenListId<G>)>,
+        Vec<(InputLevelId, StoredReplayReason, tex_state::TokenListId)>,
 }
 
 /// Complete future-relevant state owned by the command machine.
@@ -126,9 +126,9 @@ pub struct CommandStateRoots<G> {
 /// with no ownership admission or copy-on-write branch. Checkpoint owners use
 /// private non-atomic sharing because they remain thread-confined.
 #[derive(Debug)]
-pub struct CommandState<G> {
-    pub(crate) roots: CommandStateRoots<G>,
-    pub(crate) timeline: crate::snapshot::CommandTimeline<G>,
+pub struct CommandState {
+    pub(crate) roots: CommandStateRoots,
+    pub(crate) timeline: crate::snapshot::CommandTimeline,
     /// Runtime-only TeX82 stack maxima. Snapshot roots deliberately omit
     /// these scalars so high-water marks survive rollback without becoming
     /// command semantics or checkpoint identity.
@@ -145,11 +145,11 @@ pub struct CommandState<G> {
     /// inverse cannot name a later occupant of the same physical stack row.
     /// Storage for scanner, expansion, and retry coordinates in the current
     /// operation. Checkpoints retain its bounded mark, never its payload.
-    pub(crate) attempt: crate::CommandAttempt<G>,
+    pub(crate) attempt: crate::CommandAttempt,
     /// Current-generation reusable packed execution lanes. Macro activations
     /// and synchronous scanner calls retain only private generation-branded
     /// frame indices into this owner.
-    pub(crate) scratch: crate::execution_scratch::ExecutionScratch<G>,
+    pub(crate) scratch: crate::execution_scratch::ExecutionScratch,
     /// One direct-operation child scope. It is consumed only by commit or
     /// rollback; named checkpoints require this field to be empty. A resource
     /// miss unwinds the operation and the host replays from a full checkpoint.
@@ -266,21 +266,21 @@ pub struct DiagnosticContextCoordinate {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StaleDiagnosticContext;
 
-impl<G> Deref for CommandState<G> {
-    type Target = CommandStateRoots<G>;
+impl Deref for CommandState {
+    type Target = CommandStateRoots;
 
     fn deref(&self) -> &Self::Target {
         &self.roots
     }
 }
 
-impl<G> DerefMut for CommandState<G> {
+impl DerefMut for CommandState {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.roots
     }
 }
 
-impl<G> Default for CommandStateRoots<G> {
+impl Default for CommandStateRoots {
     fn default() -> Self {
         Self {
             reachable_state_identity_enabled: false,
@@ -304,7 +304,7 @@ impl<G> Default for CommandStateRoots<G> {
     }
 }
 
-impl<G> Default for CommandState<G> {
+impl Default for CommandState {
     fn default() -> Self {
         Self {
             roots: CommandStateRoots::default(),
@@ -436,20 +436,19 @@ pub struct RunawayPrelude {
 
 /// One traced token admitted into the command generation.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct CommandPayload<G> {
+pub(crate) struct CommandPayload {
     spelling: TracedTokenWord,
-    brand: core::marker::PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Clone for CommandPayload<G> {
+impl Clone for CommandPayload {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for CommandPayload<G> {}
+impl Copy for CommandPayload {}
 
-impl<G> crate::timeline::LogicalStackElement for CommandPayload<G> {
+impl crate::timeline::LogicalStackElement for CommandPayload {
     type State = ();
 
     fn capture_state(&self) -> Self::State {}
@@ -457,22 +456,18 @@ impl<G> crate::timeline::LogicalStackElement for CommandPayload<G> {
     fn swap_state(&mut self, (): &mut Self::State) {}
 }
 
-impl<G> CommandPayload<G> {
+impl CommandPayload {
     const fn new(spelling: TracedTokenWord) -> Self {
-        Self {
-            spelling,
-            brand: core::marker::PhantomData,
-        }
+        Self { spelling }
     }
 }
 
 /// Ordered `\aftergroup` payload for one exact TeX save level.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct CommandGroupPayload<G> {
+pub(crate) struct CommandGroupPayload {
     pub(crate) frame: GroupFrame,
     pub(crate) token_start: usize,
     pub(crate) token_top: usize,
-    brand: core::marker::PhantomData<fn(&G) -> &G>,
     /// State-journal position of this level's newest §276 push.
     ///
     /// Tokens remain command-owned. This scalar only orders their newest
@@ -480,15 +475,15 @@ pub(crate) struct CommandGroupPayload<G> {
     pub(crate) latest_aftergroup_position: Option<u32>,
 }
 
-impl<G> Clone for CommandGroupPayload<G> {
+impl Clone for CommandGroupPayload {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for CommandGroupPayload<G> {}
+impl Copy for CommandGroupPayload {}
 
-impl<G> crate::timeline::LogicalStackElement for CommandGroupPayload<G> {
+impl crate::timeline::LogicalStackElement for CommandGroupPayload {
     type State = (usize, Option<u32>);
 
     fn capture_state(&self) -> Self::State {
@@ -501,13 +496,12 @@ impl<G> crate::timeline::LogicalStackElement for CommandGroupPayload<G> {
     }
 }
 
-impl<G> CommandGroupPayload<G> {
+impl CommandGroupPayload {
     const fn new(frame: GroupFrame, token_start: usize) -> Self {
         Self {
             frame,
             token_start,
             token_top: token_start,
-            brand: core::marker::PhantomData,
             latest_aftergroup_position: None,
         }
     }
@@ -518,14 +512,14 @@ impl<G> CommandGroupPayload<G> {
 /// The restoration diagnostics are consumed by the executor before it replays the
 /// returned `\aftergroup` tokens. Both values are owned and borrow-free, but
 /// remain admitted-generation-local and must not enter a cold summary.
-pub struct CommandGroupExit<G> {
-    restorations: tex_state::GroupRestorations<G>,
+pub struct CommandGroupExit {
+    restorations: tex_state::GroupRestorations,
     aftergroup: Vec<TracedTokenWord>,
 }
 
-impl<G> CommandGroupExit<G> {
+impl CommandGroupExit {
     #[must_use]
-    pub fn restorations(&self) -> &tex_state::GroupRestorations<G> {
+    pub fn restorations(&self) -> &tex_state::GroupRestorations {
         &self.restorations
     }
 
@@ -581,11 +575,8 @@ pub(crate) struct ReplayCompletionFence {
     owner: InputLevelId,
 }
 
-impl<G> CommandState<G> {
-    fn validate_group_payloads(
-        &self,
-        state: &CommandContext<'_, G>,
-    ) -> Result<(), CommandGroupError> {
+impl CommandState {
+    fn validate_group_payloads(&self, state: &CommandContext<'_>) -> Result<(), CommandGroupError> {
         let state_frames = state.group_frames();
         // Both stacks open and close in lockstep, and every frame carries a
         // fresh group lineage, so equal depths with equal innermost frames
@@ -610,7 +601,7 @@ impl<G> CommandState<G> {
     /// frame as a single validated transition.
     pub fn begin_group(
         &mut self,
-        state: &mut CommandContext<'_, G>,
+        state: &mut CommandContext<'_>,
         kind: GroupKind,
         entered_line: u32,
     ) -> Result<GroupFrame, CommandGroupError> {
@@ -628,7 +619,7 @@ impl<G> CommandState<G> {
     /// level. The state and command stacks are checked before the append.
     pub fn save_aftergroup(
         &mut self,
-        state: &CommandContext<'_, G>,
+        state: &CommandContext<'_>,
         spelling: TracedTokenWord,
     ) -> Result<(), CommandGroupError> {
         self.validate_group_payloads(state)?;
@@ -683,9 +674,9 @@ impl<G> CommandState<G> {
     /// succeeds, removing the already-proven command frame is infallible.
     pub fn end_group(
         &mut self,
-        state: &mut CommandContext<'_, G>,
+        state: &mut CommandContext<'_>,
         expected: GroupKind,
-    ) -> Result<CommandGroupExit<G>, CommandGroupError> {
+    ) -> Result<CommandGroupExit, CommandGroupError> {
         self.validate_group_payloads(state)?;
         let actual = self.group_payloads.last().map(|group| group.frame.kind());
         if actual != Some(expected) {
@@ -713,7 +704,7 @@ impl<G> CommandState<G> {
     /// checkpointed command root.
     pub fn set_afterassignment(
         &mut self,
-        state: &CommandContext<'_, G>,
+        state: &CommandContext<'_>,
         spelling: TracedTokenWord,
     ) -> Result<(), CommandGroupError> {
         self.validate_group_payloads(state)?;
@@ -726,7 +717,7 @@ impl<G> CommandState<G> {
     /// command root still accompanies the admitted state group stack.
     pub fn take_afterassignment(
         &mut self,
-        state: &CommandContext<'_, G>,
+        state: &CommandContext<'_>,
     ) -> Result<Option<TracedTokenWord>, CommandGroupError> {
         // Nearly every assignment finds no pending token; taking nothing
         // leaves the root unchanged and needs no rollback record.
@@ -761,11 +752,11 @@ impl<G> CommandState<G> {
     /// owners into that same destination without an aggregate receipt.
     pub fn promote_attempt_roots_into<D>(
         &mut self,
-        universe: &mut tex_state::Universe<G>,
+        universe: &mut tex_state::Universe,
         destination: &mut D,
     ) -> Result<(), crate::AttemptError>
     where
-        D: crate::AttemptPromotionDestination<G>,
+        D: crate::AttemptPromotionDestination,
     {
         self.attempt.arena_mut().promote_into(universe, destination)
     }
@@ -774,9 +765,9 @@ impl<G> CommandState<G> {
     /// into the current generation's definition arena.
     pub fn promote_attempt_definition(
         &mut self,
-        universe: &mut tex_state::Universe<G>,
+        universe: &mut tex_state::Universe,
         id: crate::AttemptDefinitionId,
-    ) -> Result<tex_state::DefinitionRef<G>, crate::AttemptError> {
+    ) -> Result<tex_state::DefinitionRef, crate::AttemptError> {
         self.attempt.arena_mut().promote_definition(universe, id)
     }
 
@@ -950,8 +941,8 @@ impl<G> CommandState<G> {
     #[cfg(feature = "profiling")]
     pub fn profile_source_lex_then_token_row_reuse(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
     ) {
         self.profile_repeated_source_lex_mutations(1);
         self.profile_replace_source_row_with_token(stores, tokens);
@@ -964,8 +955,8 @@ impl<G> CommandState<G> {
     #[cfg(feature = "profiling")]
     pub fn profile_source_owner_then_token_row_reuse(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
         endlinechar: i32,
     ) {
         self.profile_advance_source_line(endlinechar);
@@ -975,8 +966,8 @@ impl<G> CommandState<G> {
     #[cfg(feature = "profiling")]
     fn profile_replace_source_row_with_token(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
     ) {
         self.pop_input_level_at_end_of_job()
             .expect("profiling ordered reuse retires its source frame");
@@ -1002,8 +993,8 @@ impl<G> CommandState<G> {
     #[cfg(feature = "profiling")]
     pub fn profile_repeated_input_level_reuse(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
         transitions: usize,
     ) {
         for _ in 0..transitions {
@@ -1425,7 +1416,7 @@ impl<G> CommandState<G> {
     /// Captures TeX82 §530's current input display before deferred shipout
     /// releases the command processor borrow.
     #[must_use]
-    pub fn output_open_context(&self, stores: &tex_state::CommandContext<'_, G>) -> String {
+    pub fn output_open_context(&self, stores: &tex_state::CommandContext<'_>) -> String {
         self.input
             .output_open_context(stores, self.attempt.arena(), &self.scratch)
     }
@@ -1446,7 +1437,7 @@ impl<G> CommandState<G> {
     pub fn render_diagnostic_context(
         &self,
         coordinate: DiagnosticContextCoordinate,
-        stores: &tex_state::CommandContext<'_, G>,
+        stores: &tex_state::CommandContext<'_>,
     ) -> Result<String, StaleDiagnosticContext> {
         if coordinate.owner != self.timeline.owner_id()
             || !self
@@ -1481,7 +1472,7 @@ impl<G> CommandState<G> {
 
     pub(crate) fn open_context_starts_with_print_ln(
         &self,
-        stores: &tex_state::CommandContext<'_, G>,
+        stores: &tex_state::CommandContext<'_>,
     ) -> bool {
         self.input
             .open_context_starts_with_print_ln(stores, self.attempt.arena(), &self.scratch)
@@ -1489,8 +1480,8 @@ impl<G> CommandState<G> {
 
     pub(crate) fn output_retiring_source_context(
         &self,
-        source: &crate::input::SourceLevel<G>,
-        stores: &tex_state::CommandContext<'_, G>,
+        source: &crate::input::SourceLevel,
+        stores: &tex_state::CommandContext<'_>,
     ) -> String {
         self.input.output_retiring_source_context(
             source,
@@ -1507,7 +1498,7 @@ impl<G> CommandState<G> {
     /// synchronous post-output error nevertheless sees the levels below it,
     /// exactly as it would after §1026's `end_token_list`.
     #[must_use]
-    pub fn output_close_context(&self, stores: &tex_state::CommandContext<'_, G>) -> String {
+    pub fn output_close_context(&self, stores: &tex_state::CommandContext<'_>) -> String {
         self.input
             .output_close_context(stores, self.attempt.arena(), &self.scratch)
     }
@@ -1533,8 +1524,8 @@ impl<G> CommandState<G> {
     /// lifecycle.
     pub fn push_discretionary_episode(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
     ) -> CommandReplayEpisode {
         self.push_stored_episode(
             stores,
@@ -1550,16 +1541,16 @@ impl<G> CommandState<G> {
     /// page or PDF form it is staging.
     pub fn push_output_replay_episode(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
     ) -> CommandReplayEpisode {
         self.push_stored_episode(stores, tokens, crate::input::StoredReplayReason::Write)
     }
 
     fn push_stored_episode(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
         reason: StoredReplayReason,
     ) -> CommandReplayEpisode {
         let words = stores.token_list(tokens.clone());
@@ -1653,8 +1644,8 @@ impl<G> CommandState<G> {
     /// input stack for token-list replay.
     pub fn push_everypar(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
     ) {
         self.push_named_token_list(stores, tokens, StoredReplayReason::EveryPar);
     }
@@ -1664,8 +1655,8 @@ impl<G> CommandState<G> {
     /// so macro expansion, origins, and retirement stay canonical.
     pub fn push_everymath(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
         display: bool,
     ) {
         self.push_named_token_list(
@@ -1683,8 +1674,8 @@ impl<G> CommandState<G> {
     /// canonical replay has entered the corresponding box group and mode.
     pub fn push_everybox(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
         horizontal: bool,
     ) {
         self.push_named_token_list(
@@ -1704,8 +1695,8 @@ impl<G> CommandState<G> {
     /// which both run immediately before `align_peek`.
     pub fn push_everycr(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
     ) {
         self.push_named_token_list(stores, tokens, StoredReplayReason::EveryCr);
     }
@@ -1716,8 +1707,8 @@ impl<G> CommandState<G> {
     /// which runs once before the first `big_switch` fetch.
     pub fn push_everyjob(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
     ) {
         self.push_named_token_list(stores, tokens, StoredReplayReason::EveryJob);
     }
@@ -1730,8 +1721,8 @@ impl<G> CommandState<G> {
     /// token-list class every stored level used to share.
     fn push_named_token_list(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        tokens: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        tokens: tex_state::TokenListId,
         reason: StoredReplayReason,
     ) {
         let words = stores.token_list(tokens.clone());
@@ -1766,7 +1757,7 @@ impl<G> CommandState<G> {
     /// by [`crate::CommandProcessor`].
     pub fn apply_alignment_request(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
+        stores: &tex_state::CommandContext<'_>,
         request: AlignmentRequest,
     ) -> Result<AlignmentRequestResult, AlignmentLifecycleError> {
         match request {
@@ -1842,7 +1833,7 @@ impl<G> CommandState<G> {
     pub fn begin_prepared_alignment_cell(
         &mut self,
         alignment: AlignmentIdentity,
-        templates: PreparedAlignmentCellTemplates<G>,
+        templates: PreparedAlignmentCellTemplates,
     ) -> Result<(), AlignmentLifecycleError> {
         self.record_alignment_phase();
         self.alignment.begin_cell(alignment, templates)
@@ -1852,7 +1843,7 @@ impl<G> CommandState<G> {
     /// typed opener phase has completed command-owned brace replay.
     pub fn install_alignment_cell_template(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
+        stores: &tex_state::CommandContext<'_>,
         alignment: AlignmentIdentity,
     ) -> Result<(), AlignmentLifecycleError> {
         let template = self.alignment.active_cell_template(alignment)?;
@@ -1924,7 +1915,7 @@ impl<G> CommandState<G> {
     /// the canonical raw-delivery loop.
     pub fn begin_alignment_v_template(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
+        stores: &tex_state::CommandContext<'_>,
         alignment: AlignmentIdentity,
         delimiter: AlignmentCellDelimiter,
         delimiter_line: u32,
@@ -1983,7 +1974,7 @@ impl<G> CommandState<G> {
     /// proof remains for direct structural request tests that have no token
     /// store capability.
     fn prove_endv_input_shape(&self, v_level: InputLevelId) -> Result<(), AlignmentLifecycleError> {
-        let retained_v_template = |level: &InputLevel<G>| {
+        let retained_v_template = |level: &InputLevel| {
             level.stored_common().is_some_and(|cursor| {
                 cursor.identity() == v_level
                     && matches!(cursor.behavior(), TokenBehavior::VTemplate)
@@ -2377,7 +2368,7 @@ impl<G> CommandState<G> {
     pub(crate) fn open_scantokens(
         &mut self,
         registration: SourceRegistration,
-        every_eof: Option<tex_state::TokenListId<G>>,
+        every_eof: Option<tex_state::TokenListId>,
         numeric_name: u8,
         open_depths: crate::input::SourceOpenDepths,
     ) -> Result<(InputLevelId, Option<std::sync::Arc<str>>), SourceRegistrationError> {
@@ -2400,7 +2391,7 @@ impl<G> CommandState<G> {
     /// Pushes e-TeX §24.362's `\everyeof` above its exhausted pseudo-file.
     pub(crate) fn begin_pending_every_eof(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
+        stores: &tex_state::CommandContext<'_>,
         source: InputLevelId,
     ) -> Option<InputLevelId> {
         let InputLevel::Source(level) = self.input.levels.last()? else {
@@ -2451,7 +2442,7 @@ impl<G> CommandState<G> {
         registered: RegisteredSource,
         name_class: SourceNameClass,
         retirement: crate::input::SourceRetirement,
-        every_eof: Option<tex_state::TokenListId<G>>,
+        every_eof: Option<tex_state::TokenListId>,
         open_depths: Option<crate::input::SourceOpenDepths>,
     ) -> InputLevelId {
         let identity = self.allocate_input_level_identity();
@@ -2542,8 +2533,8 @@ impl<G> CommandState<G> {
 
     fn push_alignment_template(
         &mut self,
-        stores: &tex_state::CommandContext<'_, G>,
-        template: tex_state::TokenListId<G>,
+        stores: &tex_state::CommandContext<'_>,
+        template: tex_state::TokenListId,
         behavior: TokenBehavior,
         retirement: RetirementBehavior,
         trace: ReplayTrace,

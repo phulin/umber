@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn semantic_transition_sites_maintain_the_persistent_bits() {
-        let mut state = CommandState::<()>::default();
+        let mut state = CommandState::default();
         let scanner = state.begin_scanner_status(ScannerStatus::Skipping(SkippingContext {
             condition: ConditionId(1),
             warning: ScannerWarning(2),

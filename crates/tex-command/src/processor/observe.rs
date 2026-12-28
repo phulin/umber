@@ -24,7 +24,7 @@ use crate::observation::{
     RecoveryKind, RecoveryRecord,
 };
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Records a recovery level that replays one inserted token.
     ///
     /// TeX's trace names the input push and the recovery insertion separately,
@@ -137,7 +137,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub(crate) fn observe_command_diagnostic(
         &mut self,
         diagnostic: &'static str,
-        command: &CurrentCommand<G>,
+        command: &CurrentCommand,
     ) {
         if !self.is_observed() {
             return;
@@ -156,7 +156,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub(crate) fn observe_hot_command_diagnostic(
         &mut self,
         diagnostic: &'static str,
-        command: &crate::command::HotCommand<G>,
+        command: &crate::command::HotCommand,
     ) {
         if !self.is_observed() {
             return;

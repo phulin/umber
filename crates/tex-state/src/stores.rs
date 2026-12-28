@@ -14,7 +14,7 @@ use crate::glue::GlueSpec;
 use crate::provenance::OriginRecord;
 use crate::token::TokenWord;
 use smallvec::SmallVec;
-use std::sync::{RwLockReadGuard, RwLockWriteGuard};
+use std::cell::{Ref, RefMut};
 
 #[cfg(test)]
 #[path = "stores/tests.rs"]
@@ -46,19 +46,19 @@ impl DefinitionBatchItem for crate::universe::DefinitionPromotion {
 }
 
 /// Every mutable and immutable state owner for one revision generation.
-pub(crate) struct StateCore<G> {
-    generation: GenerationOwner<G>,
-    state: DenseState<G>,
+pub(crate) struct StateCore {
+    generation: GenerationOwner,
+    state: DenseState,
 }
 
-type CapturedFormatValues<G> = (
+type CapturedFormatValues = (
     Vec<crate::format::schema::FormatDefinition>,
-    Vec<(DefinitionRef<G>, u32)>,
+    Vec<(DefinitionRef, u32)>,
     Vec<Vec<u32>>,
     Vec<crate::format::schema::FormatGlue>,
 );
 
-impl<G> StateCore<G> {
+impl StateCore {
     pub(crate) fn capture_node_token_list(
         &self,
         key: crate::node::NodeTokenKey,
@@ -72,7 +72,7 @@ impl<G> StateCore<G> {
 
     pub(crate) fn definition_meanings_match_accepted_checkpoint(
         &self,
-        prior: &DenseStateCheckpoint<G>,
+        prior: &DenseStateCheckpoint,
     ) -> bool {
         let generation = self.generation.generation();
         self.state
@@ -135,8 +135,8 @@ impl<G> StateCore<G> {
 
     pub(crate) fn capture_format_values(
         &self,
-        extra_roots: impl IntoIterator<Item = DynamicMemoryRoot<G>>,
-    ) -> CapturedFormatValues<G> {
+        extra_roots: impl IntoIterator<Item = DynamicMemoryRoot>,
+    ) -> CapturedFormatValues {
         let generation = self.generation.generation();
         let mut definitions = Vec::new();
         let mut definition_rows = Vec::new();
@@ -173,12 +173,12 @@ impl<G> StateCore<G> {
     }
 
     #[cfg(test)]
-    pub(crate) fn new(generation: Generation<G>) -> Result<Self, StateError> {
+    pub(crate) fn new(generation: Generation) -> Result<Self, StateError> {
         Self::new_with_meaning_capacity(generation, 65_536)
     }
 
     pub(crate) fn new_with_meaning_capacity(
-        generation: Generation<G>,
+        generation: Generation,
         meaning_capacity: usize,
     ) -> Result<Self, StateError> {
         Ok(Self {
@@ -188,7 +188,7 @@ impl<G> StateCore<G> {
     }
 
     pub(crate) fn new_format_with_meaning_capacity(
-        generation: Generation<G>,
+        generation: Generation,
         meaning_slots: usize,
         meaning_capacity: usize,
     ) -> Result<Self, StateError> {
@@ -205,7 +205,7 @@ impl<G> StateCore<G> {
 
     /// Validates and borrows the one matching generation bundle once per
     /// command episode. Hot reads through the returned view do no owner work.
-    pub(crate) fn admit(&self) -> AdmittedState<'_, G> {
+    pub(crate) fn admit(&self) -> AdmittedState<'_> {
         AdmittedState {
             generation: self.generation.generation(),
             state: &self.state,
@@ -214,25 +214,25 @@ impl<G> StateCore<G> {
 
     /// Mutable episode admission. All state writes and durable publication
     /// remain behind this unique aggregate borrow.
-    pub(crate) fn admit_mut(&mut self) -> Result<AdmittedStateMut<'_, G>, StateError> {
+    pub(crate) fn admit_mut(&mut self) -> Result<AdmittedStateMut<'_>, StateError> {
         Ok(AdmittedStateMut {
             generation: self.generation.generation_mut(),
             state: &mut self.state,
         })
     }
 
-    pub(crate) const fn state_mut(&mut self) -> &mut DenseState<G> {
+    pub(crate) const fn state_mut(&mut self) -> &mut DenseState {
         &mut self.state
     }
 
     #[must_use]
-    pub(crate) const fn state(&self) -> &DenseState<G> {
+    pub(crate) const fn state(&self) -> &DenseState {
         &self.state
     }
 
     pub(crate) fn fork_checkpoint(
         &self,
-        dense: &DenseStateCheckpoint<G>,
+        dense: &DenseStateCheckpoint,
         generation: GenerationCursor,
     ) -> Result<Self, StateError> {
         let state = self.state.fork_checkpoint(dense)?;
@@ -263,45 +263,45 @@ impl<G> StateCore<G> {
     }
 
     #[must_use]
-    pub(crate) fn generation_owner(&self) -> GenerationOwner<G> {
+    pub(crate) fn generation_owner(&self) -> GenerationOwner {
         self.generation.clone()
     }
 
     #[must_use]
-    pub(crate) fn checkpoint_generation_owner(&self) -> CheckpointGenerationOwner<G> {
+    pub(crate) fn checkpoint_generation_owner(&self) -> CheckpointGenerationOwner {
         self.generation.checkpoint_owner()
     }
 
     #[must_use]
-    pub(crate) fn owns_generation(&self, owner: &GenerationOwner<G>) -> bool {
+    pub(crate) fn owns_generation(&self, owner: &GenerationOwner) -> bool {
         self.generation.same_generation(owner)
     }
 
     #[must_use]
-    pub(crate) fn can_retire_after_dropping(&self, owner: &GenerationOwner<G>) -> bool {
+    pub(crate) fn can_retire_after_dropping(&self, owner: &GenerationOwner) -> bool {
         self.generation.is_unique() || self.generation.is_owned_only_by(owner)
     }
 }
 
 /// Immutable, already-admitted hot view.
-pub(crate) struct AdmittedState<'a, G> {
-    generation: RwLockReadGuard<'a, Generation<G>>,
-    state: &'a DenseState<G>,
+pub(crate) struct AdmittedState<'a> {
+    generation: Ref<'a, Generation>,
+    state: &'a DenseState,
 }
 
-impl<'a, G> AdmittedState<'a, G> {
+impl<'a> AdmittedState<'a> {
     #[must_use]
-    pub(crate) const fn state(&self) -> &'a DenseState<G> {
+    pub(crate) const fn state(&self) -> &'a DenseState {
         self.state
     }
 
     #[inline(always)]
-    pub(crate) fn definition(&self, id: DefinitionRef<G>) -> DefinitionView<'_, G> {
+    pub(crate) fn definition(&self, id: DefinitionRef) -> DefinitionView<'_> {
         self.generation.definitions().get(id)
     }
 
     #[inline(always)]
-    pub(crate) fn token_list(&self, id: TokenListId<G>) -> TokenListView<G> {
+    pub(crate) fn token_list(&self, id: TokenListId) -> TokenListView {
         self.generation.token_lists().get(id)
     }
 
@@ -310,78 +310,78 @@ impl<'a, G> AdmittedState<'a, G> {
         self.generation.token_lists().node_words(key)
     }
 
-    pub(crate) fn node_token_key(&self, id: &TokenListId<G>) -> Option<crate::node::NodeTokenKey> {
+    pub(crate) fn node_token_key(&self, id: &TokenListId) -> Option<crate::node::NodeTokenKey> {
         self.generation.token_lists().node_key(id)
     }
 
     #[inline(always)]
-    pub(crate) fn glue(&self, id: GlueId<G>) -> GlueSpec {
+    pub(crate) fn glue(&self, id: GlueId) -> GlueSpec {
         self.generation.glue().get(id)
     }
 
     #[cfg(test)]
-    pub(crate) fn provenance(&self, id: ProvenanceId<G>) -> OriginRecord {
+    pub(crate) fn provenance(&self, id: ProvenanceId) -> OriginRecord {
         self.generation.provenance().get(id)
     }
 }
 
 /// Unique admitted view used for assignment and commit publication.
-pub(crate) struct AdmittedStateMut<'a, G> {
-    generation: RwLockWriteGuard<'a, Generation<G>>,
-    state: &'a mut DenseState<G>,
+pub(crate) struct AdmittedStateMut<'a> {
+    generation: RefMut<'a, Generation>,
+    state: &'a mut DenseState,
 }
 
-impl<'a, G> AdmittedStateMut<'a, G> {
-    pub(crate) const fn state_ref(&self) -> &DenseState<G> {
+impl<'a> AdmittedStateMut<'a> {
+    pub(crate) const fn state_ref(&self) -> &DenseState {
         self.state
     }
 
-    pub(crate) fn state(&mut self) -> &mut DenseState<G> {
+    pub(crate) fn state(&mut self) -> &mut DenseState {
         self.state
     }
 
     pub(crate) fn assign_meaning(
         &mut self,
         symbol: crate::interner::Symbol,
-        value: crate::MeaningWord<G>,
+        value: crate::MeaningWord,
         scope: crate::AssignmentScope,
     ) -> Result<(), StateError> {
         self.state.assign_meaning(symbol, value, scope)
     }
 
     #[inline(always)]
-    pub(crate) fn definition(&self, id: DefinitionRef<G>) -> DefinitionView<'_, G> {
+    pub(crate) fn definition(&self, id: DefinitionRef) -> DefinitionView<'_> {
         self.generation.definitions().get(id)
     }
 
     pub(crate) fn definition_contents_equal(
         &self,
-        left: DefinitionRef<G>,
-        right: DefinitionRef<G>,
+        left: DefinitionRef,
+        right: DefinitionRef,
     ) -> bool {
         self.generation.definitions().contents_equal(left, right)
     }
 
     pub(crate) fn admit_macro_body(
         &self,
-        id: DefinitionRef<G>,
+        id: DefinitionRef,
     ) -> Option<(
         crate::macro_definition::MacroParameterPattern,
         usize,
-        ResidentMacroBody<G>,
+        ResidentMacroBody,
     )> {
         self.generation.definitions().admit_macro_body(id)
     }
 
     pub(crate) fn admit_macro_definition(
         &self,
-        id: DefinitionRef<G>,
-    ) -> Option<crate::AdmittedMacroDefinition<G>> {
+        id: DefinitionRef,
+    ) -> Option<crate::AdmittedMacroDefinition> {
         self.generation.definitions().admit_macro_definition(id)
     }
 
     #[inline(always)]
-    pub(crate) fn token_list(&self, id: TokenListId<G>) -> TokenListView<G> {
+    pub(crate) fn token_list(&self, id: TokenListId) -> TokenListView {
         self.generation.token_lists().get(id)
     }
 
@@ -390,21 +390,21 @@ impl<'a, G> AdmittedStateMut<'a, G> {
         self.generation.token_lists().node_words(key)
     }
 
-    pub(crate) fn node_token_key(&self, id: &TokenListId<G>) -> Option<crate::node::NodeTokenKey> {
+    pub(crate) fn node_token_key(&self, id: &TokenListId) -> Option<crate::node::NodeTokenKey> {
         self.generation.token_lists().node_key(id)
     }
 
     #[inline(always)]
-    pub(crate) fn glue(&self, id: GlueId<G>) -> GlueSpec {
+    pub(crate) fn glue(&self, id: GlueId) -> GlueSpec {
         self.generation.glue().get(id)
     }
 
     #[inline(always)]
-    pub(crate) fn provenance(&self, id: ProvenanceId<G>) -> OriginRecord {
+    pub(crate) fn provenance(&self, id: ProvenanceId) -> OriginRecord {
         self.generation.provenance().get(id)
     }
 
-    pub(crate) fn provenance_coordinate_at(&self, index: u32) -> Option<ProvenanceId<G>> {
+    pub(crate) fn provenance_coordinate_at(&self, index: u32) -> Option<ProvenanceId> {
         self.generation.provenance().coordinate_at(index)
     }
 
@@ -412,7 +412,7 @@ impl<'a, G> AdmittedStateMut<'a, G> {
         &mut self,
         parameter_text: &[TokenWord],
         replacement_text: &[TokenWord],
-    ) -> Result<DefinitionRef<G>, DefinitionAllocationError> {
+    ) -> Result<DefinitionRef, DefinitionAllocationError> {
         self.generation
             .definitions_mut()
             .allocate(parameter_text, replacement_text)
@@ -422,7 +422,7 @@ impl<'a, G> AdmittedStateMut<'a, G> {
         &mut self,
         parameter_text: Parameters,
         replacement_text: Replacement,
-    ) -> Result<DefinitionRef<G>, DefinitionAllocationError>
+    ) -> Result<DefinitionRef, DefinitionAllocationError>
     where
         Parameters: ExactSizeIterator<Item = TokenWord>,
         Replacement: ExactSizeIterator<Item = TokenWord>,
@@ -435,7 +435,7 @@ impl<'a, G> AdmittedStateMut<'a, G> {
     pub(crate) fn publish_definition_builder(
         &mut self,
         builder: &mut crate::DefinitionBuilder,
-    ) -> Result<DefinitionRef<G>, DefinitionAllocationError> {
+    ) -> Result<DefinitionRef, DefinitionAllocationError> {
         self.generation.definitions_mut().publish(builder)
     }
 
@@ -443,7 +443,7 @@ impl<'a, G> AdmittedStateMut<'a, G> {
         &mut self,
         destination: crate::DefinitionDestination,
         origin: crate::token::OriginId,
-    ) -> Result<crate::DefinitionBuildKey<G>, DefinitionAllocationError> {
+    ) -> Result<crate::DefinitionBuildKey, DefinitionAllocationError> {
         self.generation
             .definitions_mut()
             .begin_build(destination, origin)
@@ -451,9 +451,9 @@ impl<'a, G> AdmittedStateMut<'a, G> {
 
     pub(crate) fn admit_definition_build_writer(
         &mut self,
-        build: crate::DefinitionBuildKey<G>,
+        build: crate::DefinitionBuildKey,
         phase: crate::DefinitionBuildPhase,
-    ) -> Result<crate::DefinitionBuildWriter<G>, crate::DefinitionBuildError> {
+    ) -> Result<crate::DefinitionBuildWriter, crate::DefinitionBuildError> {
         self.generation
             .definitions_mut()
             .admit_build_writer(build, phase)
@@ -461,8 +461,8 @@ impl<'a, G> AdmittedStateMut<'a, G> {
 
     pub(crate) fn release_definition_build_writer(
         &mut self,
-        writer: crate::DefinitionBuildWriter<G>,
-    ) -> Result<crate::DefinitionBuildKey<G>, crate::DefinitionBuildError> {
+        writer: crate::DefinitionBuildWriter,
+    ) -> Result<crate::DefinitionBuildKey, crate::DefinitionBuildError> {
         self.generation
             .definitions_mut()
             .release_build_writer(writer)
@@ -470,7 +470,7 @@ impl<'a, G> AdmittedStateMut<'a, G> {
 
     pub(crate) fn push_definition_parameter(
         &mut self,
-        build: crate::DefinitionBuildKey<G>,
+        build: crate::DefinitionBuildKey,
         word: TokenWord,
     ) -> Result<(), crate::DefinitionBuildError> {
         self.generation
@@ -480,14 +480,14 @@ impl<'a, G> AdmittedStateMut<'a, G> {
 
     pub(crate) fn finish_definition_parameters(
         &mut self,
-        build: crate::DefinitionBuildKey<G>,
+        build: crate::DefinitionBuildKey,
     ) -> Result<(), crate::DefinitionBuildError> {
         self.generation.definitions_mut().finish_parameters(build)
     }
 
     pub(crate) fn set_definition_build_origin(
         &mut self,
-        build: crate::DefinitionBuildKey<G>,
+        build: crate::DefinitionBuildKey,
         origin: crate::token::OriginId,
     ) -> Result<(), crate::DefinitionBuildError> {
         self.generation
@@ -497,7 +497,7 @@ impl<'a, G> AdmittedStateMut<'a, G> {
 
     pub(crate) fn push_definition_replacement(
         &mut self,
-        build: crate::DefinitionBuildKey<G>,
+        build: crate::DefinitionBuildKey,
         word: TokenWord,
     ) -> Result<(), crate::DefinitionBuildError> {
         self.generation
@@ -507,19 +507,19 @@ impl<'a, G> AdmittedStateMut<'a, G> {
 
     pub(crate) fn seal_definition_build(
         &mut self,
-        build: crate::DefinitionBuildKey<G>,
-    ) -> Result<DefinitionRef<G>, crate::DefinitionBuildError> {
+        build: crate::DefinitionBuildKey,
+    ) -> Result<DefinitionRef, crate::DefinitionBuildError> {
         self.generation.definitions_mut().seal_build(build)
     }
 
-    pub(crate) fn abort_definition_build(&mut self, build: crate::DefinitionBuildKey<G>) {
+    pub(crate) fn abort_definition_build(&mut self, build: crate::DefinitionBuildKey) {
         self.generation.definitions_mut().abort_build(build);
     }
 
     pub(crate) fn promote_definition_global(
         &mut self,
-        definition: DefinitionRef<G>,
-    ) -> Result<DefinitionRef<G>, DefinitionAllocationError> {
+        definition: DefinitionRef,
+    ) -> Result<DefinitionRef, DefinitionAllocationError> {
         self.generation.definitions_mut().promote_global(definition)
     }
 
@@ -543,19 +543,19 @@ impl<'a, G> AdmittedStateMut<'a, G> {
     pub(crate) fn allocate_token_list(
         &mut self,
         words: &[TokenWord],
-    ) -> Result<TokenListId<G>, DurableAllocationError> {
+    ) -> Result<TokenListId, DurableAllocationError> {
         self.generation.token_lists_mut().allocate(words)
     }
 
     pub(crate) fn begin_token_list_builder(
         &mut self,
-    ) -> Result<TokenListBuilder<G>, DurableAllocationError> {
+    ) -> Result<TokenListBuilder, DurableAllocationError> {
         self.generation.token_lists_mut().begin_builder()
     }
 
     pub(crate) fn append_token_list_word(
         &mut self,
-        builder: &TokenListBuilder<G>,
+        builder: &TokenListBuilder,
         word: TokenWord,
     ) -> Result<(), DurableAllocationError> {
         self.generation
@@ -565,21 +565,21 @@ impl<'a, G> AdmittedStateMut<'a, G> {
 
     pub(crate) fn seal_token_list_builder(
         &mut self,
-        builder: TokenListBuilder<G>,
-    ) -> Result<TokenListId<G>, DurableAllocationError> {
+        builder: TokenListBuilder,
+    ) -> Result<TokenListId, DurableAllocationError> {
         self.generation.token_lists_mut().seal_builder(builder)
     }
 
     pub(crate) fn discard_token_list_builder(
         &mut self,
-        builder: TokenListBuilder<G>,
+        builder: TokenListBuilder,
     ) -> Result<(), DurableAllocationError> {
         self.generation.token_lists_mut().discard_builder(builder)
     }
 
     pub(crate) fn append_node_tokens_to_builder(
         &mut self,
-        builder: &TokenListBuilder<G>,
+        builder: &TokenListBuilder,
         key: crate::node::NodeTokenKey,
     ) -> Result<(), DurableAllocationError> {
         self.generation
@@ -590,14 +590,14 @@ impl<'a, G> AdmittedStateMut<'a, G> {
     pub(crate) fn allocate_glue(
         &mut self,
         value: GlueSpec,
-    ) -> Result<GlueId<G>, DurableAllocationError> {
+    ) -> Result<GlueId, DurableAllocationError> {
         self.generation.glue_mut().allocate(value)
     }
 
     pub(crate) fn allocate_provenance(
         &mut self,
         value: OriginRecord,
-    ) -> Result<ProvenanceId<G>, DurableAllocationError> {
+    ) -> Result<ProvenanceId, DurableAllocationError> {
         self.generation.provenance_mut().allocate(value)
     }
 
@@ -617,7 +617,7 @@ impl<'a, G> AdmittedStateMut<'a, G> {
         token_lists: &[crate::universe::TokenListPromotion<'_>],
         glue_values: &[GlueSpec],
         provenance: &[OriginRecord],
-    ) -> Result<crate::universe::PromotionReceipt<G>, crate::universe::PromotionError> {
+    ) -> Result<crate::universe::PromotionReceipt, crate::universe::PromotionError> {
         self.promote_value_streams_from(
             definitions,
             token_lists.iter().map(|list| list.words.iter().copied()),
@@ -633,7 +633,7 @@ impl<'a, G> AdmittedStateMut<'a, G> {
         batch: &mut B,
     ) -> Result<(), crate::universe::PromotionError>
     where
-        B: crate::universe::ResidentPromotionBatch<G>,
+        B: crate::universe::ResidentPromotionBatch,
     {
         let definition_count = batch.definition_count();
         let definition_source_count = batch.definition_source_count();
@@ -688,7 +688,7 @@ impl<'a, G> AdmittedStateMut<'a, G> {
         token_lists: TokenLists,
         glue_values: Glue,
         provenance: Provenance,
-    ) -> Result<crate::universe::PromotionReceipt<G>, crate::universe::PromotionError>
+    ) -> Result<crate::universe::PromotionReceipt, crate::universe::PromotionError>
     where
         Definition: DefinitionBatchItem,
         TokenLists: Clone + Iterator<Item = Words>,
@@ -730,10 +730,10 @@ impl<'a, G> AdmittedStateMut<'a, G> {
             .provenance_mut()
             .reserve_batch(provenance_count)?;
 
-        let mut promoted_definitions = SmallVec::<[DefinitionRef<G>; 4]>::new();
-        let mut promoted_token_lists = SmallVec::<[TokenListId<G>; 4]>::new();
-        let mut promoted_glue = SmallVec::<[GlueId<G>; 4]>::new();
-        let mut promoted_provenance = SmallVec::<[ProvenanceId<G>; 4]>::new();
+        let mut promoted_definitions = SmallVec::<[DefinitionRef; 4]>::new();
+        let mut promoted_token_lists = SmallVec::<[TokenListId; 4]>::new();
+        let mut promoted_glue = SmallVec::<[GlueId; 4]>::new();
+        let mut promoted_provenance = SmallVec::<[ProvenanceId; 4]>::new();
         promoted_definitions
             .try_reserve_exact(definition_count)
             .map_err(|_| crate::universe::PromotionError::AllocationFailed)?;
@@ -798,7 +798,7 @@ impl<'a, G> AdmittedStateMut<'a, G> {
         live_definitions: Vec<bool>,
         token_lists: Vec<Vec<u32>>,
         glue_values: Vec<GlueSpec>,
-    ) -> Result<crate::universe::FormatPromotionReceipt<G>, crate::universe::PromotionError> {
+    ) -> Result<crate::universe::FormatPromotionReceipt, crate::universe::PromotionError> {
         if definitions.len() != live_definitions.len() {
             return Err(crate::universe::PromotionError::CapacityOverflow);
         }

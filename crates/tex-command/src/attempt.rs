@@ -4,7 +4,6 @@
 //! owns all backing storage and can be truncated to a fixed-size mark or moved
 //! intact through one synchronous command operation.
 
-use core::marker::PhantomData;
 use core::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -141,16 +140,16 @@ attempt_id_constructor!(AttemptTokenBufferId);
 /// source validation and destination reservation have already completed.
 /// Repeated roots therefore create only legitimate semantic aliases, never a
 /// relocation table or duplicate aggregate receipt.
-pub trait AttemptPromotionDestination<G> {
+pub trait AttemptPromotionDestination {
     fn token_root_count(&self) -> usize;
     fn token_root(&self, index: usize) -> AttemptTokenListId;
     fn next_token_root(&self) -> AttemptTokenListId;
-    fn settle_token_root(&mut self, source: AttemptTokenListId, tokens: TokenListId<G>);
+    fn settle_token_root(&mut self, source: AttemptTokenListId, tokens: TokenListId);
 
     fn definition_root_count(&self) -> usize;
     fn definition_root(&self, index: usize) -> AttemptDefinitionId;
     fn next_definition_root(&self) -> AttemptDefinitionId;
-    fn settle_definition_root(&mut self, source: AttemptDefinitionId, definition: DefinitionRef<G>);
+    fn settle_definition_root(&mut self, source: AttemptDefinitionId, definition: DefinitionRef);
 }
 
 /// A typed open token-builder cursor. It names no allocation of its own.
@@ -396,7 +395,7 @@ struct AttemptRow<T> {
 }
 
 /// All command-side storage which shares one operation lifetime.
-pub(crate) struct AttemptArena<G> {
+pub(crate) struct AttemptArena {
     key: AttemptKey,
     top_scope: AttemptScopeSerial,
     next_scope: AttemptScopeSerial,
@@ -412,10 +411,9 @@ pub(crate) struct AttemptArena<G> {
     fail_next_definition_finalization: bool,
     token_lane: TokenLane,
     token_buffers: Vec<AttemptRow<AttemptTokenBuffer>>,
-    _generation: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Default for AttemptArena<G> {
+impl Default for AttemptArena {
     fn default() -> Self {
         Self {
             key: AttemptKey::fresh(),
@@ -435,12 +433,11 @@ impl<G> Default for AttemptArena<G> {
             fail_next_definition_finalization: false,
             token_lane: TokenLane::default(),
             token_buffers: Vec::new(),
-            _generation: PhantomData,
         }
     }
 }
 
-impl<G> AttemptArena<G> {
+impl AttemptArena {
     /// Opens one dynamic child of the exact currently active scope.
     ///
     /// The returned linear capability remains local to the active operation.
@@ -1056,11 +1053,11 @@ impl<G> AttemptArena<G> {
     /// their exact successful publication.
     pub(crate) fn promote_into<D>(
         &mut self,
-        universe: &mut Universe<G>,
+        universe: &mut Universe,
         destination: &mut D,
     ) -> Result<(), AttemptError>
     where
-        D: AttemptPromotionDestination<G>,
+        D: AttemptPromotionDestination,
     {
         for index in 0..destination.token_root_count() {
             let id = destination.token_root(index);
@@ -1091,9 +1088,9 @@ impl<G> AttemptArena<G> {
     /// temporary semantic-word vectors, or a heap-allocated receipt.
     pub(crate) fn promote_definition(
         &mut self,
-        universe: &mut Universe<G>,
+        universe: &mut Universe,
         id: AttemptDefinitionId,
-    ) -> Result<DefinitionRef<G>, AttemptError> {
+    ) -> Result<DefinitionRef, AttemptError> {
         self.validate_key(id.key)?;
         let definition = self
             .definitions
@@ -1124,14 +1121,14 @@ where
         .count()
 }
 
-struct AttemptResidentPromotion<'a, G, D> {
-    arena: &'a mut AttemptArena<G>,
+struct AttemptResidentPromotion<'a, D> {
+    arena: &'a mut AttemptArena,
     destination: &'a mut D,
 }
 
-impl<G, D> tex_state::ResidentPromotionBatch<G> for AttemptResidentPromotion<'_, G, D>
+impl<D> tex_state::ResidentPromotionBatch for AttemptResidentPromotion<'_, D>
 where
-    D: AttemptPromotionDestination<G>,
+    D: AttemptPromotionDestination,
 {
     fn definition_source_count(&self) -> usize {
         self.destination.definition_root_count()
@@ -1160,7 +1157,7 @@ where
             .expect("the next preflighted definition source remains resident")
     }
 
-    fn settle_next_definition(&mut self, definition: DefinitionRef<G>) {
+    fn settle_next_definition(&mut self, definition: DefinitionRef) {
         let source = self.destination.next_definition_root();
         self.destination.settle_definition_root(source, definition);
         let builder = self
@@ -1209,7 +1206,7 @@ where
             .map(|word| word.token_word())
     }
 
-    fn settle_next_token_list(&mut self, tokens: TokenListId<G>) {
+    fn settle_next_token_list(&mut self, tokens: TokenListId) {
         let source = self.destination.next_token_root();
         self.destination.settle_token_root(source, tokens);
     }
@@ -1220,8 +1217,8 @@ where
 /// Individual ids never retain the arena owner. Macro activations use
 /// disjoint generation-owned scratch, and a resource miss unwinds this owner
 /// before the host replays from a full checkpoint.
-pub struct CommandAttempt<G> {
-    arena: AttemptArena<G>,
+pub struct CommandAttempt {
+    arena: AttemptArena,
     active_operation: Option<OwnedAttemptScope>,
     active_operation_origin: Option<AttemptScopeCoordinate>,
 }
@@ -1297,13 +1294,13 @@ impl CommandAttemptChildScope {
     }
 }
 
-impl<G> core::fmt::Debug for CommandAttempt<G> {
+impl core::fmt::Debug for CommandAttempt {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("CommandAttempt(..)")
     }
 }
 
-impl<G> Default for CommandAttempt<G> {
+impl Default for CommandAttempt {
     fn default() -> Self {
         Self {
             arena: AttemptArena::default(),
@@ -1313,7 +1310,7 @@ impl<G> Default for CommandAttempt<G> {
     }
 }
 
-impl<G> CommandAttempt<G> {
+impl CommandAttempt {
     #[cfg(any(test, feature = "profiling"))]
     pub(crate) fn profile_allocate_token_list(
         &mut self,
@@ -1476,11 +1473,11 @@ impl<G> CommandAttempt<G> {
         Ok(())
     }
 
-    pub(crate) const fn arena(&self) -> &AttemptArena<G> {
+    pub(crate) const fn arena(&self) -> &AttemptArena {
         &self.arena
     }
 
-    pub(crate) const fn arena_mut(&mut self) -> &mut AttemptArena<G> {
+    pub(crate) const fn arena_mut(&mut self) -> &mut AttemptArena {
         &mut self.arena
     }
 

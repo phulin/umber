@@ -8,9 +8,7 @@ use super::{
     CommandSummary, CommandSummaryError,
 };
 
-struct Brand;
-
-fn top_source_slot<G>(command: &crate::CommandState<G>) -> &crate::input::SourceSlot<G> {
+fn top_source_slot(command: &crate::CommandState) -> &crate::input::SourceSlot {
     command
         .input
         .levels
@@ -19,7 +17,7 @@ fn top_source_slot<G>(command: &crate::CommandState<G>) -> &crate::input::Source
         .1
 }
 
-fn top_source_key<G>(command: &crate::CommandState<G>) -> crate::input::SourceSlotKey {
+fn top_source_key(command: &crate::CommandState) -> crate::input::SourceSlotKey {
     command
         .input
         .levels
@@ -60,7 +58,7 @@ fn cursor(seed: u32) -> CommandSnapshotCursor {
 #[test]
 fn snapshot_clone_retains_one_coarse_owner_and_copies_only_cursors() {
     let clones = Rc::new(Cell::new(0));
-    let snapshot = CommandStateSnapshot::<Brand, _>::new(
+    let snapshot = CommandStateSnapshot::new(
         CountingOwner {
             clones: Rc::clone(&clones),
         },
@@ -77,7 +75,7 @@ fn snapshot_clone_retains_one_coarse_owner_and_copies_only_cursors() {
 #[test]
 fn summary_is_a_coarse_owner_plus_fixed_restart_coordinates() {
     let clones = Rc::new(Cell::new(0));
-    let summary = CommandSummary::<Brand, _>::new(
+    let summary = CommandSummary::new(
         CountingOwner {
             clones: Rc::clone(&clones),
         },
@@ -123,7 +121,7 @@ fn summary_rejection_names_suspended_attempts_separately() {
 
 #[test]
 fn terminal_format_close_discards_macro_replay_without_weakening_named_boundaries() {
-    let mut command = crate::CommandState::<Brand>::default();
+    let mut command = crate::CommandState::default();
     command.transient.active_expansion_depth = 1;
 
     assert!(!command.named_boundary_is_quiescent());
@@ -798,7 +796,7 @@ fn retired_source_slot_releases_owners_and_rejects_its_stale_generation() {
     crate::test_harness::with_universe(|_| {
         let first_bytes = Arc::<[u8]>::from(&b"first"[..]);
         let second_bytes = Arc::<[u8]>::from(&b"second"[..]);
-        let mut command = crate::CommandState::<Brand>::default();
+        let mut command = crate::CommandState::default();
         let first = command
             .register_source(crate::SourceRegistration::new(
                 crate::RegisteredSourceKind::Generated,

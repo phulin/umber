@@ -14,7 +14,7 @@ fn semantic_id(tag: u64) -> StateHashFragment {
 #[test]
 fn color_history_settles_independently_of_interleaved_general_versions() {
     fn apply(
-        state: &mut PdfState<()>,
+        state: &mut PdfState,
         target: PdfColorStackTarget,
         action: PdfColorStackAction,
     ) -> Vec<u8> {
@@ -24,7 +24,7 @@ fn color_history_settles_independently_of_interleaved_general_versions() {
             .payload
     }
     for accept in [false, true] {
-        let mut state = PdfState::<()>::default();
+        let mut state = PdfState::default();
         let initial = apply(
             &mut state,
             PdfColorStackTarget::Form,
@@ -167,7 +167,7 @@ fn output() -> PdfOutputParameters {
 
 #[test]
 fn aliased_pdf_fonts_enumerate_one_terminal_resource_object() {
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     let identity = tex_fonts::PdfFontResourceIdentity::new([7; 8], "cmr10", None);
     let first = state
         .ensure_font_resource(
@@ -199,7 +199,7 @@ fn equal_tfm_bytes_with_distinct_names_keep_distinct_pdf_outlines() {
     // pdfTeX §32e resolves each TFM name through its map entry. Xy-pic's
     // xyatip10 and xybtip10 have identical TFM bytes but different Type 1
     // programs; merging them paints the second overlay with the first shape.
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     let metrics = [7; 8];
     let first = state
         .ensure_font_resource(
@@ -223,7 +223,7 @@ fn equal_tfm_bytes_with_distinct_names_keep_distinct_pdf_outlines() {
 
 #[test]
 fn terminal_pdf_completion_retains_every_scaled_font_alias_recipe() {
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     let identity = tex_fonts::PdfFontResourceIdentity::new([7; 8], "cmr10", None);
     let base = crate::ids::FontId::testing_new(1);
     let scaled = crate::ids::FontId::testing_new(2);
@@ -360,7 +360,7 @@ fn page_coordinates_are_generation_typed_and_checkpointed() {
 
 #[test]
 fn checkpoint_identity_root_uses_maintained_pdf_semantics_not_version_coordinates() {
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     let baseline = state.snapshot();
     let baseline_root = baseline.reachable_state_identity_root();
 
@@ -381,7 +381,7 @@ fn checkpoint_identity_root_uses_maintained_pdf_semantics_not_version_coordinate
 
 #[test]
 fn destination_lookup_tracks_candidate_visibility_and_rollback() {
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     let first = PdfDestinationIdentity::Name(b"first".to_vec());
     let hidden = PdfDestinationIdentity::Name(b"hidden".to_vec());
     let replacement = PdfDestinationIdentity::Name(b"replacement".to_vec());
@@ -549,7 +549,7 @@ fn snapshots_own_pdf_collections_and_rollback_them_atomically() {
 
 #[test]
 fn external_image_payload_keeps_the_acquired_shared_owner() {
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     let bytes = crate::SharedBytes::from(vec![1, 2, 3]);
     let record = state
         .allocate_external_image(
@@ -613,7 +613,7 @@ fn external_image_payload_keeps_the_acquired_shared_owner() {
 
 #[test]
 fn checkpoint_fork_and_restore_do_not_copy_image_or_form_payload_bytes() {
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     state
         .allocate_external_image(
             PdfExternalImageSource {
@@ -671,7 +671,7 @@ fn checkpoint_fork_reuses_append_only_metadata_prefix_allocations() {
         row.expect("append-only fixture row exists") as *const T as usize
     }
 
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     state.font_resources.push(PdfFontResourceRecord {
         font: FontId::testing_new(7),
         source_identity: tex_fonts::RealizedFontIdentity::from_bytes([7; 8]),
@@ -732,7 +732,7 @@ fn checkpoint_fork_reuses_append_only_metadata_prefix_allocations() {
 
 #[test]
 fn candidate_acceptance_replaces_only_the_prior_pdf_suffix() {
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     state.page_reservations.push(PdfPageReservation {
         number: 1,
         object: 11,
@@ -953,7 +953,7 @@ fn rollback_exactly_replays_overwrite_delete_and_pop_then_push_mutations() {
 
 #[test]
 fn pdf_snapshots_restore_arbitrarily_across_history() {
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     let initial = state.snapshot();
     for value in 0..8 {
         state.set_match(vec![value], vec![Some((0, 1))], 1, true);
@@ -981,7 +981,7 @@ fn pdf_checkpoint_capture_allocates_nothing_independent_of_payload_size() {
     };
 
     fn measured_capture(payload_len: usize) -> (u64, u64) {
-        let mut state = PdfState::<()>::default();
+        let mut state = PdfState::default();
         state
             .allocate_external_image(
                 PdfExternalImageSource {
@@ -1034,7 +1034,7 @@ fn pdf_candidate_begin_and_reject_allocate_nothing_with_exact_redo() {
         HotCoreAllocationOwner, hot_core_allocation_scope, hot_core_thread_allocation_measurement,
     };
 
-    let mut state = PdfState::<()>::default();
+    let mut state = PdfState::default();
     state
         .page_reservations
         .extend((0..10_000).map(|row| PdfPageReservation {
@@ -1179,7 +1179,7 @@ fn format_pdf_ledger_detaches_and_materializes_before_publication() {
         let mut obsolete = bytes.clone();
         obsolete[..4].copy_from_slice(&1_u32.to_le_bytes());
         assert!(
-            PdfState::<()>::restore_format_bytes(
+            PdfState::restore_format_bytes(
                 &obsolete,
                 crate::EngineCapacityProfile::Texlive2026
                     .configuration()
@@ -1192,7 +1192,7 @@ fn format_pdf_ledger_detaches_and_materializes_before_publication() {
         );
 
         assert!(
-            PdfState::<()>::restore_format_bytes(
+            PdfState::restore_format_bytes(
                 b"not a format",
                 crate::EngineCapacityProfile::Texlive2026
                     .configuration()

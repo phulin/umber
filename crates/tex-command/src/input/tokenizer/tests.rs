@@ -9,11 +9,11 @@ use crate::{
     RegisteredSourceKind, SourceRegistration,
 };
 
-fn state(bytes: &[u8]) -> CommandState<()> {
+fn state(bytes: &[u8]) -> CommandState {
     state_for_profile(bytes, CommandProfile::TEX82)
 }
 
-fn state_for_profile(bytes: &[u8], profile: CommandProfile) -> CommandState<()> {
+fn state_for_profile(bytes: &[u8], profile: CommandProfile) -> CommandState {
     let mut state = CommandState::new(profile);
     let source = state
         .register_source(SourceRegistration::new(
@@ -27,7 +27,7 @@ fn state_for_profile(bytes: &[u8], profile: CommandProfile) -> CommandState<()> 
     state
 }
 
-fn unicode_state(text: &str) -> CommandState<()> {
+fn unicode_state(text: &str) -> CommandState {
     state_for_profile(
         text.as_bytes(),
         CommandProfile::unicode_extended(CommandDialect::Tex82),

@@ -4,12 +4,12 @@ use super::{
 use crate::generation::with_generation;
 use crate::token::{Catcode, Token, TokenWord};
 
-fn direct_definition<G>(
-    arena: &mut super::DefinitionArena<G>,
+fn direct_definition(
+    arena: &mut super::DefinitionArena,
     destination: super::DefinitionDestination,
     parameter: &[TokenWord],
     replacement: &[TokenWord],
-) -> super::DefinitionRef<G> {
+) -> super::DefinitionRef {
     let build = arena
         .begin_build(destination, crate::token::OriginId::UNKNOWN)
         .expect("definition transaction");
@@ -45,7 +45,7 @@ fn checked_builder(
     builder
 }
 
-fn global_frontier<G>(arena: &super::DefinitionArena<G>) -> (usize, u32, usize, u32) {
+fn global_frontier(arena: &super::DefinitionArena) -> (usize, u32, usize, u32) {
     let owner = arena.global.owner.as_ref();
     let word_head = arena.global.word_head;
     let tail_offset = super::definition_word_tail_offset(word_head);
@@ -59,10 +59,10 @@ fn global_frontier<G>(arena: &super::DefinitionArena<G>) -> (usize, u32, usize, 
 
 #[test]
 fn definition_key_fits_the_coordinated_compact_boundary() {
-    assert_eq!(std::mem::size_of::<super::DefinitionRef<()>>(), 8);
+    assert_eq!(std::mem::size_of::<super::DefinitionRef>(), 8);
     assert_eq!(
-        std::mem::size_of::<super::DefinitionCheckpointLease<()>>(),
-        std::mem::size_of::<super::LocalRegionPin<()>>(),
+        std::mem::size_of::<super::DefinitionCheckpointLease>(),
+        std::mem::size_of::<super::LocalRegionPin>(),
         "one current-region checkpoint pin has no stale multi-region container"
     );
 }

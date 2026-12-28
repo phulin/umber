@@ -2,7 +2,7 @@ use super::*;
 
 use tex_state::{EffectRecord, InteractionMode, JobClock, PrintSink, Universe, World};
 
-fn channel_text<G>(universe: &Universe<G>, sink: PrintSink) -> String {
+fn channel_text(universe: &Universe, sink: PrintSink) -> String {
     universe
         .world()
         .effect_records()

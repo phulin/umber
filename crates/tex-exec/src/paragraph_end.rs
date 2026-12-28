@@ -26,22 +26,20 @@ pub(crate) enum ParagraphEndContinuation {
 }
 
 /// Command-owned paragraph completion inputs.
-pub(crate) struct ParagraphEnd<'a, G> {
+pub(crate) struct ParagraphEnd<'a> {
     continuation: ParagraphEndContinuation,
-    diagnostic_context: ExecutionDiagnosticContext<'a, G>,
+    diagnostic_context: ExecutionDiagnosticContext<'a>,
 }
 
-impl<'a, G> ParagraphEnd<'a, G> {
-    pub(crate) fn end(diagnostic_context: ExecutionDiagnosticContext<'a, G>) -> Self {
+impl<'a> ParagraphEnd<'a> {
+    pub(crate) fn end(diagnostic_context: ExecutionDiagnosticContext<'a>) -> Self {
         Self {
             continuation: ParagraphEndContinuation::End,
             diagnostic_context,
         }
     }
 
-    pub(crate) fn display_interruption(
-        diagnostic_context: ExecutionDiagnosticContext<'a, G>,
-    ) -> Self {
+    pub(crate) fn display_interruption(diagnostic_context: ExecutionDiagnosticContext<'a>) -> Self {
         Self {
             continuation: ParagraphEndContinuation::DisplayInterruption,
             diagnostic_context,
@@ -51,7 +49,7 @@ impl<'a, G> ParagraphEnd<'a, G> {
     pub(crate) fn finish(
         self,
         nest: &mut ModeNest,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         diagnostic_effects: &mut DiagnosticEffects,
         geometry: &mut dyn crate::geometry::PackGeometrySink,
         fuel: &mut tex_command::CommandFuel,
@@ -92,12 +90,12 @@ impl<'a, G> ParagraphEnd<'a, G> {
 }
 
 /// TeX82 §1096 `end_graf` with command-owned diagnostic context.
-pub(crate) fn end_paragraph_with_fuel<G>(
+pub(crate) fn end_paragraph_with_fuel(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: ExecutionDiagnosticContext<'_>,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
     ParagraphEnd::end(diagnostic_context).finish(
@@ -110,13 +108,13 @@ pub(crate) fn end_paragraph_with_fuel<G>(
     Ok(())
 }
 
-pub(crate) fn end_paragraph_with_context<G>(
+pub(crate) fn end_paragraph_with_context(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
-    diagnostic_context: ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
     ParagraphEnd::end(diagnostic_context).finish(
         nest,
@@ -128,13 +126,13 @@ pub(crate) fn end_paragraph_with_context<G>(
     Ok(())
 }
 
-pub(crate) fn interrupt_paragraph_for_display<G>(
+pub(crate) fn interrupt_paragraph_for_display(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
-    diagnostic_context: ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: ExecutionDiagnosticContext<'_>,
 ) -> Result<ParagraphBreakResult, ExecError> {
     let result = ParagraphEnd::display_interruption(diagnostic_context).finish(
         nest,

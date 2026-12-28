@@ -9,7 +9,7 @@ use tex_state::glue::{GlueSpec, Order};
 use tex_state::node::{AdjustNode, BoxNode, BoxNodeFields, DiscKind, GlueKind, KernKind, Sign};
 use tex_state::scaled::{GlueSetRatio, Scaled};
 
-fn empty_hbox<G>(_stores: &mut CommandContext<'_, G>) -> Node {
+fn empty_hbox(_stores: &mut CommandContext<'_>) -> Node {
     Node::HList(BoxNode::new(BoxNodeFields {
         width: Scaled::from_raw(0),
         height: Scaled::from_raw(0),
@@ -23,7 +23,7 @@ fn empty_hbox<G>(_stores: &mut CommandContext<'_, G>) -> Node {
     }))
 }
 
-fn sink_text<G>(stores: &tex_state::Universe<G>, terminal: bool) -> String {
+fn sink_text(stores: &tex_state::Universe, terminal: bool) -> String {
     stores
         .world()
         .effect_records()

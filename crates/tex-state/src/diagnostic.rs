@@ -508,7 +508,7 @@ impl<'a> Diagnostic<'a> {
     }
 }
 
-impl<G> Universe<G> {
+impl Universe {
     /// Opens §245's detached diagnostic channel.
     pub fn begin_diagnostic<'effects>(
         &self,

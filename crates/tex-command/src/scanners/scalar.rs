@@ -61,12 +61,11 @@ impl InlineKeyword {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct MatchedKeywordPrefix<G> {
+pub(crate) struct MatchedKeywordPrefix {
     inline: smallvec::SmallVec<[crate::input::BackedUpToken; KEYWORD_PREFIX_INLINE_CAPACITY]>,
-    _generation: core::marker::PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> MatchedKeywordPrefix<G> {
+impl MatchedKeywordPrefix {
     fn is_empty(&self) -> bool {
         self.inline.is_empty()
     }
@@ -169,7 +168,7 @@ impl InternalValue {
 ///
 /// Macros are outside the scalar-internal command ranges, so a scalar scan
 /// treats a generation-branded macro exactly like any other non-operand.
-fn scalar_meaning<G>(meaning: ResolvedMeaning<G>) -> Meaning {
+fn scalar_meaning(meaning: ResolvedMeaning) -> Meaning {
     match meaning {
         ResolvedMeaning::Static(meaning) => meaning,
         ResolvedMeaning::Macro { .. } => Meaning::Undefined,
@@ -297,7 +296,7 @@ const DECIMAL_RADIX: u8 = 10;
 /// `continental_point_token` to `point_token` twice, so a comma behaves
 /// exactly like a period: `3,5pt` is `3.5pt`, and a leading `,5pt` is
 /// `0.5pt`.
-fn is_point_token<G>(command: &CurrentCommand<G>) -> bool {
+fn is_point_token(command: &CurrentCommand) -> bool {
     is_point_meaning(&scalar_meaning(command.meaning()))
 }
 
@@ -358,7 +357,7 @@ struct ScannedUnits {
     attach_sign: bool,
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     fn scan_font_selector_child(&mut self) -> Result<FontId, CommandError> {
         Ok(self.scan_font_selector()?)
     }
@@ -513,7 +512,6 @@ impl<G> CommandProcessor<'_, '_, G> {
         // `link(backup_head)`: the tokens matched so far, in delivery order.
         let mut matched = MatchedKeywordPrefix {
             inline: smallvec::SmallVec::new(),
-            _generation: core::marker::PhantomData,
         };
         let mut provenance = OriginId::UNKNOWN;
         while let Some(letter) = keyword.get(matched.inline.len()) {
@@ -577,7 +575,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// §407's `back_list(link(backup_head))`, over commands rather than raw
     /// tokens so the replayed prefix keeps each delivery's exact spelling and
     /// source provenance.
-    fn back_matched_keyword_prefix(&mut self, matched: MatchedKeywordPrefix<G>) {
+    fn back_matched_keyword_prefix(&mut self, matched: MatchedKeywordPrefix) {
         self.back_list(matched.into_backed_up());
     }
 
@@ -622,7 +620,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// must not be backed up before the full scanner resumes.
     pub(crate) fn scan_integer_from_leading_hot(
         &mut self,
-        first: HotCommand<G>,
+        first: HotCommand,
     ) -> Result<ScannedScalar<i32>, CommandError> {
         let (mut negative, mut provenance) = (false, OriginId::UNKNOWN);
         let mut command = Some(first);
@@ -668,7 +666,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn finish_integer_hot(
         &mut self,
-        first: HotCommand<G>,
+        first: HotCommand,
         negative: bool,
         provenance: OriginId,
     ) -> Result<ScannedScalar<i32>, CommandError> {
@@ -700,7 +698,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn complete_integer(
         &mut self,
-        first: CurrentCommand<G>,
+        first: CurrentCommand,
         negative: bool,
         provenance: OriginId,
     ) -> Result<(ScannedScalar<i32>, u8), CommandError> {
@@ -911,7 +909,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn scan_dimension_after_first(
         &mut self,
-        first: CurrentCommand<G>,
+        first: CurrentCommand,
         negative: bool,
         provenance: OriginId,
         allow_infinite: bool,
@@ -1241,7 +1239,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn scan_glue_after_first(
         &mut self,
-        first: CurrentCommand<G>,
+        first: CurrentCommand,
         mu: bool,
         negative: bool,
         provenance: OriginId,
@@ -1514,7 +1512,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// may open a typed scalar child.
     pub(crate) fn scan_internal_value_or_zero_from_target(
         &mut self,
-        command: &CurrentCommand<G>,
+        command: &CurrentCommand,
     ) -> Result<ScannedScalar<InternalValue>, CommandError> {
         let provenance = ScalarProvenance {
             primary: command.origin(),
@@ -1551,7 +1549,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// missing number. `None` is §413's "not an internal quantity" test.
     pub fn scan_the_internal_value(
         &mut self,
-        target: &CurrentCommand<G>,
+        target: &CurrentCommand,
     ) -> Result<Option<InternalValue>, Box<CommandError>> {
         let result = match self.scan_something_internal(target, InternalLevel::Tokens, false) {
             Ok(InternalScan::Value(value)) => Ok(Some(value)),
@@ -2040,7 +2038,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// meaning the caller has already decoded.
     fn back_hot_input_unless_spacer(
         &mut self,
-        command: HotCommand<G>,
+        command: HotCommand,
         meaning: Option<Meaning>,
     ) -> Result<bool, CommandError> {
         if matches!(
@@ -2071,10 +2069,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// carries, and §349's "Enter `skip_blanks` state, emit a space" is what
     /// normalizes such a character's `cur_chr` to a space inside §341's
     /// `get_next`.
-    fn back_input_unless_spacer(
-        &mut self,
-        command: CurrentCommand<G>,
-    ) -> Result<bool, CommandError> {
+    fn back_input_unless_spacer(&mut self, command: CurrentCommand) -> Result<bool, CommandError> {
         // §379's inserted frozen_relax remains a non-space command. The
         // numeric scanner must back it up before conditional evaluation
         // resumes, just as it does for an ordinary explicit \relax.
@@ -2440,7 +2435,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// re-derived once per scanner.
     fn scan_something_internal(
         &mut self,
-        command: &CurrentCommand<G>,
+        command: &CurrentCommand,
         level: InternalLevel,
         negative: bool,
     ) -> Result<InternalScan, CommandError> {
@@ -2450,7 +2445,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn scan_something_internal_from(
         &mut self,
-        command: CurrentCommand<G>,
+        command: CurrentCommand,
         level: InternalLevel,
         negative: bool,
     ) -> Result<InternalScan, CommandError> {
@@ -2505,7 +2500,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// lowers the result for its caller.
     fn missing_number_internal_result(
         &mut self,
-        command: &CurrentCommand<G>,
+        command: &CurrentCommand,
         level: InternalLevel,
     ) -> Result<InternalScan, CommandError> {
         let site = self.capture_diagnostic_site(Some(command));
@@ -2527,7 +2522,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// would publish a level TeX never commits.
     fn fetch_internal_value(
         &mut self,
-        command: &CurrentCommand<G>,
+        command: &CurrentCommand,
         _level: InternalLevel,
         _negative: bool,
     ) -> Result<Option<InternalValue>, CommandError> {

@@ -67,11 +67,11 @@ pub(crate) use tokenizer::{
 /// Conditions, scanner policy, meanings, and host capabilities belong to
 /// other ownership classes.
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub(crate) struct InputState<G> {
-    pub(crate) levels: InputStack<G>,
+pub(crate) struct InputState {
+    pub(crate) levels: InputStack,
     /// Stable coarse-segment replay storage. Input levels carry only compact
     /// coordinates; exact LIFO retirement restores lane cursors in O(1).
-    pub(crate) replay: ReplayLane<G>,
+    pub(crate) replay: ReplayLane,
     /// TeX82's process-global `line`, retained after a physical source level
     /// retires while token-list input produced from that line remains live.
     ///
@@ -133,7 +133,7 @@ pub(crate) fn diagnostic_context_measurement() -> DiagnosticContextMeasurement {
     DIAGNOSTIC_CONTEXT_MEASUREMENT.get()
 }
 
-impl<G> Default for InputState<G> {
+impl Default for InputState {
     fn default() -> Self {
         Self {
             levels: InputStack::default(),
@@ -148,7 +148,7 @@ impl<G> Default for InputState<G> {
     }
 }
 
-impl<G> InputState<G> {
+impl InputState {
     pub(crate) fn diagnostic_scalar_coordinate(&self) -> InputScalarContextCoordinate {
         InputScalarContextCoordinate {
             retained_file_line_number: self.retained_file_line_number,
@@ -350,9 +350,9 @@ impl ContextHead {
 /// Versioned, allocation-independent projection of command input state.
 /// Runtime source, level, token-list, and provenance ids are deliberately
 /// translated to immutable content and stack position before hashing.
-pub(crate) fn tracked_input_projection<G>(
-    input: &InputState<G>,
-    state: &mut tex_state::CommandContext<'_, G>,
+pub(crate) fn tracked_input_projection(
+    input: &InputState,
+    state: &mut tex_state::CommandContext<'_>,
 ) -> Option<(u64, u64)> {
     let mut stack = ProjectionHasher::new(0x696e_7075_745f_0001);
     stack.bytes(
@@ -406,10 +406,10 @@ pub(crate) fn tracked_input_projection<G>(
     Some((line.finish(), stack.finish()))
 }
 
-pub(crate) fn observe_immutable_source<G>(
-    state: &mut tex_state::CommandContext<'_, G>,
-    _source: &SourceLevel<G>,
-    slot: &SourceSlot<G>,
+pub(crate) fn observe_immutable_source(
+    state: &mut tex_state::CommandContext<'_>,
+    _source: &SourceLevel,
+    slot: &SourceSlot,
 ) {
     let backing = slot.cursor.current_backing();
     let record = tex_state::world::ContentHash::from_bytes(&backing.bytes);
@@ -439,7 +439,7 @@ pub(crate) fn observe_immutable_source<G>(
     );
 }
 
-fn project_source<G>(hash: &mut ProjectionHasher, slot: &SourceSlot<G>) {
+fn project_source(hash: &mut ProjectionHasher, slot: &SourceSlot) {
     // Only unread input is future-relevant. Hashing the complete editor
     // backing makes one already-consumed byte poison every later convergence
     // point even when TeX state has rejoined.
@@ -501,11 +501,11 @@ fn project_line(hash: &mut ProjectionHasher, cursor: &SourceCursor, line: &lines
     }
 }
 
-fn project_token_cursor<G>(
+fn project_token_cursor(
     hash: &mut ProjectionHasher,
-    level: &InputLevel<G>,
-    replay_lane: &ReplayLane<G>,
-    state: &tex_state::CommandContext<'_, G>,
+    level: &InputLevel,
+    replay_lane: &ReplayLane,
+    state: &tex_state::CommandContext<'_>,
 ) -> Option<()> {
     let cursor = level.stored_common()?;
     hash.u64(level.stored_position()? as u64);
@@ -546,10 +546,10 @@ fn project_token_cursor<G>(
     Some(())
 }
 
-fn project_token<G>(
+fn project_token(
     hash: &mut ProjectionHasher,
     token: tex_state::token::Token,
-    state: &tex_state::CommandContext<'_, G>,
+    state: &tex_state::CommandContext<'_>,
 ) -> Option<()> {
     use tex_state::token::Token;
     match token {
@@ -604,14 +604,14 @@ impl ProjectionHasher {
     }
 }
 
-struct TokenContextStorage<'a, 'state, G> {
-    stores: &'a tex_state::CommandContext<'state, G>,
-    replay_lane: &'a ReplayLane<G>,
-    attempt: &'a crate::attempt::AttemptArena<G>,
-    scratch: &'a crate::execution_scratch::ExecutionScratch<G>,
+struct TokenContextStorage<'a, 'state> {
+    stores: &'a tex_state::CommandContext<'state>,
+    replay_lane: &'a ReplayLane,
+    attempt: &'a crate::attempt::AttemptArena,
+    scratch: &'a crate::execution_scratch::ExecutionScratch,
 }
 
-impl<G> InputState<G> {
+impl InputState {
     /// tex.web §310's `show_context` display for the canonical input stack.
     ///
     /// The stack walk applies §310's `\errorcontextlines` selection before it
@@ -620,9 +620,9 @@ impl<G> InputState<G> {
     /// each selected level.
     pub(crate) fn output_open_context(
         &self,
-        stores: &tex_state::CommandContext<'_, G>,
-        attempt: &crate::attempt::AttemptArena<G>,
-        scratch: &crate::execution_scratch::ExecutionScratch<G>,
+        stores: &tex_state::CommandContext<'_>,
+        attempt: &crate::attempt::AttemptArena,
+        scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
         let rendered = self.render_context_for_levels(&self.levels, None, stores, attempt, scratch);
         #[cfg(test)]
@@ -647,9 +647,9 @@ impl<G> InputState<G> {
     /// a blank separator before an ordinary token-list level.
     pub(crate) fn open_context_starts_with_print_ln(
         &self,
-        stores: &tex_state::CommandContext<'_, G>,
-        attempt: &crate::attempt::AttemptArena<G>,
-        scratch: &crate::execution_scratch::ExecutionScratch<G>,
+        stores: &tex_state::CommandContext<'_>,
+        attempt: &crate::attempt::AttemptArena,
+        scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> bool {
         let widths = stores.error_context_widths();
         for (index, level) in self.levels.iter().enumerate().rev() {
@@ -719,19 +719,19 @@ impl<G> InputState<G> {
     /// source has completed its last line but has not yet left `input_stack`.
     pub(crate) fn output_retiring_source_context(
         &self,
-        retiring: &SourceLevel<G>,
-        stores: &tex_state::CommandContext<'_, G>,
-        attempt: &crate::attempt::AttemptArena<G>,
-        scratch: &crate::execution_scratch::ExecutionScratch<G>,
+        retiring: &SourceLevel,
+        stores: &tex_state::CommandContext<'_>,
+        attempt: &crate::attempt::AttemptArena,
+        scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
         self.render_context_for_levels(&self.levels, Some(retiring), stores, attempt, scratch)
     }
 
     pub(crate) fn output_close_context(
         &self,
-        stores: &tex_state::CommandContext<'_, G>,
-        attempt: &crate::attempt::AttemptArena<G>,
-        scratch: &crate::execution_scratch::ExecutionScratch<G>,
+        stores: &tex_state::CommandContext<'_>,
+        attempt: &crate::attempt::AttemptArena,
+        scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
         let output_index = self.levels.iter().position(|level| {
             matches!(
@@ -754,11 +754,11 @@ impl<G> InputState<G> {
 
     fn render_context_for_levels(
         &self,
-        input_levels: &[InputLevel<G>],
-        retiring_source: Option<&SourceLevel<G>>,
-        stores: &tex_state::CommandContext<'_, G>,
-        attempt: &crate::attempt::AttemptArena<G>,
-        scratch: &crate::execution_scratch::ExecutionScratch<G>,
+        input_levels: &[InputLevel],
+        retiring_source: Option<&SourceLevel>,
+        stores: &tex_state::CommandContext<'_>,
+        attempt: &crate::attempt::AttemptArena,
+        scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
         let widths = stores.error_context_widths();
         let error_context_lines =
@@ -880,8 +880,8 @@ impl<G> InputState<G> {
     }
 
     fn context_level_is_visible(
-        level: &InputLevel<G>,
-        source_slot: Option<&SourceSlot<G>>,
+        level: &InputLevel,
+        source_slot: Option<&SourceSlot>,
         current: bool,
     ) -> bool {
         match level {
@@ -913,8 +913,8 @@ impl<G> InputState<G> {
     }
 
     fn macro_body_context_level(
-        stores: &tex_state::CommandContext<'_, G>,
-        body: &MacroBodyCursor<G>,
+        stores: &tex_state::CommandContext<'_>,
+        body: &MacroBodyCursor,
         position: usize,
         widths: tex_state::print::ErrorContextWidths,
     ) -> Option<tex_state::print::ErrorContextLevel> {
@@ -979,7 +979,7 @@ impl<G> InputState<G> {
 
     fn terminal_context_level(
         line: &str,
-        stores: &tex_state::CommandContext<'_, G>,
+        stores: &tex_state::CommandContext<'_>,
         widths: tex_state::print::ErrorContextWidths,
     ) -> tex_state::print::ErrorContextLevel {
         let mut before = ContextTail::new(widths.half_error_line());
@@ -1004,7 +1004,7 @@ impl<G> InputState<G> {
 
     /// §313's `<Print location of current line>` and `<Pseudoprint the line>`.
     fn source_context_level(
-        slot: &SourceSlot<G>,
+        slot: &SourceSlot,
         bottom_of_stack: bool,
         physical_line_number: Option<u64>,
         live_endlinechar: Option<char>,
@@ -1196,8 +1196,8 @@ impl<G> InputState<G> {
 
     /// §314's `<Print type of token list>` and §315's pseudoprint.
     fn token_context_level(
-        storage: TokenContextStorage<'_, '_, G>,
-        level: &InputLevel<G>,
+        storage: TokenContextStorage<'_, '_>,
+        level: &InputLevel,
         current: bool,
         widths: tex_state::print::ErrorContextWidths,
     ) -> Option<tex_state::print::ErrorContextLevel> {
@@ -1210,29 +1210,29 @@ impl<G> InputState<G> {
             attempt,
             scratch,
         } = storage;
-        fn span_len<G>(
-            _stores: &tex_state::CommandContext<'_, G>,
-            span: &PackedTokenSpanHandle<G>,
-            _scratch: &crate::execution_scratch::ExecutionScratch<G>,
+        fn span_len(
+            _stores: &tex_state::CommandContext<'_>,
+            span: &PackedTokenSpanHandle,
+            _scratch: &crate::execution_scratch::ExecutionScratch,
         ) -> usize {
             span.frame_len()
         }
 
-        fn span_token<G>(
-            _stores: &tex_state::CommandContext<'_, G>,
-            span: &PackedTokenSpanHandle<G>,
-            replay_lane: &ReplayLane<G>,
+        fn span_token(
+            _stores: &tex_state::CommandContext<'_>,
+            span: &PackedTokenSpanHandle,
+            replay_lane: &ReplayLane,
             index: usize,
-            attempt: &crate::attempt::AttemptArena<G>,
-            _scratch: &crate::execution_scratch::ExecutionScratch<G>,
+            attempt: &crate::attempt::AttemptArena,
+            _scratch: &crate::execution_scratch::ExecutionScratch,
         ) -> Option<tex_state::token::Token> {
             PackedTokenSources::new(replay_lane, attempt)
                 .indexed_token_at_cold(span, index)
                 .map(|(word, _)| word.semantic_token())
         }
 
-        fn render_token<G>(
-            stores: &tex_state::CommandContext<'_, G>,
+        fn render_token(
+            stores: &tex_state::CommandContext<'_>,
             token: tex_state::token::Token,
             raw: &mut String,
             rendered: &mut String,
@@ -1243,8 +1243,8 @@ impl<G> InputState<G> {
             stores.append_selector_string_text(raw, rendered);
         }
 
-        fn render_selector_text<G>(
-            stores: &tex_state::CommandContext<'_, G>,
+        fn render_selector_text(
+            stores: &tex_state::CommandContext<'_>,
             text: &str,
             rendered: &mut String,
         ) {
@@ -1377,14 +1377,14 @@ impl<G> InputState<G> {
     }
 
     fn macro_argument_context_level(
-        stores: &tex_state::CommandContext<'_, G>,
-        scratch: &crate::execution_scratch::ExecutionScratch<G>,
-        argument: &MacroArgumentCursor<G>,
+        stores: &tex_state::CommandContext<'_>,
+        scratch: &crate::execution_scratch::ExecutionScratch,
+        argument: &MacroArgumentCursor,
         position: usize,
         widths: tex_state::print::ErrorContextWidths,
     ) -> Option<tex_state::print::ErrorContextLevel> {
-        fn render_token<G>(
-            stores: &tex_state::CommandContext<'_, G>,
+        fn render_token(
+            stores: &tex_state::CommandContext<'_>,
             token: tex_state::token::Token,
             raw: &mut String,
             rendered: &mut String,

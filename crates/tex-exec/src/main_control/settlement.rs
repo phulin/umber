@@ -31,14 +31,14 @@ pub(super) struct DirectFailureContext {
 /// Mode roots are restored first; only then may the attempt and page-arena
 /// suffixes be truncated.
 #[derive(Debug)]
-pub(super) struct DirectOperationMark<G> {
-    pub(super) state: tex_state::StateOperation<G>,
+pub(super) struct DirectOperationMark {
+    pub(super) state: tex_state::StateOperation,
     pub(super) mode: crate::mode::ModeJournalCursor,
     pub(super) attempt: tex_command::CommandAttemptOperation,
     pub(super) active_box_len: usize,
 }
 
-impl<G> MainControl<G> {
+impl MainControl {
     /// Promotes one operation-local recoverable report at its commit seam.
     ///
     /// The candidate is moved out of the detached collector before any state
@@ -47,7 +47,7 @@ impl<G> MainControl<G> {
     /// owns an unpromoted candidate.
     pub(super) fn promote_first_recoverable(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) {
         let Some(candidate) = diagnostic_effects.take_first_recoverable() else {
@@ -64,7 +64,7 @@ impl<G> MainControl<G> {
     /// Completes promotion while the caller owns the admitted command context.
     fn promote_recoverable_in_context(
         &mut self,
-        context: &mut tex_state::CommandContext<'_, G>,
+        context: &mut tex_state::CommandContext<'_>,
         candidate: tex_state::diagnostic::RecoverableDiagnostic,
     ) {
         let (
@@ -157,8 +157,8 @@ impl<G> MainControl<G> {
 
     pub(super) fn capture_first_causal_context(
         &mut self,
-        stores: &mut Universe<G>,
-        diagnostics: &[PendingDiagnostic<G>],
+        stores: &mut Universe,
+        diagnostics: &[PendingDiagnostic],
     ) {
         if self.first_causal_context.is_none()
             && let Some(cause_kind) = diagnostics.iter().find_map(PendingDiagnostic::causal_kind)
@@ -172,10 +172,7 @@ impl<G> MainControl<G> {
         }
     }
 
-    pub(super) fn capture_first_reported_command_error_context(
-        &mut self,
-        stores: &mut Universe<G>,
-    ) {
+    pub(super) fn capture_first_reported_command_error_context(&mut self, stores: &mut Universe) {
         if self.first_causal_context.is_none() && stores.world().error_channel().error_count() > 0 {
             let context = stores.command_context().expect("live generation");
             self.first_causal_context = Some(crate::FrozenDiagnosticContext::capture(
@@ -197,7 +194,7 @@ impl<G> MainControl<G> {
     /// that must precede any operation commit.
     pub(super) fn admit_observed_receipt(
         &mut self,
-        stores: &Universe<G>,
+        stores: &Universe,
         termination: OperationTermination,
     ) -> Option<ExecError> {
         let (Some(start), Some(pending)) = (
@@ -276,11 +273,11 @@ fn diagnostic_mode(mode: Option<&'static str>) -> Mode {
     }
 }
 
-impl<G> MainControl<G> {
+impl MainControl {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn episode_commit_boundary(
         &self,
-        stores: &Universe<G>,
+        stores: &Universe,
         applied: &Result<ReplayStep, ExecError>,
         operations: usize,
         max_operations: usize,
@@ -348,10 +345,10 @@ impl<G> MainControl<G> {
     }
 }
 
-impl<G> MainControl<G> {
+impl MainControl {
     pub(super) fn record_direct_episode_commit(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         operations: usize,
         boundary: crate::EpisodeCommitBoundary,
         initial_artifacts: usize,
@@ -384,9 +381,9 @@ impl<G> MainControl<G> {
 
     pub(super) fn begin_direct_operation(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         attempt: Option<tex_command::CommandAttemptOperation>,
-    ) -> DirectOperationMark<G> {
+    ) -> DirectOperationMark {
         DirectOperationMark {
             state: stores
                 .begin_state_operation()
@@ -401,8 +398,8 @@ impl<G> MainControl<G> {
     /// still owns its single admitted state/page context.
     pub(super) fn begin_admitted_direct_operation(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
-    ) -> DirectOperationMark<G> {
+        stores: &mut CommandContext<'_>,
+    ) -> DirectOperationMark {
         DirectOperationMark {
             state: stores.begin_state_operation(),
             mode: self.modes.begin_journal(),
@@ -415,8 +412,8 @@ impl<G> MainControl<G> {
     /// command context.
     pub(super) fn commit_admitted_direct_operation(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
-        mark: DirectOperationMark<G>,
+        stores: &mut CommandContext<'_>,
+        mark: DirectOperationMark,
     ) {
         let DirectOperationMark {
             state,
@@ -439,8 +436,8 @@ impl<G> MainControl<G> {
     /// assign scalars does not re-capture every coordinate per command.
     pub(super) fn roll_admitted_direct_operation(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
-        mark: &mut DirectOperationMark<G>,
+        stores: &mut CommandContext<'_>,
+        mark: &mut DirectOperationMark,
     ) {
         stores.roll_state_operation(&mut mark.state);
         self.modes
@@ -454,8 +451,8 @@ impl<G> MainControl<G> {
 
     pub(super) fn commit_direct_operation(
         &mut self,
-        stores: &mut Universe<G>,
-        mark: DirectOperationMark<G>,
+        stores: &mut Universe,
+        mark: DirectOperationMark,
         diagnostic_effects: &mut DiagnosticEffects,
     ) {
         self.promote_first_recoverable(stores, diagnostic_effects);
@@ -486,10 +483,10 @@ impl<G> MainControl<G> {
     /// cannot commit an emptied command attempt after moving its owner.
     pub(super) fn finish_unavailable_prepared_resource_operation(
         &mut self,
-        stores: &mut Universe<G>,
-        mark: DirectOperationMark<G>,
-        mut frame: CommandEpisode<G>,
-        cold: ColdOperationSlot<G>,
+        stores: &mut Universe,
+        mark: DirectOperationMark,
+        mut frame: CommandEpisode,
+        cold: ColdOperationSlot,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<StepResult, ExecError> {
         assert!(
@@ -529,8 +526,8 @@ impl<G> MainControl<G> {
 
     pub(super) fn discard_direct_operation(
         &mut self,
-        stores: &mut Universe<G>,
-        mark: DirectOperationMark<G>,
+        stores: &mut Universe,
+        mark: DirectOperationMark,
     ) {
         stores
             .restore_state(mark.state)
@@ -556,8 +553,8 @@ impl<G> MainControl<G> {
     /// without classifying the typed error for an outer observer.
     pub(super) fn commit_direct_operation_after_error(
         &mut self,
-        stores: &mut Universe<G>,
-        operation_mark: DirectOperationMark<G>,
+        stores: &mut Universe,
+        operation_mark: DirectOperationMark,
         diagnostic_effects: &mut DiagnosticEffects,
         termination: OperationTermination,
     ) -> Option<ExecError> {
@@ -569,8 +566,8 @@ impl<G> MainControl<G> {
 
     pub(super) fn finish_direct_failure(
         &mut self,
-        stores: &mut Universe<G>,
-        operation_mark: DirectOperationMark<G>,
+        stores: &mut Universe,
+        operation_mark: DirectOperationMark,
         error: ExecError,
         context: DirectFailureContext,
         mut diagnostic_effects: DiagnosticEffects,
@@ -674,12 +671,12 @@ impl<G> MainControl<G> {
     }
 }
 
-impl<G> MainControl<G> {
+impl MainControl {
     pub(super) fn finish_host_owned_step(
         &mut self,
         applied: Result<ReplayStep, ExecError>,
         output_start: OperationOutputStart,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<ReplayStep, ExecError> {
         let applied = match applied {
@@ -758,7 +755,7 @@ impl<G> MainControl<G> {
         &mut self,
         outer_paragraph_was_active: bool,
         source_role: Option<tex_command::SourceRole>,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
     ) {
         if !outer_paragraph_was_active {
             return;
@@ -781,7 +778,7 @@ impl<G> MainControl<G> {
     }
 }
 
-impl<G> MainControl<G> {
+impl MainControl {
     pub(super) fn observe_committed(
         &mut self,
         records: impl IntoIterator<Item = CommandObservation>,
@@ -792,9 +789,9 @@ impl<G> MainControl<G> {
     }
 }
 
-impl<G> MainControl<G> {
+impl MainControl {
     pub(super) fn publish_pdf_fatal_error(
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         error: &ExecError,
     ) -> Result<(), ExecError> {
         if error.is_pdftex_output_fatal() {
@@ -806,7 +803,7 @@ impl<G> MainControl<G> {
 
     pub(super) fn finish_resource_preflight_failure(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         error: ExecError,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<StepResult, ExecError> {
@@ -970,8 +967,8 @@ pub(super) struct OperationReceiptStart {
 }
 
 /// Explicit live-observer boundary for detached shipout geometry.
-pub(super) struct MainControlShipoutGeometrySink<'a, G> {
-    pub(super) command: &'a CommandState<G>,
+pub(super) struct MainControlShipoutGeometrySink<'a> {
+    pub(super) command: &'a CommandState,
     pub(super) observations: &'a mut ObservationSlot,
 }
 
@@ -986,8 +983,8 @@ pub(super) struct MainControlPackGeometrySink<'a> {
     pub(super) observations: &'a mut ObservationSlot,
 }
 
-pub(super) fn pack_geometry_sink<'a, G>(
-    command: &CommandState<G>,
+pub(super) fn pack_geometry_sink<'a>(
+    command: &CommandState,
     observations: &'a mut ObservationSlot,
 ) -> MainControlPackGeometrySink<'a> {
     MainControlPackGeometrySink {
@@ -1025,7 +1022,7 @@ impl crate::geometry::PackGeometrySink for MainControlPackGeometrySink<'_> {
     }
 }
 
-impl<G> crate::shipout::ShipoutGeometrySink for MainControlShipoutGeometrySink<'_, G> {
+impl crate::shipout::ShipoutGeometrySink for MainControlShipoutGeometrySink<'_> {
     fn committed_shipout_geometry(&mut self, geometry: crate::shipout::ShipoutGeometry) {
         let Some(observations) = self.observations.as_mut() else {
             return;

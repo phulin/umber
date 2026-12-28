@@ -231,13 +231,13 @@ fn should_commit(index: usize, mask: &[bool]) -> bool {
     !mask.is_empty() && mask[index % mask.len()]
 }
 
-fn run_steps<G>(universe: &mut Universe<G>, steps: &[Step]) {
+fn run_steps(universe: &mut Universe, steps: &[Step]) {
     for step in steps {
         run_step(universe, step);
     }
 }
 
-fn run_step<G>(universe: &mut Universe<G>, step: &Step) {
+fn run_step(universe: &mut Universe, step: &Step) {
     match step {
         Step::Tex(step) => run_tex_chunk(universe, &step.render()),
         Step::RngTick { register } => {
@@ -253,19 +253,19 @@ fn run_step<G>(universe: &mut Universe<G>, step: &Step) {
     }
 }
 
-fn run_tex_chunk<G>(universe: &mut Universe<G>, source: &str) {
+fn run_tex_chunk(universe: &mut Universe, source: &str) {
     umber::run_memory_with_stores(source, universe)
         .unwrap_or_else(|err| panic!("effectful chunk failed: {err}\n{source}"));
 }
 
-fn commit_all<G>(universe: &mut Universe<G>) {
+fn commit_all(universe: &mut Universe) {
     let effect_pos = universe.world().effect_pos();
     universe
         .publish_effect_prefix(effect_pos)
         .expect("memory world commit succeeds");
 }
 
-fn committed_outputs<G>(universe: &Universe<G>) -> CommittedOutputs {
+fn committed_outputs(universe: &Universe) -> CommittedOutputs {
     CommittedOutputs {
         terminal: universe
             .world()
@@ -284,7 +284,7 @@ fn committed_outputs<G>(universe: &Universe<G>) -> CommittedOutputs {
     }
 }
 
-fn assert_no_committed_outputs<G>(universe: &Universe<G>, program: &Program) {
+fn assert_no_committed_outputs(universe: &Universe, program: &Program) {
     let outputs = committed_outputs(universe);
     assert!(
         outputs.terminal.is_empty(),
@@ -303,9 +303,7 @@ fn assert_no_committed_outputs<G>(universe: &Universe<G>, program: &Program) {
     );
 }
 
-fn with_universe<R>(
-    use_universe: impl for<'id> FnOnce(&mut Universe<tex_state::GenerationBrand<'id>>) -> R,
-) -> R {
+fn with_universe<R>(use_universe: impl FnOnce(&mut Universe) -> R) -> R {
     let mut world = World::memory();
     seed_world(&mut world);
     umber::with_engine_world(world, |universe| {

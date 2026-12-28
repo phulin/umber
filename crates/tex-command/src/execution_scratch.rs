@@ -7,7 +7,6 @@
 
 use core::cell::Cell;
 use core::hash::{Hash, Hasher};
-use core::marker::PhantomData;
 use core::num::NonZeroU64;
 
 use tex_state::token::{Catcode, OriginId, TokenWord, TracedTokenWord};
@@ -23,12 +22,11 @@ const ARGUMENT_SET_SLOT_MASK: u64 = (1_u64 << ARGUMENT_SET_SLOT_BITS) - 1;
 const ARGUMENT_SET_SERIAL_LIMIT: u64 = 1_u64 << (64 - ARGUMENT_SET_SLOT_BITS);
 
 #[derive(Debug)]
-pub(crate) struct ArgumentSetId<G> {
+pub(crate) struct ArgumentSetId {
     packed: NonZeroU64,
-    _generation: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> ArgumentSetId<G> {
+impl ArgumentSetId {
     fn new(slot: u32, serial: u64) -> Result<Self, ScratchError> {
         if u64::from(slot) > ARGUMENT_SET_SLOT_MASK
             || serial == 0
@@ -39,7 +37,6 @@ impl<G> ArgumentSetId<G> {
         let packed = (serial << ARGUMENT_SET_SLOT_BITS) | u64::from(slot);
         Ok(Self {
             packed: NonZeroU64::new(packed).ok_or(ScratchError::InvalidCoordinate)?,
-            _generation: PhantomData,
         })
     }
 
@@ -52,32 +49,32 @@ impl<G> ArgumentSetId<G> {
     }
 }
 
-impl<G> Copy for ArgumentSetId<G> {}
-impl<G> Clone for ArgumentSetId<G> {
+impl Copy for ArgumentSetId {}
+impl Clone for ArgumentSetId {
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<G> PartialEq for ArgumentSetId<G> {
+impl PartialEq for ArgumentSetId {
     fn eq(&self, other: &Self) -> bool {
         self.packed == other.packed
     }
 }
-impl<G> Eq for ArgumentSetId<G> {}
-impl<G> Hash for ArgumentSetId<G> {
+impl Eq for ArgumentSetId {}
+impl Hash for ArgumentSetId {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.packed.hash(state);
     }
 }
 
 #[derive(Debug)]
-pub(crate) struct MacroArgumentRange<G> {
-    frame: ArgumentSetId<G>,
+pub(crate) struct MacroArgumentRange {
+    frame: ArgumentSetId,
     start: u32,
     end: u32,
 }
 
-impl<G> MacroArgumentRange<G> {
+impl MacroArgumentRange {
     pub(crate) const fn len(self) -> u32 {
         self.end - self.start
     }
@@ -91,19 +88,19 @@ impl<G> MacroArgumentRange<G> {
     }
 }
 
-impl<G> Copy for MacroArgumentRange<G> {}
-impl<G> Clone for MacroArgumentRange<G> {
+impl Copy for MacroArgumentRange {}
+impl Clone for MacroArgumentRange {
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<G> PartialEq for MacroArgumentRange<G> {
+impl PartialEq for MacroArgumentRange {
     fn eq(&self, other: &Self) -> bool {
         self.frame == other.frame && self.start == other.start && self.end == other.end
     }
 }
-impl<G> Eq for MacroArgumentRange<G> {}
-impl<G> Hash for MacroArgumentRange<G> {
+impl Eq for MacroArgumentRange {}
+impl Hash for MacroArgumentRange {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.frame.hash(state);
         self.start.hash(state);
@@ -117,8 +114,8 @@ impl<G> Hash for MacroArgumentRange<G> {
 /// a stale or foreign writer before it can touch the shared word lane. It is
 /// consumed exactly once by commit or discard and never enters input state.
 #[derive(Debug)]
-pub(crate) struct PendingArgumentSet<G> {
-    frame: ArgumentSetId<G>,
+pub(crate) struct PendingArgumentSet {
+    frame: ArgumentSetId,
 }
 
 /// Exact TeX82 §394 facts established while one argument is collected.
@@ -145,8 +142,8 @@ impl MacroArgumentFacts {
 /// exactly once. The generic `TokenCollector` is reserved for scan_toks and
 /// definition construction, whose phase and destination semantics differ.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct MacroArgumentWriter<G> {
-    owner: ArgumentSetId<G>,
+pub(crate) struct MacroArgumentWriter {
+    owner: ArgumentSetId,
     slot: u8,
     start: u32,
     /// End of the published argument prefix. A delimiter candidate is
@@ -161,7 +158,7 @@ pub(crate) struct MacroArgumentWriter<G> {
     delimiter_match: u32,
 }
 
-impl<G> MacroArgumentWriter<G> {
+impl MacroArgumentWriter {
     pub(crate) const fn brace_depth(&self) -> u32 {
         self.cursor.brace_depth()
     }
@@ -459,14 +456,14 @@ impl MacroWordLane {
     /// lane. Source classification, provenance movement, and destination
     /// advancement happen in one pass; no temporary traced-token row or
     /// preliminary counting pass is materialized.
-    fn append_plain_range_at<G>(
+    fn append_plain_range_at(
         &mut self,
-        source: MacroArgumentRange<G>,
+        source: MacroArgumentRange,
         position: u32,
         origin_run: &mut u32,
-        writer: &mut MacroArgumentWriter<G>,
+        writer: &mut MacroArgumentWriter,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_, G>,
+        admission: &mut ArgumentRunAdmission<'_, '_>,
     ) -> Result<u32, ScratchError> {
         let mut consumed = 0_u32;
         let start = source
@@ -498,13 +495,13 @@ impl MacroWordLane {
 
     /// Reads the admitted plain prefix of one argument span into a sink
     /// outside this lane. Classification matches [`Self::append_plain_range_at`].
-    fn visit_plain_range_at<G, E>(
+    fn visit_plain_range_at<E>(
         &self,
-        source: MacroArgumentRange<G>,
+        source: MacroArgumentRange,
         position: u32,
         origin_run: &mut u32,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_, G>,
+        admission: &mut ArgumentRunAdmission<'_, '_>,
         mut visit: impl FnMut(TokenWord) -> Result<(), E>,
     ) -> Result<u32, ScratchError> {
         let start = source
@@ -614,25 +611,23 @@ pub(crate) enum ScratchError {
     AllocationFailed,
 }
 
-pub(crate) struct MacroWords<'a, G> {
+pub(crate) struct MacroWords<'a> {
     lane: &'a MacroWordLane,
     position: u32,
     end: u32,
-    _generation: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Clone for MacroWords<'_, G> {
+impl Clone for MacroWords<'_> {
     fn clone(&self) -> Self {
         Self {
             lane: self.lane,
             position: self.position,
             end: self.end,
-            _generation: PhantomData,
         }
     }
 }
 
-impl<G> Iterator for MacroWords<'_, G> {
+impl Iterator for MacroWords<'_> {
     type Item = TracedTokenWord;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -649,10 +644,10 @@ impl<G> Iterator for MacroWords<'_, G> {
         (len, Some(len))
     }
 }
-impl<G> ExactSizeIterator for MacroWords<'_, G> {}
+impl ExactSizeIterator for MacroWords<'_> {}
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct ExecutionScratch<G> {
+pub(crate) struct ExecutionScratch {
     macro_slots: Vec<MacroSlot>,
     macro_depth: u32,
     active_macro_slot: u32,
@@ -661,8 +656,7 @@ pub(crate) struct ExecutionScratch<G> {
     macro_words: MacroWordLane,
     next_macro_serial: u64,
     transient_depth: u32,
-    expression_frames: Vec<crate::scanners::ExpressionFrame<G>>,
-    _generation: PhantomData<fn(&G) -> &G>,
+    expression_frames: Vec<crate::scanners::ExpressionFrame>,
     #[cfg(test)]
     physical_macro_word_copies: u64,
     #[cfg(test)]
@@ -683,7 +677,7 @@ pub(crate) struct ExecutionScratch<G> {
     match_word_reads: Cell<u64>,
 }
 
-impl<G> Default for ExecutionScratch<G> {
+impl Default for ExecutionScratch {
     fn default() -> Self {
         Self {
             macro_slots: Vec::new(),
@@ -695,7 +689,6 @@ impl<G> Default for ExecutionScratch<G> {
             next_macro_serial: 1,
             transient_depth: 0,
             expression_frames: Vec::new(),
-            _generation: PhantomData,
             #[cfg(test)]
             physical_macro_word_copies: 0,
             #[cfg(test)]
@@ -726,7 +719,7 @@ pub(crate) struct ExecutionScratchTransientMark {
     next_macro_serial: u64,
 }
 
-impl<G> ExecutionScratch<G> {
+impl ExecutionScratch {
     /// Discards the bounded expression stack after a resource miss. The
     /// enclosing host checkpoint owns retry; no scanner frame, scalar phase,
     /// or expansion control is allowed to outlive this processor episode.
@@ -741,7 +734,7 @@ impl<G> ExecutionScratch<G> {
 
     pub(crate) fn push_expression_frame(
         &mut self,
-        frame: crate::scanners::ExpressionFrame<G>,
+        frame: crate::scanners::ExpressionFrame,
     ) -> Result<(), ScratchError> {
         self.expression_frames
             .try_reserve(1)
@@ -753,7 +746,7 @@ impl<G> ExecutionScratch<G> {
     pub(crate) fn pop_expression_frame(
         &mut self,
         mark: usize,
-    ) -> Result<Option<crate::scanners::ExpressionFrame<G>>, ScratchError> {
+    ) -> Result<Option<crate::scanners::ExpressionFrame>, ScratchError> {
         if self.expression_frames.len() < mark {
             return Err(ScratchError::InvalidCoordinate);
         }
@@ -770,7 +763,7 @@ impl<G> ExecutionScratch<G> {
         Ok(())
     }
 
-    pub(crate) fn begin_macro_match(&mut self) -> Result<PendingArgumentSet<G>, ScratchError> {
+    pub(crate) fn begin_macro_match(&mut self) -> Result<PendingArgumentSet, ScratchError> {
         if self.pending_slot().is_ok() {
             return Err(ScratchError::InvalidCoordinate);
         }
@@ -781,7 +774,7 @@ impl<G> ExecutionScratch<G> {
             // Reject an unrepresentable slot before reserving storage or
             // changing any pending/free-list state. `commit_macro_match` can
             // consequently publish every admitted pending slot atomically.
-            ArgumentSetId::<G>::new(packed_index, self.next_macro_serial)?;
+            ArgumentSetId::new(packed_index, self.next_macro_serial)?;
             index
         } else {
             let index = self.free_macro_slot as usize;
@@ -790,7 +783,7 @@ impl<G> ExecutionScratch<G> {
                 .get(index)
                 .filter(|slot| !slot.live)
                 .ok_or(ScratchError::InvalidCoordinate)?;
-            ArgumentSetId::<G>::new(self.free_macro_slot, self.next_macro_serial)?;
+            ArgumentSetId::new(self.free_macro_slot, self.next_macro_serial)?;
             reused_free_parent = Some(slot.parent_slot);
             self.free_macro_slot = slot.parent_slot;
             index
@@ -836,8 +829,8 @@ impl<G> ExecutionScratch<G> {
 
     pub(crate) fn begin_argument_writer(
         &mut self,
-        matching: &PendingArgumentSet<G>,
-    ) -> Result<MacroArgumentWriter<G>, ScratchError> {
+        matching: &PendingArgumentSet,
+    ) -> Result<MacroArgumentWriter, ScratchError> {
         let start = self.macro_words.len();
         let (slot_index, slot) = self.pending_slot_for(matching.frame)?;
         if slot.current_argument.is_some() || slot.argument_count >= 9 {
@@ -877,7 +870,7 @@ impl<G> ExecutionScratch<G> {
     #[inline]
     pub(crate) fn append_argument_token(
         &mut self,
-        writer: &mut MacroArgumentWriter<G>,
+        writer: &mut MacroArgumentWriter,
         token: ClassifiedToken,
         paragraph_checked: bool,
     ) -> Result<u32, ScratchError> {
@@ -903,8 +896,8 @@ impl<G> ExecutionScratch<G> {
     #[inline(always)]
     pub(crate) fn append_hot_delivery(
         &mut self,
-        writer: &mut MacroArgumentWriter<G>,
-        delivery: &HotCommand<G>,
+        writer: &mut MacroArgumentWriter,
+        delivery: &HotCommand,
         paragraph_checked: bool,
         paragraph_token: Option<TokenWord>,
     ) -> Result<u32, ScratchError> {
@@ -935,7 +928,7 @@ impl<G> ExecutionScratch<G> {
     /// by the run origin and retained by the existing sparse origin lane.
     pub(crate) fn append_plain_argument_cell_span(
         &mut self,
-        writer: &mut MacroArgumentWriter<G>,
+        writer: &mut MacroArgumentWriter,
         words: &[Cell<TokenWord>],
         origin: OriginId,
     ) -> Result<(), ScratchError> {
@@ -957,12 +950,12 @@ impl<G> ExecutionScratch<G> {
     /// settled prefix is appended without a command or temporary buffer.
     pub(crate) fn append_plain_from_argument_span(
         &mut self,
-        source: MacroArgumentRange<G>,
+        source: MacroArgumentRange,
         position: u32,
         origin_run: &mut u32,
-        writer: &mut MacroArgumentWriter<G>,
+        writer: &mut MacroArgumentWriter,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_, G>,
+        admission: &mut ArgumentRunAdmission<'_, '_>,
     ) -> Result<u32, ScratchError> {
         if writer.holdback_len != 0 {
             return Err(ScratchError::InvalidCoordinate);
@@ -978,11 +971,11 @@ impl<G> ExecutionScratch<G> {
     /// does not live in the macro word lane.
     pub(crate) fn visit_plain_from_argument_span<E>(
         &self,
-        source: MacroArgumentRange<G>,
+        source: MacroArgumentRange,
         position: u32,
         origin_run: &mut u32,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_, G>,
+        admission: &mut ArgumentRunAdmission<'_, '_>,
         visit: impl FnMut(TokenWord) -> Result<(), E>,
     ) -> Result<u32, ScratchError> {
         self.macro_words
@@ -995,7 +988,7 @@ impl<G> ExecutionScratch<G> {
     #[inline(always)]
     pub(crate) fn append_delimiter_word(
         &mut self,
-        writer: &mut MacroArgumentWriter<G>,
+        writer: &mut MacroArgumentWriter,
         spelling: TracedTokenWord,
     ) -> Result<(), ScratchError> {
         if writer.holdback_len == 0 {
@@ -1019,7 +1012,7 @@ impl<G> ExecutionScratch<G> {
     /// and visible-end coordinate advance. No token is copied or rewritten.
     pub(crate) fn reveal_delimiter_words(
         &mut self,
-        writer: &mut MacroArgumentWriter<G>,
+        writer: &mut MacroArgumentWriter,
         count: u32,
     ) -> Result<(), ScratchError> {
         if count > writer.holdback_len {
@@ -1061,7 +1054,7 @@ impl<G> ExecutionScratch<G> {
     /// resident and no delimiter-side owner ever existed.
     pub(crate) fn truncate_delimiter_suffix(
         &mut self,
-        writer: &mut MacroArgumentWriter<G>,
+        writer: &mut MacroArgumentWriter,
     ) -> Result<(), ScratchError> {
         let holdback_end = writer
             .holdback_start
@@ -1081,8 +1074,8 @@ impl<G> ExecutionScratch<G> {
 
     pub(crate) fn match_words(
         &self,
-        writer: &MacroArgumentWriter<G>,
-    ) -> Result<MacroWords<'_, G>, ScratchError> {
+        writer: &MacroArgumentWriter,
+    ) -> Result<MacroWords<'_>, ScratchError> {
         let visible_end = writer
             .visible_end
             .checked_sub(u32::from(writer.end_trim))
@@ -1097,13 +1090,12 @@ impl<G> ExecutionScratch<G> {
             lane: &self.macro_words,
             position: writer.start,
             end: visible_end,
-            _generation: PhantomData,
         })
     }
 
     pub(crate) fn publish_argument(
         &mut self,
-        writer: MacroArgumentWriter<G>,
+        writer: MacroArgumentWriter,
     ) -> Result<(), ScratchError> {
         let (slot_index, slot) = self.pending_slot_for(writer.owner)?;
         if slot.current_argument != Some(writer.slot) || slot.argument_count != writer.slot {
@@ -1139,7 +1131,7 @@ impl<G> ExecutionScratch<G> {
 
     pub(crate) fn delimiter_prefix_len(
         &self,
-        writer: &MacroArgumentWriter<G>,
+        writer: &MacroArgumentWriter,
     ) -> Result<usize, ScratchError> {
         debug_assert_eq!(writer.delimiter_match, writer.holdback_len);
         usize::try_from(writer.delimiter_match).map_err(|_| ScratchError::CapacityOverflow)
@@ -1147,7 +1139,7 @@ impl<G> ExecutionScratch<G> {
 
     pub(crate) fn delimiter_prefix_word(
         &self,
-        writer: &MacroArgumentWriter<G>,
+        writer: &MacroArgumentWriter,
         index: usize,
     ) -> Result<TracedTokenWord, ScratchError> {
         if index
@@ -1166,8 +1158,8 @@ impl<G> ExecutionScratch<G> {
 
     pub(crate) fn delimiter_prefix_words<'a>(
         &'a self,
-        writer: &'a MacroArgumentWriter<G>,
-    ) -> Result<MacroWords<'a, G>, ScratchError> {
+        writer: &'a MacroArgumentWriter,
+    ) -> Result<MacroWords<'a>, ScratchError> {
         let end = writer
             .holdback_start
             .checked_add(writer.holdback_len)
@@ -1176,14 +1168,13 @@ impl<G> ExecutionScratch<G> {
             lane: &self.macro_words,
             position: writer.holdback_start,
             end,
-            _generation: PhantomData,
         })
     }
 
     pub(crate) fn commit_macro_match(
         &mut self,
-        matching: PendingArgumentSet<G>,
-    ) -> Result<ArgumentSetId<G>, ScratchError> {
+        matching: PendingArgumentSet,
+    ) -> Result<ArgumentSetId, ScratchError> {
         let slot_index = {
             let (slot_index, slot) = self.pending_slot_for(matching.frame)?;
             if slot.current_argument.is_some() {
@@ -1210,7 +1201,7 @@ impl<G> ExecutionScratch<G> {
 
     pub(crate) fn discard_macro_match(
         &mut self,
-        matching: PendingArgumentSet<G>,
+        matching: PendingArgumentSet,
     ) -> Result<(), ScratchError> {
         let (slot_index, slot) = self.pending_slot_for(matching.frame)?;
         let reclaim_mark = slot.reclaim_mark;
@@ -1222,20 +1213,20 @@ impl<G> ExecutionScratch<G> {
 
     pub(crate) fn release_argument_set(
         &mut self,
-        frame: ArgumentSetId<G>,
+        frame: ArgumentSetId,
     ) -> Result<(), ScratchError> {
         self.release_slot(frame)
     }
 
-    pub(crate) fn argument_count(&self, frame: ArgumentSetId<G>) -> Result<usize, ScratchError> {
+    pub(crate) fn argument_count(&self, frame: ArgumentSetId) -> Result<usize, ScratchError> {
         Ok(self.sealed_slot(frame)?.argument_count as usize)
     }
 
     pub(crate) fn argument_range(
         &self,
-        frame: ArgumentSetId<G>,
+        frame: ArgumentSetId,
         slot: u8,
-    ) -> Result<Option<MacroArgumentRange<G>>, ScratchError> {
+    ) -> Result<Option<MacroArgumentRange>, ScratchError> {
         if !(1..=9).contains(&slot) {
             return Err(ScratchError::InvalidCoordinate);
         }
@@ -1262,13 +1253,13 @@ impl<G> ExecutionScratch<G> {
     #[cfg(test)]
     pub(crate) fn argument_facts(
         &self,
-        range: MacroArgumentRange<G>,
+        range: MacroArgumentRange,
     ) -> Result<MacroArgumentFacts, ScratchError> {
         Ok(self.sealed_argument(range)?.facts)
     }
 
     #[cfg(test)]
-    pub(crate) fn argument_len(&self, range: MacroArgumentRange<G>) -> Result<usize, ScratchError> {
+    pub(crate) fn argument_len(&self, range: MacroArgumentRange) -> Result<usize, ScratchError> {
         self.validate_argument_range(range)?;
         Ok(range.end.saturating_sub(range.start) as usize)
     }
@@ -1276,7 +1267,7 @@ impl<G> ExecutionScratch<G> {
     #[cfg(test)]
     pub(crate) fn argument_word(
         &self,
-        range: MacroArgumentRange<G>,
+        range: MacroArgumentRange,
         index: usize,
     ) -> Result<TracedTokenWord, ScratchError> {
         self.argument_word_ref(range, index)
@@ -1285,7 +1276,7 @@ impl<G> ExecutionScratch<G> {
     #[cfg(test)]
     pub(crate) fn argument_word_ref(
         &self,
-        range: MacroArgumentRange<G>,
+        range: MacroArgumentRange,
         index: usize,
     ) -> Result<TracedTokenWord, ScratchError> {
         self.validate_argument_range(range)?;
@@ -1313,7 +1304,7 @@ impl<G> ExecutionScratch<G> {
     /// search or the activation-serial lookup for every word.
     pub(crate) fn admitted_argument_word(
         &self,
-        range: MacroArgumentRange<G>,
+        range: MacroArgumentRange,
         index: usize,
     ) -> Result<TracedTokenWord, ScratchError> {
         let absolute = range
@@ -1331,7 +1322,7 @@ impl<G> ExecutionScratch<G> {
     #[cfg(any(test, feature = "profiling"))]
     pub(crate) fn admitted_argument_word_at(
         &self,
-        range: MacroArgumentRange<G>,
+        range: MacroArgumentRange,
         absolute: u32,
     ) -> Result<TracedTokenWord, ScratchError> {
         if absolute < range.start || absolute >= range.end {
@@ -1344,7 +1335,7 @@ impl<G> ExecutionScratch<G> {
 
     pub(crate) fn admitted_argument_origin_run(
         &self,
-        range: MacroArgumentRange<G>,
+        range: MacroArgumentRange,
     ) -> Result<u32, ScratchError> {
         self.validate_admitted_argument_range(range)?;
         if range.start == range.end {
@@ -1372,7 +1363,7 @@ impl<G> ExecutionScratch<G> {
 
     fn validate_admitted_argument_range(
         &self,
-        range: MacroArgumentRange<G>,
+        range: MacroArgumentRange,
     ) -> Result<(), ScratchError> {
         if range.start <= range.end && range.end <= self.macro_words.len() {
             Ok(())
@@ -1389,7 +1380,7 @@ impl<G> ExecutionScratch<G> {
         self.macro_depth as usize
     }
 
-    pub(crate) fn active_argument_set(&self) -> Option<ArgumentSetId<G>> {
+    pub(crate) fn active_argument_set(&self) -> Option<ArgumentSetId> {
         let slot = self.macro_slots.get(self.active_macro_slot as usize)?;
         (slot.live && slot.sealed)
             .then(|| ArgumentSetId::new(self.active_macro_slot, slot.serial).ok())
@@ -1529,10 +1520,7 @@ impl<G> ExecutionScratch<G> {
     }
 
     #[cfg(test)]
-    fn sealed_argument(
-        &self,
-        range: MacroArgumentRange<G>,
-    ) -> Result<&PackedArgument, ScratchError> {
+    fn sealed_argument(&self, range: MacroArgumentRange) -> Result<&PackedArgument, ScratchError> {
         let slot = self.sealed_slot(range.frame)?;
         slot.arguments[..usize::from(slot.argument_count)]
             .iter()
@@ -1550,10 +1538,7 @@ impl<G> ExecutionScratch<G> {
             .ok_or(ScratchError::InvalidCoordinate)
     }
 
-    fn pending_slot_for(
-        &self,
-        frame: ArgumentSetId<G>,
-    ) -> Result<(usize, &MacroSlot), ScratchError> {
+    fn pending_slot_for(&self, frame: ArgumentSetId) -> Result<(usize, &MacroSlot), ScratchError> {
         let index = self.pending_slot_index()?;
         let slot = &self.macro_slots[index];
         (frame.slot() as usize == index
@@ -1576,18 +1561,18 @@ impl<G> ExecutionScratch<G> {
             .ok_or(ScratchError::InvalidCoordinate)
     }
 
-    fn sealed_slot(&self, frame: ArgumentSetId<G>) -> Result<&MacroSlot, ScratchError> {
+    fn sealed_slot(&self, frame: ArgumentSetId) -> Result<&MacroSlot, ScratchError> {
         self.slot(frame)
     }
 
-    fn slot(&self, frame: ArgumentSetId<G>) -> Result<&MacroSlot, ScratchError> {
+    fn slot(&self, frame: ArgumentSetId) -> Result<&MacroSlot, ScratchError> {
         self.macro_slots
             .get(frame.slot() as usize)
             .filter(|slot| slot.live && slot.sealed && slot.serial == frame.serial())
             .ok_or(ScratchError::InvalidCoordinate)
     }
 
-    fn release_slot(&mut self, frame: ArgumentSetId<G>) -> Result<(), ScratchError> {
+    fn release_slot(&mut self, frame: ArgumentSetId) -> Result<(), ScratchError> {
         if self.macro_depth == 0 || frame.slot() != self.active_macro_slot {
             return Err(ScratchError::InvalidCoordinate);
         }
@@ -1627,7 +1612,7 @@ impl<G> ExecutionScratch<G> {
     }
 
     #[cfg(test)]
-    fn validate_argument_range(&self, range: MacroArgumentRange<G>) -> Result<(), ScratchError> {
+    fn validate_argument_range(&self, range: MacroArgumentRange) -> Result<(), ScratchError> {
         self.sealed_argument(range).map(drop)
     }
 
@@ -1653,28 +1638,28 @@ impl<G> ExecutionScratch<G> {
 ///
 /// Macro-body spans arrive as one physical slice; argument spans are read from
 /// the scratch word lane, which a macro-argument writer also appends to.
-pub(crate) trait PlainRunSink<G> {
+pub(crate) trait PlainRunSink {
     fn append_body_span(
         &mut self,
-        scratch: &mut ExecutionScratch<G>,
+        scratch: &mut ExecutionScratch,
         words: &[Cell<TokenWord>],
     ) -> Result<(), ScratchError>;
 
     fn append_argument_span(
         &mut self,
-        scratch: &mut ExecutionScratch<G>,
-        source: MacroArgumentRange<G>,
+        scratch: &mut ExecutionScratch,
+        source: MacroArgumentRange,
         position: u32,
         origin_run: &mut u32,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_, G>,
+        admission: &mut ArgumentRunAdmission<'_, '_>,
     ) -> Result<u32, ScratchError>;
 }
 
-impl<G> PlainRunSink<G> for MacroArgumentWriter<G> {
+impl PlainRunSink for MacroArgumentWriter {
     fn append_body_span(
         &mut self,
-        scratch: &mut ExecutionScratch<G>,
+        scratch: &mut ExecutionScratch,
         words: &[Cell<TokenWord>],
     ) -> Result<(), ScratchError> {
         scratch.append_plain_argument_cell_span(self, words, OriginId::UNKNOWN)
@@ -1682,12 +1667,12 @@ impl<G> PlainRunSink<G> for MacroArgumentWriter<G> {
 
     fn append_argument_span(
         &mut self,
-        scratch: &mut ExecutionScratch<G>,
-        source: MacroArgumentRange<G>,
+        scratch: &mut ExecutionScratch,
+        source: MacroArgumentRange,
         position: u32,
         origin_run: &mut u32,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_, G>,
+        admission: &mut ArgumentRunAdmission<'_, '_>,
     ) -> Result<u32, ScratchError> {
         scratch
             .append_plain_from_argument_span(source, position, origin_run, self, limit, admission)
@@ -1696,12 +1681,12 @@ impl<G> PlainRunSink<G> for MacroArgumentWriter<G> {
 
 /// Writes a plain run into an open definition's replacement text and tracks
 /// the net brace depth the run's interior groups leave behind.
-pub(crate) struct DefinitionReplacementSink<'w, G> {
-    pub(crate) writer: &'w mut tex_state::DefinitionBuildWriter<G>,
+pub(crate) struct DefinitionReplacementSink<'w> {
+    pub(crate) writer: &'w mut tex_state::DefinitionBuildWriter,
     pub(crate) depth_delta: i32,
 }
 
-impl<G> DefinitionReplacementSink<'_, G> {
+impl DefinitionReplacementSink<'_> {
     #[inline(always)]
     fn push(&mut self, word: TokenWord) -> Result<(), tex_state::DefinitionBuildError> {
         self.depth_delta += match word.literal_catcode() {
@@ -1713,10 +1698,10 @@ impl<G> DefinitionReplacementSink<'_, G> {
     }
 }
 
-impl<G> PlainRunSink<G> for DefinitionReplacementSink<'_, G> {
+impl PlainRunSink for DefinitionReplacementSink<'_> {
     fn append_body_span(
         &mut self,
-        _: &mut ExecutionScratch<G>,
+        _: &mut ExecutionScratch,
         words: &[Cell<TokenWord>],
     ) -> Result<(), ScratchError> {
         words
@@ -1727,12 +1712,12 @@ impl<G> PlainRunSink<G> for DefinitionReplacementSink<'_, G> {
 
     fn append_argument_span(
         &mut self,
-        scratch: &mut ExecutionScratch<G>,
-        source: MacroArgumentRange<G>,
+        scratch: &mut ExecutionScratch,
+        source: MacroArgumentRange,
         position: u32,
         origin_run: &mut u32,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_, G>,
+        admission: &mut ArgumentRunAdmission<'_, '_>,
     ) -> Result<u32, ScratchError> {
         scratch.visit_plain_from_argument_span(
             source,
@@ -1759,10 +1744,10 @@ impl CsnameNameSink<'_> {
     }
 }
 
-impl<G> PlainRunSink<G> for CsnameNameSink<'_> {
+impl PlainRunSink for CsnameNameSink<'_> {
     fn append_body_span(
         &mut self,
-        _: &mut ExecutionScratch<G>,
+        _: &mut ExecutionScratch,
         words: &[Cell<TokenWord>],
     ) -> Result<(), ScratchError> {
         words.iter().try_for_each(|word| self.push(word.get()))
@@ -1770,12 +1755,12 @@ impl<G> PlainRunSink<G> for CsnameNameSink<'_> {
 
     fn append_argument_span(
         &mut self,
-        scratch: &mut ExecutionScratch<G>,
-        source: MacroArgumentRange<G>,
+        scratch: &mut ExecutionScratch,
+        source: MacroArgumentRange,
         position: u32,
         origin_run: &mut u32,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_, G>,
+        admission: &mut ArgumentRunAdmission<'_, '_>,
     ) -> Result<u32, ScratchError> {
         scratch.visit_plain_from_argument_span(
             source,
@@ -1789,8 +1774,8 @@ impl<G> PlainRunSink<G> for CsnameNameSink<'_> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ArgumentRunAdmission<'a, 'admission, G> {
-    state: Option<&'a tex_state::CommandContext<'admission, G>>,
+pub(crate) struct ArgumentRunAdmission<'a, 'admission> {
+    state: Option<&'a tex_state::CommandContext<'admission>>,
     paragraph_token: Option<TokenWord>,
     stop_word: Option<TokenWord>,
     depth: u32,
@@ -1809,9 +1794,9 @@ pub(crate) struct ArgumentRunAdmission<'a, 'admission, G> {
     closed: bool,
 }
 
-impl<'a, 'admission, G> ArgumentRunAdmission<'a, 'admission, G> {
+impl<'a, 'admission> ArgumentRunAdmission<'a, 'admission> {
     pub(crate) const fn with_commands(
-        state: &'a tex_state::CommandContext<'admission, G>,
+        state: &'a tex_state::CommandContext<'admission>,
         paragraph_token: Option<TokenWord>,
         stop_word: Option<TokenWord>,
         depth: u32,
@@ -1930,7 +1915,7 @@ struct OuterMeaningProbe {
     outer: bool,
 }
 
-impl<G> tex_state::token::PackedCommandTarget<G> for OuterMeaningProbe {
+impl tex_state::token::PackedCommandTarget for OuterMeaningProbe {
     #[inline(always)]
     fn write_control_sequence(&mut self, _: Option<tex_state::interner::Symbol>) {}
 
@@ -1948,7 +1933,7 @@ impl<G> tex_state::token::PackedCommandTarget<G> for OuterMeaningProbe {
     fn write_macro_meaning(
         &mut self,
         flags: tex_state::meaning::MeaningFlags,
-        _: tex_state::DefinitionRef<G>,
+        _: tex_state::DefinitionRef,
     ) {
         self.outer = flags.contains(tex_state::meaning::MeaningFlags::OUTER);
     }
@@ -1988,10 +1973,7 @@ mod tests {
         live: bool,
     }
 
-    fn pending_lifecycle_state(
-        scratch: &ExecutionScratch<()>,
-        pending: u32,
-    ) -> PendingLifecycleState {
+    fn pending_lifecycle_state(scratch: &ExecutionScratch, pending: u32) -> PendingLifecycleState {
         let slot = &scratch.macro_slots[pending as usize];
         PendingLifecycleState {
             active_slot: scratch.active_macro_slot,
@@ -2008,10 +1990,10 @@ mod tests {
         }
     }
 
-    fn seal_argument<G>(
-        scratch: &mut ExecutionScratch<G>,
+    fn seal_argument(
+        scratch: &mut ExecutionScratch,
         words: impl IntoIterator<Item = TracedTokenWord>,
-    ) -> ArgumentSetId<G> {
+    ) -> ArgumentSetId {
         let matching = scratch.begin_macro_match().expect("macro match");
         let mut buffer = scratch
             .begin_argument_writer(&matching)
@@ -2029,13 +2011,13 @@ mod tests {
     fn argument_set_capacity_failures_precede_every_lifecycle_mutation() {
         let first_outside_packed_slot =
             u32::try_from(ARGUMENT_SET_SLOT_MASK + 1).expect("24-bit slot limit fits u32");
-        assert!(ArgumentSetId::<()>::new(ARGUMENT_SET_SLOT_MASK as u32, 1).is_ok());
+        assert!(ArgumentSetId::new(ARGUMENT_SET_SLOT_MASK as u32, 1).is_ok());
         assert_eq!(
-            ArgumentSetId::<()>::new(first_outside_packed_slot, 1),
+            ArgumentSetId::new(first_outside_packed_slot, 1),
             Err(ScratchError::CapacityOverflow)
         );
 
-        let mut scratch = ExecutionScratch::<()> {
+        let mut scratch = ExecutionScratch {
             next_macro_serial: 0,
             ..ExecutionScratch::default()
         };
@@ -2087,7 +2069,7 @@ mod tests {
             before_commit
         );
 
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         let matching = scratch.begin_macro_match().expect("valid pending frame");
         scratch.macro_depth = u32::MAX;
         let pending = scratch.pending_macro_slot as usize;
@@ -2116,7 +2098,7 @@ mod tests {
 
     #[test]
     fn foreign_pending_handle_is_rejected_without_mutating_the_pending_frame() {
-        let mut foreign_scratch = ExecutionScratch::<()>::default();
+        let mut foreign_scratch = ExecutionScratch::default();
         let first_foreign = foreign_scratch
             .begin_macro_match()
             .expect("first foreign match");
@@ -2127,7 +2109,7 @@ mod tests {
             .begin_macro_match()
             .expect("reused foreign match");
 
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         let matching = scratch.begin_macro_match().expect("local match");
         let pending = scratch.pending_macro_slot;
         let before = pending_lifecycle_state(&scratch, pending);
@@ -2143,7 +2125,7 @@ mod tests {
 
     #[test]
     fn unfinished_argument_rejects_commit_before_sealing_or_depth_change() {
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         let matching = scratch.begin_macro_match().expect("macro match");
         let _writer = scratch
             .begin_argument_writer(&matching)
@@ -2159,7 +2141,7 @@ mod tests {
 
     #[test]
     fn chunked_argument_seals_in_place_and_replays_sequentially() {
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         let expected = (0..(MACRO_WORD_RESERVE * 2 + 3))
             .map(|index| word(char::from(b'a' + (index % 26) as u8)))
             .collect::<Vec<_>>();
@@ -2187,7 +2169,7 @@ mod tests {
 
     #[test]
     fn sealed_argument_coordinates_survive_nested_chunk_growth_without_copy() {
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         let parent = seal_argument(&mut scratch, [word('p'), word('q')]);
         let parent_range = scratch
             .argument_range(parent, 1)
@@ -2217,7 +2199,7 @@ mod tests {
 
     #[test]
     fn admitted_brace_delta_drives_nested_depth_and_first_scan_facts_once() {
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         let matching = scratch.begin_macro_match().expect("macro match");
         let mut buffer = scratch
             .begin_argument_writer(&matching)
@@ -2272,7 +2254,7 @@ mod tests {
 
     #[test]
     fn empty_one_64_and_multiblock_writers_publish_once_without_word_copy() {
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         for token_count in [0, 1, 64, MACRO_WORD_RESERVE, MACRO_WORD_RESERVE + 1] {
             let before = scratch.match_writer_operations();
             let copies = scratch.physical_macro_word_copies();
@@ -2323,7 +2305,7 @@ mod tests {
 
     #[test]
     fn trimmed_match_iterator_stops_at_both_stored_range_boundaries() {
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         let matching = scratch.begin_macro_match().expect("macro match");
         let mut buffer = scratch
             .begin_argument_writer(&matching)
@@ -2375,7 +2357,7 @@ mod tests {
             ),
         ];
         for (words, expected) in cases {
-            let mut scratch = ExecutionScratch::<()>::default();
+            let mut scratch = ExecutionScratch::default();
             let frame = seal_argument(&mut scratch, words);
             let range = scratch
                 .argument_range(frame, 1)
@@ -2393,7 +2375,7 @@ mod tests {
 
     #[test]
     fn repeated_same_depth_replacement_retains_unpublished_child_arguments_without_copy() {
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         let mut frame = seal_argument(&mut scratch, [word('a')]);
         for index in 0..8_192 {
             let matching = scratch.begin_macro_match().expect("replacement match");
@@ -2429,7 +2411,7 @@ mod tests {
 
     #[test]
     fn discarded_match_releases_its_slot_without_touching_parent_output() {
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         let parent = seal_argument(&mut scratch, [word('p')]);
         let rejected = scratch.begin_macro_match().expect("rejected match");
         let mut buffer = scratch
@@ -2458,7 +2440,7 @@ mod tests {
 
     #[test]
     fn discarded_tail_match_releases_after_its_parent_retires() {
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         let parent = seal_argument(&mut scratch, [word('p')]);
         let rejected = scratch.begin_macro_match().expect("rejected tail match");
         let mut buffer = scratch
@@ -2484,7 +2466,7 @@ mod tests {
 
     #[test]
     fn nested_frames_rewind_strictly_and_reject_stale_argument_slots() {
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         let parent = seal_argument(&mut scratch, [word('p')]);
         let parent_range = scratch
             .argument_range(parent, 1)
@@ -2525,8 +2507,8 @@ mod tests {
     #[cfg(feature = "profiling")]
     #[test]
     fn warmed_empty_one_64_and_multiblock_writers_allocate_zero_and_copy_zero() {
-        let mut scratch = ExecutionScratch::<()>::default();
-        let write = |scratch: &mut ExecutionScratch<()>, token_count: usize| {
+        let mut scratch = ExecutionScratch::default();
+        let write = |scratch: &mut ExecutionScratch, token_count: usize| {
             let matching = scratch.begin_macro_match().expect("macro match");
             let mut writer = scratch
                 .begin_argument_writer(&matching)
@@ -2575,7 +2557,7 @@ mod tests {
     #[cfg(feature = "profiling")]
     #[test]
     fn warmed_8192_same_depth_replacements_allocate_zero_heap() {
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         // Retain enough fixed chunks for the bounded append-only workload
         // before entering the allocation-measurement scope. Replacements
         // intentionally keep their original coordinates now that suffix
@@ -2588,7 +2570,7 @@ mod tests {
             .release_argument_set(warm)
             .expect("warm lane retirement");
         let mut frame = seal_argument(&mut scratch, [word('a')]);
-        let replace = |scratch: &mut ExecutionScratch<()>, frame: ArgumentSetId<()>| {
+        let replace = |scratch: &mut ExecutionScratch, frame: ArgumentSetId| {
             let matching = scratch.begin_macro_match().expect("replacement match");
             let mut buffer = scratch
                 .begin_argument_writer(&matching)
@@ -2633,7 +2615,7 @@ mod tests {
     #[cfg(feature = "profiling")]
     #[test]
     fn ten_million_warmed_complete_calls_plateau_without_allocation() {
-        let mut scratch = ExecutionScratch::<()>::default();
+        let mut scratch = ExecutionScratch::default();
         for _ in 0..64 {
             let frame = seal_argument(&mut scratch, [word('a')]);
             scratch

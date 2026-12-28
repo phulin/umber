@@ -417,12 +417,9 @@ pub struct StagedMemoMacro {
     value: DetachedMacro,
 }
 
-impl<G> Universe<G> {
+impl Universe {
     /// Explicit cold-demand detachment of one generation-local token list.
-    pub fn detach_token_list(
-        &self,
-        id: TokenListId<G>,
-    ) -> Result<DetachedMemoValue, MemoValueError> {
+    pub fn detach_token_list(&self, id: TokenListId) -> Result<DetachedMemoValue, MemoValueError> {
         let admitted = self.admitted().map_err(|_| MemoValueError::LiveState)?;
         let tokens = admitted
             .token_list(id)
@@ -435,7 +432,7 @@ impl<G> Universe<G> {
     pub fn publish_memo_token_list(
         &mut self,
         staged: StagedMemoTokenList,
-    ) -> Result<TokenListId<G>, MemoValueError> {
+    ) -> Result<TokenListId, MemoValueError> {
         let words = staged
             .tokens
             .into_iter()
@@ -452,21 +449,18 @@ impl<G> Universe<G> {
         &mut self,
         value: &DetachedMemoValue,
         limits: MemoValueLimits,
-    ) -> Result<TokenListId<G>, MemoValueError> {
+    ) -> Result<TokenListId, MemoValueError> {
         self.publish_memo_token_list(value.stage_token_list(limits)?)
     }
 
-    pub fn detach_glue(&self, id: GlueId<G>) -> Result<DetachedMemoValue, MemoValueError> {
+    pub fn detach_glue(&self, id: GlueId) -> Result<DetachedMemoValue, MemoValueError> {
         DetachedMemoValue::encode(
             MemoValueKind::Glue,
             &DetachedGlue::from_glue(self.glue_value(id)),
         )
     }
 
-    pub fn publish_memo_glue(
-        &mut self,
-        staged: StagedMemoGlue,
-    ) -> Result<GlueId<G>, MemoValueError> {
+    pub fn publish_memo_glue(&mut self, staged: StagedMemoGlue) -> Result<GlueId, MemoValueError> {
         Ok(self
             .promote_values(&mut [], &[], &[staged.value], &[])?
             .glue[0])
@@ -475,14 +469,14 @@ impl<G> Universe<G> {
     pub fn import_memo_glue(
         &mut self,
         value: &DetachedMemoValue,
-    ) -> Result<GlueId<G>, MemoValueError> {
+    ) -> Result<GlueId, MemoValueError> {
         self.publish_memo_glue(value.stage_glue()?)
     }
 
     pub fn detach_macro_meaning(
         &self,
         flags: MeaningFlags,
-        id: DefinitionRef<G>,
+        id: DefinitionRef,
     ) -> Result<DetachedMemoValue, MemoValueError> {
         let admitted = self.admitted().map_err(|_| MemoValueError::LiveState)?;
         let definition = admitted.definition(id);
@@ -509,7 +503,7 @@ impl<G> Universe<G> {
     pub fn publish_memo_macro(
         &mut self,
         staged: StagedMemoMacro,
-    ) -> Result<MeaningWord<G>, MemoValueError> {
+    ) -> Result<MeaningWord, MemoValueError> {
         let flags = MeaningFlags::from_bits(staged.value.flags);
         let parameter_text = staged
             .value
@@ -545,12 +539,12 @@ impl<G> Universe<G> {
         &mut self,
         value: &DetachedMemoValue,
         limits: MemoValueLimits,
-    ) -> Result<MeaningWord<G>, MemoValueError> {
+    ) -> Result<MeaningWord, MemoValueError> {
         self.publish_memo_macro(value.stage_macro(limits)?)
     }
 }
 
-fn detach_token<G>(universe: &Universe<G>, token: Token) -> Result<DetachedToken, MemoValueError> {
+fn detach_token(universe: &Universe, token: Token) -> Result<DetachedToken, MemoValueError> {
     Ok(match token {
         Token::Char { ch, cat } => DetachedToken::Char { ch, cat: cat as u8 },
         Token::Cs(symbol) => DetachedToken::Cs {
@@ -579,8 +573,8 @@ fn detach_token<G>(universe: &Universe<G>, token: Token) -> Result<DetachedToken
     })
 }
 
-fn import_token<G>(
-    universe: &mut Universe<G>,
+fn import_token(
+    universe: &mut Universe,
     token: DetachedToken,
 ) -> Result<TokenWord, MemoValueError> {
     let token = match token {

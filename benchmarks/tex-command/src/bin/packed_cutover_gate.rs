@@ -33,10 +33,10 @@ macro_rules! delivered_command {
 }
 
 fn main() {
-    assert!(std::mem::size_of::<tex_state::DefinitionRef<()>>() <= 8);
-    assert!(std::mem::size_of::<tex_state::ResolvedMeaning<()>>() <= 24);
-    assert!(std::mem::size_of::<tex_state::PrimitiveHandle<()>>() <= 16);
-    assert_eq!(std::mem::size_of::<tex_command::CurrentCommand<()>>(), 72);
+    assert!(std::mem::size_of::<tex_state::DefinitionRef>() <= 8);
+    assert!(std::mem::size_of::<tex_state::ResolvedMeaning>() <= 24);
+    assert!(std::mem::size_of::<tex_state::PrimitiveHandle>() <= 16);
+    assert_eq!(std::mem::size_of::<tex_command::CurrentCommand>(), 72);
     assert!(std::mem::size_of::<DeliveryStatus>() <= 16);
     let only = std::env::args().nth(1);
     let only = only.as_deref().map(|row| {
@@ -201,7 +201,7 @@ fn warmed_mixed_stored_cursor() {
 
 fn warmed_long_macro_argument_cursor() {
     const CALLS: u32 = 5_000_000;
-    let mut benchmark = tex_command::LongMacroArgumentCursorBenchmark::<()>::new();
+    let mut benchmark = tex_command::LongMacroArgumentCursorBenchmark::new();
     let _ = benchmark.run(64);
     let mut receipt = None;
     let mut elapsed = Duration::ZERO;
@@ -549,7 +549,7 @@ fn warmed_keyword_mismatch_throughput() {
             &mut fuel,
             &mut diagnostic_effects,
         );
-        let run = |processor: &mut CommandProcessor<'_, '_, _>| {
+        let run = |processor: &mut CommandProcessor<'_, '_>| {
             let scanned = processor
                 .scan_keyword("dimension")
                 .expect("preloaded keyword scan succeeds");
@@ -1520,20 +1520,20 @@ fn macro_argument_append() {
     });
 }
 
-fn with_universe(test: impl for<'id> FnOnce(&mut Universe<tex_state::GenerationBrand<'id>>)) {
+fn with_universe(test: impl FnOnce(&mut Universe)) {
     let budget = InternerBudget::new(4_096, 4_096, 1 << 20).expect("benchmark interner budget");
     tex_state::with_universe(budget, test).expect("benchmark universe");
 }
 
 fn with_large_interner_universe(
-    test: impl for<'id> FnOnce(&mut Universe<tex_state::GenerationBrand<'id>>),
+    test: impl FnOnce(&mut Universe),
 ) {
     let budget =
         InternerBudget::new(131_072, 131_072, 8 << 20).expect("large benchmark interner budget");
     tex_state::with_universe(budget, test).expect("benchmark universe");
 }
 
-fn open_source<G>(command: &mut CommandState<G>, source: &str) {
+fn open_source(command: &mut CommandState, source: &str) {
     let registered = command
         .register_source(SourceRegistration::new(
             RegisteredSourceKind::Generated,
@@ -1543,13 +1543,13 @@ fn open_source<G>(command: &mut CommandState<G>, source: &str) {
     command.open_registered_source(registered).unwrap();
 }
 
-fn processor<'episode, 'admission, G>(
-    context: &'episode mut tex_state::CommandContext<'admission, G>,
-    command: &'episode mut CommandState<G>,
+fn processor<'episode, 'admission>(
+    context: &'episode mut tex_state::CommandContext<'admission>,
+    command: &'episode mut CommandState,
     capabilities: &'episode mut CommandHostCapabilities,
     fuel: &'episode mut CommandFuelLedger,
     diagnostic_effects: &'episode mut tex_state::diagnostic::DiagnosticEffects,
-) -> CommandProcessor<'episode, 'admission, G> {
+) -> CommandProcessor<'episode, 'admission> {
     CommandProcessor::new(
         command,
         context,
@@ -1560,7 +1560,7 @@ fn processor<'episode, 'admission, G>(
     )
 }
 
-fn install_macro<G>(universe: &mut Universe<G>) {
+fn install_macro(universe: &mut Universe) {
     {
         let mut context = universe.command_context().expect("command context");
         for (character, catcode) in [('{', Catcode::BeginGroup), ('}', Catcode::EndGroup)] {
@@ -1590,11 +1590,11 @@ fn install_macro<G>(universe: &mut Universe<G>) {
         .expect("macro meaning");
 }
 
-fn assert_char<G>(command: tex_command::CurrentCommand<G>, expected: char) {
+fn assert_char(command: tex_command::CurrentCommand, expected: char) {
     assert_char_ref(&command, expected);
 }
 
-fn assert_char_ref<G>(command: &tex_command::CurrentCommand<G>, expected: char) {
+fn assert_char_ref(command: &tex_command::CurrentCommand, expected: char) {
     assert_eq!(
         command.spelling().semantic_token(),
         Token::Char {

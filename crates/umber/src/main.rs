@@ -97,13 +97,12 @@ fn lex_dump(path: &str) -> Result<(), CliError> {
     .map_err(|error| CliError::Lex(format!("{error:?}")))?
 }
 
-fn lex_dump_generation<G>(stores: &mut Universe<G>, content: FileContent) -> Result<(), CliError> {
+fn lex_dump_generation(stores: &mut Universe, content: FileContent) -> Result<(), CliError> {
     // `lex-dump` reports what a format-loaded engine would tokenize, matching
     // `umber run`; the run-store preparation supplies the plain category codes
     // that INITEX itself deliberately leaves as `other`.
     umber::prepare_run_stores(stores);
-    let mut command =
-        CommandState::<G>::new(CommandProfile::unicode_extended(CommandDialect::Tex82));
+    let mut command = CommandState::new(CommandProfile::unicode_extended(CommandDialect::Tex82));
     let source = command
         .register_source(SourceRegistration::world(content))
         .map_err(|error| CliError::Lex(error.to_string()))?;
@@ -1006,7 +1005,7 @@ impl RunCliOptions {
     }
 }
 
-fn format_token<G>(token: Token, stores: &Universe<G>) -> String {
+fn format_token(token: Token, stores: &Universe) -> String {
     match token {
         Token::Char { ch, cat } => format!("char:{}:{}", ch as u32, cat as u8),
         Token::Cs(symbol) => format!(

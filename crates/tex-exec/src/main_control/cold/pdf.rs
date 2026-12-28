@@ -7,9 +7,9 @@ use super::super::*;
 use super::operation::*;
 use super::support::*;
 
-pub(in crate::main_control) fn write_text<G>(
-    tokens: &tex_state::TokenListId<G>,
-    stores: &tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn write_text(
+    tokens: &tex_state::TokenListId,
+    stores: &tex_state::CommandContext<'_>,
 ) -> String {
     let mut text = String::new();
     for word in stores.token_list(tokens.clone()) {
@@ -41,9 +41,9 @@ pub(in crate::main_control) fn tex_byte_text(text: &str) -> Vec<u8> {
     bytes
 }
 
-pub(in crate::main_control) fn pdf_graphics_text<G>(
-    tokens: &tex_state::TokenListId<G>,
-    stores: &tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn pdf_graphics_text(
+    tokens: &tex_state::TokenListId,
+    stores: &tex_state::CommandContext<'_>,
 ) -> Vec<u8> {
     let mut text = String::new();
     for word in stores.token_list(tokens.clone()) {
@@ -52,9 +52,9 @@ pub(in crate::main_control) fn pdf_graphics_text<G>(
     tex_byte_text(&text)
 }
 
-pub(in crate::main_control) fn pdf_navigation_identity<G>(
-    stores: &tex_state::CommandContext<'_, G>,
-    identifier: &tex_state::PdfActionIdentifier<G>,
+pub(in crate::main_control) fn pdf_navigation_identity(
+    stores: &tex_state::CommandContext<'_>,
+    identifier: &tex_state::PdfActionIdentifier,
 ) -> tex_state::PdfDestinationIdentity {
     match identifier {
         tex_state::PdfActionIdentifier::Number(number) => {
@@ -69,9 +69,9 @@ pub(in crate::main_control) fn pdf_navigation_identity<G>(
     }
 }
 
-fn node_pdf_navigation_identifier<G>(
-    stores: &tex_state::CommandContext<'_, G>,
-    identifier: tex_state::PdfActionIdentifier<G>,
+fn node_pdf_navigation_identifier(
+    stores: &tex_state::CommandContext<'_>,
+    identifier: tex_state::PdfActionIdentifier,
 ) -> tex_state::node::NodePdfActionIdentifier {
     match identifier {
         tex_state::PdfActionIdentifier::Name(tokens) => {
@@ -86,9 +86,9 @@ fn node_pdf_navigation_identifier<G>(
     }
 }
 
-fn take_admitted_pdf_identifier<G>(
-    identifier: &mut RootedPdfActionIdentifier<OperationTokenRoot<G>>,
-) -> tex_state::PdfActionIdentifier<G> {
+fn take_admitted_pdf_identifier(
+    identifier: &mut RootedPdfActionIdentifier<OperationTokenRoot>,
+) -> tex_state::PdfActionIdentifier {
     match identifier {
         RootedPdfActionIdentifier::Name(tokens) => {
             tex_state::PdfActionIdentifier::Name(tokens.take_prepared())
@@ -102,12 +102,12 @@ fn take_admitted_pdf_identifier<G>(
     }
 }
 
-pub(in crate::main_control) fn take_admitted_pdf_action<G>(
-    action: &mut RootedPdfActionSpec<OperationTokenRoot<G>>,
-) -> tex_state::PdfActionSpec<G> {
-    fn destination<G>(
-        destination: &mut RootedPdfActionDestination<OperationTokenRoot<G>>,
-    ) -> tex_state::PdfActionDestination<G> {
+pub(in crate::main_control) fn take_admitted_pdf_action(
+    action: &mut RootedPdfActionSpec<OperationTokenRoot>,
+) -> tex_state::PdfActionSpec {
+    fn destination(
+        destination: &mut RootedPdfActionDestination<OperationTokenRoot>,
+    ) -> tex_state::PdfActionDestination {
         let target = match &mut destination.target {
             RootedPdfActionTarget::Page { number, view } => tex_state::PdfActionTarget::Page {
                 number: *number,
@@ -138,9 +138,9 @@ pub(in crate::main_control) fn take_admitted_pdf_action<G>(
     }
 }
 
-pub(in crate::main_control) fn apply_pdf_navigation_request<G>(
-    request: &mut RootedPdfNavigationRequest<OperationTokenRoot<G>>,
-    stores: &mut tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn apply_pdf_navigation_request(
+    request: &mut RootedPdfNavigationRequest<OperationTokenRoot>,
+    stores: &mut tex_state::CommandContext<'_>,
     modes: &mut ModeNest,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
@@ -360,9 +360,9 @@ pub(in crate::main_control) fn apply_pdf_navigation_request<G>(
     Ok(ReplayStep::Continue)
 }
 
-pub(in crate::main_control) fn reserve_navigation_action_targets<G>(
-    stores: &mut tex_state::CommandContext<'_, G>,
-    action: &tex_state::PdfActionSpec<G>,
+pub(in crate::main_control) fn reserve_navigation_action_targets(
+    stores: &mut tex_state::CommandContext<'_>,
+    action: &tex_state::PdfActionSpec,
 ) -> Result<(), ExecError> {
     let (destination, structure, thread) = pdf_action_target_identities(stores, action);
     if let Some(identity) = thread {
@@ -383,9 +383,9 @@ pub(in crate::main_control) fn reserve_navigation_action_targets<G>(
     Ok(())
 }
 
-pub(in crate::main_control) fn pdf_action_target_identities<G>(
-    stores: &tex_state::CommandContext<'_, G>,
-    action: &tex_state::PdfActionSpec<G>,
+pub(in crate::main_control) fn pdf_action_target_identities(
+    stores: &tex_state::CommandContext<'_>,
+    action: &tex_state::PdfActionSpec,
 ) -> (
     Option<tex_state::PdfDestinationIdentity>,
     Option<tex_state::PdfDestinationIdentity>,
@@ -417,11 +417,11 @@ pub(in crate::main_control) fn pdf_action_target_identities<G>(
     (target, structure, None)
 }
 
-pub(in crate::main_control) fn apply_pdf_graphics_request<G>(
-    request: &mut RootedPdfGraphicsRequest<OperationTokenRoot<G>>,
-    stores: &mut tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn apply_pdf_graphics_request(
+    request: &mut RootedPdfGraphicsRequest<OperationTokenRoot>,
+    stores: &mut tex_state::CommandContext<'_>,
     modes: &mut ModeNest,
-    command: &CommandState<G>,
+    command: &CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<ReplayStep, ExecError> {
@@ -542,9 +542,9 @@ pub(in crate::main_control) fn apply_pdf_graphics_request<G>(
     Ok(ReplayStep::Continue)
 }
 
-pub(in crate::main_control) fn apply_pdf_object_request<G>(
-    request: &mut RootedPdfObjectRequest<OperationTokenRoot<G>>,
-    stores: &mut tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn apply_pdf_object_request(
+    request: &mut RootedPdfObjectRequest<OperationTokenRoot>,
+    stores: &mut tex_state::CommandContext<'_>,
     immediate: bool,
 ) -> Result<ReplayStep, ExecError> {
     if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
@@ -602,13 +602,13 @@ pub(in crate::main_control) fn apply_pdf_object_request<G>(
     Ok(ReplayStep::Continue)
 }
 
-pub(in crate::main_control) fn apply_pdf_form_request<G>(
-    request: &mut RootedPdfFormRequest<OperationTokenRoot<G>>,
-    stores: &mut tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn apply_pdf_form_request(
+    request: &mut RootedPdfFormRequest<OperationTokenRoot>,
+    stores: &mut tex_state::CommandContext<'_>,
     modes: &mut ModeNest,
-    command: &mut CommandMachine<'_, '_, G>,
+    command: &mut CommandMachine<'_, '_>,
     immediate: bool,
-) -> Result<Option<tex_state::PdfFormRecord<G>>, ExecError> {
+) -> Result<Option<tex_state::PdfFormRecord>, ExecError> {
     if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
         let name = match request {
             RootedPdfFormRequest::Create { .. } => "pdfxform",
@@ -681,21 +681,21 @@ pub(in crate::main_control) fn apply_pdf_form_request<G>(
 /// context has been released. Publication remains an outer Universe barrier;
 /// each replay callback admits and returns one short command context.
 #[allow(clippy::too_many_arguments)] // keeps unrelated publication capabilities borrow-typed
-pub(in crate::main_control) fn publish_immediate_pdf_form<G>(
-    form: tex_state::PdfFormRecord<G>,
-    command: &mut CommandMachine<'_, '_, G>,
+pub(in crate::main_control) fn publish_immediate_pdf_form(
+    form: tex_state::PdfFormRecord,
+    command: &mut CommandMachine<'_, '_>,
     modes: &ModeNest,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     source_resolver: &dyn crate::output_provenance::ArtifactSourceResolver,
     provenance_demand: tex_state::ProvenanceDemand,
     provenance_budget_bytes: usize,
     geometry_sink: &mut dyn crate::shipout::ShipoutGeometrySink,
 ) -> Result<(), ExecError> {
     let command = std::cell::RefCell::new(command);
-    let mut write = |stores: &mut Universe<G>,
+    let mut write = |stores: &mut Universe,
                      _: &mut DiagnosticEffects,
                      _: PrintSink,
-                     tokens: tex_state::ShipoutTokenSource<G>| {
+                     tokens: tex_state::ShipoutTokenSource| {
         replay_write_transaction(
             &mut command.borrow_mut(),
             modes,
@@ -704,10 +704,10 @@ pub(in crate::main_control) fn publish_immediate_pdf_form<G>(
             &mut Vec::new(),
         )
     };
-    let mut replay = |stores: &mut Universe<G>,
+    let mut replay = |stores: &mut Universe,
                       _: &mut DiagnosticEffects,
                       kind: crate::shipout::ReplayTextKind,
-                      tokens: tex_state::ShipoutTokenSource<G>| {
+                      tokens: tex_state::ShipoutTokenSource| {
         replay_text_transaction(
             &mut command.borrow_mut(),
             modes,
@@ -746,13 +746,13 @@ pub(in crate::main_control) fn publish_immediate_pdf_form<G>(
     Ok(())
 }
 
-pub(in crate::main_control) fn replay_text<G>(
-    command: &mut CommandMachine<'_, '_, G>,
+pub(in crate::main_control) fn replay_text(
+    command: &mut CommandMachine<'_, '_>,
     modes: &ModeNest,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
     kind: crate::shipout::ReplayTextKind,
-    tokens: tex_state::TokenListId<G>,
-    diagnostics: &mut Vec<PendingDiagnostic<G>>,
+    tokens: tex_state::TokenListId,
+    diagnostics: &mut Vec<PendingDiagnostic>,
 ) -> Result<Vec<u8>, ExecError> {
     // Output replay is an isolated nested input transaction. Its synthetic
     // token levels may allocate immutable token lists and publish observer
@@ -802,12 +802,12 @@ pub(in crate::main_control) fn replay_text<G>(
     Ok(bytes)
 }
 
-pub(in crate::main_control) fn replay_write<G>(
-    command: &mut CommandMachine<'_, '_, G>,
+pub(in crate::main_control) fn replay_write(
+    command: &mut CommandMachine<'_, '_>,
     modes: &ModeNest,
-    stores: &mut tex_state::CommandContext<'_, G>,
-    tokens: tex_state::TokenListId<G>,
-    diagnostics: &mut Vec<PendingDiagnostic<G>>,
+    stores: &mut tex_state::CommandContext<'_>,
+    tokens: tex_state::TokenListId,
+    diagnostics: &mut Vec<PendingDiagnostic>,
 ) -> Result<crate::shipout::ExpandedWrite, ExecError> {
     let (expanded, pending) = command.with_processor_for_modes(stores, modes, |processor| {
         let result = processor
@@ -850,13 +850,13 @@ pub(in crate::main_control) fn replay_write<G>(
     ))
 }
 
-fn replay_text_transaction<G>(
-    command: &mut CommandMachine<'_, '_, G>,
+fn replay_text_transaction(
+    command: &mut CommandMachine<'_, '_>,
     modes: &ModeNest,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     kind: crate::shipout::ReplayTextKind,
-    tokens: tex_state::ShipoutTokenSource<G>,
-    diagnostics: &mut Vec<PendingDiagnostic<G>>,
+    tokens: tex_state::ShipoutTokenSource,
+    diagnostics: &mut Vec<PendingDiagnostic>,
 ) -> Result<Vec<u8>, ExecError> {
     let snapshot =
         command
@@ -885,12 +885,12 @@ fn replay_text_transaction<G>(
     result
 }
 
-fn replay_write_transaction<G>(
-    command: &mut CommandMachine<'_, '_, G>,
+fn replay_write_transaction(
+    command: &mut CommandMachine<'_, '_>,
     modes: &ModeNest,
-    stores: &mut Universe<G>,
-    tokens: tex_state::ShipoutTokenSource<G>,
-    diagnostics: &mut Vec<PendingDiagnostic<G>>,
+    stores: &mut Universe,
+    tokens: tex_state::ShipoutTokenSource,
+    diagnostics: &mut Vec<PendingDiagnostic>,
 ) -> Result<crate::shipout::ExpandedWrite, ExecError> {
     let snapshot =
         command
@@ -942,9 +942,9 @@ pub(in crate::main_control) fn replay_write_sink(
 /// An open numbered stream keeps its file selector. A closed numbered stream
 /// and stream 16 keep the current interaction-mode selector; stream 17 only
 /// redirects `term_and_log` to `log_only`.
-pub(in crate::main_control) fn immediate_write_sink<G>(
+pub(in crate::main_control) fn immediate_write_sink(
     value: tex_command::WriteStreamSelector,
-    stores: &tex_state::CommandContext<'_, G>,
+    stores: &tex_state::CommandContext<'_>,
 ) -> Option<PrintSink> {
     let interaction = match stores.interaction_mode_value() {
         0 => tex_state::InteractionMode::Batch,
@@ -1028,8 +1028,8 @@ pub(in crate::main_control) fn pdf_image_dimensions(
 /// before the effective request is exposed to the host. These writes remain
 /// inside the step snapshot, so a resource suspension rolls them
 /// back together with their diagnostics and retries the transition once.
-pub(in crate::main_control) fn apply_pdf_image_compatibility_policy<G>(
-    stores: &mut tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn apply_pdf_image_compatibility_policy(
+    stores: &mut tex_state::CommandContext<'_>,
 ) {
     let obsolete_page_box = stores.int_param(IntParam::PDF_OPTION_ALWAYS_USE_PDF_PAGE_BOX);
     if obsolete_page_box != 0 {
@@ -1078,8 +1078,8 @@ pub(in crate::main_control) fn apply_pdf_image_compatibility_policy<G>(
 /// command-owned source scanning but before the immutable host request is
 /// exposed. This keeps `CommandProcessor` independent of `Universe` while
 /// ensuring the host sees the effective page-box identity.
-pub(in crate::main_control) fn pdf_image_page_box<G, T>(
-    stores: &tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn pdf_image_page_box<T>(
+    stores: &tex_state::CommandContext<'_>,
     request: &RootedPdfImageRequest<T>,
 ) -> tex_command::PdfImagePageBox {
     let page_box = |value| match value {
@@ -1112,9 +1112,9 @@ pub(in crate::main_control) fn pdf_image_page_box<G, T>(
 ///
 /// `total_pages` is incremented before the trace, so the published number is
 /// the one-based ordinal of the page just committed.
-pub(in crate::main_control) fn committed_shipout_observations<G>(
+pub(in crate::main_control) fn committed_shipout_observations(
     before: usize,
-    stores: &Universe<G>,
+    stores: &Universe,
 ) -> Vec<EffectRecord> {
     (before..stores.world().committed_artifacts().len())
         .map(|committed| EffectRecord {
@@ -1133,10 +1133,10 @@ pub(in crate::main_control) fn committed_shipout_observations<G>(
 /// reached it immediately or a whatsit reached it during later shipout.
 /// Observe the committed `tex_state::EffectRecord` delta, not the command
 /// spelling, so both entry paths publish the same ordered event exactly once.
-pub(in crate::main_control) fn committed_stream_effect_observations<G>(
+pub(in crate::main_control) fn committed_stream_effect_observations(
     before: usize,
     prepared_before: usize,
-    stores: &Universe<G>,
+    stores: &Universe,
     prepared_pages: &[crate::dispatch::PreparedDviPage],
 ) -> Vec<EffectRecord> {
     let shipped = &prepared_pages[prepared_before..];
@@ -1191,9 +1191,9 @@ pub(in crate::main_control) fn write_effect_channel(sink: PrintSink) -> String {
     format!("stream:{stream}")
 }
 
-pub(in crate::main_control) fn applied_effect_observation<G>(
-    scanned: &PreparedColdCommand<G>,
-    stores: &tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn applied_effect_observation(
+    scanned: &PreparedColdCommand,
+    stores: &tex_state::CommandContext<'_>,
 ) -> Option<EffectRecord> {
     match scanned {
         ColdOperation::Message { tokens, .. } => Some(EffectRecord {
@@ -1291,8 +1291,8 @@ pub(in crate::main_control) fn engine_termination_effect() -> EffectRecord {
 /// cosmetic: a `\write` whatsit inside the box prints *between* the two
 /// halves, so `[7` opens the bracket, the write's text follows, and `]`
 /// closes it.
-pub(in crate::main_control) fn print_ship_out_marker_open<G>(
-    stores: &mut Universe<G>,
+pub(in crate::main_control) fn print_ship_out_marker_open(
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     tracing_output: i32,
     counts: &[i32; 10],
@@ -1348,8 +1348,8 @@ pub(in crate::main_control) fn print_ship_out_marker_open<G>(
 
 /// §638's `if eqtb[int_base+tracing_output_code].int<=0 then print_char("]")`,
 /// run after the page has been written.
-pub(in crate::main_control) fn print_ship_out_marker_close<G>(
-    stores: &mut Universe<G>,
+pub(in crate::main_control) fn print_ship_out_marker_close(
+    stores: &mut Universe,
     tracing_output: i32,
 ) {
     if tracing_output <= 0 {
@@ -1365,8 +1365,8 @@ pub(in crate::main_control) fn print_ship_out_marker_close<G>(
 /// Umber has no contiguous WEB memory gap, but retaining the profile's TeX
 /// capacity makes the diagnostic monotone and keeps the allocator-specific
 /// numbers isolated by the TRIP comparator's documented advisory policy.
-pub(in crate::main_control) fn print_shipout_memory_usage<G>(
-    stores: &mut Universe<G>,
+pub(in crate::main_control) fn print_shipout_memory_usage(
+    stores: &mut Universe,
     profile: CommandProfile,
     before: (usize, usize),
     after: (usize, usize),
@@ -1420,17 +1420,17 @@ impl DetachedArtifactSourceResolver {
     /// Captures the recipes of every origin under `node` when rendered-source
     /// provenance is demanded. Emission consults the resolver only under
     /// that demand, so other runs skip the page traversal.
-    fn capture<G>(
+    fn capture(
         node: tex_state::NodeView<'_>,
-        stores: &tex_state::CommandContext<'_, G>,
+        stores: &tex_state::CommandContext<'_>,
         demand: tex_state::ProvenanceDemand,
     ) -> Self {
         if !demand.rendered_source() {
             return Self::default();
         }
-        fn visit<G>(
+        fn visit(
             node: tex_state::NodeView<'_>,
-            stores: &tex_state::CommandContext<'_, G>,
+            stores: &tex_state::CommandContext<'_>,
             recipes: &mut std::collections::HashMap<
                 tex_state::token::OriginId,
                 tex_state::world::ArtifactSourceRecipe,
@@ -1462,9 +1462,9 @@ impl DetachedArtifactSourceResolver {
         Self { recipes }
     }
 
-    pub(in crate::main_control) fn capture_page_list<G>(
+    pub(in crate::main_control) fn capture_page_list(
         list: tex_state::page_node_arena::PageListId,
-        stores: &tex_state::CommandContext<'_, G>,
+        stores: &tex_state::CommandContext<'_>,
         demand: tex_state::ProvenanceDemand,
     ) -> Self {
         let mut recipes = std::collections::HashMap::new();
@@ -1491,10 +1491,10 @@ impl crate::shipout::ShipoutGeometrySink for DetachedShipoutGeometry {
     }
 }
 
-pub(in crate::main_control) fn shipout_replay_box<G>(
+pub(in crate::main_control) fn shipout_replay_box(
     shipout: PreparedShipout,
-    stores: &mut Universe<G>,
-    command: &mut CommandMachine<'_, '_, G>,
+    stores: &mut Universe,
+    command: &mut CommandMachine<'_, '_>,
     modes: &ModeNest,
 ) -> Result<Option<crate::dispatch::CommittedPagePublication>, ExecError> {
     let PreparedShipout { source } = shipout;
@@ -1571,10 +1571,10 @@ pub(in crate::main_control) fn shipout_replay_box<G>(
         .emit_dvi_override
         .unwrap_or(!supports_pdftex_profile);
     let command_cell = std::cell::RefCell::new(command);
-    let mut expand_write = |stores: &mut Universe<G>,
+    let mut expand_write = |stores: &mut Universe,
                             diagnostic_effects: &mut DiagnosticEffects,
                             sink: PrintSink,
-                            tokens: tex_state::ShipoutTokenSource<G>| {
+                            tokens: tex_state::ShipoutTokenSource| {
         let mut command = command_cell.borrow_mut();
         let child_scope =
             command
@@ -1727,10 +1727,10 @@ pub(in crate::main_control) fn shipout_replay_box<G>(
             text, bytes,
         ))
     };
-    let mut expand_replay = |stores: &mut Universe<G>,
+    let mut expand_replay = |stores: &mut Universe,
                              _: &mut DiagnosticEffects,
                              kind: crate::shipout::ReplayTextKind,
-                             tokens: tex_state::ShipoutTokenSource<G>| {
+                             tokens: tex_state::ShipoutTokenSource| {
         let mut command = command_cell.borrow_mut();
         let mut diagnostics = Vec::new();
         let result =
@@ -1875,9 +1875,9 @@ pub(in crate::main_control) fn shipout_replay_box<G>(
 /// It must never fall back to a spelling (the source control sequence of a
 /// `\let`) or to a Rust `Debug` rendering: both name where the meaning came
 /// from rather than what it is (`umber2-johp.141`).
-pub(in crate::main_control) fn meaning_mutation_value<G>(
-    meaning: tex_state::meaning::ResolvedMeaning<G>,
-    stores: &tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn meaning_mutation_value(
+    meaning: tex_state::meaning::ResolvedMeaning,
+    stores: &tex_state::CommandContext<'_>,
 ) -> ObservationValue {
     match meaning {
         tex_state::meaning::ResolvedMeaning::Macro { definition, flags } => {
@@ -1902,11 +1902,11 @@ pub(in crate::main_control) fn meaning_mutation_value<G>(
 }
 
 /// The macro body as stored by TeX82 §294 and e-TeX change section [49].
-pub(in crate::main_control) fn observed_stored_macro_body<G>(
+pub(in crate::main_control) fn observed_stored_macro_body(
     flags: MeaningFlags,
     parameter_text: tex_state::DefinitionWords<'_>,
     replacement_text: tex_state::DefinitionWords<'_>,
-    stores: &tex_state::CommandContext<'_, G>,
+    stores: &tex_state::CommandContext<'_>,
 ) -> Vec<ObservedToken> {
     let mut tokens = observed_macro_body(parameter_text, replacement_text, stores);
     if flags.contains(MeaningFlags::PROTECTED) {
@@ -1925,10 +1925,10 @@ pub(in crate::main_control) fn observed_stored_macro_body<G>(
 
 /// §294's stored macro body: parameter text, the separating `end_match`, then
 /// replacement text, as one token sequence.
-pub(in crate::main_control) fn observed_macro_body<G>(
+pub(in crate::main_control) fn observed_macro_body(
     parameter_text: tex_state::DefinitionWords<'_>,
     replacement_text: tex_state::DefinitionWords<'_>,
-    stores: &tex_state::CommandContext<'_, G>,
+    stores: &tex_state::CommandContext<'_>,
 ) -> Vec<ObservedToken> {
     let mut tokens = parameter_text
         .iter()
@@ -1947,9 +1947,9 @@ pub(in crate::main_control) fn observed_macro_body<G>(
 }
 
 /// §482 constructs a parameterless macro body for §1225's `define`.
-pub(in crate::main_control) fn observed_read_body<G>(
-    definition: &tex_state::DefinitionRef<G>,
-    stores: &tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn observed_read_body(
+    definition: &tex_state::DefinitionRef,
+    stores: &tex_state::CommandContext<'_>,
 ) -> Vec<ObservedToken> {
     let mut tokens = vec![ObservedToken::MacroEndMatch];
     tokens.extend(
@@ -1962,9 +1962,9 @@ pub(in crate::main_control) fn observed_read_body<G>(
     tokens
 }
 
-pub(in crate::main_control) fn observed_macro_token<G>(
+pub(in crate::main_control) fn observed_macro_token(
     token: Token,
-    stores: &tex_state::CommandContext<'_, G>,
+    stores: &tex_state::CommandContext<'_>,
 ) -> ObservedToken {
     match token {
         // §353 gives an active character the control sequence

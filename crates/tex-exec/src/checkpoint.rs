@@ -148,8 +148,8 @@ pub struct CheckpointRetention {
 }
 
 impl CheckpointRetention {
-    fn capture<G>(
-        command: &CommandSummary<G>,
+    fn capture(
+        command: &CommandSummary,
         modes: &ModeCheckpoint,
         runtime: tex_state::RuntimeCheckpointRetention,
     ) -> Self {
@@ -202,7 +202,7 @@ impl CheckpointRetention {
                     runtime.core_bytes(),
                 ),
             ],
-            checkpoint_metadata_bytes: std::mem::size_of::<EngineCheckpoint<G>>(),
+            checkpoint_metadata_bytes: std::mem::size_of::<EngineCheckpoint>(),
             execution_counter_bytes: std::mem::size_of::<crate::ExecutionBudgetCounters>(),
         }
     }
@@ -294,10 +294,10 @@ struct ReachableStateRoots {
 }
 
 impl ReachableStateRoots {
-    fn capture<G>(
-        command: &CommandSummary<G>,
+    fn capture(
+        command: &CommandSummary,
         modes: &ModeCheckpoint,
-        runtime: &RuntimeCheckpoint<G>,
+        runtime: &RuntimeCheckpoint,
     ) -> Self {
         let runtime_roots = runtime.reachable_state_identity_roots();
         Self {
@@ -395,7 +395,7 @@ impl CheckpointEligibility {
     /// Checkpoint eligibility is deliberately checked here as well as at the
     /// state owner so every engine capture path fails before publishing any
     /// command, mode, page, or payload roots.
-    pub(crate) fn validate<G>(&self, universe: &Universe<G>) -> Result<(), CommandSummaryError> {
+    pub(crate) fn validate(&self, universe: &Universe) -> Result<(), CommandSummaryError> {
         universe
             .checkpoint_eligible()
             .then_some(())
@@ -408,11 +408,11 @@ impl CheckpointEligibility {
 /// Captures retain every owner root. Mode roots are installed before a
 /// retained runtime checkpoint truncates any page or durable suffix.
 #[derive(Debug)]
-pub struct EngineCheckpoint<G> {
+pub struct EngineCheckpoint {
     schema_version: u32,
     boundary: EngineBoundary,
-    pub(crate) runtime: RuntimeCheckpoint<G>,
-    pub(crate) command: CommandSummary<G>,
+    pub(crate) runtime: RuntimeCheckpoint,
+    pub(crate) command: CommandSummary,
     pub(crate) modes: ModeCheckpoint,
     output: Option<crate::canonical_step::OutputLedgerCheckpoint>,
     reachable_state_identity: Option<ReachableStateIdentity>,
@@ -423,30 +423,30 @@ pub struct EngineCheckpoint<G> {
     pub(crate) budget_counters: crate::ExecutionBudgetCounters,
 }
 
-struct PreparedCheckpointReplay<G> {
-    command: PreparedCommandReplayRoots<G>,
+struct PreparedCheckpointReplay {
+    command: PreparedCommandReplayRoots,
     mode: crate::mode::PreparedModeReplayRestore,
-    runtime: PreparedRuntimeCheckpointReplay<G>,
+    runtime: PreparedRuntimeCheckpointReplay,
     output: crate::canonical_step::PreparedOutputReplayRestore,
     maximum_saved_depth: usize,
 }
 
-enum PreparedCommandReplayRoots<G> {
-    Candidate(PreparedCommandReplayRestore<G>),
-    Independent(PreparedCommandRestore<G>),
+enum PreparedCommandReplayRoots {
+    Candidate(PreparedCommandReplayRestore),
+    Independent(PreparedCommandRestore),
 }
 
 /// Small owner coordinates for the earliest surviving live restart root.
 ///
 /// JobStart is deliberately not represented here because its exact state lives
 /// in the detached frozen anchor rather than the live command/runtime journals.
-pub(crate) struct CheckpointReleaseFloor<G> {
-    runtime: RuntimeCheckpoint<G>,
-    command: CommandSummary<G>,
+pub(crate) struct CheckpointReleaseFloor {
+    runtime: RuntimeCheckpoint,
+    command: CommandSummary,
 }
 
-impl<G> CheckpointReleaseFloor<G> {
-    pub(crate) fn capture(checkpoint: &EngineCheckpoint<G>) -> Self {
+impl CheckpointReleaseFloor {
+    pub(crate) fn capture(checkpoint: &EngineCheckpoint) -> Self {
         Self {
             runtime: checkpoint.runtime.clone(),
             command: checkpoint.command.clone(),
@@ -461,16 +461,16 @@ impl<G> CheckpointReleaseFloor<G> {
 /// the optional floor is the earliest surviving live restart root after that
 /// removal. Applying this transaction never discovers roots by traversal.
 #[doc(hidden)]
-pub struct EngineCheckpointRelease<G> {
-    released: EngineCheckpoint<G>,
-    oldest_runtime: Option<RuntimeCheckpoint<G>>,
-    oldest_command: Option<CommandSummary<G>>,
+pub struct EngineCheckpointRelease {
+    released: EngineCheckpoint,
+    oldest_runtime: Option<RuntimeCheckpoint>,
+    oldest_command: Option<CommandSummary>,
 }
 
-impl<G> EngineCheckpointRelease<G> {
+impl EngineCheckpointRelease {
     pub(crate) fn new(
-        released: EngineCheckpoint<G>,
-        oldest_retained: Option<CheckpointReleaseFloor<G>>,
+        released: EngineCheckpoint,
+        oldest_retained: Option<CheckpointReleaseFloor>,
     ) -> Self {
         match oldest_retained {
             Some(oldest) => Self {
@@ -487,15 +487,11 @@ impl<G> EngineCheckpointRelease<G> {
     }
 
     #[doc(hidden)]
-    pub fn apply(self, control: &mut crate::MainControl<G>, universe: &mut Universe<G>) {
+    pub fn apply(self, control: &mut crate::MainControl, universe: &mut Universe) {
         self.apply_to_command(control.command_mut(), universe);
     }
 
-    pub(crate) fn apply_to_command(
-        self,
-        command: &mut CommandState<G>,
-        universe: &mut Universe<G>,
-    ) {
+    pub(crate) fn apply_to_command(self, command: &mut CommandState, universe: &mut Universe) {
         let oldest_runtime = self.oldest_runtime.as_ref();
         universe
             .validate_runtime_checkpoint_release(&self.released.runtime, oldest_runtime)
@@ -512,7 +508,7 @@ impl<G> EngineCheckpointRelease<G> {
     }
 }
 
-impl<G> EngineCheckpoint<G> {
+impl EngineCheckpoint {
     pub(crate) fn rehome_output_coordinates(
         &mut self,
         root_anchor: usize,
@@ -528,16 +524,16 @@ impl<G> EngineCheckpoint<G> {
     /// this after its self-contained anchor is authoritative, so private page
     /// and command frame rows do not remain protected by a cursor at zero.
     #[doc(hidden)]
-    pub fn release_unretained(self) -> EngineCheckpointRelease<G> {
+    pub fn release_unretained(self) -> EngineCheckpointRelease {
         EngineCheckpointRelease::new(self, None)
     }
 
     pub(crate) fn fork_state(
         &self,
-        source: &mut Universe<G>,
-        command_owner: &mut Option<CommandState<G>>,
+        source: &mut Universe,
+        command_owner: &mut Option<CommandState>,
         output: &mut crate::OutputLedger,
-    ) -> Result<(Universe<G>, MainControl<G>), CheckpointRestoreError> {
+    ) -> Result<(Universe, MainControl), CheckpointRestoreError> {
         let output_checkpoint = self.output.ok_or(CheckpointRestoreError::Output(
             crate::canonical_step::OutputLedgerError,
         ))?;
@@ -592,7 +588,7 @@ impl<G> EngineCheckpoint<G> {
     #[cfg(feature = "profiling")]
     pub fn profile_mode_page_owner_cycle(
         &self,
-        source: &mut Universe<G>,
+        source: &mut Universe,
     ) -> Result<[u64; 9], CheckpointRestoreError> {
         let mode_before = self.modes.replay_work();
         let mut modes =
@@ -642,9 +638,9 @@ impl<G> EngineCheckpoint<G> {
     /// macro matcher, alignment delivery, or attempt arena remains live.
     pub(crate) fn capture_checkpoint(
         eligibility: CheckpointEligibility,
-        command: &mut CommandState<G>,
+        command: &mut CommandState,
         nest: &mut ModeNest,
-        universe: &mut Universe<G>,
+        universe: &mut Universe,
         budget_counters: crate::ExecutionBudgetCounters,
     ) -> Result<Self, CommandSummaryError> {
         Self::capture_checkpoint_with_identity_demand(
@@ -663,9 +659,9 @@ impl<G> EngineCheckpoint<G> {
     #[cfg(feature = "profiling")]
     pub fn profile_capture_checkpoint_with_identity_demand(
         boundary: EngineBoundary,
-        command: &mut CommandState<G>,
+        command: &mut CommandState,
         nest: &mut ModeNest,
-        universe: &mut Universe<G>,
+        universe: &mut Universe,
         budget_counters: crate::ExecutionBudgetCounters,
     ) -> Result<Self, CommandSummaryError> {
         let eligibility = match boundary {
@@ -689,9 +685,9 @@ impl<G> EngineCheckpoint<G> {
     #[cfg(feature = "profiling")]
     pub fn profile_capture_checkpoint(
         boundary: EngineBoundary,
-        command: &mut CommandState<G>,
+        command: &mut CommandState,
         nest: &mut ModeNest,
-        universe: &mut Universe<G>,
+        universe: &mut Universe,
         budget_counters: crate::ExecutionBudgetCounters,
     ) -> Result<Self, CommandSummaryError> {
         let eligibility = match boundary {
@@ -714,8 +710,8 @@ impl<G> EngineCheckpoint<G> {
     #[cfg(feature = "profiling")]
     pub fn profile_fork_and_reject(
         &self,
-        source: &mut Universe<G>,
-        command_owner: &mut Option<CommandState<G>>,
+        source: &mut Universe,
+        command_owner: &mut Option<CommandState>,
         output: &mut crate::OutputLedger,
     ) -> Result<u64, CheckpointRestoreError> {
         let (mut candidate, control) = self.fork_state(source, command_owner, output)?;
@@ -730,9 +726,9 @@ impl<G> EngineCheckpoint<G> {
 
     pub(crate) fn capture_checkpoint_with_identity_demand(
         eligibility: CheckpointEligibility,
-        command: &mut CommandState<G>,
+        command: &mut CommandState,
         nest: &mut ModeNest,
-        universe: &mut Universe<G>,
+        universe: &mut Universe,
         budget_counters: crate::ExecutionBudgetCounters,
         wants_reachable_state_identity: bool,
     ) -> Result<Self, CommandSummaryError> {
@@ -809,7 +805,7 @@ impl<G> EngineCheckpoint<G> {
     /// identity rejects ordinary differences first; macro definitions then
     /// compare their immutable contents when their opaque references differ.
     #[doc(hidden)]
-    pub fn reachable_state_matches(&self, prior: &Self, universe: &Universe<G>) -> bool {
+    pub fn reachable_state_matches(&self, prior: &Self, universe: &Universe) -> bool {
         self.reachable_state_identity.is_some()
             && self.reachable_state_identity == prior.reachable_state_identity
             && universe.definitions_match_accepted_checkpoint(&prior.runtime)
@@ -837,7 +833,7 @@ impl<G> EngineCheckpoint<G> {
 
     /// Returns the live command summary selected for later cold detachment.
     #[must_use]
-    pub fn command_summary(&self) -> &CommandSummary<G> {
+    pub fn command_summary(&self) -> &CommandSummary {
         &self.command
     }
 
@@ -868,9 +864,9 @@ impl<G> EngineCheckpoint<G> {
     /// before durable, page, source, and font suffix truncation.
     pub fn restore_state(
         &self,
-        command: &mut CommandState<G>,
+        command: &mut CommandState,
         nest: &mut ModeNest,
-        universe: &mut Universe<G>,
+        universe: &mut Universe,
     ) -> Result<(), CheckpointRestoreError> {
         let prepared_command = command
             .prepare_summary_restore(&self.command, universe)
@@ -893,9 +889,9 @@ impl<G> EngineCheckpoint<G> {
     /// instead of requiring the current roots to be checkpoint-quiescent.
     pub(crate) fn restore_state_after_replay(
         &self,
-        command: &mut CommandState<G>,
+        command: &mut CommandState,
         nest: &mut ModeNest,
-        universe: &mut Universe<G>,
+        universe: &mut Universe,
         output: &mut crate::OutputLedger,
     ) -> Result<(), CheckpointRestoreError> {
         let prepared = self.prepare_state_after_replay(command, nest, universe, output)?;
@@ -904,11 +900,11 @@ impl<G> EngineCheckpoint<G> {
 
     fn prepare_state_after_replay(
         &self,
-        command: &CommandState<G>,
+        command: &CommandState,
         nest: &ModeNest,
-        universe: &Universe<G>,
+        universe: &Universe,
         output: &crate::OutputLedger,
-    ) -> Result<PreparedCheckpointReplay<G>, CheckpointRestoreError> {
+    ) -> Result<PreparedCheckpointReplay, CheckpointRestoreError> {
         let command = if command.checkpoint_candidate_active() {
             PreparedCommandReplayRoots::Candidate(
                 command
@@ -943,11 +939,11 @@ impl<G> EngineCheckpoint<G> {
 
     fn apply_prepared_state_after_replay(
         &self,
-        command: &mut CommandState<G>,
+        command: &mut CommandState,
         nest: &mut ModeNest,
-        universe: &mut Universe<G>,
+        universe: &mut Universe,
         output: &mut crate::OutputLedger,
-        prepared: PreparedCheckpointReplay<G>,
+        prepared: PreparedCheckpointReplay,
     ) -> Result<(), CheckpointRestoreError> {
         let PreparedCheckpointReplay {
             command: prepared_command,
@@ -980,12 +976,12 @@ impl<G> EngineCheckpoint<G> {
     }
 }
 
-fn restore_validated_roots<G>(
-    command: &mut CommandState<G>,
+fn restore_validated_roots(
+    command: &mut CommandState,
     nest: &mut ModeNest,
-    universe: &mut Universe<G>,
-    runtime: &RuntimeCheckpoint<G>,
-    prepared_command: PreparedCommandRestore<G>,
+    universe: &mut Universe,
+    runtime: &RuntimeCheckpoint,
+    prepared_command: PreparedCommandRestore,
     restored_modes: &ModeCheckpoint,
     maximum_saved_depth: usize,
 ) -> Result<(), CheckpointRestoreError> {
@@ -1002,7 +998,7 @@ fn restore_validated_roots<G>(
 }
 
 /// Receives generation-typed checkpoints synchronously at named boundaries.
-pub trait CheckpointSink<G> {
+pub trait CheckpointSink {
     fn wants_checkpoint(&self, _boundary: EngineBoundary) -> bool {
         true
     }
@@ -1017,13 +1013,13 @@ pub trait CheckpointSink<G> {
         false
     }
 
-    fn checkpoint(&mut self, checkpoint: EngineCheckpoint<G>, universe: &Universe<G>);
+    fn checkpoint(&mut self, checkpoint: EngineCheckpoint, universe: &Universe);
 
     /// Borrows the newest full checkpoint which this sink retained for a
     /// host-owned resource replay. The default keeps sinks that intentionally
     /// discard checkpoints compatible; a public wait/fulfill driver must
     /// provide a live checkpoint here before retrying a resource need.
-    fn latest_replay_checkpoint(&self) -> Option<&EngineCheckpoint<G>> {
+    fn latest_replay_checkpoint(&self) -> Option<&EngineCheckpoint> {
         None
     }
 
@@ -1031,17 +1027,17 @@ pub trait CheckpointSink<G> {
     /// this hook synchronously while every mutable aggregate owner is still
     /// borrowed, so no release coordinate escapes its generation.
     #[doc(hidden)]
-    fn take_checkpoint_release(&mut self) -> Option<EngineCheckpointRelease<G>> {
+    fn take_checkpoint_release(&mut self) -> Option<EngineCheckpointRelease> {
         None
     }
 }
 
-impl<G> CheckpointSink<G> for Vec<EngineCheckpoint<G>> {
-    fn checkpoint(&mut self, checkpoint: EngineCheckpoint<G>, _universe: &Universe<G>) {
+impl CheckpointSink for Vec<EngineCheckpoint> {
+    fn checkpoint(&mut self, checkpoint: EngineCheckpoint, _universe: &Universe) {
         self.push(checkpoint);
     }
 
-    fn latest_replay_checkpoint(&self) -> Option<&EngineCheckpoint<G>> {
+    fn latest_replay_checkpoint(&self) -> Option<&EngineCheckpoint> {
         self.last()
     }
 }

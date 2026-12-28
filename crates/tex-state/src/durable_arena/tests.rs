@@ -3,7 +3,7 @@ use crate::glue::GlueSpec;
 use crate::provenance::{OriginRecord, SyntheticOrigin, SyntheticOriginKind};
 use crate::token::{Token, TokenWord};
 
-fn collect_words<G>(view: super::TokenListView<G>) -> Vec<TokenWord> {
+fn collect_words(view: super::TokenListView) -> Vec<TokenWord> {
     view.iter().collect()
 }
 

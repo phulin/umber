@@ -6,13 +6,13 @@ use crate::state_hash::{StateHashFragment, StateHasher};
 const PDF_ACTION_DOMAIN: u64 = 0x7064_665f_6163_746e;
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub enum PdfActionIdentifier<G> {
-    Name(TokenListId<G>),
+pub enum PdfActionIdentifier {
+    Name(TokenListId),
     Number(u32),
-    Raw(TokenListId<G>),
+    Raw(TokenListId),
 }
 
-impl<G> Clone for PdfActionIdentifier<G> {
+impl Clone for PdfActionIdentifier {
     fn clone(&self) -> Self {
         match self {
             Self::Name(tokens) => Self::Name(tokens.clone()),
@@ -23,12 +23,12 @@ impl<G> Clone for PdfActionIdentifier<G> {
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub enum PdfActionTarget<G> {
-    Page { number: u32, view: TokenListId<G> },
-    Destination(PdfActionIdentifier<G>),
+pub enum PdfActionTarget {
+    Page { number: u32, view: TokenListId },
+    Destination(PdfActionIdentifier),
 }
 
-impl<G> Clone for PdfActionTarget<G> {
+impl Clone for PdfActionTarget {
     fn clone(&self) -> Self {
         match self {
             Self::Page { number, view } => Self::Page {
@@ -48,14 +48,14 @@ pub enum PdfActionWindow {
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub struct PdfActionDestination<G> {
-    pub file: Option<TokenListId<G>>,
-    pub structure: Option<PdfActionIdentifier<G>>,
-    pub target: PdfActionTarget<G>,
+pub struct PdfActionDestination {
+    pub file: Option<TokenListId>,
+    pub structure: Option<PdfActionIdentifier>,
+    pub target: PdfActionTarget,
     pub window: PdfActionWindow,
 }
 
-impl<G> Clone for PdfActionDestination<G> {
+impl Clone for PdfActionDestination {
     fn clone(&self) -> Self {
         Self {
             file: self.file.clone(),
@@ -67,13 +67,13 @@ impl<G> Clone for PdfActionDestination<G> {
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub enum PdfActionSpec<G> {
-    User(TokenListId<G>),
-    GoTo(PdfActionDestination<G>),
-    Thread(PdfActionDestination<G>),
+pub enum PdfActionSpec {
+    User(TokenListId),
+    GoTo(PdfActionDestination),
+    Thread(PdfActionDestination),
 }
 
-impl<G> Clone for PdfActionSpec<G> {
+impl Clone for PdfActionSpec {
     fn clone(&self) -> Self {
         match self {
             Self::User(tokens) => Self::User(tokens.clone()),
@@ -83,7 +83,7 @@ impl<G> Clone for PdfActionSpec<G> {
     }
 }
 
-impl<G> PdfActionSpec<G> {
+impl PdfActionSpec {
     #[must_use]
     pub(crate) fn needs_target_object(&self) -> bool {
         matches!(
@@ -107,7 +107,7 @@ impl<G> PdfActionSpec<G> {
 
     pub(crate) fn fingerprint(
         &self,
-        mut semantic_id: impl FnMut(TokenListId<G>) -> StateHashFragment,
+        mut semantic_id: impl FnMut(TokenListId) -> StateHashFragment,
     ) -> StateHashFragment {
         let mut hasher = StateHasher::new(PDF_ACTION_DOMAIN);
         match self {
@@ -128,10 +128,10 @@ impl<G> PdfActionSpec<G> {
     }
 }
 
-fn hash_destination<G>(
-    action: &PdfActionDestination<G>,
+fn hash_destination(
+    action: &PdfActionDestination,
     hasher: &mut StateHasher,
-    semantic_id: &mut impl FnMut(TokenListId<G>) -> StateHashFragment,
+    semantic_id: &mut impl FnMut(TokenListId) -> StateHashFragment,
 ) {
     hasher.bool(action.file.is_some());
     if let Some(tokens) = &action.file {
@@ -159,10 +159,10 @@ fn hash_destination<G>(
     });
 }
 
-fn hash_identifier<G>(
-    identifier: PdfActionIdentifier<G>,
+fn hash_identifier(
+    identifier: PdfActionIdentifier,
     hasher: &mut StateHasher,
-    semantic_id: &mut impl FnMut(TokenListId<G>) -> StateHashFragment,
+    semantic_id: &mut impl FnMut(TokenListId) -> StateHashFragment,
 ) {
     match identifier {
         PdfActionIdentifier::Name(tokens) => {
@@ -180,23 +180,23 @@ fn hash_identifier<G>(
     }
 }
 
-fn hash_tokens<G>(
-    tokens: TokenListId<G>,
+fn hash_tokens(
+    tokens: TokenListId,
     hasher: &mut StateHasher,
-    semantic_id: &mut impl FnMut(TokenListId<G>) -> StateHashFragment,
+    semantic_id: &mut impl FnMut(TokenListId) -> StateHashFragment,
 ) {
     hasher.bytes(&semantic_id(tokens).bytes());
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub struct PdfActionRecord<G> {
+pub struct PdfActionRecord {
     id: u32,
-    spec: PdfActionSpec<G>,
+    spec: PdfActionSpec,
     target_object: Option<u32>,
     structure_object: Option<u32>,
 }
 
-impl<G> Clone for PdfActionRecord<G> {
+impl Clone for PdfActionRecord {
     fn clone(&self) -> Self {
         Self {
             id: self.id,
@@ -207,10 +207,10 @@ impl<G> Clone for PdfActionRecord<G> {
     }
 }
 
-impl<G> PdfActionRecord<G> {
+impl PdfActionRecord {
     pub(crate) fn new(
         id: u32,
-        spec: PdfActionSpec<G>,
+        spec: PdfActionSpec,
         target_object: Option<u32>,
         structure_object: Option<u32>,
     ) -> Self {
@@ -226,7 +226,7 @@ impl<G> PdfActionRecord<G> {
         self.id
     }
     #[must_use]
-    pub fn spec(&self) -> PdfActionSpec<G> {
+    pub fn spec(&self) -> PdfActionSpec {
         self.spec.clone()
     }
     #[must_use]

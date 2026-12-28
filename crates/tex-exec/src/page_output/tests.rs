@@ -18,7 +18,7 @@ fn rule(height: i32) -> Node {
     }
 }
 
-fn insertion<G>(stores: &mut CommandContext<'_, G>, class: u16, height: i32) -> Node {
+fn insertion(stores: &mut CommandContext<'_>, class: u16, height: i32) -> Node {
     let content = stores.publish_page_nodes(vec![rule(height)]);
     Node::Ins {
         class,

@@ -11,15 +11,15 @@ use crate::{ExecError, Mode, ModeNest};
 
 use super::hmode::flush_pending_hchars;
 
-pub(crate) fn take_last_box<G, F>(
+pub(crate) fn take_last_box<F>(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
     error_context: F,
 ) -> Result<Option<Node>, ExecError>
 where
-    F: FnOnce(&CommandContext<'_, G>) -> Result<String, ExecError>,
+    F: FnOnce(&CommandContext<'_>) -> Result<String, ExecError>,
 {
     flush_pending_hchars(nest, stores, diagnostic_effects, fuel)?;
     match nest.current_mode() {
@@ -105,8 +105,8 @@ fn reset_removed_box_shift(node: tex_state::node_view::NodeView<'_>) -> Option<N
     }
 }
 
-fn report_cannot_take_last_box<G>(
-    stores: &mut CommandContext<'_, G>,
+fn report_cannot_take_last_box(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     mode: &str,
     help: &[&str],
@@ -123,8 +123,8 @@ fn report_cannot_take_last_box<G>(
     Ok(())
 }
 
-pub(crate) fn hpack_with_overfull_rule<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn hpack_with_overfull_rule(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     context: &crate::pack_report::PackDiagnosticContext,
@@ -163,8 +163,8 @@ pub(crate) fn hpack_with_overfull_rule<G>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn hpack_page_list_with_diagnostics<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn hpack_page_list_with_diagnostics(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     context: &crate::pack_report::PackDiagnosticContext,
@@ -242,8 +242,8 @@ pub(crate) fn hpack_page_list_with_diagnostics<G>(
     packed.node
 }
 
-fn recover_texxet_directions_list<G>(
-    stores: &mut CommandContext<'_, G>,
+fn recover_texxet_directions_list(
+    stores: &mut CommandContext<'_>,
     source: PageListId,
     expected: &mut Vec<tex_state::node::Direction>,
 ) -> (PageListId, Option<(usize, usize)>) {
@@ -303,8 +303,8 @@ fn recover_texxet_directions_list<G>(
     )
 }
 
-fn project_short_diagnostic_discs_list<G>(
-    stores: &mut CommandContext<'_, G>,
+fn project_short_diagnostic_discs_list(
+    stores: &mut CommandContext<'_>,
     physical: &PageListId,
     semantic: &PageListId,
 ) -> PageListId {
@@ -369,8 +369,8 @@ fn project_short_diagnostic_discs_list<G>(
     stores.finalize_page_active_list(&mut output)
 }
 
-fn physical_discretionary_projection<G>(
-    stores: &mut CommandContext<'_, G>,
+fn physical_discretionary_projection(
+    stores: &mut CommandContext<'_>,
     children: &tex_state::page_node_arena::PageListId,
 ) -> Option<tex_state::page_node_arena::PageListId> {
     let nodes = stores
@@ -407,8 +407,8 @@ fn physical_discretionary_projection<G>(
     Some(stores.compose_page_node_sequences(&pieces))
 }
 
-pub(crate) fn first_box_node<G>(
-    stores: &CommandContext<'_, G>,
+pub(crate) fn first_box_node(
+    stores: &CommandContext<'_>,
     owner: Option<PageListId>,
 ) -> Option<Node> {
     let owner = owner?;

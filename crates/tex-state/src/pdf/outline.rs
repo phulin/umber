@@ -2,17 +2,17 @@ use super::PdfActionSpec;
 use crate::durable_arena::TokenListId;
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub struct PdfOutlineRecord<G> {
+pub struct PdfOutlineRecord {
     action_object: u32,
     item_object: u32,
     title_object: u32,
-    attributes: TokenListId<G>,
-    action: PdfActionSpec<G>,
+    attributes: TokenListId,
+    action: PdfActionSpec,
     count: i32,
-    title: TokenListId<G>,
+    title: TokenListId,
 }
 
-impl<G> Clone for PdfOutlineRecord<G> {
+impl Clone for PdfOutlineRecord {
     fn clone(&self) -> Self {
         Self {
             action_object: self.action_object,
@@ -26,15 +26,15 @@ impl<G> Clone for PdfOutlineRecord<G> {
     }
 }
 
-impl<G> PdfOutlineRecord<G> {
+impl PdfOutlineRecord {
     pub(super) const fn new(
         action_object: u32,
         item_object: u32,
         title_object: u32,
-        attributes: TokenListId<G>,
-        action: PdfActionSpec<G>,
+        attributes: TokenListId,
+        action: PdfActionSpec,
         count: i32,
-        title: TokenListId<G>,
+        title: TokenListId,
     ) -> Self {
         Self {
             action_object,
@@ -59,11 +59,11 @@ impl<G> PdfOutlineRecord<G> {
         self.title_object
     }
     #[must_use]
-    pub fn attributes(&self) -> TokenListId<G> {
+    pub fn attributes(&self) -> TokenListId {
         self.attributes.clone()
     }
     #[must_use]
-    pub fn action(&self) -> PdfActionSpec<G> {
+    pub fn action(&self) -> PdfActionSpec {
         self.action.clone()
     }
     #[must_use]
@@ -71,7 +71,7 @@ impl<G> PdfOutlineRecord<G> {
         self.count
     }
     #[must_use]
-    pub fn title(&self) -> TokenListId<G> {
+    pub fn title(&self) -> TokenListId {
         self.title.clone()
     }
 }

@@ -195,14 +195,14 @@ pub struct PackedMeaningResolution {
 /// macro meaning through this boundary while the resolver also records the
 /// exact control-sequence identity selected by the raw spelling.
 #[doc(hidden)]
-pub trait PackedCommandTarget<G> {
+pub trait PackedCommandTarget {
     fn write_control_sequence(&mut self, control_sequence: Option<Symbol>);
     fn write_static_meaning_word(&mut self, word: u64);
     fn write_font_meaning(&mut self, font: crate::ids::FontId);
     fn write_macro_meaning(
         &mut self,
         flags: crate::meaning::MeaningFlags,
-        definition: crate::DefinitionRef<G>,
+        definition: crate::DefinitionRef,
     );
 }
 
@@ -356,7 +356,7 @@ impl TokenWord {
     }
 }
 
-impl<G> crate::CommandContext<'_, G> {
+impl crate::CommandContext<'_> {
     /// Resolves one admitted packed token directly into its final command
     /// fields.
     ///
@@ -369,7 +369,7 @@ impl<G> crate::CommandContext<'_, G> {
     pub fn write_packed_token_command_into(
         &self,
         word: TokenWord,
-        target: &mut impl PackedCommandTarget<G>,
+        target: &mut impl PackedCommandTarget,
     ) -> PackedMeaningResolution {
         use crate::meaning::Meaning;
 

@@ -1,14 +1,14 @@
 use tex_command::{CommandState, CommandStateSnapshot, CommandSummary};
 
-fn inspect_state<G>(state: &CommandState<G>) {
+fn inspect_state(state: &CommandState) {
     let _ = &state.input;
 }
 
-fn inspect_snapshot<G, Owner>(snapshot: &CommandStateSnapshot<G, Owner>) {
+fn inspect_snapshot<Owner>(snapshot: &CommandStateSnapshot<Owner>) {
     let _ = &snapshot.generation;
 }
 
-fn inspect_summary<G, Owner>(summary: &CommandSummary<G, Owner>) {
+fn inspect_summary<Owner>(summary: &CommandSummary<Owner>) {
     let _ = &summary.generation;
 }
 

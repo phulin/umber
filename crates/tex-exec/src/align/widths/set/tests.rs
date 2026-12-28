@@ -7,7 +7,7 @@ fn sp(raw: i32) -> Scaled {
     Scaled::from_raw(raw * Scaled::UNITY)
 }
 
-fn resolved_nodes<G>(stores: &CommandContext<'_, G>, list: PageListId) -> Vec<Node> {
+fn resolved_nodes(stores: &CommandContext<'_>, list: PageListId) -> Vec<Node> {
     stores
         .page_node_list(&list)
         .expect("test list belongs to the page arena")

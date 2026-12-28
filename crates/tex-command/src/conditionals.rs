@@ -22,7 +22,7 @@ use crate::observation::{
     InputTransition, ObservedToken, RecoveryKind, RecoveryRecord,
 };
 
-fn static_meaning<G>(meaning: &ResolvedMeaning<G>) -> Option<Meaning> {
+fn static_meaning(meaning: &ResolvedMeaning) -> Option<Meaning> {
     match meaning {
         ResolvedMeaning::Static(meaning) => Some(*meaning),
         ResolvedMeaning::Macro { .. } => None,
@@ -418,7 +418,7 @@ impl ConditionStack {
     }
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Begins an iterative `\if` or `\ifcat` comparison. The condition frame
     /// is installed before the first expanded operand so nested predicates
     /// inherit the same evaluating-limit semantics as TeX82 part 28.
@@ -427,7 +427,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 }
 
-impl<G> CommandState<G> {
+impl CommandState {
     /// Number of condition frames whose delimiters remain future input.
     #[must_use]
     pub fn active_condition_depth(&self) -> usize {
@@ -504,7 +504,7 @@ impl IfRelation {
     }
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Executes a classified conditional directly from its packed primitive.
     /// The expanded delivery loop has already performed the only meaning
     /// lookup, so this path does not manufacture a rich opener merely to
@@ -978,7 +978,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// against category 13.
     fn get_x_token_or_active_char_into(
         &mut self,
-        destination: &mut Option<crate::CurrentCommand<G>>,
+        destination: &mut Option<crate::CurrentCommand>,
     ) -> Result<(), CommandError> {
         if self.request_expanded_token(destination)? != crate::DeliveryStatus::Command {
             return Err(CommandError::input_invariant());
@@ -988,7 +988,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     /// TeX.web part 28 maps every non-character `\\if` operand to the
     /// shared sentinel 256 before comparing character codes.
-    fn if_character_code(command: &crate::CurrentCommand<G>) -> u32 {
+    fn if_character_code(command: &crate::CurrentCommand) -> u32 {
         if let Some(ch) = command.no_expand_active_character()
             && (ch as u32) <= u32::from(u8::MAX)
         {
@@ -1006,7 +1006,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     /// TeX.web part 28 maps every non-character `\\ifcat` operand to the
     /// shared `relax` command sentinel before comparing category commands.
-    fn if_category_code(command: &crate::CurrentCommand<G>) -> Option<tex_state::token::Catcode> {
+    fn if_category_code(command: &crate::CurrentCommand) -> Option<tex_state::token::Catcode> {
         if command.no_expand_active_character().is_some() {
             return Some(tex_state::token::Catcode::Active);
         }
@@ -1065,7 +1065,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// TeX compares macro meanings by their defining token lists, not by the
     /// engine's allocation identity for the macro definition. All other
     /// meanings retain their direct raw-meaning equality.
-    fn ifx_meaning_eq(&self, first: &ResolvedMeaning<G>, second: &ResolvedMeaning<G>) -> bool {
+    fn ifx_meaning_eq(&self, first: &ResolvedMeaning, second: &ResolvedMeaning) -> bool {
         let (
             ResolvedMeaning::Macro {
                 flags: first_flags,
@@ -1129,7 +1129,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// missing relation token.
     #[inline(never)]
     fn scan_if_relation_hot(&mut self, conditional: &str) -> Result<IfRelation, CommandError> {
-        let mut relation: Option<HotCommand<G>> = None;
+        let mut relation: Option<HotCommand> = None;
         if self.request_expanded_hot_token(&mut relation)? != crate::DeliveryStatus::Command {
             return Err(CommandError::input_invariant());
         }
@@ -1146,7 +1146,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn back_missing_relation_hot(
         &mut self,
-        relation: HotCommand<G>,
+        relation: HotCommand,
         conditional: &str,
     ) -> Result<IfRelation, CommandError> {
         let relation = relation.materialize();
@@ -1296,7 +1296,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// exceptional recovery that backs the exact delivery up.
     pub(crate) fn expand_conditional_delimiter_hot(
         &mut self,
-        command: &HotCommand<G>,
+        command: &HotCommand,
         primitive: ExpandablePrimitive,
     ) -> Result<(), CommandError> {
         let delimiter = match primitive {
@@ -1603,7 +1603,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     /// e-TeX's additions to TeX82 §299 when §367 traces an expandable
     /// conditional or delimiter before its expansion routine runs.
-    pub(crate) fn command_trace_conditional_suffix(&self, meaning: ResolvedMeaning<G>) -> String {
+    pub(crate) fn command_trace_conditional_suffix(&self, meaning: ResolvedMeaning) -> String {
         let Some(meaning) = static_meaning(&meaning) else {
             return String::new();
         };

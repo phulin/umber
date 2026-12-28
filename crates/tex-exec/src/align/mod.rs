@@ -21,9 +21,9 @@ use tex_state::CommandContext;
 /// `\hangafter`, and `\parshape` back at their defaults. Transcribing only the
 /// `prev_depth` half let a nondefault `\looseness`/`\hangafter`/`\hangindent`
 /// survive into an entry (`umber2-hq8l`).
-pub(crate) fn init_span_aux<G>(
+pub(crate) fn init_span_aux(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
 ) {
     if matches!(

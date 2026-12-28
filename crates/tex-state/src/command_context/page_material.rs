@@ -3,7 +3,7 @@
 use super::*;
 use crate::page_node_arena::{PageListError, PageMaterialActiveListBuilder};
 
-impl<'a, G> CommandContext<'a, G> {
+impl<'a> CommandContext<'a> {
     #[must_use]
     pub fn page_node_semantic_identity_enabled(&self) -> bool {
         self.page.identity_enabled()
@@ -163,8 +163,8 @@ impl<'a, G> CommandContext<'a, G> {
         &mut self,
         root: &PageListId,
     ) -> Result<ShipoutScratchListId, PageListError> {
-        fn copy<G>(
-            context: &mut CommandContext<'_, G>,
+        fn copy(
+            context: &mut CommandContext<'_>,
             source: &PageListId,
             copied: &mut std::collections::HashMap<PageListId, ShipoutScratchListId>,
         ) -> Result<ShipoutScratchListId, PageListError> {
@@ -200,7 +200,7 @@ impl<'a, G> CommandContext<'a, G> {
 
     pub fn visit_shipout_tokens<E>(
         &self,
-        source: crate::ShipoutTokenSource<G>,
+        source: crate::ShipoutTokenSource,
         mut visit: impl FnMut(TokenWord) -> Result<(), E>,
     ) -> Result<(), E> {
         fn payload<'a, List, Glue, Tokens: Copy>(
@@ -295,8 +295,8 @@ impl<'a, G> CommandContext<'a, G> {
 
     pub fn admit_shipout_tokens(
         &mut self,
-        source: crate::ShipoutTokenSource<G>,
-    ) -> Result<TokenListId<G>, DurableAllocationError> {
+        source: crate::ShipoutTokenSource,
+    ) -> Result<TokenListId, DurableAllocationError> {
         let builder = self.begin_token_list_builder()?;
         match source.list {
             crate::ShipoutListId::Page(list) => {

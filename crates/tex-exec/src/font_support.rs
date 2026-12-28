@@ -15,8 +15,8 @@ pub(crate) enum FontLoadFailure {
     clippy::too_many_arguments,
     reason = "the report spells one TeX font request plus its operation-local recovery handoff"
 )]
-pub(crate) fn report_font_not_loadable_with_context<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_font_not_loadable_with_context(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     selector_kind: ControlSequenceKind,
     selector: &str,
@@ -59,8 +59,8 @@ pub(crate) fn report_font_not_loadable_with_context<G>(
     Ok(())
 }
 
-pub(crate) fn report_font_capacity<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_font_capacity(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     selector_kind: ControlSequenceKind,
     selector: &str,
@@ -87,7 +87,7 @@ pub(crate) fn report_font_capacity<G>(
     Ok(())
 }
 
-fn print_size<G>(report: &mut tex_state::print::ErrorReport<'_, G>, size_spec: FontSizeSpec) {
+fn print_size(report: &mut tex_state::print::ErrorReport<'_>, size_spec: FontSizeSpec) {
     match size_spec {
         FontSizeSpec::At(size) => {
             report.print(" at ").print_scaled(size).print("pt");
@@ -99,8 +99,8 @@ fn print_size<G>(report: &mut tex_state::print::ErrorReport<'_, G>, size_spec: F
     }
 }
 
-pub(crate) fn warn_pdf_destination_duplicate<G>(
-    stores: &CommandContext<'_, G>,
+pub(crate) fn warn_pdf_destination_duplicate(
+    stores: &CommandContext<'_>,
     identity: &tex_state::PdfDestinationIdentity,
 ) -> Option<(tex_state::PrintSink, String)> {
     if stores.int_param(tex_state::env::banks::IntParam::PDF_SUPPRESS_WARNING_DUP_DEST) > 0 {

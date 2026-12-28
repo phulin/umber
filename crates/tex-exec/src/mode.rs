@@ -31,7 +31,7 @@ pub const IGNORE_DEPTH: Scaled = Scaled::from_raw(-65_536_000);
 /// TeX82 and original e-TeX use the fixed `IGNORE_DEPTH` constant. pdfTeX
 /// exposes that value as the assignable `\pdfignoreddimen` parameter and
 /// consults the live cell at every prevdepth initialization and comparison.
-pub(crate) fn ignored_depth<G>(stores: &CommandContext<'_, G>) -> Scaled {
+pub(crate) fn ignored_depth(stores: &CommandContext<'_>) -> Scaled {
     if stores.primitive_resolved("pdfignoreddimen").is_some() {
         stores.dimen_param(tex_state::env::banks::DimenParam::PDF_IGNORED_DIMEN)
     } else {
@@ -41,9 +41,9 @@ pub(crate) fn ignored_depth<G>(stores: &CommandContext<'_, G>) -> Scaled {
 
 /// Returns the ignored-depth sentinel through a prebound immutable registry
 /// handle on the ordinary executor capability-refresh path.
-pub(crate) fn ignored_depth_with_handle<G>(
-    stores: &CommandContext<'_, G>,
-    pdf_ignore_depth: Option<tex_state::PrimitiveHandle<G>>,
+pub(crate) fn ignored_depth_with_handle(
+    stores: &CommandContext<'_>,
+    pdf_ignore_depth: Option<tex_state::PrimitiveHandle>,
 ) -> Scaled {
     if pdf_ignore_depth
         .and_then(|handle| stores.resolve_primitive_handle(handle))
@@ -252,12 +252,12 @@ impl ModeList {
             && !self.display_alignment
     }
     #[must_use]
-    pub fn nodes<'a, G>(&'a self, _stores: &CommandContext<'_, G>) -> NodeCursor<'a> {
+    pub fn nodes<'a>(&'a self, _stores: &CommandContext<'_>) -> NodeCursor<'a> {
         self.nodes.cursor()
     }
 
     #[must_use]
-    pub fn physical_nodes<'a, G>(&'a self, stores: &CommandContext<'_, G>) -> NodeCursor<'a> {
+    pub fn physical_nodes<'a>(&'a self, stores: &CommandContext<'_>) -> NodeCursor<'a> {
         self.nodes(stores)
     }
 
@@ -265,10 +265,7 @@ impl ModeList {
         std::mem::take(&mut self.nodes)
     }
 
-    pub(crate) fn last_node_root<G>(
-        &self,
-        stores: &mut CommandContext<'_, G>,
-    ) -> Option<PageListId> {
+    pub(crate) fn last_node_root(&self, stores: &mut CommandContext<'_>) -> Option<PageListId> {
         let index = self.nodes.len().checked_sub(1)?;
         Some(stores.slice_page_node_sequence(&self.nodes, index..index + 1))
     }
@@ -278,15 +275,15 @@ impl ModeList {
         self.nodes.is_empty()
     }
 
-    pub fn push<G>(&mut self, stores: &mut CommandContext<'_, G>, node: Node) {
+    pub fn push(&mut self, stores: &mut CommandContext<'_>, node: Node) {
         let prev = std::mem::take(&mut self.nodes);
         let next = stores.publish_page_nodes(vec![node]);
         self.nodes = stores.append_page_nodes(prev, next);
     }
 
-    pub fn construct<G>(
+    pub fn construct(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         initialize: impl FnOnce(tex_state::NodeDestination<'_>),
     ) {
         let prev = std::mem::take(&mut self.nodes);
@@ -294,9 +291,9 @@ impl ModeList {
         self.nodes = stores.append_page_nodes(prev, next);
     }
 
-    pub fn append<G>(
+    pub fn append(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         nodes: impl IntoIterator<Item = Node>,
     ) {
         let nodes = nodes.into_iter().collect::<Vec<_>>();
@@ -307,7 +304,7 @@ impl ModeList {
         }
     }
 
-    pub fn append_list<G>(&mut self, stores: &mut CommandContext<'_, G>, nodes: PageListId) {
+    pub fn append_list(&mut self, stores: &mut CommandContext<'_>, nodes: PageListId) {
         if nodes.is_empty() {
             return;
         }
@@ -317,9 +314,9 @@ impl ModeList {
 
     /// Mutates one pre-existing node without allowing the mutable reference to
     /// escape this list's write barrier.
-    pub(crate) fn with_node_mut<G, R>(
+    pub(crate) fn with_node_mut<R>(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         index: usize,
         mutate: impl FnOnce(&mut Node) -> R,
     ) -> Option<R> {
@@ -333,9 +330,9 @@ impl ModeList {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_reconstitution_target<G, R>(
+    pub(crate) fn with_reconstitution_target<R>(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         mutate: impl for<'a> FnOnce(&'a mut Vec<Node>) -> R,
     ) -> R {
         let mut nodes = self.nodes.as_slice().to_vec();
@@ -345,9 +342,9 @@ impl ModeList {
     }
 
     #[cfg(test)]
-    pub(crate) fn push_reconstituted<G>(
+    pub(crate) fn push_reconstituted(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         insertion: Option<(usize, Node)>,
         first: Node,
         second: Option<Node>,
@@ -474,7 +471,7 @@ impl ModeList {
     /// `\lastbox` must not search backwards past intervening material. The
     /// removed box also loses any raise/lower shift before it is used in its
     /// new box context, matching TeX82's `shift_amount(cur_box) := 0`.
-    pub fn take_last_box<G>(&mut self, stores: &mut CommandContext<'_, G>) -> Option<Node> {
+    pub fn take_last_box(&mut self, stores: &mut CommandContext<'_>) -> Option<Node> {
         match self.nodes.cursor().last() {
             Some(tex_state::node_view::NodeView::HList(_))
             | Some(tex_state::node_view::NodeView::VList(_)) => {}
@@ -492,16 +489,16 @@ impl ModeList {
         Some(node)
     }
 
-    pub fn pop_last_node<G>(&mut self, stores: &mut CommandContext<'_, G>) -> Option<Node> {
+    pub fn pop_last_node(&mut self, stores: &mut CommandContext<'_>) -> Option<Node> {
         let node = self.nodes.cursor().last()?.to_owned();
         let end = self.nodes.len() - 1;
         self.nodes = stores.slice_page_node_sequence(&self.nodes, 0..end);
         Some(node)
     }
 
-    pub(crate) fn remove_node_range<G>(
+    pub(crate) fn remove_node_range(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         range: std::ops::RangeInclusive<usize>,
     ) -> PageListId {
         let start = *range.start();
@@ -518,9 +515,9 @@ impl ModeList {
     }
 
     /// Mutates the tail node without allowing its mutable reference to escape.
-    pub(crate) fn with_last_node_mut<G, R>(
+    pub(crate) fn with_last_node_mut<R>(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         mutate: impl FnOnce(&mut Node) -> R,
     ) -> Option<R> {
         self.with_node_mut(stores, self.nodes.len().checked_sub(1)?, mutate)
@@ -664,27 +661,27 @@ impl ModeListMutation<'_> {
         }
     }
 
-    pub(crate) fn push<G>(&mut self, stores: &mut CommandContext<'_, G>, node: Node) {
+    pub(crate) fn push(&mut self, stores: &mut CommandContext<'_>, node: Node) {
         self.record_nodes();
         self.list.push(stores, node);
     }
 
-    pub(crate) fn construct<G>(
+    pub(crate) fn construct(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         initialize: impl FnOnce(tex_state::NodeDestination<'_>),
     ) {
         self.record_nodes();
         self.list.construct(stores, initialize);
     }
 
-    pub(crate) fn nodes<'b, G>(&'b self, stores: &CommandContext<'_, G>) -> NodeCursor<'b> {
+    pub(crate) fn nodes<'b>(&'b self, stores: &CommandContext<'_>) -> NodeCursor<'b> {
         self.list.nodes(stores)
     }
 
-    pub(crate) fn append<G>(
+    pub(crate) fn append(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         nodes: impl IntoIterator<Item = Node>,
     ) {
         self.record_nodes();
@@ -693,11 +690,11 @@ impl ModeListMutation<'_> {
 
     /// Runs a producer while the current pending source and reusable shaping
     /// and ligature-work scratch remain borrowed.
-    pub(crate) fn append_pending_constructed<G>(
+    pub(crate) fn append_pending_constructed(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         produce: impl FnOnce(
-            &mut CommandContext<'_, G>,
+            &mut CommandContext<'_>,
             &[PendingHChar],
             &mut crate::box_runtime::hmode::OpenTypeShapingScratch,
             &mut crate::box_runtime::hmode::LigatureWorkList,
@@ -737,28 +734,28 @@ impl ModeListMutation<'_> {
         self.list.take_nodes()
     }
 
-    pub(crate) fn append_list<G>(&mut self, stores: &mut CommandContext<'_, G>, nodes: PageListId) {
+    pub(crate) fn append_list(&mut self, stores: &mut CommandContext<'_>, nodes: PageListId) {
         self.record_nodes();
         self.list.append_list(stores, nodes);
     }
 
-    pub(crate) fn pop_last_node<G>(&mut self, stores: &mut CommandContext<'_, G>) -> Option<Node> {
+    pub(crate) fn pop_last_node(&mut self, stores: &mut CommandContext<'_>) -> Option<Node> {
         self.record_nodes();
         self.list.pop_last_node(stores)
     }
 
-    pub(crate) fn remove_node_range<G>(
+    pub(crate) fn remove_node_range(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         range: std::ops::RangeInclusive<usize>,
     ) -> PageListId {
         self.record_nodes();
         self.list.remove_node_range(stores, range)
     }
 
-    pub(crate) fn with_node_mut<G, R>(
+    pub(crate) fn with_node_mut<R>(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         index: usize,
         mutate: impl for<'a> FnOnce(&'a mut Node) -> R,
     ) -> Option<R> {
@@ -766,9 +763,9 @@ impl ModeListMutation<'_> {
         self.list.with_node_mut(stores, index, mutate)
     }
 
-    pub(crate) fn with_last_node_mut<G, R>(
+    pub(crate) fn with_last_node_mut<R>(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         mutate: impl for<'a> FnOnce(&'a mut Node) -> R,
     ) -> Option<R> {
         if let Some(index) = self.list.nodes.len().checked_sub(1) {
@@ -778,9 +775,9 @@ impl ModeListMutation<'_> {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_reconstitution_target<G, R>(
+    pub(crate) fn with_reconstitution_target<R>(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         mutate: impl for<'a> FnOnce(&'a mut Vec<Node>) -> R,
     ) -> R {
         self.record_nodes();
@@ -788,9 +785,9 @@ impl ModeListMutation<'_> {
     }
 
     #[cfg(test)]
-    pub(crate) fn push_reconstituted<G>(
+    pub(crate) fn push_reconstituted(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         insertion: Option<(usize, Node)>,
         first: Node,
         second: Option<Node>,
@@ -1050,9 +1047,9 @@ impl ModeListMutation<'_> {
         self.list.take_align_state()
     }
 
-    pub(crate) fn set_incomplete_fraction<G>(
+    pub(crate) fn set_incomplete_fraction(
         &mut self,
-        _stores: &CommandContext<'_, G>,
+        _stores: &CommandContext<'_>,
         fraction: IncompleteFraction,
     ) {
         let old = self.list.take_incomplete_fraction();
@@ -1074,9 +1071,9 @@ impl ModeListMutation<'_> {
         self.list.incomplete_fraction()
     }
 
-    pub(crate) fn set_display_interrupt<G>(
+    pub(crate) fn set_display_interrupt(
         &mut self,
-        _stores: &CommandContext<'_, G>,
+        _stores: &CommandContext<'_>,
         interrupt: DisplayInterrupt,
     ) {
         let old = self.list.take_display_interrupt();
@@ -1094,11 +1091,7 @@ impl ModeListMutation<'_> {
         self.list.take_display_interrupt()
     }
 
-    pub(crate) fn set_display_eq_no<G>(
-        &mut self,
-        _stores: &CommandContext<'_, G>,
-        eq_no: DisplayEqNo,
-    ) {
+    pub(crate) fn set_display_eq_no(&mut self, _stores: &CommandContext<'_>, eq_no: DisplayEqNo) {
         let old = self.list.take_display_eq_no();
         if let Some(mut journal) = self.list_journal() {
             journal.record_display_eq_no(old);
@@ -1114,9 +1107,9 @@ impl ModeListMutation<'_> {
         self.list.take_display_eq_no()
     }
 
-    pub(crate) fn set_display_alignment<G>(
+    pub(crate) fn set_display_alignment(
         &mut self,
-        _stores: &CommandContext<'_, G>,
+        _stores: &CommandContext<'_>,
         nodes: PageListId,
         prev_depth: Option<Scaled>,
     ) {
@@ -1405,9 +1398,9 @@ impl HorizontalModeScratch {
         (&mut self.shaping, &mut self.tfm_work)
     }
 
-    pub(crate) fn reshape_open_type_runs_list<G>(
+    pub(crate) fn reshape_open_type_runs_list(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         source: tex_state::page_node_arena::PageListId,
     ) -> tex_state::page_node_arena::PageListId {
         self.work_lent = true;
@@ -1497,8 +1490,8 @@ pub struct DisplayInterrupt {
 }
 
 impl DisplayInterrupt {
-    pub(crate) fn new<G>(
-        _stores: &CommandContext<'_, G>,
+    pub(crate) fn new(
+        _stores: &CommandContext<'_>,
         active_directions: Vec<tex_state::node::Direction>,
         prototype: Option<BoxNode>,
     ) -> Self {
@@ -1607,7 +1600,7 @@ impl ModeNestSummary {
     }
 
     #[cfg(test)]
-    pub(crate) fn semantic_fingerprint<G>(&self, universe: &Universe<G>) -> u64 {
+    pub(crate) fn semantic_fingerprint(&self, universe: &Universe) -> u64 {
         semantic_fingerprint_levels(&self.levels, universe)
     }
 }
@@ -1633,7 +1626,7 @@ impl Clone for ModeNestSummary {
     }
 }
 
-fn semantic_fingerprint_levels<G>(levels: &[ModeLevelSummary], universe: &Universe<G>) -> u64 {
+fn semantic_fingerprint_levels(levels: &[ModeLevelSummary], universe: &Universe) -> u64 {
     #[cfg(test)]
     SEMANTIC_FINGERPRINT_CALLS.with(|calls| calls.set(calls.get() + 1));
     universe.engine_boundary_hash(0x6d6f_6465_5f6e_6573, |projection| {
@@ -1666,7 +1659,7 @@ pub(crate) fn mode_identity_capture_calls_for_test() -> u64 {
     MODE_IDENTITY_CAPTURE_CALLS.with(std::cell::Cell::get)
 }
 
-fn hash_mode<G>(mode: Mode, projection: &mut EngineBoundaryHasher<'_, G>) {
+fn hash_mode(mode: Mode, projection: &mut EngineBoundaryHasher<'_>) {
     projection.u8(match mode {
         Mode::Vertical => 0,
         Mode::InternalVertical => 1,
@@ -1677,11 +1670,7 @@ fn hash_mode<G>(mode: Mode, projection: &mut EngineBoundaryHasher<'_, G>) {
     });
 }
 
-fn hash_mode_list<G>(
-    list: &ModeList,
-    universe: &Universe<G>,
-    projection: &mut EngineBoundaryHasher<'_, G>,
-) {
+fn hash_mode_list(list: &ModeList, universe: &Universe, projection: &mut EngineBoundaryHasher<'_>) {
     projection.nodes_iter(list.nodes.cursor().iter());
     match &list.align_state {
         Some(align) => {
@@ -1822,17 +1811,14 @@ fn hash_mode_list<G>(
     projection.u8(list.initial_hyphen_context.2);
 }
 
-fn hash_node_tokens<G>(
+fn hash_node_tokens(
     tokens: &tex_state::node::NodeTokenKey,
-    projection: &mut EngineBoundaryHasher<'_, G>,
+    projection: &mut EngineBoundaryHasher<'_>,
 ) {
     projection.node_token_key(*tokens);
 }
 
-fn hash_node_glue<G>(
-    glue: tex_state::glue::GlueSpec,
-    projection: &mut EngineBoundaryHasher<'_, G>,
-) {
+fn hash_node_glue(glue: tex_state::glue::GlueSpec, projection: &mut EngineBoundaryHasher<'_>) {
     projection.i32(glue.width.raw());
     projection.i32(glue.stretch.raw());
     projection.u8(glue.stretch_order as u8);
@@ -1840,7 +1826,7 @@ fn hash_node_glue<G>(
     projection.u8(glue.shrink_order as u8);
 }
 
-fn hash_optional_usize<G>(value: Option<usize>, projection: &mut EngineBoundaryHasher<'_, G>) {
+fn hash_optional_usize(value: Option<usize>, projection: &mut EngineBoundaryHasher<'_>) {
     match value {
         Some(value) => {
             projection.bool(true);
@@ -1850,7 +1836,7 @@ fn hash_optional_usize<G>(value: Option<usize>, projection: &mut EngineBoundaryH
     }
 }
 
-fn hash_optional_u32<G>(value: Option<u32>, projection: &mut EngineBoundaryHasher<'_, G>) {
+fn hash_optional_u32(value: Option<u32>, projection: &mut EngineBoundaryHasher<'_>) {
     match value {
         Some(value) => {
             projection.bool(true);
@@ -2157,7 +2143,7 @@ impl ModeNest {
         &self.storage.levels
     }
 
-    pub(crate) fn semantic_fingerprint<G>(&self, universe: &Universe<G>) -> u64 {
+    pub(crate) fn semantic_fingerprint(&self, universe: &Universe) -> u64 {
         semantic_fingerprint_levels(&self.storage.levels, universe)
     }
 
@@ -2366,9 +2352,9 @@ impl ModeNest {
         &mut self.storage.scratch
     }
 
-    pub(crate) fn reshape_open_type_runs_list<G>(
+    pub(crate) fn reshape_open_type_runs_list(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         source: tex_state::page_node_arena::PageListId,
     ) -> tex_state::page_node_arena::PageListId {
         self.storage
@@ -2378,7 +2364,7 @@ impl ModeNest {
 
     /// Appends one owned node to the current mode list through its journaled
     /// mutation boundary.
-    pub fn push_current_node<G>(&mut self, stores: &mut CommandContext<'_, G>, node: Node) {
+    pub fn push_current_node(&mut self, stores: &mut CommandContext<'_>, node: Node) {
         self.current_list_mutation().push(stores, node);
     }
 

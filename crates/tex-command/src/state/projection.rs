@@ -6,7 +6,7 @@ use super::{CommandSemanticDiagnostic, CommandState, CommandStateRoots, LiveToke
 use crate::input::{InputLevelId, StoredReplayReason};
 use crate::processor::AlignmentDeliveryState;
 
-impl<G> CommandStateRoots<G> {
+impl CommandStateRoots {
     pub(crate) fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             .saturating_add(self.input.retained_bytes())
@@ -26,8 +26,7 @@ impl<G> CommandStateRoots<G> {
             .saturating_add(self.group_payloads.retained_bytes())
             .saturating_add(self.aftergroup_payloads.retained_bytes())
             .saturating_add(self.named_token_list_pushes.capacity().saturating_mul(
-                std::mem::size_of::<(InputLevelId, StoredReplayReason, tex_state::TokenListId<G>)>(
-                ),
+                std::mem::size_of::<(InputLevelId, StoredReplayReason, tex_state::TokenListId)>(),
             ))
             .saturating_add(
                 self.transient
@@ -44,11 +43,11 @@ impl<G> CommandStateRoots<G> {
     }
 }
 
-impl<G> CommandState<G> {
+impl CommandState {
     /// Publishes the command-owned dependency roots read by one processor
     /// episode. Complex continuations without a complete canonical projection
     /// poison the outer region before the processor can inspect them.
-    pub(crate) fn observe_tracked_dependencies(&self, state: &mut CommandContext<'_, G>) {
+    pub(crate) fn observe_tracked_dependencies(&self, state: &mut CommandContext<'_>) {
         if !state.tracked_region_is_active() {
             return;
         }
@@ -59,7 +58,7 @@ impl<G> CommandState<G> {
         };
         let supported_continuation = self.scratch.is_quiescent()
             && self.scanner.is_quiescent()
-            && self.alignment == AlignmentDeliveryState::<G>::default()
+            && self.alignment == AlignmentDeliveryState::default()
             && self.transient == super::TransientState::default()
             && self.replay_completions.is_empty()
             && self.semantic_diagnostics.is_empty()

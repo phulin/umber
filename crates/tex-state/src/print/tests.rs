@@ -10,14 +10,12 @@ use crate::interner::{ControlSequenceKind, InternerBudget};
 use crate::universe::{InteractionMode, Universe};
 use crate::world::PrintSink;
 
-fn with_test_universe<R>(
-    use_universe: impl for<'id> FnOnce(&mut Universe<crate::GenerationBrand<'id>>) -> R,
-) -> R {
+fn with_test_universe<R>(use_universe: impl FnOnce(&mut Universe) -> R) -> R {
     let budget = InternerBudget::new(32, 32, 1024).expect("budget");
     crate::with_universe(budget, use_universe).expect("fresh universe")
 }
 
-fn sink_text<G>(universe: &Universe<G>, wanted: PrintSink) -> String {
+fn sink_text(universe: &Universe, wanted: PrintSink) -> String {
     universe
         .world()
         .effect_records()
@@ -33,11 +31,11 @@ fn sink_text<G>(universe: &Universe<G>, wanted: PrintSink) -> String {
         .collect()
 }
 
-fn terminal_text<G>(universe: &Universe<G>) -> String {
+fn terminal_text(universe: &Universe) -> String {
     sink_text(universe, PrintSink::Terminal)
 }
 
-fn set_int<G>(universe: &mut Universe<G>, parameter: IntParam, value: i32) {
+fn set_int(universe: &mut Universe, parameter: IntParam, value: i32) {
     universe
         .assign_int_param(parameter, value, AssignmentScope::Global)
         .expect("assign integer parameter");

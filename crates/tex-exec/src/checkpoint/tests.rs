@@ -41,7 +41,7 @@ struct CaptureModeCheckpoint {
 impl RetainedEngineOperation for CaptureModeCheckpoint {
     type Output = RetainedCheckpointKey;
 
-    fn run<G: 'static>(self, mut admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+    fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
         let mut control = crate::MainControl::tex82_initex(admitted.universe());
         let checkpoint = control
             .capture_checkpoint(
@@ -77,7 +77,7 @@ struct InspectAndRejectModeFork {
 impl RetainedEngineOperation for InspectAndRejectModeFork {
     type Output = Vec<i32>;
 
-    fn run<G: 'static>(self, mut admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+    fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
         let _runtime = admitted
             .take_attachment::<RestoredCheckpointRuntime>(self.runtime)
             .expect("fork owns restored runtime");
@@ -122,7 +122,7 @@ struct PageContributionCount;
 impl RetainedEngineOperation for PageContributionCount {
     type Output = usize;
 
-    fn run<G: 'static>(self, mut admitted: AdmittedEngineGeneration<'_, G>) -> Self::Output {
+    fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
         admitted
             .universe()
             .command_context()

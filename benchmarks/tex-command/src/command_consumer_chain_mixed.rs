@@ -18,8 +18,8 @@ use super::support::{
     validate_receipt,
 };
 use super::{ProfileHooks, Receipt, TextConsumer};
-pub(super) fn run_chain<G>(
-    universe: &mut Universe<G>,
+pub(super) fn run_chain(
+    universe: &mut Universe,
     storage: Storage,
     iterations: usize,
     warmups: usize,
@@ -124,8 +124,8 @@ pub(super) fn run_chain<G>(
     receipt
 }
 
-fn validate_chain_fixture<G>(
-    universe: &mut Universe<G>,
+fn validate_chain_fixture(
+    universe: &mut Universe,
     storage: Storage,
     symbols: fixtures::ChainSymbols,
 ) {
@@ -162,8 +162,8 @@ fn validate_chain_fixture<G>(
     let _ = symbols;
 }
 
-pub(super) fn run_mixed<G>(
-    universe: &mut Universe<G>,
+pub(super) fn run_mixed(
+    universe: &mut Universe,
     storage: Storage,
     iterations: usize,
     warmups: usize,
@@ -301,17 +301,17 @@ pub(super) fn run_mixed<G>(
 }
 
 #[derive(Clone, Copy, Debug)]
-struct MixedStep<G> {
+struct MixedStep {
     valid: bool,
-    definition: Option<tex_state::DefinitionRef<G>>,
+    definition: Option<tex_state::DefinitionRef>,
 }
 
-fn mixed_step<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
+fn mixed_step(
+    processor: &mut CommandProcessor<'_, '_>,
     text: &mut TextConsumer,
     macro_evidence: &mut Evidence,
     definition_target: tex_state::interner::Symbol,
-) -> MixedStep<G> {
+) -> MixedStep {
     let mut valid = true;
     let mut destination = None;
     let status = processor
@@ -339,8 +339,8 @@ fn mixed_step<G>(
     }
 }
 
-fn validate_mixed_fixture<G>(
-    universe: &mut Universe<G>,
+fn validate_mixed_fixture(
+    universe: &mut Universe,
     storage: Storage,
     chain: fixtures::ChainSymbols,
     definition: fixtures::DefinitionSymbols,

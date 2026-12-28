@@ -1,7 +1,7 @@
 //! Operand collection for uncommon and structurally large commands.
 //!
 //! Every scanner borrows the session's canonical command processor and the
-//! caller-owned cold slot, writes one [`ColdOperation<G>`] at completion, and
+//! caller-owned cold slot, writes one [`ColdOperation`] at completion, and
 //! returns only compact control status. It never creates another input
 //! machine or a by-value operation carrier.
 
@@ -9,9 +9,9 @@ use super::super::*;
 use super::operation::*;
 use super::support::*;
 
-fn material_origin<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-    command: &tex_command::CurrentCommand<G>,
+fn material_origin(
+    processor: &mut CommandProcessor<'_, '_>,
+    command: &tex_command::CurrentCommand,
 ) -> tex_state::token::OriginId {
     processor
         .active_macro_origin()
@@ -20,13 +20,13 @@ fn material_origin<G>(
 
 #[allow(clippy::too_many_arguments)] // mirrors the typed main-control context
 #[inline(always)]
-pub(in crate::main_control) fn scan<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-    command: &mut CommandEpisode<G>,
-    cold: &mut ColdOperationSlot<G>,
+pub(in crate::main_control) fn scan(
+    processor: &mut CommandProcessor<'_, '_>,
+    command: &mut CommandEpisode,
+    cold: &mut ColdOperationSlot,
     global: bool,
     mode: Mode,
-    boxes: &ReplayBoxes<G>,
+    boxes: &ReplayBoxes,
     innermost_group: Option<GroupKind>,
     job_is_all_over: bool,
     display_eq_no: bool,
@@ -1675,7 +1675,7 @@ pub(in crate::main_control) fn scan<G>(
         // TeX82 §1105's `any_mode(remove_item): delete_last`. No operand of
         // its own; `\unpenalty`/`\unkern`/`\unskip` differ only in which node
         // type is a removal target, decided at apply time against the live
-        // mode nest and `Universe<G>`.
+        // mode nest and `Universe`.
         Meaning::UnexpandablePrimitive(
             primitive @ (UnexpandablePrimitive::UnPenalty
             | UnexpandablePrimitive::UnKern
@@ -1819,8 +1819,8 @@ pub(in crate::main_control) fn scan<G>(
 /// an inserted `\par` replay only while unrestricted horizontal mode is
 /// current. Context one covers vertical boxes; context two adds insertion,
 /// output, alignment-item, and no-align boundaries.
-pub(in crate::main_control) fn partoken_context_replays<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
+pub(in crate::main_control) fn partoken_context_replays(
+    processor: &mut CommandProcessor<'_, '_>,
     mode: Mode,
     threshold: i32,
 ) -> bool {
@@ -1828,8 +1828,8 @@ pub(in crate::main_control) fn partoken_context_replays<G>(
 }
 
 /// TeX82 §1335 reports and frees unfinished conditionals innermost-first.
-pub(in crate::main_control) fn report_incomplete_conditions<G>(
-    stores: &mut Universe<G>,
+pub(in crate::main_control) fn report_incomplete_conditions(
+    stores: &mut Universe,
     incomplete: impl IntoIterator<Item = tex_command::IncompleteCondition>,
 ) {
     let mut printer = stores.printer();
@@ -1867,11 +1867,11 @@ pub(in crate::main_control) fn report_incomplete_conditions<G>(
 /// inserting the closer is command-owned
 /// (`CommandProcessor::recover_off_save`/`report_off_save_bottom_drop`); the
 /// execute phase (`apply_cold_operation`) only prints the matching text once
-/// the returned `ColdOperation<G>` is applied.
-pub(in crate::main_control) fn scan_off_save<G>(
-    cold: &mut ColdOperationSlot<G>,
-    processor: &mut CommandProcessor<'_, '_, G>,
-    command: tex_command::CurrentCommand<G>,
+/// the returned `ColdOperation` is applied.
+pub(in crate::main_control) fn scan_off_save(
+    cold: &mut ColdOperationSlot,
+    processor: &mut CommandProcessor<'_, '_>,
+    command: tex_command::CurrentCommand,
     innermost_group: Option<GroupKind>,
 ) -> Result<(), ExecError> {
     let Some(kind) = innermost_group else {
@@ -1978,10 +1978,10 @@ pub(in crate::main_control) fn scan_off_save<G>(
 ///   them through `report_illegal_case` ("You can't use `\eqno' in ...
 ///   mode") instead, via their own dedicated `ColdOperation::IllegalEqNo` arm
 ///   below (umber2-johp.88).
-fn scan_unclassified_primitive<G>(
-    cold: &mut ColdOperationSlot<G>,
-    processor: &mut CommandProcessor<'_, '_, G>,
-    command: tex_command::CurrentCommand<G>,
+fn scan_unclassified_primitive(
+    cold: &mut ColdOperationSlot,
+    processor: &mut CommandProcessor<'_, '_>,
+    command: tex_command::CurrentCommand,
     primitive: UnexpandablePrimitive,
     mode: Mode,
 ) -> Result<(), ExecError> {
@@ -2382,10 +2382,10 @@ fn scan_unclassified_primitive<G>(
 ///   invariant exactly. Per umber2-johp.108's scope this function implements
 ///   none of them; it only makes each one fail loudly, tracked as
 ///   umber2-johp.111.
-fn scan_unclassified_meaning<G>(
-    cold: &mut ColdOperationSlot<G>,
-    processor: &mut CommandProcessor<'_, '_, G>,
-    command: tex_command::CurrentCommand<G>,
+fn scan_unclassified_meaning(
+    cold: &mut ColdOperationSlot,
+    processor: &mut CommandProcessor<'_, '_>,
+    command: tex_command::CurrentCommand,
     meaning: Meaning,
     mode: Mode,
     innermost_group: Option<GroupKind>,
@@ -2403,7 +2403,7 @@ fn scan_unclassified_meaning<G>(
         // `\inputlineno`, e-TeX's `\currentgrouplevel` family, pdfTeX's
         // `\pdflastxpos` family, ...). Like those three -- which
         // `scan_unclassified_primitive` already routes to the same
-        // `ColdOperation<G>` -- these are legal only as an internal-value operand
+        // `ColdOperation` -- these are legal only as an internal-value operand
         // inside a scan, never as a delivered main-control command.
         Meaning::InternalInteger(_) => complete_cold_scan!(
             cold,
@@ -2448,7 +2448,7 @@ fn scan_unclassified_meaning<G>(
         // appends a math-char noad. tex.web keeps the two interchangeable
         // right down to §1038's ligature lookahead, which accepts
         // `char_given` and `char_num` at the same label, so this reuses
-        // `\char`'s own already-dispatched `ColdOperation<G>`; the only
+        // `\char`'s own already-dispatched `ColdOperation`; the only
         // difference is that the character code is already known and needs
         // no `scan_char_num`.
         Meaning::CharGiven(ch) => complete_cold_scan!(
@@ -2510,10 +2510,10 @@ fn scan_unclassified_meaning<G>(
 /// match does not name, exhaustively over [`Catcode`].
 ///
 /// See [`scan_unclassified_meaning`] for the bucket definitions.
-fn scan_unclassified_char_token<G>(
-    cold: &mut ColdOperationSlot<G>,
-    processor: &mut CommandProcessor<'_, '_, G>,
-    command: tex_command::CurrentCommand<G>,
+fn scan_unclassified_char_token(
+    cold: &mut ColdOperationSlot,
+    processor: &mut CommandProcessor<'_, '_>,
+    command: tex_command::CurrentCommand,
     ch: char,
     cat: Catcode,
     mode: Mode,
@@ -2581,10 +2581,10 @@ fn scan_unclassified_char_token<G>(
 /// `abs(align_state)>2`) and backing it up behind an inserted brace, entirely
 /// from the command-owned `align_state`; main control only records whether the
 /// inserted brace opens a recovery simple group for §1131's `off_save`.
-fn scan_align_error<G>(
-    cold: &mut ColdOperationSlot<G>,
-    processor: &mut CommandProcessor<'_, '_, G>,
-    command: tex_command::CurrentCommand<G>,
+fn scan_align_error(
+    cold: &mut ColdOperationSlot,
+    processor: &mut CommandProcessor<'_, '_>,
+    command: tex_command::CurrentCommand,
 ) -> Result<(), ExecError> {
     let token = command.spelling().semantic_token();
     match processor
@@ -2612,8 +2612,8 @@ fn scan_align_error<G>(
     }
 }
 
-fn unimplemented_meaning<G>(
-    command: &tex_command::CurrentCommand<G>,
+fn unimplemented_meaning(
+    command: &tex_command::CurrentCommand,
     meaning: Meaning,
     mode: Mode,
 ) -> ExecError {
@@ -2628,9 +2628,9 @@ fn unimplemented_meaning<G>(
 /// through the command processor. The target's meaning is classified here;
 /// application only sees this completed typed description after the processor
 /// borrow ends.
-pub(in crate::main_control) fn scan_arithmetic_assignment<G>(
-    cold: &mut ColdOperationSlot<G>,
-    processor: &mut CommandProcessor<'_, '_, G>,
+pub(in crate::main_control) fn scan_arithmetic_assignment(
+    cold: &mut ColdOperationSlot,
+    processor: &mut CommandProcessor<'_, '_>,
     primitive: UnexpandablePrimitive,
     global: bool,
 ) -> Result<(), ExecError> {

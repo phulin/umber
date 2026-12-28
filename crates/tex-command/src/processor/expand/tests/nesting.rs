@@ -30,7 +30,7 @@ impl Family {
     }
 }
 
-fn fixture<G>(universe: &mut tex_state::Universe<G>, family: Family, depth: usize) -> Vec<Token> {
+fn fixture(universe: &mut tex_state::Universe, family: Family, depth: usize) -> Vec<Token> {
     let the = install_static(
         universe,
         "the",

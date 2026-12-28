@@ -17,11 +17,7 @@ impl crate::output_provenance::ArtifactSourceResolver for EmptyArtifactSourceRes
 
 fn with_observed_run<R>(
     source: &[u8],
-    test: impl for<'id> FnOnce(
-        &mut Universe<tex_state::GenerationBrand<'id>>,
-        &MainControl<tex_state::GenerationBrand<'id>>,
-        Vec<CommandObservation>,
-    ) -> R,
+    test: impl FnOnce(&mut Universe, &MainControl, Vec<CommandObservation>) -> R,
 ) -> R {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let mut control = MainControl::tex82_initex(universe);
@@ -32,7 +28,7 @@ fn with_observed_run<R>(
     })
 }
 
-fn last_artifact<G>(universe: &Universe<G>) -> PageArtifact {
+fn last_artifact(universe: &Universe) -> PageArtifact {
     let committed = universe
         .world()
         .committed_artifacts()
@@ -41,8 +37,8 @@ fn last_artifact<G>(universe: &Universe<G>) -> PageArtifact {
     PageArtifact::from_bytes(committed.bytes()).expect("committed artifact parses")
 }
 
-fn state_box<G>(
-    context: &mut tex_state::CommandContext<'_, G>,
+fn state_box(
+    context: &mut tex_state::CommandContext<'_>,
     children: &[Node],
     vertical: bool,
 ) -> Node {
@@ -65,7 +61,7 @@ fn state_box<G>(
     }
 }
 
-fn base_whatsits<G>(context: &mut tex_state::CommandContext<'_, G>) -> Vec<Node> {
+fn base_whatsits(context: &mut tex_state::CommandContext<'_>) -> Vec<Node> {
     let write = context
         .allocate_node_token_list(&[tex_state::token::TokenWord::pack(Token::Char {
             ch: 'w',
@@ -577,20 +573,20 @@ fn hlist_and_vlist_visit_each_base_whatsit_once_in_position() {
                 state_box(context, &trace_nodes, vertical)
             });
             let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-            let mut write = |_: &mut Universe<_>,
+            let mut write = |_: &mut Universe,
                              _: &mut tex_state::diagnostic::DiagnosticEffects,
                              _: PrintSink,
-                             _: tex_state::ShipoutTokenSource<_>| {
+                             _: tex_state::ShipoutTokenSource| {
                 Ok(crate::shipout::ExpandedWrite::transactional_encoded(
                     "w\n".into(),
                     b"w\n".to_vec(),
                 ))
             };
             let mut unexpected_replay =
-                |_: &mut Universe<_>,
+                |_: &mut Universe,
                  _: &mut tex_state::diagnostic::DiagnosticEffects,
                  _: crate::shipout::ReplayTextKind,
-                 _: tex_state::ShipoutTokenSource<_>| {
+                 _: tex_state::ShipoutTokenSource| {
                     panic!("the typed visit trace does not replay text")
                 };
             let staged = crate::shipout::direct::stage_shipout(

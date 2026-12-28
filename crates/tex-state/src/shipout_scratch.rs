@@ -4,7 +4,6 @@
 //! durable coordinates are borrowed only while recursively materializing a
 //! scratch-local replacement and can never be stored here.
 
-use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::glue::GlueSpec;
@@ -54,73 +53,60 @@ pub enum ShipoutTokenField {
 
 /// Borrow-only coordinate for a shipout source node whose non-token payload
 /// must be interpreted in place.
-pub struct ShipoutNodeSource<G> {
+pub struct ShipoutNodeSource {
     pub(crate) list: ShipoutListId,
     pub(crate) index: usize,
-    _generation: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Clone for ShipoutNodeSource<G> {
+impl Clone for ShipoutNodeSource {
     fn clone(&self) -> Self {
         Self {
             list: self.list.clone(),
             index: self.index,
-            _generation: PhantomData,
         }
     }
 }
 
-impl<G> core::fmt::Debug for ShipoutNodeSource<G> {
+impl core::fmt::Debug for ShipoutNodeSource {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("ShipoutNodeSource(..)")
     }
 }
 
-impl<G> ShipoutNodeSource<G> {
+impl ShipoutNodeSource {
     #[must_use]
     pub fn new(list: ShipoutListId, index: usize) -> Self {
-        Self {
-            list,
-            index,
-            _generation: PhantomData,
-        }
+        Self { list, index }
     }
 }
 
-/// Generation-branded token input retained across deferred replay.
-pub struct ShipoutTokenSource<G> {
+/// Token input retained across deferred replay.
+pub struct ShipoutTokenSource {
     pub(crate) list: ShipoutListId,
     pub(crate) index: usize,
     pub(crate) field: ShipoutTokenField,
-    _generation: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Clone for ShipoutTokenSource<G> {
+impl Clone for ShipoutTokenSource {
     fn clone(&self) -> Self {
         Self {
             list: self.list.clone(),
             index: self.index,
             field: self.field,
-            _generation: PhantomData,
         }
     }
 }
 
-impl<G> core::fmt::Debug for ShipoutTokenSource<G> {
+impl core::fmt::Debug for ShipoutTokenSource {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("ShipoutTokenSource(..)")
     }
 }
 
-impl<G> ShipoutTokenSource<G> {
+impl ShipoutTokenSource {
     #[must_use]
     pub fn new(list: ShipoutListId, index: usize, field: ShipoutTokenField) -> Self {
-        Self {
-            list,
-            index,
-            field,
-            _generation: PhantomData,
-        }
+        Self { list, index, field }
     }
 }
 
@@ -131,21 +117,19 @@ pub(crate) struct ShipoutScratchMark {
     active_rows: u32,
 }
 
-struct ShipoutScratchRow<G> {
+struct ShipoutScratchRow {
     serial: u64,
     nodes: Vec<ShipoutScratchNode>,
-    _generation: PhantomData<fn(&G) -> &G>,
 }
 
 /// One generation-owned lane whose physical rows remain at warmed high water.
-pub(crate) struct ShipoutScratchArena<G> {
+pub(crate) struct ShipoutScratchArena {
     owner: u64,
     active_rows: usize,
-    rows: Vec<ShipoutScratchRow<G>>,
-    _generation: PhantomData<fn(&G) -> &G>,
+    rows: Vec<ShipoutScratchRow>,
 }
 
-impl<G> Default for ShipoutScratchArena<G> {
+impl Default for ShipoutScratchArena {
     fn default() -> Self {
         let owner = NEXT_SHIPOUT_SCRATCH_OWNER.fetch_add(1, Ordering::Relaxed);
         assert_ne!(owner, 0, "shipout scratch owner identity exhausted");
@@ -153,12 +137,11 @@ impl<G> Default for ShipoutScratchArena<G> {
             owner,
             active_rows: 0,
             rows: Vec::new(),
-            _generation: PhantomData,
         }
     }
 }
 
-impl<G> ShipoutScratchArena<G> {
+impl ShipoutScratchArena {
     pub(crate) fn mark(&self) -> ShipoutScratchMark {
         ShipoutScratchMark {
             owner: self.owner,
@@ -184,7 +167,6 @@ impl<G> ShipoutScratchArena<G> {
             self.rows.push(ShipoutScratchRow {
                 serial: 0,
                 nodes: Vec::new(),
-                _generation: PhantomData,
             });
         }
         let row = &mut self.rows[index];

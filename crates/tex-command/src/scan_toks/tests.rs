@@ -568,8 +568,8 @@ fn mixed_scan_workload(rounds: usize) -> Vec<Token> {
 }
 
 #[cfg(feature = "profiling")]
-fn run_mixed_scan_workload<G>(
-    processor: &mut crate::CommandProcessor<'_, '_, G>,
+fn run_mixed_scan_workload(
+    processor: &mut crate::CommandProcessor<'_, '_>,
     owner: tex_state::interner::Symbol,
     rounds: usize,
 ) {
@@ -1150,8 +1150,8 @@ fn batched_definition_runs_match_scalar_collection_from_resident_sources() {
     impl crate::CommandObserver for Observer {
         fn committed(&mut self, _: crate::CommandObservation) {}
     }
-    fn install<G>(
-        universe: &mut tex_state::Universe<G>,
+    fn install(
+        universe: &mut tex_state::Universe,
         name: &str,
         parameters: &[Token],
         replacement: &[Token],

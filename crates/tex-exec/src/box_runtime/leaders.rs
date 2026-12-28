@@ -35,8 +35,8 @@ pub(crate) fn leader_glue_kind(primitive: UnexpandablePrimitive) -> GlueKind {
     }
 }
 
-pub(crate) fn take_register_payload<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn take_register_payload(
+    stores: &mut CommandContext<'_>,
     index: u16,
     copy: bool,
 ) -> Option<LeaderPayload> {
@@ -57,9 +57,9 @@ pub(crate) fn take_register_payload<G>(
 }
 
 #[allow(clippy::too_many_arguments)] // Leader contribution keeps mode, glue, fuel, and diagnostics independent.
-pub(crate) fn append_leader_contribution<G>(
+pub(crate) fn append_leader_contribution(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     kind: GlueKind,
     payload: LeaderPayload,

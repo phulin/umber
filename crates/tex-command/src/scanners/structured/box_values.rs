@@ -194,7 +194,7 @@ pub struct ScannedRuleSpec {
 // Assignment delivery is an allocation-free handoff consumed immediately;
 // boxing it would put a heap allocation in ordinary accent lookahead.
 #[allow(clippy::large_enum_variant)]
-pub enum ScannedAccentBase<G> {
+pub enum ScannedAccentBase {
     /// §1124's `letter`, `other_char`, `char_given`, or `char_num` base.
     Character {
         character: u8,
@@ -202,7 +202,7 @@ pub enum ScannedAccentBase<G> {
     },
     /// §1270's `prefixed_command`: the delivered assignment the executor must
     /// run before the lookahead continues.
-    Assignment(CurrentCommand<G>),
+    Assignment(CurrentCommand),
     /// §1124's `else back_input`, already performed, or end of input. Either
     /// way §1123 appends the accent by itself.
     Missing,

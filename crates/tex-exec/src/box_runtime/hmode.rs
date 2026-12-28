@@ -14,9 +14,9 @@ use tex_state::token::OriginId;
 use crate::mode::{PendingHChar, PendingHRunChar};
 use crate::{ExecError, Mode, ModeNest};
 
-pub(crate) fn append_character_with_fuel<G>(
+pub(crate) fn append_character_with_fuel(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     ch: char,
     origin: OriginId,
@@ -48,13 +48,13 @@ pub(crate) struct CharacterRunAppend {
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)] // Candidate classification keeps source, font, and list state explicit.
-fn classify_character_run_candidate<G>(
+fn classify_character_run_candidate(
     run: &tex_command::BorrowedSourceCharacterRun<'_>,
     index: usize,
     font: FontId,
     font_is_ltr_shaping: bool,
     false_boundary: Option<u8>,
-    stores: &CommandContext<'_, G>,
+    stores: &CommandContext<'_>,
     pending_script: &mut Option<tex_fonts::Script>,
     continue_run: &mut bool,
     space_factor: &mut i32,
@@ -121,9 +121,9 @@ fn classify_character_run_candidate<G>(
 /// The source bytes remain borrowed throughout admission; only the existing
 /// `PendingHRun` vector receives accepted semantic characters. The processor
 /// charges fuel once for the accepted prefix after this callback returns.
-pub(crate) fn append_character_run_with_fuel<G>(
+pub(crate) fn append_character_run_with_fuel(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     run: tex_command::BorrowedSourceCharacterRun<'_>,
     _etex_extended: bool,
@@ -247,9 +247,9 @@ pub(crate) fn append_character_run_with_fuel<G>(
 
 /// Appends an ordinary space from main control after horizontal
 /// mode has been selected by TeX82 §1095.
-pub(crate) fn append_space_with_fuel<G>(
+pub(crate) fn append_space_with_fuel(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
@@ -261,9 +261,9 @@ pub(crate) fn append_space_with_fuel<G>(
     append_space_after_flush(nest, stores)
 }
 
-pub(crate) fn flush_pending_hchars<G>(
+pub(crate) fn flush_pending_hchars(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
@@ -278,9 +278,9 @@ pub(crate) fn flush_pending_hchars<G>(
     )
 }
 
-pub(crate) fn flush_pending_hchars_with_fuel<G>(
+pub(crate) fn flush_pending_hchars_with_fuel(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
@@ -290,9 +290,9 @@ pub(crate) fn flush_pending_hchars_with_fuel<G>(
 /// Flushes the active TeX82 §1038 character run after its lookahead consumed
 /// `\noboundary`. This suppresses only the right boundary; a separate flag on
 /// the list records §1030's left-boundary cancellation before a new run.
-pub(crate) fn flush_pending_hchars_without_right_boundary<G>(
+pub(crate) fn flush_pending_hchars_without_right_boundary(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
@@ -321,9 +321,9 @@ pub(crate) fn flush_pending_hchars_without_right_boundary<G>(
 /// Flushing here is also what keeps §1034's ligature and kerning boundaries
 /// right: a whatsit ends the word, so the characters on either side of it
 /// belong to two runs and must not ligature across it.
-pub(crate) fn append_whatsit<G>(
+pub(crate) fn append_whatsit(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
     whatsit: tex_state::node::Whatsit,
@@ -346,9 +346,9 @@ pub(crate) fn append_whatsit<G>(
 /// frozen, or otherwise detached list. Non-commit barriers can still call
 /// [`flush_pending_hchars`] directly when TeX needs the run materialized but
 /// must keep the mode level open.
-pub(crate) fn commit_current_list<G>(
+pub(crate) fn commit_current_list(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<crate::mode::ModeLevelSummary, ExecError> {
@@ -356,9 +356,9 @@ pub(crate) fn commit_current_list<G>(
     nest.pop()
 }
 
-pub(crate) fn flush_pending_hchar_run_with_fuel<G>(
+pub(crate) fn flush_pending_hchar_run_with_fuel(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     insert_hyphen_discs: bool,
     suppress_right_boundary: bool,
@@ -420,8 +420,8 @@ pub(crate) fn flush_pending_hchar_run_with_fuel<G>(
     Ok(())
 }
 
-fn prepare_candidate_positions_for_chars<G>(
-    stores: &CommandContext<'_, G>,
+fn prepare_candidate_positions_for_chars(
+    stores: &CommandContext<'_>,
     language: u8,
     chars: &[PendingHChar],
     left: usize,
@@ -468,9 +468,9 @@ fn prepare_candidate_positions_for_chars<G>(
     );
 }
 
-pub(crate) fn append_space_after_flush<G>(
+pub(crate) fn append_space_after_flush(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
 ) -> Result<(), ExecError> {
     let configuration = stores.pdf_font_configuration();
     let sf = if configuration.adjusts_interword_glue() {
@@ -501,9 +501,9 @@ pub(crate) fn append_space_after_flush<G>(
 /// `space_factor=1000` and otherwise scales the glue through `app_space`
 /// (§1042). Scanner fronts and main control share this typed
 /// mode-switch-then-append operation.
-pub(crate) fn append_control_space_glue_after_flush<G>(
+pub(crate) fn append_control_space_glue_after_flush(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
 ) -> Result<(), ExecError> {
     let (mut spec, kind) = space_skip_or_font_space(stores, 1000);
     if stores.pdf_font_configuration().adjusts_interword_glue() {
@@ -524,9 +524,9 @@ pub(crate) fn append_control_space_glue_after_flush<G>(
 /// Appends the explicit `\ ` control-space glue from main control
 /// after TeX82 §1090's vertical-mode paragraph start (if any) has already run.
 /// Mirrors `append_canonical_space`'s split from `append_space` above.
-pub(crate) fn append_control_space_with_fuel<G>(
+pub(crate) fn append_control_space_with_fuel(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
@@ -543,13 +543,13 @@ pub(crate) fn append_control_space_with_fuel<G>(
 /// ligature run or pdfTeX interword-glue adjustment to consider -- those are
 /// exclusively horizontal-list concerns. Callers push the returned spec
 /// directly onto the current (math) list.
-pub(crate) fn control_space_glue_spec<G>(stores: &CommandContext<'_, G>) -> GlueSpec {
+pub(crate) fn control_space_glue_spec(stores: &CommandContext<'_>) -> GlueSpec {
     space_skip_or_font_space(stores, 1000).0
 }
 
-pub(crate) fn append_hchar_with_fuel<G>(
+pub(crate) fn append_hchar_with_fuel(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     ch: char,
     origin: OriginId,
@@ -636,7 +636,7 @@ pub(crate) const fn norm_min(value: i32) -> u8 {
 ///
 /// The hyphen minima travel with `clang` in Umber's typed mode-list state so
 /// the first §1376 `fix_language` node can retain the complete prior context.
-pub(crate) fn current_hyphen_context<G>(stores: &CommandContext<'_, G>) -> (u8, u8, u8) {
+pub(crate) fn current_hyphen_context(stores: &CommandContext<'_>) -> (u8, u8, u8) {
     (
         u8::try_from(stores.int_param(IntParam::LANGUAGE)).unwrap_or(0),
         norm_min(stores.int_param(IntParam::LEFT_HYPHEN_MIN)),
@@ -644,9 +644,9 @@ pub(crate) fn current_hyphen_context<G>(stores: &CommandContext<'_, G>) -> (u8, 
     )
 }
 
-pub(crate) fn indent_in_hmode<G>(
+pub(crate) fn indent_in_hmode(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     indent: bool,
     fuel: &mut tex_command::CommandFuel,
@@ -654,7 +654,7 @@ pub(crate) fn indent_in_hmode<G>(
     if !indent {
         return Ok(());
     }
-    fn make_indent_box<G>(stores: &mut CommandContext<'_, G>) -> Node {
+    fn make_indent_box(stores: &mut CommandContext<'_>) -> Node {
         let children = tex_state::page_node_arena::PageListId::empty();
         Node::HList(BoxNode::new(BoxNodeFields {
             width: stores.dimen_param(tex_state::env::banks::DimenParam::PAR_INDENT),
@@ -687,9 +687,9 @@ pub(crate) fn indent_in_hmode<G>(
     Ok(())
 }
 
-pub(crate) fn fix_hyphen_language_with_fuel<G>(
+pub(crate) fn fix_hyphen_language_with_fuel(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     mode: Mode,
     fuel: &mut tex_command::CommandFuel,
@@ -723,9 +723,9 @@ pub(crate) fn fix_hyphen_language_with_fuel<G>(
     Ok(())
 }
 
-pub(crate) fn append_pending_hchar<G>(
+pub(crate) fn append_pending_hchar(
     list: &mut crate::mode::ModeListMutation<'_>,
-    _stores: &mut CommandContext<'_, G>,
+    _stores: &mut CommandContext<'_>,
     _mode: Mode,
     font: FontId,
     font_is_ltr_shaping: bool,
@@ -773,7 +773,7 @@ pub(crate) fn is_supported_script(script: tex_fonts::Script) -> bool {
     )
 }
 
-pub(crate) fn is_ltr_shaping_font<G>(stores: &CommandContext<'_, G>, font: FontId) -> bool {
+pub(crate) fn is_ltr_shaping_font(stores: &CommandContext<'_>, font: FontId) -> bool {
     stores.font_is_left_to_right_shaping(font)
 }
 
@@ -784,25 +784,25 @@ pub(crate) fn is_ltr_shaping_font<G>(stores: &CommandContext<'_, G>, font: FontI
 /// use the same sink contract while replaying child lists against their
 /// move-only TFM tape.
 pub(crate) trait FinalHNodeSink {
-    fn glyph<G>(&mut self, stores: &mut CommandContext<'_, G>, glyph: PendingHRunChar);
+    fn glyph(&mut self, stores: &mut CommandContext<'_>, glyph: PendingHRunChar);
 
     /// Consumes one move-only TFM cell while it is still attached to the
     /// reconstitution tape.  The default path writes the resident record
     /// directly from the borrowed provenance span.  A streaming hyphenation
     /// cursor can override this hook to suspend the output at a source
     /// boundary and replay a child list against the same tape.
-    fn glyph_cell<G>(
+    fn glyph_cell(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         glyph: LigatureGlyphCell,
         source: &[LigatureSourceEntry],
     ) {
         self.glyph(stores, glyph.into_pending(source));
     }
 
-    fn glyph_cell_with_work<G>(
+    fn glyph_cell_with_work(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         _current: usize,
         glyph: LigatureGlyphCell,
         work: &mut LigatureWorkList,
@@ -814,12 +814,12 @@ pub(crate) trait FinalHNodeSink {
         Ok(())
     }
 
-    fn kern<G>(&mut self, stores: &mut CommandContext<'_, G>, amount: Scaled, kind: KernKind);
+    fn kern(&mut self, stores: &mut CommandContext<'_>, amount: Scaled, kind: KernKind);
 
     #[allow(clippy::too_many_arguments)] // The callback carries the live TFM cell and diagnostic/fuel state.
-    fn kern_with_work<G>(
+    fn kern_with_work(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         _current: usize,
         amount: Scaled,
         kind: KernKind,
@@ -831,11 +831,11 @@ pub(crate) trait FinalHNodeSink {
         Ok(())
     }
 
-    fn explicit_hyphen_disc<G>(&mut self, stores: &mut CommandContext<'_, G>);
+    fn explicit_hyphen_disc(&mut self, stores: &mut CommandContext<'_>);
 
-    fn discretionary<G>(
+    fn discretionary(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         kind: DiscKind,
         pre: tex_state::page_node_arena::PageListId,
         post: tex_state::page_node_arena::PageListId,
@@ -849,7 +849,7 @@ pub(crate) struct PageNodeSink<'a> {
 }
 
 impl FinalHNodeSink for PageNodeSink<'_> {
-    fn glyph<G>(&mut self, stores: &mut CommandContext<'_, G>, glyph: PendingHRunChar) {
+    fn glyph(&mut self, stores: &mut CommandContext<'_>, glyph: PendingHRunChar) {
         stores.construct_page_active_list(self.output, |destination| {
             if glyph.ligature_present {
                 let origins_empty = glyph.origins.is_empty();
@@ -880,9 +880,9 @@ impl FinalHNodeSink for PageNodeSink<'_> {
         });
     }
 
-    fn glyph_cell<G>(
+    fn glyph_cell(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         glyph: LigatureGlyphCell,
         source: &[LigatureSourceEntry],
     ) {
@@ -907,13 +907,13 @@ impl FinalHNodeSink for PageNodeSink<'_> {
         });
     }
 
-    fn kern<G>(&mut self, stores: &mut CommandContext<'_, G>, amount: Scaled, kind: KernKind) {
+    fn kern(&mut self, stores: &mut CommandContext<'_>, amount: Scaled, kind: KernKind) {
         stores.construct_page_active_list(self.output, |destination| {
             destination.kern(amount, kind);
         });
     }
 
-    fn explicit_hyphen_disc<G>(&mut self, stores: &mut CommandContext<'_, G>) {
+    fn explicit_hyphen_disc(&mut self, stores: &mut CommandContext<'_>) {
         let empty = tex_state::page_node_arena::PageListId::empty();
         self.discretionary(
             stores,
@@ -925,9 +925,9 @@ impl FinalHNodeSink for PageNodeSink<'_> {
         );
     }
 
-    fn discretionary<G>(
+    fn discretionary(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         kind: DiscKind,
         pre: tex_state::page_node_arena::PageListId,
         post: tex_state::page_node_arena::PageListId,
@@ -940,8 +940,8 @@ impl FinalHNodeSink for PageNodeSink<'_> {
     }
 }
 
-fn shape_open_type_chars_into<G>(
-    stores: &mut CommandContext<'_, G>,
+fn shape_open_type_chars_into(
+    stores: &mut CommandContext<'_>,
     chars: &[crate::mode::PendingHChar],
     scratch: &mut OpenTypeShapingScratch,
     sink: &mut impl FinalHNodeSink,
@@ -998,8 +998,8 @@ impl HorizontalFlushScratch {
     }
 }
 
-fn plan_open_type_adjustments<G>(
-    stores: &CommandContext<'_, G>,
+fn plan_open_type_adjustments(
+    stores: &CommandContext<'_>,
     chars: &[crate::mode::PendingHChar],
     scratch: &mut OpenTypeShapingScratch,
 ) {
@@ -1195,9 +1195,9 @@ struct OpenTypeSourceWalk<'a> {
 }
 
 impl OpenTypeSourceWalk<'_> {
-    fn visit_node<G>(
+    fn visit_node(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         source: &tex_state::page_node_arena::PageListId,
         index: usize,
         observed: OpenTypeSourceNode,
@@ -1249,7 +1249,7 @@ impl OpenTypeSourceWalk<'_> {
         }
     }
 
-    fn flush_run<G>(&mut self, stores: &mut CommandContext<'_, G>, end: usize) {
+    fn flush_run(&mut self, stores: &mut CommandContext<'_>, end: usize) {
         let chars = std::mem::take(&mut self.shaping.source_chars);
         {
             plan_open_type_adjustments(stores, &chars, self.shaping);
@@ -1272,8 +1272,8 @@ impl OpenTypeSourceWalk<'_> {
     }
 }
 
-pub(crate) fn reshape_open_type_runs_list<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn reshape_open_type_runs_list(
+    stores: &mut CommandContext<'_>,
     source: tex_state::page_node_arena::PageListId,
     shaping: &mut OpenTypeShapingScratch,
 ) -> tex_state::page_node_arena::PageListId {
@@ -1359,8 +1359,8 @@ pub(crate) struct LigatureGlyphCell {
 }
 
 impl LigatureGlyphCell {
-    fn new<G>(
-        stores: &CommandContext<'_, G>,
+    fn new(
+        stores: &CommandContext<'_>,
         font: FontId,
         ch: char,
         provenance: ProvenanceSpan,
@@ -1778,8 +1778,8 @@ impl Drop for LigatureWorkReset<'_> {
 /// The storage is cleared even when bounded fuel rejects the run, so retaining
 /// its capacity cannot retain semantic glyph state across a retry.
 #[allow(clippy::too_many_arguments)] // TeX's ligature machine keeps boundary, diagnostics, fuel, and sink explicit.
-pub(crate) fn run_tfm_ligature_machine_with_work<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn run_tfm_ligature_machine_with_work(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     source: &[crate::mode::PendingHChar],
     no_left_boundary: bool,
@@ -1808,8 +1808,8 @@ pub(crate) fn run_tfm_ligature_machine_with_work<G>(
 /// failure, so one warm `HorizontalFlushScratch` remains the sole temporary
 /// owner for all branch replays.
 #[allow(clippy::too_many_arguments)] // TeX's replay keeps branch, diagnostics, fuel, tape, and sink explicit.
-pub(crate) fn run_tfm_ligature_machine_nested_with_work<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn run_tfm_ligature_machine_nested_with_work(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     source: &[crate::mode::PendingHChar],
     no_left_boundary: bool,
@@ -1834,8 +1834,8 @@ pub(crate) fn run_tfm_ligature_machine_nested_with_work<G>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_tfm_ligature_machine_with_work_mode<G>(
-    stores: &mut CommandContext<'_, G>,
+fn run_tfm_ligature_machine_with_work_mode(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     source: &[crate::mode::PendingHChar],
     no_left_boundary: bool,
@@ -2125,8 +2125,8 @@ fn run_tfm_ligature_machine_with_work_mode<G>(
     Ok(())
 }
 
-fn auto_kern_values<G>(
-    stores: &CommandContext<'_, G>,
+fn auto_kern_values(
+    stores: &CommandContext<'_>,
     font: FontId,
     code: Option<u8>,
 ) -> (Scaled, Scaled) {
@@ -2156,8 +2156,8 @@ fn auto_kern_values<G>(
     (leading, trailing)
 }
 
-fn literal_hyphen_disc_enabled_source<G>(
-    stores: &mut CommandContext<'_, G>,
+fn literal_hyphen_disc_enabled_source(
+    stores: &mut CommandContext<'_>,
     current: &LigatureGlyphCell,
     source_last: Option<char>,
     enabled: bool,
@@ -2170,8 +2170,8 @@ pub(crate) fn add_scaled(left: Scaled, right: Scaled) -> Scaled {
         .expect("pdfTeX inter-character kern adjustment fits Scaled")
 }
 
-pub(crate) fn adjust_interword_glue<G>(
-    stores: &CommandContext<'_, G>,
+pub(crate) fn adjust_interword_glue(
+    stores: &CommandContext<'_>,
     nodes: tex_state::node_view::NodeCursor<'_>,
     spec: &mut GlueSpec,
 ) {
@@ -2222,11 +2222,7 @@ pub(crate) fn adjust_interword_glue<G>(
         .expect("pdfTeX interword shrink adjustment fits Scaled");
 }
 
-pub(crate) fn scaled_font_code<G>(
-    stores: &CommandContext<'_, G>,
-    font: FontId,
-    code: i32,
-) -> Scaled {
+pub(crate) fn scaled_font_code(stores: &CommandContext<'_>, font: FontId, code: i32) -> Scaled {
     let product = i64::from(stores.font_parameter(font, 6).raw()) * i64::from(code);
     let rounded = if product >= 0 {
         (product + 500) / 1000
@@ -2240,15 +2236,15 @@ pub(crate) fn scaled_font_code<G>(
     }))
 }
 
-pub(crate) fn update_space_factor<G>(
+pub(crate) fn update_space_factor(
     list: &mut crate::mode::ModeListMutation<'_>,
-    stores: &CommandContext<'_, G>,
+    stores: &CommandContext<'_>,
     ch: char,
 ) {
     list.set_space_factor(next_space_factor(list.space_factor(), stores, ch));
 }
 
-pub(crate) fn next_space_factor<G>(current: i32, stores: &CommandContext<'_, G>, ch: char) -> i32 {
+pub(crate) fn next_space_factor(current: i32, stores: &CommandContext<'_>, ch: char) -> i32 {
     let sf = i32::from(stores.sfcode(ch));
     if sf == 0 {
         return current;
@@ -2260,8 +2256,8 @@ pub(crate) fn next_space_factor<G>(current: i32, stores: &CommandContext<'_, G>,
     }
 }
 
-pub(crate) fn interword_glue<G>(
-    stores: &CommandContext<'_, G>,
+pub(crate) fn interword_glue(
+    stores: &CommandContext<'_>,
     space_factor: i32,
 ) -> (GlueSpec, GlueKind) {
     let xspace = stores
@@ -2274,8 +2270,8 @@ pub(crate) fn interword_glue<G>(
     space_skip_or_font_space(stores, space_factor)
 }
 
-pub(crate) fn space_skip_or_font_space<G>(
-    stores: &CommandContext<'_, G>,
+pub(crate) fn space_skip_or_font_space(
+    stores: &CommandContext<'_>,
     space_factor: i32,
 ) -> (GlueSpec, GlueKind) {
     let override_spec = stores
@@ -2351,9 +2347,9 @@ pub(crate) fn fixed_infinite_glue(primitive: UnexpandablePrimitive) -> GlueSpec 
     }
 }
 
-pub(crate) fn append_italic_correction_with_fuel<G>(
+pub(crate) fn append_italic_correction_with_fuel(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {

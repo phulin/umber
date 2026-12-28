@@ -13,8 +13,6 @@ use crate::{DetachedFormatImage, FormatError, Universe, UniverseError, World};
 
 static NEXT_RETAINED_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-pub(crate) enum PhysicalGenerationCoordinate {}
-
 /// An operation admitted against an opaque retained generation.
 ///
 /// Implementations must work for every coordinate and return a
@@ -23,7 +21,7 @@ pub(crate) enum PhysicalGenerationCoordinate {}
 pub trait RetainedStateOperation {
     type Output;
 
-    fn run<G: 'static>(self, admitted: RetainedStateAdmission<'_, G>) -> Self::Output;
+    fn run(self, admitted: RetainedStateAdmission<'_>) -> Self::Output;
 }
 
 /// Atomic constructor for one destination generation derived from an
@@ -33,10 +31,10 @@ pub trait RetainedStateForkOperation {
     type Output;
     type Error;
 
-    fn run<G: 'static>(
+    fn run(
         self,
-        source: RetainedStateAdmission<'_, G>,
-    ) -> Result<RetainedStateForkBuild<G, Self::Output>, Self::Error>;
+        source: RetainedStateAdmission<'_>,
+    ) -> Result<RetainedStateForkBuild<Self::Output>, Self::Error>;
 }
 
 /// One typed sidecar settlement while the accepted/current pair remains under
@@ -45,24 +43,24 @@ pub trait RetainedStateForkOperation {
 pub trait RetainedStateCandidateOperation {
     type Output;
 
-    fn run<G: 'static>(
+    fn run(
         self,
-        source: RetainedStateAdmission<'_, G>,
-        candidate: RetainedStateAdmission<'_, G>,
+        source: RetainedStateAdmission<'_>,
+        candidate: RetainedStateAdmission<'_>,
     ) -> Self::Output;
 }
 
 /// Fully prepared destination aggregate awaiting physical-slot publication.
 #[doc(hidden)]
-pub struct RetainedStateForkBuild<G, T> {
-    universe: Universe<G>,
+pub struct RetainedStateForkBuild<T> {
+    universe: Universe,
     attachment: Box<dyn Any>,
     output: T,
 }
 
-impl<G, T> RetainedStateForkBuild<G, T> {
+impl<T> RetainedStateForkBuild<T> {
     #[doc(hidden)]
-    pub fn new(universe: Universe<G>, attachment: Box<dyn Any>, output: T) -> Self {
+    pub fn new(universe: Universe, attachment: Box<dyn Any>, output: T) -> Self {
         Self {
             universe,
             attachment,
@@ -70,7 +68,7 @@ impl<G, T> RetainedStateForkBuild<G, T> {
         }
     }
 
-    fn into_parts(self) -> (Universe<G>, Box<dyn Any>, T) {
+    fn into_parts(self) -> (Universe, Box<dyn Any>, T) {
         (self.universe, self.attachment, self.output)
     }
 }
@@ -83,14 +81,14 @@ pub enum RetainedStateForkError<E> {
 }
 
 /// Branded mutable admission of one physical generation and its sidecars.
-pub struct RetainedStateAdmission<'a, G> {
+pub struct RetainedStateAdmission<'a> {
     incarnation: u64,
-    universe: &'a mut Universe<G>,
+    universe: &'a mut Universe,
     attachment: &'a mut Option<Box<dyn Any>>,
 }
 
-impl<G: 'static> RetainedStateAdmission<'_, G> {
-    pub fn universe(&mut self) -> &mut Universe<G> {
+impl RetainedStateAdmission<'_> {
+    pub fn universe(&mut self) -> &mut Universe {
         self.universe
     }
 
@@ -153,7 +151,7 @@ impl<G: 'static> RetainedStateAdmission<'_, G> {
     pub fn universe_and_attachment_mut<T: 'static>(
         &mut self,
         key: &RetainedAttachmentKey,
-    ) -> Result<(&mut Universe<G>, &mut T), RetainedStateAccessError> {
+    ) -> Result<(&mut Universe, &mut T), RetainedStateAccessError> {
         if key.incarnation != self.incarnation {
             return Err(RetainedStateAccessError::ForeignGeneration);
         }
@@ -202,7 +200,7 @@ pub struct RetainedStateRetirement {
 /// only through a universally generic operation.
 pub(crate) struct PhysicalStateGeneration {
     incarnation: u64,
-    pub(crate) universe: Universe<PhysicalGenerationCoordinate>,
+    pub(crate) universe: Universe,
     attachment: Option<Box<dyn Any>>,
     #[cfg(feature = "profiling")]
     _profiling_lifetime: crate::measurement::RetainedGenerationLifetime,
@@ -246,7 +244,7 @@ impl<'store> RetainedStateGeneration<'store> {
         let interner = store.epoch().lease()?;
         let meaning_capacity = usize::try_from(interner.physical_slot_capacity())
             .expect("interner Symbol capacity fits native usize");
-        let generation = Generation::<PhysicalGenerationCoordinate>::new();
+        let generation = Generation::new();
         let core = StateCore::new_with_meaning_capacity(generation, meaning_capacity)
             .map_err(|_| SessionEpochError::Retired)?;
         let mut universe = Universe::new(interner, core);
@@ -302,7 +300,7 @@ impl<'store> RetainedStateGeneration<'store> {
         let interner = store.epoch().lease().map_err(|error| {
             FormatError::InvalidState(format!("session epoch is not available: {error:?}"))
         })?;
-        let generation = Generation::<PhysicalGenerationCoordinate>::new();
+        let generation = Generation::new();
         let mut universe = crate::format::materialize_retained_format(
             interner,
             generation,
@@ -346,7 +344,7 @@ impl<'store> RetainedStateGeneration<'store> {
         let interner = self.store.epoch().lease().map_err(|error| {
             FormatError::InvalidState(format!("session epoch is not available: {error:?}"))
         })?;
-        let generation = Generation::<PhysicalGenerationCoordinate>::new();
+        let generation = Generation::new();
         let mut universe = crate::format::materialize_retained_format(
             interner,
             generation,
@@ -394,7 +392,7 @@ impl<'store> RetainedStateGeneration<'store> {
             .with_generation_mut(key, |physical| {
                 physical.universe.admit_session_epoch(interner);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    operation.run::<PhysicalGenerationCoordinate>(RetainedStateAdmission {
+                    operation.run(RetainedStateAdmission {
                         incarnation: physical.incarnation,
                         universe: &mut physical.universe,
                         attachment: &mut physical.attachment,
@@ -437,7 +435,7 @@ impl<'store> RetainedStateGeneration<'store> {
         let built = self
             .store
             .with_generation_mut(key, |physical| {
-                operation.run::<PhysicalGenerationCoordinate>(RetainedStateAdmission {
+                operation.run(RetainedStateAdmission {
                     incarnation: physical.incarnation,
                     universe: &mut physical.universe,
                     attachment: &mut physical.attachment,
@@ -668,12 +666,12 @@ mod tests {
     impl RetainedStateOperation for Attach {
         type Output = RetainedAttachmentKey;
 
-        fn run<G: 'static>(self, mut admitted: RetainedStateAdmission<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: RetainedStateAdmission<'_>) -> Self::Output {
             let tokens = admitted
                 .universe()
                 .allocate_token_list(&[])
                 .expect("allocate retained root");
-            admitted.attach::<(&'static str, crate::TokenListId<G>)>((self.0, tokens))
+            admitted.attach::<(&'static str, crate::TokenListId)>((self.0, tokens))
         }
     }
 
@@ -682,9 +680,9 @@ mod tests {
     impl RetainedStateOperation for Read<'_> {
         type Output = Result<&'static str, RetainedStateAccessError>;
 
-        fn run<G: 'static>(self, mut admitted: RetainedStateAdmission<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: RetainedStateAdmission<'_>) -> Self::Output {
             admitted
-                .attachment_mut::<(&'static str, crate::TokenListId<G>)>(self.0)
+                .attachment_mut::<(&'static str, crate::TokenListId)>(self.0)
                 .map(|attachment| attachment.0)
         }
     }
@@ -694,7 +692,7 @@ mod tests {
     impl RetainedStateOperation for InternKnown {
         type Output = u32;
 
-        fn run<G: 'static>(self, mut admitted: RetainedStateAdmission<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: RetainedStateAdmission<'_>) -> Self::Output {
             admitted
                 .universe()
                 .intern("session-known")
@@ -707,9 +705,9 @@ mod tests {
     struct AdmitKnown;
 
     impl RetainedStateOperation for AdmitKnown {
-        type Output = (u32, crate::ResolvedMeaning<()>);
+        type Output = (u32, crate::ResolvedMeaning);
 
-        fn run<G: 'static>(self, mut admitted: RetainedStateAdmission<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: RetainedStateAdmission<'_>) -> Self::Output {
             let mut context = admitted.universe().command_context().expect("context");
             let symbol = context
                 .known_control_sequence("session-known")

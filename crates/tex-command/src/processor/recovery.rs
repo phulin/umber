@@ -14,14 +14,14 @@ use crate::observation::{
 
 use super::CommandProcessor;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Captures a complete command-neutral site for an error that is being
     /// queued by the executor while the delivered command is still live.
     /// Scanner callers use the two lower-level steps separately when TeX
     /// backs the command up between capture and report completion.
     pub fn current_diagnostic_site(
         &mut self,
-        command: Option<&crate::CurrentCommand<G>>,
+        command: Option<&crate::CurrentCommand>,
     ) -> tex_state::diagnostic::DiagnosticSite {
         self.complete_diagnostic_site(self.capture_diagnostic_site(command))
     }
@@ -31,7 +31,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// context borrow crosses the report queue.
     pub fn capture_diagnostic_site(
         &self,
-        command: Option<&crate::CurrentCommand<G>>,
+        command: Option<&crate::CurrentCommand>,
     ) -> tex_state::diagnostic::DiagnosticSite {
         let (command_name, command_operand, observed_token, origin) =
             command.map_or((None, None, None, None), |command| {
@@ -66,7 +66,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// before a recovery path materializes or backs it up.
     pub(crate) fn capture_hot_diagnostic_site(
         &self,
-        command: &crate::command::HotCommand<G>,
+        command: &crate::command::HotCommand,
     ) -> tex_state::diagnostic::DiagnosticSite {
         self.capture_spelled_diagnostic_site(
             command.identity(),
@@ -84,7 +84,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         identity: crate::command::CommandIdentity,
         spelling: TracedTokenWord,
         control_sequence: Option<tex_state::interner::Symbol>,
-        meaning: tex_state::meaning::ResolvedMeaning<G>,
+        meaning: tex_state::meaning::ResolvedMeaning,
     ) -> tex_state::diagnostic::DiagnosticSite {
         let (name, operand) = crate::observation::canonical_delivery_identity_for_profile(
             self.command.profile(),
@@ -202,7 +202,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// `align_error` from `main_control`, not from `get_next`.
     pub fn recover_align_error(
         &mut self,
-        command: CurrentCommand<G>,
+        command: CurrentCommand,
     ) -> Result<Option<Token>, CommandError> {
         let previous = self.command.alignment.align_state;
         if previous.unsigned_abs() > 2 {
@@ -249,7 +249,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// inserted row terminator reaches alignment delivery before brace replay.
     pub fn recover_alignment_closing_brace(
         &mut self,
-        event: AlignmentDeliveryEvent<G>,
+        event: AlignmentDeliveryEvent,
     ) -> Result<(), CommandError> {
         let AlignmentDeliveryEvent::ClosingBrace(command) = event else {
             return Err(CommandError::input_invariant());
@@ -360,7 +360,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// remain here.
     pub fn recover_stop_for_vertical_mode(
         &mut self,
-        command: CurrentCommand<G>,
+        command: CurrentCommand,
     ) -> Result<(), CommandError> {
         self.insert_par_before(command)
     }
@@ -371,13 +371,10 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// control sequence is installed above it with `inserted` ownership.
     /// This is the same raw-input transition as TeX82 §1095's
     /// `head_for_vmode`; only the caller's boundary predicate differs.
-    pub fn insert_partoken_before(
-        &mut self,
-        command: CurrentCommand<G>,
-    ) -> Result<(), CommandError> {
+    pub fn insert_partoken_before(&mut self, command: CurrentCommand) -> Result<(), CommandError> {
         self.insert_par_before(command)
     }
-    fn insert_par_before(&mut self, command: CurrentCommand<G>) -> Result<(), CommandError> {
+    fn insert_par_before(&mut self, command: CurrentCommand) -> Result<(), CommandError> {
         self.back_input(command)?;
         let par = TracedTokenWord::pack(
             Token::Cs(
@@ -444,7 +441,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// inserted" diagnostic text; only the raw input recovery lives here.
     pub fn recover_missing_math_shift(
         &mut self,
-        command: CurrentCommand<G>,
+        command: CurrentCommand,
     ) -> Result<(), CommandError> {
         self.back_input(command)?;
         let dollar_token = Token::Char {
@@ -494,7 +491,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// intervening group.
     pub fn recover_off_save(
         &mut self,
-        command: CurrentCommand<G>,
+        command: CurrentCommand,
         closing: &[Token],
     ) -> Result<(), CommandError> {
         observe!(
@@ -544,13 +541,13 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// The command remains on its existing backup level, which raw input
     /// retires on the following delivery attempt. Keeping the diagnostic here
     /// makes that observer order command-owned just like replay recovery.
-    pub fn report_off_save_bottom_drop(&mut self, command: &CurrentCommand<G>) {
+    pub fn report_off_save_bottom_drop(&mut self, command: &CurrentCommand) {
         self.observe_command_diagnostic("off_save_bottom_drop", command);
     }
     /// Performs TeX82 §1131's end-v instance of [`Self::recover_off_save`].
     pub fn recover_endv_off_save(
         &mut self,
-        command: CurrentCommand<G>,
+        command: CurrentCommand,
         closing: Token,
     ) -> Result<(), CommandError> {
         self.recover_off_save(command, &[closing])
@@ -574,7 +571,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// offending token.
     pub(crate) fn back_error_reporting(
         &mut self,
-        command: CurrentCommand<G>,
+        command: CurrentCommand,
         diagnostic: u64,
         message: String,
         help: &'static [&'static str],

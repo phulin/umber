@@ -3,22 +3,20 @@
 use super::*;
 
 /// Copy-free delivery/retry preparation for one operation.
-pub(super) struct OperationPreparation<G> {
+pub(super) struct OperationPreparation {
     checked_save_stack_words: Option<usize>,
     delivery: Option<OperationDelivery>,
     delivery_status: Option<tex_command::DeliveryStatus>,
     trace_reported: bool,
-    _generation: core::marker::PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> OperationPreparation<G> {
+impl OperationPreparation {
     pub(super) fn new() -> Self {
         Self {
             checked_save_stack_words: None,
             delivery: None,
             delivery_status: None,
             trace_reported: false,
-            _generation: core::marker::PhantomData,
         }
     }
 
@@ -97,13 +95,13 @@ pub(super) struct EffectiveTailFacts {
 /// This provider owns no sampled values. Each trait call reads exactly one
 /// requested fact from the authoritative mode/page state, records the focused
 /// operational counter, and returns before the processor can suspend.
-pub(super) struct ExecutorHostFacts<'episode, G> {
+pub(super) struct ExecutorHostFacts<'episode> {
     pub(super) modes: &'episode ModeNest,
-    pub(super) pdf_ignore_depth: Option<tex_state::PrimitiveHandle<G>>,
+    pub(super) pdf_ignore_depth: Option<tex_state::PrimitiveHandle>,
     pub(super) telemetry: &'episode mut crate::EpisodeTelemetry,
 }
 
-impl<G> tex_command::CommandHostFacts<G> for ExecutorHostFacts<'_, G> {
+impl tex_command::CommandHostFacts for ExecutorHostFacts<'_> {
     fn conditional_state(&mut self) -> tex_command::ConditionalState {
         self.telemetry.record_host_fact_query();
         self.modes.conditional_state()
@@ -130,7 +128,7 @@ impl<G> tex_command::CommandHostFacts<G> for ExecutorHostFacts<'_, G> {
         .then(|| self.modes.current_list().space_factor())
     }
 
-    fn prev_depth(&mut self, stores: &CommandContext<'_, G>) -> Option<Scaled> {
+    fn prev_depth(&mut self, stores: &CommandContext<'_>) -> Option<Scaled> {
         self.telemetry.record_host_fact_query();
         let mode = self.modes.current_mode();
         let ignored_depth = crate::mode::ignored_depth_with_handle(stores, self.pdf_ignore_depth);
@@ -152,7 +150,7 @@ impl<G> tex_command::CommandHostFacts<G> for ExecutorHostFacts<'_, G> {
         Some(self.modes.enclosing_vertical_prev_graf())
     }
 
-    fn last_node(&mut self, stores: &CommandContext<'_, G>) -> Option<tex_command::LastNodeItem> {
+    fn last_node(&mut self, stores: &CommandContext<'_>) -> Option<tex_command::LastNodeItem> {
         self.telemetry.record_host_fact_query();
         let tail = effective_tail_facts(self.modes, stores);
         self.telemetry
@@ -160,7 +158,7 @@ impl<G> tex_command::CommandHostFacts<G> for ExecutorHostFacts<'_, G> {
         tail.last_node
     }
 
-    fn last_node_type(&mut self, stores: &CommandContext<'_, G>) -> i32 {
+    fn last_node_type(&mut self, stores: &CommandContext<'_>) -> i32 {
         self.telemetry.record_host_fact_query();
         let tail = effective_tail_facts(self.modes, stores);
         self.telemetry
@@ -175,10 +173,7 @@ impl<G> tex_command::CommandHostFacts<G> for ExecutorHostFacts<'_, G> {
 /// `is_outer_vertical`/`page_has_last_glue` precedent): contributions move
 /// directly to the page builder, so that list or its swept-tail memo is the
 /// authoritative source.
-fn effective_tail_facts<G>(
-    modes: &ModeNest,
-    context: &CommandContext<'_, G>,
-) -> EffectiveTailFacts {
+fn effective_tail_facts(modes: &ModeNest, context: &CommandContext<'_>) -> EffectiveTailFacts {
     if is_outer_vertical(modes) {
         let contributions = context.page_contributions();
         let mut nodes = contributions.iter();
@@ -241,8 +236,8 @@ fn effective_tail_facts<G>(
 /// other node shape (including a character, which tex.web excludes via
 /// `is_char_node`) has no matching case, exactly like tex.web's
 /// `case cur_chr of ... end {there are no other cases}`.
-fn classify_last_node<G>(
-    stores: &tex_state::CommandContext<'_, G>,
+fn classify_last_node(
+    stores: &tex_state::CommandContext<'_>,
     node: tex_state::node_view::NodeView<'_>,
 ) -> Option<tex_command::LastNodeItem> {
     match node {
@@ -284,7 +279,7 @@ mod layout_tests {
 
     #[test]
     fn operation_preparation_initializes_only_direct_delivery_state() {
-        let mut preparation: OperationPreparation<()> = OperationPreparation::new();
+        let mut preparation: OperationPreparation = OperationPreparation::new();
         preparation.fill_delivery(OperationDelivery::Replay);
         assert!(matches!(preparation.delivery(), OperationDelivery::Replay));
     }

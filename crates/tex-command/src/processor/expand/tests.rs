@@ -51,10 +51,10 @@ struct RecordingCharacterConsumer {
     stop_after: Option<usize>,
 }
 
-impl<G> crate::MainCharacterConsumer<G> for RecordingCharacterConsumer {
+impl crate::MainCharacterConsumer for RecordingCharacterConsumer {
     fn admit<'state, 'admission, 'fuel, 'effects, 'run>(
         &mut self,
-        state: &'state mut tex_state::CommandContext<'admission, G>,
+        state: &'state mut tex_state::CommandContext<'admission>,
         _fuel: &'fuel mut crate::CommandFuel,
         _diagnostic_effects: &'effects mut tex_state::diagnostic::DiagnosticEffects,
         input: crate::MainCharacterInput<'run>,
@@ -94,7 +94,7 @@ impl<G> crate::MainCharacterConsumer<G> for RecordingCharacterConsumer {
     }
 }
 
-fn install_static<G>(universe: &mut tex_state::Universe<G>, name: &str, meaning: Meaning) -> Token {
+fn install_static(universe: &mut tex_state::Universe, name: &str, meaning: Meaning) -> Token {
     let symbol = universe.intern(name).expect("intern primitive");
     universe
         .assign_meaning(
@@ -106,9 +106,9 @@ fn install_static<G>(universe: &mut tex_state::Universe<G>, name: &str, meaning:
     Token::Cs(symbol.symbol())
 }
 
-fn collect_expanded_characters<G>(
-    universe: &mut tex_state::Universe<G>,
-    command: &mut CommandState<G>,
+fn collect_expanded_characters(
+    universe: &mut tex_state::Universe,
+    command: &mut CommandState,
 ) -> String {
     collect_expanded_meanings(universe, command)
         .into_iter()
@@ -119,9 +119,9 @@ fn collect_expanded_characters<G>(
         .collect()
 }
 
-fn collect_expanded_meanings<G>(
-    universe: &mut tex_state::Universe<G>,
-    command: &mut CommandState<G>,
+fn collect_expanded_meanings(
+    universe: &mut tex_state::Universe,
+    command: &mut CommandState,
 ) -> Vec<Meaning> {
     let mut capabilities = CommandHostCapabilities::default();
     let mut fuel = crate::CommandFuelLedger::default();

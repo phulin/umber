@@ -1,6 +1,6 @@
 use super::*;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Scans pdfTeX's `scan_image` request prefix.
     ///
     /// The ordering follows pdfTeX 1.40.29's `scan_image`: a repeated rule

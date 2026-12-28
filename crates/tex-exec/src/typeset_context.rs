@@ -14,17 +14,17 @@ use tex_typeset::expansion::FontExpansionSpec;
 use tex_typeset::math::{MathParamState, MathTypesetState};
 
 /// Immutable pure-typesetting view over the episode's admitted state.
-pub(crate) struct TypesetContext<'a, 'state, G> {
-    state: &'a CommandContext<'state, G>,
+pub(crate) struct TypesetContext<'a, 'state> {
+    state: &'a CommandContext<'state>,
 }
 
-impl<'a, 'state, G> TypesetContext<'a, 'state, G> {
-    pub(crate) const fn new(state: &'a CommandContext<'state, G>) -> Self {
+impl<'a, 'state> TypesetContext<'a, 'state> {
+    pub(crate) const fn new(state: &'a CommandContext<'state>) -> Self {
         Self { state }
     }
 }
 
-impl<G> TypesetState for TypesetContext<'_, '_, G> {
+impl TypesetState for TypesetContext<'_, '_> {
     fn font_char_metrics(&self, font: FontId, code: u8) -> Option<CharMetrics> {
         self.state.font_char_metrics(font, code)
     }
@@ -83,7 +83,7 @@ impl<G> TypesetState for TypesetContext<'_, '_, G> {
     }
 }
 
-impl<G> MathTypesetState for TypesetContext<'_, '_, G> {
+impl MathTypesetState for TypesetContext<'_, '_> {
     fn math_family_font(&self, size: MathFontSize, family: u8) -> FontId {
         self.state.math_family_font(size, family)
     }
@@ -122,7 +122,7 @@ impl<G> MathTypesetState for TypesetContext<'_, '_, G> {
     }
 }
 
-impl<G> MathParamState for TypesetContext<'_, '_, G> {
+impl MathParamState for TypesetContext<'_, '_> {
     fn int_param(&self, parameter: IntParam) -> i32 {
         self.state.int_param(parameter)
     }

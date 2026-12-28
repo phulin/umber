@@ -44,7 +44,7 @@ impl LaneContext {
 }
 
 /// How the lane hands the slot's command back to the admitted run.
-pub(super) enum LaneExit<G> {
+pub(super) enum LaneExit {
     /// Ordinary delivery status. A delivered command in the slot has not
     /// been scanned, and the admitted run dispatches it.
     Delivered(tex_command::DeliveryStatus),
@@ -55,7 +55,7 @@ pub(super) enum LaneExit<G> {
     Prefixed { global: bool },
     /// The slot's lane command has been scanned, but delivery or scanning
     /// left reports the admitted run must publish before it applies.
-    Scanned(hot_apply::HotOperation<G>),
+    Scanned(hot_apply::HotOperation),
     /// The slot's lane command scanned into the admitted run's cold slot, but
     /// delivery or scanning left a report, or its application owes a report,
     /// which the admitted run's direct cold application publishes.
@@ -78,13 +78,13 @@ pub(super) struct LaneApplied {
 }
 
 /// The executor owners the lane reads or updates besides the processor.
-pub(super) struct LaneOwners<'a, G> {
-    pub(super) boxes: &'a ReplayBoxes<G>,
+pub(super) struct LaneOwners<'a> {
+    pub(super) boxes: &'a ReplayBoxes,
     /// The admitted run's cold slot, where scalar assignments scan.
-    pub(super) cold: &'a mut ColdOperationSlot<G>,
+    pub(super) cold: &'a mut ColdOperationSlot,
     pub(super) max_save_stack: &'a mut usize,
     /// The admitted run's current rollback unit.
-    pub(super) operation_mark: &'a mut DirectOperationMark<G>,
+    pub(super) operation_mark: &'a mut DirectOperationMark,
 }
 
 /// Delivers commands and settles every lane command in place until one the
@@ -98,13 +98,13 @@ pub(super) struct LaneOwners<'a, G> {
 /// `\relax` is TeX82 §1045's `any_mode(relax): do_nothing`. In an eligible
 /// context no character run is pending, so its §1030 word boundary flushes
 /// nothing, and it reaches no mode, group, or box arm.
-pub(super) fn run<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-    destination: &mut Option<tex_command::CurrentCommand<G>>,
+pub(super) fn run(
+    processor: &mut CommandProcessor<'_, '_>,
+    destination: &mut Option<tex_command::CurrentCommand>,
     operations: &mut usize,
     max_operations: usize,
-    owners: &mut LaneOwners<'_, G>,
-) -> Result<LaneExit<G>, tex_command::CommandError> {
+    owners: &mut LaneOwners<'_>,
+) -> Result<LaneExit, tex_command::CommandError> {
     if processor.int_param(IntParam::TRACING_COMMANDS) > 0 {
         return processor
             .preflight_command_into(destination)
@@ -128,14 +128,14 @@ pub(super) fn run<G>(
     exit
 }
 
-fn run_compact<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-    slot: &mut tex_command::LaneCommandSlot<G>,
-    destination: &mut Option<tex_command::CurrentCommand<G>>,
+fn run_compact(
+    processor: &mut CommandProcessor<'_, '_>,
+    slot: &mut tex_command::LaneCommandSlot,
+    destination: &mut Option<tex_command::CurrentCommand>,
     operations: &mut usize,
     max_operations: usize,
-    owners: &mut LaneOwners<'_, G>,
-) -> Result<LaneExit<G>, tex_command::CommandError> {
+    owners: &mut LaneOwners<'_>,
+) -> Result<LaneExit, tex_command::CommandError> {
     loop {
         let status = processor.lane_command_into(slot)?;
         if status != tex_command::DeliveryStatus::Command
@@ -267,9 +267,9 @@ enum LaneFamily {
 /// `docs/command_lane.md`. Brace and group commands belong to the lane only
 /// where §§1063--1068 reach the ordinary simple or semi-simple group arm,
 /// exactly as the admitted run's dispatch selects that arm.
-fn lane_family<G>(
-    meaning: ResolvedMeaning<G>,
-    boxes: &ReplayBoxes<G>,
+fn lane_family(
+    meaning: ResolvedMeaning,
+    boxes: &ReplayBoxes,
     innermost_group: Option<GroupKind>,
 ) -> Option<LaneFamily> {
     let family = match meaning {
@@ -324,7 +324,7 @@ fn lane_family<G>(
 
 /// Whether the lane commits a scanned operation itself. An invalid category
 /// code owes §1232's error and recovery, which the admitted run reports.
-const fn applies_in_place<G>(operation: &hot_apply::HotOperation<G>) -> bool {
+const fn applies_in_place(operation: &hot_apply::HotOperation) -> bool {
     match operation {
         hot_apply::HotOperation::CatCode { value, .. } => 0 <= *value && *value <= 15,
         _ => true,
@@ -333,11 +333,11 @@ const fn applies_in_place<G>(operation: &hot_apply::HotOperation<G>) -> bool {
 
 /// Applies one scanned hot lane operation in place. Returns `None` when it
 /// settled and the lane continues.
-fn apply_hot<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-    owners: &mut LaneOwners<'_, G>,
-    operation: &hot_apply::HotOperation<G>,
-) -> Option<LaneExit<G>> {
+fn apply_hot(
+    processor: &mut CommandProcessor<'_, '_>,
+    owners: &mut LaneOwners<'_>,
+    operation: &hot_apply::HotOperation,
+) -> Option<LaneExit> {
     match apply(
         processor,
         owners,
@@ -364,11 +364,11 @@ enum Settlement {
 
 /// Applies one lane command through `commit`, which returns `None` when it
 /// declines to write anything.
-fn apply<'p, 'q, G>(
-    processor: &mut CommandProcessor<'p, 'q, G>,
-    owners: &mut LaneOwners<'_, G>,
+fn apply<'p, 'q>(
+    processor: &mut CommandProcessor<'p, 'q>,
+    owners: &mut LaneOwners<'_>,
     fires_afterassignment: bool,
-    commit: impl FnOnce(&mut CommandProcessor<'p, 'q, G>) -> Option<Result<ReplayStep, ExecError>>,
+    commit: impl FnOnce(&mut CommandProcessor<'p, 'q>) -> Option<Result<ReplayStep, ExecError>>,
 ) -> Settlement {
     let (artifact_count, effect_count) = {
         let (stores, _, _) = processor.lane_parts();
@@ -402,9 +402,9 @@ fn apply<'p, 'q, G>(
 /// borrows. §1269's `\afterassignment` token and §282's `\aftergroup`
 /// tokens are backed up through this same processor, so the next lane
 /// delivery reads them.
-fn apply_operation<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-    operation: &hot_apply::HotOperation<G>,
+fn apply_operation(
+    processor: &mut CommandProcessor<'_, '_>,
+    operation: &hot_apply::HotOperation,
 ) -> Result<ReplayStep, ExecError> {
     match *operation {
         hot_apply::HotOperation::MacroDefinition {
@@ -478,7 +478,7 @@ fn apply_operation<G>(
 /// admitted run's roll does. Lane commands never write the mode nest, and a
 /// lane run leaves the page list and active boxes untouched, so the state and
 /// command-attempt journals are the only ones with a suffix to settle.
-fn settle_unit<G>(processor: &mut CommandProcessor<'_, '_, G>, mark: &mut DirectOperationMark<G>) {
+fn settle_unit(processor: &mut CommandProcessor<'_, '_>, mark: &mut DirectOperationMark) {
     let (stores, command, _) = processor.lane_parts();
     stores.roll_state_operation(&mut mark.state);
     command
@@ -486,8 +486,8 @@ fn settle_unit<G>(processor: &mut CommandProcessor<'_, '_, G>, mark: &mut Direct
         .expect("the lane's unit owns a valid command-attempt scope");
 }
 
-pub(super) fn schedule_afterassignment<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
+pub(super) fn schedule_afterassignment(
+    processor: &mut CommandProcessor<'_, '_>,
 ) -> Result<(), ExecError> {
     let token = {
         let (stores, command, _) = processor.lane_parts();

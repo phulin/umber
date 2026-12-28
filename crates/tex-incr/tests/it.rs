@@ -18,25 +18,6 @@ fn assert_generation_boundary(test_name: &str, expected: &[&str]) {
 }
 
 #[test]
-fn prior_and_current_generation_ids_cannot_cross() {
-    assert_generation_boundary(
-        "prior_current_id_crossing_forbidden",
-        &[
-            "expected `TokenListId<Current>`",
-            "found `TokenListId<Prior>`",
-        ],
-    );
-}
-
-#[test]
-fn admitted_generation_brand_cannot_escape() {
-    assert_generation_boundary(
-        "admitted_generation_escape_forbidden",
-        &["expected `TokenListId<()>`, found `TokenListId<G>`"],
-    );
-}
-
-#[test]
 fn incremental_session_cannot_outlive_its_reachability_store() {
     assert_generation_boundary(
         "reachability_store_outlive_forbidden",

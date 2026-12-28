@@ -24,14 +24,14 @@ impl PdfRawObjectId {
 
 /// Generation-local engine payload for an initialized `\pdfobj`.
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub struct PdfRawObjectData<G> {
+pub struct PdfRawObjectData {
     stream: bool,
-    stream_attr: Option<PdfTokenParameter<G>>,
+    stream_attr: Option<PdfTokenParameter>,
     file: bool,
-    data: PdfTokenParameter<G>,
+    data: PdfTokenParameter,
 }
 
-impl<G> Clone for PdfRawObjectData<G> {
+impl Clone for PdfRawObjectData {
     fn clone(&self) -> Self {
         Self {
             stream: self.stream,
@@ -42,13 +42,13 @@ impl<G> Clone for PdfRawObjectData<G> {
     }
 }
 
-impl<G> PdfRawObjectData<G> {
+impl PdfRawObjectData {
     #[must_use]
     pub(crate) fn new(
         stream: bool,
-        stream_attr: Option<PdfTokenParameter<G>>,
+        stream_attr: Option<PdfTokenParameter>,
         file: bool,
-        data: PdfTokenParameter<G>,
+        data: PdfTokenParameter,
     ) -> Self {
         Self {
             stream,
@@ -64,7 +64,7 @@ impl<G> PdfRawObjectData<G> {
     }
 
     #[must_use]
-    pub fn stream_attr(&self) -> Option<crate::TokenListId<G>> {
+    pub fn stream_attr(&self) -> Option<crate::TokenListId> {
         self.stream_attr.as_ref().map(PdfTokenParameter::id)
     }
 
@@ -74,21 +74,21 @@ impl<G> PdfRawObjectData<G> {
     }
 
     #[must_use]
-    pub fn data(&self) -> crate::TokenListId<G> {
+    pub fn data(&self) -> crate::TokenListId {
         self.data.id()
     }
 }
 
 /// One reserved raw-object slot, initialized either now or by `useobjnum`.
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub struct PdfRawObjectRecord<G> {
+pub struct PdfRawObjectRecord {
     id: PdfRawObjectId,
-    data: Option<PdfRawObjectData<G>>,
+    data: Option<PdfRawObjectData>,
     immediate: bool,
     referenced: bool,
 }
 
-impl<G> Clone for PdfRawObjectRecord<G> {
+impl Clone for PdfRawObjectRecord {
     fn clone(&self) -> Self {
         Self {
             id: self.id,
@@ -99,14 +99,14 @@ impl<G> Clone for PdfRawObjectRecord<G> {
     }
 }
 
-impl<G> PdfRawObjectRecord<G> {
+impl PdfRawObjectRecord {
     #[must_use]
     pub const fn id(&self) -> PdfRawObjectId {
         self.id
     }
 
     #[must_use]
-    pub fn data(&self) -> Option<PdfRawObjectData<G>> {
+    pub fn data(&self) -> Option<PdfRawObjectData> {
         self.data.clone()
     }
 
@@ -122,7 +122,7 @@ impl<G> PdfRawObjectRecord<G> {
 
     pub(super) fn initialize_version(
         mut self,
-        data: PdfRawObjectData<G>,
+        data: PdfRawObjectData,
         immediate: bool,
     ) -> Result<Self, PdfRawObjectInitializeError> {
         if self.data.is_some() {
@@ -140,13 +140,13 @@ impl<G> PdfRawObjectRecord<G> {
 }
 
 #[derive(Debug)]
-struct PdfRawObjectState<G> {
-    records: PdfRows<PdfRawObjectRecord<G>>,
+struct PdfRawObjectState {
+    records: PdfRows<PdfRawObjectRecord>,
     last_object: u32,
     fingerprint: StateHashFragment,
 }
 
-impl<G> Clone for PdfRawObjectState<G> {
+impl Clone for PdfRawObjectState {
     fn clone(&self) -> Self {
         Self {
             records: self.records.clone(),
@@ -158,15 +158,15 @@ impl<G> Clone for PdfRawObjectState<G> {
 
 /// Owned raw-object table with copy-on-write snapshot sharing.
 #[derive(Debug)]
-pub(crate) struct PdfRawObjects<G>(PdfRawObjectState<G>);
+pub(crate) struct PdfRawObjects(PdfRawObjectState);
 
-impl<G> Clone for PdfRawObjects<G> {
+impl Clone for PdfRawObjects {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
 }
 
-impl<G> Default for PdfRawObjects<G> {
+impl Default for PdfRawObjects {
     fn default() -> Self {
         Self(PdfRawObjectState {
             records: PdfRows::default(),
@@ -176,7 +176,7 @@ impl<G> Default for PdfRawObjects<G> {
     }
 }
 
-impl<G> PdfRawObjects<G> {
+impl PdfRawObjects {
     pub(crate) fn len(&self) -> usize {
         self.0.records.len()
     }
@@ -184,7 +184,7 @@ impl<G> PdfRawObjects<G> {
     pub(crate) fn append_version_fingerprint(
         &mut self,
         operation: u8,
-        record: &PdfRawObjectRecord<G>,
+        record: &PdfRawObjectRecord,
     ) {
         let mut hasher = StateHasher::new(PDF_RAW_OBJECT_DOMAIN);
         self.0.fingerprint.apply(&mut hasher);
@@ -207,12 +207,12 @@ impl<G> PdfRawObjects<G> {
         self.0.last_object = object;
     }
 
-    pub(crate) fn records(&self) -> impl Iterator<Item = &PdfRawObjectRecord<G>> {
+    pub(crate) fn records(&self) -> impl Iterator<Item = &PdfRawObjectRecord> {
         self.0.records.iter()
     }
 
     #[must_use]
-    pub(crate) fn record(&self, id: PdfRawObjectId) -> Option<PdfRawObjectRecord<G>> {
+    pub(crate) fn record(&self, id: PdfRawObjectId) -> Option<PdfRawObjectRecord> {
         self.0
             .records
             .binary_search_by_key(&id, |record| record.id)
@@ -220,7 +220,7 @@ impl<G> PdfRawObjects<G> {
             .map(|index| self.0.records[index].clone())
     }
 
-    pub(crate) fn replace(&mut self, id: PdfRawObjectId, record: PdfRawObjectRecord<G>) {
+    pub(crate) fn replace(&mut self, id: PdfRawObjectId, record: PdfRawObjectRecord) {
         let index = self
             .0
             .records
@@ -249,7 +249,7 @@ pub enum PdfRawObjectInitializeError {
     AlreadyInitialized(PdfRawObjectId),
 }
 
-fn hash_record<G>(hasher: &mut StateHasher, record: &PdfRawObjectRecord<G>) {
+fn hash_record(hasher: &mut StateHasher, record: &PdfRawObjectRecord) {
     hasher.u32(record.id.raw());
     hasher.bool(record.data.is_some());
     if let Some(data) = &record.data {

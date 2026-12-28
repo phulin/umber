@@ -3,9 +3,7 @@ use super::{JournalEntry, Mutation, SaveJournal, canonical_restore_words};
 use crate::env::group::{GroupFrame, GroupKind};
 use crate::env::{CodeTableKind, FontRuntimeCell, StateCell, StateWord};
 
-enum TestGeneration {}
-
-fn assert_exact_capacity_accounting(journal: &SaveJournal<TestGeneration>) {
+fn assert_exact_capacity_accounting(journal: &SaveJournal) {
     assert_eq!(
         journal.retained_bytes(),
         journal.retained_bytes_census(),
@@ -13,7 +11,7 @@ fn assert_exact_capacity_accounting(journal: &SaveJournal<TestGeneration>) {
     );
 }
 
-fn enter_group(journal: &mut SaveJournal<TestGeneration>, lineage: u64) -> GroupFrame {
+fn enter_group(journal: &mut SaveJournal, lineage: u64) -> GroupFrame {
     let (save_stack_words_before, latest_save_push_before) = journal.save_stack_projection();
     let frame = GroupFrame::for_journal_test(
         GroupKind::Simple,
@@ -26,7 +24,7 @@ fn enter_group(journal: &mut SaveJournal<TestGeneration>, lineage: u64) -> Group
     frame
 }
 
-fn record_saved_count(journal: &mut SaveJournal<TestGeneration>, cell: u16, before: i32) {
+fn record_saved_count(journal: &mut SaveJournal, cell: u16, before: i32) {
     let level = journal
         .active_groups
         .last()
@@ -45,17 +43,17 @@ fn record_saved_count(journal: &mut SaveJournal<TestGeneration>, cell: u16, befo
 fn reports_journal_component_widths() {
     eprintln!(
         "journal widths: entry={} mutation={} state_word={} state_cell={} group_frame={} meaning={}",
-        core::mem::size_of::<JournalEntry<TestGeneration>>(),
-        core::mem::size_of::<Mutation<TestGeneration>>(),
-        core::mem::size_of::<StateWord<TestGeneration>>(),
+        core::mem::size_of::<JournalEntry>(),
+        core::mem::size_of::<Mutation>(),
+        core::mem::size_of::<StateWord>(),
         core::mem::size_of::<crate::env::StateCell>(),
         core::mem::size_of::<crate::env::group::GroupFrame>(),
-        core::mem::size_of::<crate::meaning::MeaningWord<TestGeneration>>(),
+        core::mem::size_of::<crate::meaning::MeaningWord>(),
     );
     #[cfg(target_pointer_width = "64")]
     {
-        assert!(core::mem::size_of::<Mutation<TestGeneration>>() <= 56);
-        assert!(core::mem::size_of::<JournalEntry<TestGeneration>>() <= 64);
+        assert!(core::mem::size_of::<Mutation>() <= 56);
+        assert!(core::mem::size_of::<JournalEntry>() <= 64);
     }
 }
 
@@ -122,7 +120,7 @@ fn packed_cells_round_trip_every_coordinate_family_at_accepted_bounds() {
 
 #[test]
 fn exact_capacity_accounting_covers_group_reuse() {
-    let mut journal = SaveJournal::<TestGeneration>::new();
+    let mut journal = SaveJournal::new();
     assert_exact_capacity_accounting(&journal);
 
     let outer = enter_group(&mut journal, 1);
@@ -154,11 +152,11 @@ fn exact_capacity_accounting_covers_group_reuse() {
 
 #[test]
 fn retained_byte_projection_has_fixed_work_with_many_group_segments() {
-    let mut shallow = SaveJournal::<TestGeneration>::new();
+    let mut shallow = SaveJournal::new();
     let _ = enter_group(&mut shallow, 1);
     record_saved_count(&mut shallow, 0, 0);
 
-    let mut deep = SaveJournal::<TestGeneration>::new();
+    let mut deep = SaveJournal::new();
     for lineage in 1..=4_096 {
         let _ = enter_group(&mut deep, lineage);
         record_saved_count(
@@ -181,7 +179,7 @@ fn retained_byte_projection_has_fixed_work_with_many_group_segments() {
 #[test]
 fn null_token_parameter_uses_tex_restore_zero_word() {
     assert_eq!(
-        canonical_restore_words(&Mutation::<TestGeneration>::new(
+        canonical_restore_words(&Mutation::new(
             StateCell::TokenParameter(0),
             StateWord::TokenList(None),
             1,

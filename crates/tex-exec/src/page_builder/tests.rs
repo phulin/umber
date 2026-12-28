@@ -19,8 +19,8 @@ fn s(raw: i32) -> Scaled {
     Scaled::from_raw(raw)
 }
 
-fn glue<G>(
-    _stores: &mut CommandContext<'_, G>,
+fn glue(
+    _stores: &mut CommandContext<'_>,
     width: i32,
     stretch: i32,
     stretch_order: Order,
@@ -36,7 +36,7 @@ fn glue<G>(
     }
 }
 
-fn params<G>(stores: &mut CommandContext<'_, G>, goal: i32, max_depth: i32, top_skip: i32) {
+fn params(stores: &mut CommandContext<'_>, goal: i32, max_depth: i32, top_skip: i32) {
     stores
         .assign_dimen_param(
             DimenParam::V_SIZE,
@@ -62,7 +62,7 @@ fn params<G>(stores: &mut CommandContext<'_, G>, goal: i32, max_depth: i32, top_
         .expect("parameter");
 }
 
-fn freeze_page_specs<G>(stores: &mut CommandContext<'_, G>, contents: PageContents) {
+fn freeze_page_specs(stores: &mut CommandContext<'_>, contents: PageContents) {
     let goal = stores.dimen_param(DimenParam::V_SIZE);
     let max_depth = stores.dimen_param(DimenParam::MAX_DEPTH);
     stores.freeze_page_specs(contents, goal, max_depth);
@@ -76,7 +76,7 @@ fn rule(height: i32, depth: i32) -> Node {
     }
 }
 
-fn boxed<G>(stores: &mut CommandContext<'_, G>, height: i32, depth: i32, vertical: bool) -> Node {
+fn boxed(stores: &mut CommandContext<'_>, height: i32, depth: i32, vertical: bool) -> Node {
     let children = stores.publish_page_nodes(Vec::new());
     let payload = BoxNode::new(BoxNodeFields {
         width: s(1),
@@ -96,8 +96,8 @@ fn boxed<G>(stores: &mut CommandContext<'_, G>, height: i32, depth: i32, vertica
     }
 }
 
-fn ins<G>(
-    stores: &mut CommandContext<'_, G>,
+fn ins(
+    stores: &mut CommandContext<'_>,
     class: u16,
     size: i32,
     floating_penalty: i32,
@@ -116,8 +116,8 @@ fn ins<G>(
     }
 }
 
-fn ins_class<G>(
-    stores: &mut CommandContext<'_, G>,
+fn ins_class(
+    stores: &mut CommandContext<'_>,
     class: u16,
     count: i32,
     max: i32,
@@ -137,7 +137,7 @@ fn ins_class<G>(
         .expect("register");
 }
 
-fn effects<G>(stores: &tex_state::Universe<G>) -> String {
+fn effects(stores: &tex_state::Universe) -> String {
     format!("{:?}", stores.world().effect_records())
 }
 
@@ -445,13 +445,13 @@ fn box_error_and_ensure_vbox_recover_only_invalid_live_boxes() {
 
 #[test]
 fn box_error_voids_the_register_without_creating_local_assignment_history() {
-    fn install_box<G>(stores: &mut CommandContext<'_, G>, register: u16, vertical: bool) {
+    fn install_box(stores: &mut CommandContext<'_>, register: u16, vertical: bool) {
         let node = boxed(stores, 9, 2, vertical);
         let list = stores.publish_page_nodes(vec![node]);
         stores.assign_page_box_global(register, list).expect("box");
     }
 
-    fn enable_restoration_trace<G>(stores: &mut CommandContext<'_, G>) {
+    fn enable_restoration_trace(stores: &mut CommandContext<'_>) {
         for (parameter, value) in [
             (IntParam::TRACING_RESTORES, 1),
             (IntParam::NEWLINE_CHAR, 0),
@@ -463,7 +463,7 @@ fn box_error_voids_the_register_without_creating_local_assignment_history() {
         }
     }
 
-    fn log_text<G>(stores: &tex_state::Universe<G>) -> String {
+    fn log_text(stores: &tex_state::Universe) -> String {
         let physical = stores
             .world()
             .effect_records()

@@ -194,7 +194,7 @@ fn normalize(text: &str) -> String {
         .collect()
 }
 
-fn seed_ximage_inputs<G>(stores: &mut Universe<G>) {
+fn seed_ximage_inputs(stores: &mut Universe) {
     let mut pdf = ValidPdfFixture::new("1.7").expect("create three-page PDF");
     pdf.add_dictionary(
         1,

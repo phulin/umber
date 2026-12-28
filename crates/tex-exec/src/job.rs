@@ -334,7 +334,7 @@ fn print_two(value: i32) -> String {
 
 /// §536's clock suffix: `"  " print_int(day) " " month print_int(year) " "
 /// print_two(hour) ":" print_two(minute)`.
-fn clock_suffix<G>(stores: &Universe<G>) -> String {
+fn clock_suffix(stores: &Universe) -> String {
     let day = stores.int_param(IntParam::DAY);
     let month = stores.int_param(IntParam::MONTH);
     let year = stores.int_param(IntParam::YEAR);
@@ -357,9 +357,9 @@ fn clock_suffix<G>(stores: &Universe<G>) -> String {
 /// [`crate::MainControl::register_root_source`] or a wrapper over
 /// it), so the banner and `**` line precede the root file's own `(`.
 #[cfg(test)]
-pub(crate) fn begin_job<G>(
+pub(crate) fn begin_job(
     job: &mut JobFraming,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     capabilities: &mut CommandHostCapabilities,
     initex: bool,
     format: Option<&PreloadedFormat>,
@@ -381,9 +381,9 @@ pub(crate) fn begin_job<G>(
     );
 }
 
-pub(crate) fn begin_job_with_terminal_banner<G>(
+pub(crate) fn begin_job_with_terminal_banner(
     job: &mut JobFraming,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     capabilities: &mut CommandHostCapabilities,
     initex: bool,
     format: Option<&PreloadedFormat>,
@@ -488,7 +488,7 @@ pub(crate) fn begin_job_with_terminal_banner<G>(
 }
 
 /// tex.web §1335's `while open_parens>0 do begin print(" )"); decr(open_parens); end`.
-pub(crate) fn close_open_parens<G>(stores: &mut Universe<G>) {
+pub(crate) fn close_open_parens(stores: &mut Universe) {
     tex_state::file_framing::print_remaining_file_closes(stores);
 }
 
@@ -499,7 +499,7 @@ pub(crate) fn close_open_parens<G>(stores: &mut Universe<G>) {
 /// §1335 spells the escape `\end` whichever of `\end` and `\dump` ended the
 /// job, so this takes no dump flag; the sibling report immediately below it
 /// (`report_incomplete_conditions`) shares that wording for the same reason.
-pub(crate) fn report_unclosed_groups<G>(stores: &mut Universe<G>, depth: usize) {
+pub(crate) fn report_unclosed_groups(stores: &mut Universe, depth: usize) {
     if depth == 0 {
         return;
     }
@@ -518,11 +518,11 @@ pub(crate) fn report_unclosed_groups<G>(stores: &mut Universe<G>, depth: usize) 
 /// execution starts. This is still
 /// TeX82 §537's `print_char("("); incr(open_parens)`: §1335 must therefore
 /// see it when `\end` or `\dump` abandons the still-open root.
-pub(crate) fn open_startup_input<G>(stores: &mut Universe<G>, name: &str) {
+pub(crate) fn open_startup_input(stores: &mut Universe, name: &str) {
     tex_state::file_framing::print_startup_file_open(stores, name);
 }
 
-pub(crate) fn open_startup_input_after_log<G>(stores: &mut Universe<G>, name: &str) {
+pub(crate) fn open_startup_input_after_log(stores: &mut Universe, name: &str) {
     tex_state::file_framing::print_startup_file_open_after_log(stores, name);
 }
 
@@ -536,7 +536,7 @@ pub(crate) fn open_startup_input_after_log<G>(stores: &mut Universe<G>, name: &s
 /// to `Selector::for_interaction(interaction) == Selector::TermAndLog`
 /// -- i.e. `interaction<>batch_mode` -- rather than a real closed/open log
 /// test.
-pub(crate) fn print_history_note<G>(stores: &mut Universe<G>) {
+pub(crate) fn print_history_note(stores: &mut Universe) {
     let history = stores.world().error_channel().history();
     if history == ErrorHistory::Spotless {
         return;
@@ -581,8 +581,8 @@ pub(crate) fn print_history_note<G>(stores: &mut Universe<G>) {
 ///
 /// §31 drops the line's trailing space before setting `limit`, so the
 /// terminator the `**` line ends with is not part of `startup_terminal_line`.
-fn terminal_exhausted_context<G>(
-    stores: &mut CommandContext<'_, G>,
+fn terminal_exhausted_context(
+    stores: &mut CommandContext<'_>,
     startup_terminal_line: &str,
     interactive: bool,
 ) -> String {
@@ -643,8 +643,8 @@ pub(crate) enum EndOfInputAction {
     Fatal(tex_command::FatalError),
 }
 
-pub(crate) fn prompt_for_more_input<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn prompt_for_more_input(
+    stores: &mut CommandContext<'_>,
     startup_terminal_line: &str,
     buffered_line_is_empty: bool,
 ) -> EndOfInputAction {
@@ -682,8 +682,8 @@ pub(crate) fn prompt_for_more_input<G>(
 /// errorstop job from being prompted at §83's `? ` on its way out -- here, of
 /// all places, since the reason this report exists is that the terminal has
 /// nothing left to answer with.
-fn report_emergency_stop<G>(
-    stores: &mut CommandContext<'_, G>,
+fn report_emergency_stop(
+    stores: &mut CommandContext<'_>,
     startup_terminal_line: &str,
     interactive: bool,
 ) -> tex_command::FatalError {
@@ -710,8 +710,8 @@ fn report_emergency_stop<G>(
 /// [`crate::MainControlStep::End`]) can't reorder anything this function
 /// prints. What remains here is exactly §642's DVI report and the
 /// transcript-closing note.
-pub(crate) fn finish_job<G>(
-    stores: &mut Universe<G>,
+pub(crate) fn finish_job(
+    stores: &mut Universe,
     profile: CommandProfile,
     binary: EngineBinaryIdentity,
     usage: EngineUsageStatistics,
@@ -729,7 +729,7 @@ pub(crate) fn finish_job<G>(
 /// Completes pdfTeX's `pdf_error` path through §93 `succumb` and the
 /// PDF-specific fatal close message before the host receives the unchanged
 /// typed execution error.
-pub(crate) fn report_pdf_fatal_error<G>(stores: &mut Universe<G>, message: &str) {
+pub(crate) fn report_pdf_fatal_error(stores: &mut Universe, message: &str) {
     stores
         .world_mut()
         .begin_terminal_publication(tex_state::TerminalPublicationPhase::PdfFatal);
@@ -749,8 +749,8 @@ pub(crate) fn report_pdf_fatal_error<G>(stores: &mut Universe<G>, message: &str)
 /// article thread whose bead list is empty. Object serialization is a host
 /// concern in Umber, but these diagnostics depend only on checkpointed engine
 /// state and therefore belong at the engine's finalization boundary.
-pub(crate) fn report_pdf_navigation_warnings<G>(
-    stores: &mut Universe<G>,
+pub(crate) fn report_pdf_navigation_warnings(
+    stores: &mut Universe,
     missing: &[PdfNavigationWarning],
 ) -> bool {
     if missing.is_empty() {
@@ -789,8 +789,8 @@ pub(crate) fn report_pdf_navigation_warnings<G>(
     true
 }
 
-fn print_pdf_navigation_identity<G>(
-    printer: &mut Printer<'_, G>,
+fn print_pdf_navigation_identity(
+    printer: &mut Printer<'_>,
     identity: &tex_state::PdfDestinationIdentity,
 ) {
     match identity {
@@ -807,8 +807,8 @@ fn print_pdf_navigation_identity<G>(
     }
 }
 
-fn print_pdf_report<G>(
-    stores: &mut Universe<G>,
+fn print_pdf_report(
+    stores: &mut Universe,
     profile: CommandProfile,
     report: Option<&mut PdfJobFinalizationReport>,
 ) {
@@ -842,12 +842,12 @@ fn print_pdf_report<G>(
     printer.print(" words of extra memory for PDF output out of 10000 (max. 10000000)");
 }
 
-fn print_u32<G>(printer: &mut Printer<'_, G>, value: u32) {
+fn print_u32(printer: &mut Printer<'_>, value: u32) {
     printer.print_int(i32::try_from(value).unwrap_or(i32::MAX));
 }
 
-fn print_usage_statistics<G>(
-    stores: &mut Universe<G>,
+fn print_usage_statistics(
+    stores: &mut Universe,
     binary: EngineBinaryIdentity,
     usage: EngineUsageStatistics,
 ) -> bool {
@@ -908,8 +908,8 @@ fn print_usage_statistics<G>(
     file_offset_was_open
 }
 
-fn print_stack_usage<G>(
-    printer: &mut Printer<'_, G>,
+fn print_stack_usage(
+    printer: &mut Printer<'_>,
     usage: EngineUsageStatistics,
     capacities: tex_state::EngineCapacityConfiguration,
 ) {
@@ -940,7 +940,7 @@ fn print_stack_usage<G>(
     printer.print_ln();
 }
 
-fn print_usize<G>(printer: &mut Printer<'_, G>, value: usize) {
+fn print_usize(printer: &mut Printer<'_>, value: usize) {
     printer.print_int(i32::try_from(value).unwrap_or(i32::MAX));
 }
 
@@ -950,8 +950,8 @@ fn print_usize<G>(printer: &mut Printer<'_, G>, value: usize) {
 /// calls this only after atomic publication succeeds, matching §1328's
 /// successful-open ordering and preventing a failed output from claiming a
 /// dump that did not happen.
-pub fn confirm_format_dump_publication<G>(
-    stores: &mut Universe<G>,
+pub fn confirm_format_dump_publication(
+    stores: &mut Universe,
     receipt: &mut FormatDumpReceipt,
     displayed_file_name: &str,
 ) {
@@ -981,8 +981,8 @@ pub fn confirm_format_dump_publication<G>(
 /// cannot make this print "Output written on..." with a fabricated page
 /// count, and cannot make it print a byte count when the engine committed no
 /// pages, because the zero-page branch never inspects `dvi` at all.
-fn print_dvi_report<G>(
-    stores: &mut Universe<G>,
+fn print_dvi_report(
+    stores: &mut Universe,
     dvi: Option<DviJobOutput>,
     statistics_left_file_offset_open: bool,
 ) {
@@ -1025,7 +1025,7 @@ fn print_dvi_report<G>(
 
 /// tex.web §1333's `if selector=term_only then begin print_nl("Transcript
 /// written on "); slow_print(log_name); print_char("."); end`.
-fn print_transcript_note<G>(stores: &mut Universe<G>, job_name: &str) {
+fn print_transcript_note(stores: &mut Universe, job_name: &str) {
     // Real tex.web reaches this only after `a_close(log_file);
     // selector:=selector-2` has just taken `selector` from `term_and_log` to
     // `term_only`. Umber's transcript never really closes (see

@@ -2,24 +2,24 @@ use tex_command::{ParameterBankClass, PrimitiveProfile, primitive_parameter_view
 use tex_state::Universe;
 
 /// Installs TeX82's complete non-expandable catalogue layer.
-pub fn install_unexpandable_primitives<G>(stores: &mut Universe<G>) {
+pub fn install_unexpandable_primitives(stores: &mut Universe) {
     tex_command::install_tex82_unexpandable_primitives(stores);
 }
 
 /// Reconstructs TeX82's primitive registry without shadowing format meanings.
-pub fn register_unexpandable_primitives<G>(
-    stores: &mut Universe<G>,
+pub fn register_unexpandable_primitives(
+    stores: &mut Universe,
 ) -> Result<(), tex_state::FormatError> {
     tex_command::register_tex82_unexpandable_primitives(stores)
 }
 
 /// Installs the complete e-TeX non-expandable catalogue layer.
-pub fn install_etex_unexpandable_primitives<G>(stores: &mut Universe<G>) {
+pub fn install_etex_unexpandable_primitives(stores: &mut Universe) {
     tex_command::install_etex_unexpandable_primitives(stores);
 }
 
 /// Reconstructs the e-TeX registry without shadowing format meanings.
-pub fn register_etex_unexpandable_primitives<G>(stores: &mut Universe<G>) {
+pub fn register_etex_unexpandable_primitives(stores: &mut Universe) {
     tex_command::register_etex_unexpandable_primitives(stores);
 }
 

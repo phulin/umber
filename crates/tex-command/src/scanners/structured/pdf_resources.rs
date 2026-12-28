@@ -1,6 +1,6 @@
 use super::*;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Scans pdfTeX's raw-object, form, and document-fragment extensions.
     ///
     /// This is the command boundary corresponding to pdftex.web's extension

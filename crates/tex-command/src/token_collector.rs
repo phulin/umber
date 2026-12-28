@@ -24,7 +24,7 @@ pub(crate) enum ReplayWordTransform {
     Lowercase,
 }
 
-impl<G> crate::CommandProcessor<'_, '_, G> {
+impl crate::CommandProcessor<'_, '_> {
     /// Classifies one compact delivery at the shared collector boundary. The
     /// collector only needs the packed spelling and paragraph fact, so this
     /// path avoids constructing a `CurrentCommand` per token in either raw or
@@ -32,7 +32,7 @@ impl<G> crate::CommandProcessor<'_, '_, G> {
     #[inline(always)]
     pub(crate) fn classify_collector_hot_token(
         &mut self,
-        command: &HotCommand<G>,
+        command: &HotCommand,
         paragraph_token: Option<TokenWord>,
     ) -> ClassifiedToken {
         #[cfg(test)]
@@ -65,7 +65,7 @@ impl ClassifiedToken {
     /// delivered spelling, so the hot command remains the sole per-token
     /// owner until a genuine recovery or outward scanner boundary.
     #[inline(always)]
-    pub(crate) fn from_hot<G>(command: &HotCommand<G>, paragraph_token: Option<TokenWord>) -> Self {
+    pub(crate) fn from_hot(command: &HotCommand, paragraph_token: Option<TokenWord>) -> Self {
         let word = command.spelling();
         Self {
             word,
@@ -116,21 +116,21 @@ pub(crate) struct PendingParameter {
 
 /// One authoritative in-progress collection destination.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum TokenCollectorDestination<G> {
+pub(crate) enum TokenCollectorDestination {
     TokenBuffers {
         writer: AttemptTokenBufferId,
         replacement: AttemptTokenBufferId,
         parameter_result: Option<AttemptTokenListId>,
     },
     Definition {
-        definition: tex_state::DefinitionBuildKey<G>,
+        definition: tex_state::DefinitionBuildKey,
     },
     AttemptDefinition {
         definition: AttemptDefinitionId,
     },
     /// Final generation-owned storage for a standalone escaping inserted list.
     ReplayInput {
-        builder: ReplayInputBuilderId<G>,
+        builder: ReplayInputBuilderId,
         transform: ReplayWordTransform,
         /// Observation-only source spelling for a non-identity transform.
         /// The ordinary unobserved path keeps no parallel word owner.
@@ -148,12 +148,12 @@ pub(crate) enum TokenCollectorPhase {
 /// One caller-owned collector reused by macro matching, macro definitions,
 /// balanced token lists, writes, token assignments, and read-token lists.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct TokenCollector<G> {
+pub(crate) struct TokenCollector {
     /// Destination admission is separate from the collector's stack-local
     /// initialization. The production scanner initializes this owner once,
     /// then prepares this small field after fallible destination admission;
     /// no by-value collector result needs to cross that boundary.
-    destination: Option<TokenCollectorDestination<G>>,
+    destination: Option<TokenCollectorDestination>,
     phase: TokenCollectorPhase,
     cursor: crate::scanner_kernel::ScannerCursor,
     pending_parameter: Option<PendingParameter>,
@@ -161,10 +161,10 @@ pub(crate) struct TokenCollector<G> {
     /// only for this synchronous scanner call; a resource miss unwinds the
     /// call and the host replays the full checkpoint instead of retaining the
     /// writer as retry state.
-    definition_writer: Option<tex_state::DefinitionBuildWriter<G>>,
+    definition_writer: Option<tex_state::DefinitionBuildWriter>,
 }
 
-impl<G> Default for TokenCollector<G> {
+impl Default for TokenCollector {
     fn default() -> Self {
         Self {
             destination: None,
@@ -176,8 +176,8 @@ impl<G> Default for TokenCollector<G> {
     }
 }
 
-impl<G> TokenCollector<G> {
-    fn prepare_destination(&mut self, destination: TokenCollectorDestination<G>) -> Result<(), ()> {
+impl TokenCollector {
+    fn prepare_destination(&mut self, destination: TokenCollectorDestination) -> Result<(), ()> {
         if self.destination.is_some() {
             return Err(());
         }
@@ -199,7 +199,7 @@ impl<G> TokenCollector<G> {
 
     pub(crate) fn prepare_definition(
         &mut self,
-        definition: tex_state::DefinitionBuildKey<G>,
+        definition: tex_state::DefinitionBuildKey,
     ) -> Result<(), ()> {
         self.prepare_destination(TokenCollectorDestination::Definition { definition })
     }
@@ -213,7 +213,7 @@ impl<G> TokenCollector<G> {
 
     pub(crate) fn prepare_replay_input(
         &mut self,
-        builder: ReplayInputBuilderId<G>,
+        builder: ReplayInputBuilderId,
         transform: ReplayWordTransform,
         observed: bool,
     ) -> Result<(), ()> {
@@ -246,14 +246,14 @@ impl<G> TokenCollector<G> {
         Ok(())
     }
 
-    pub(crate) const fn destination(&self) -> &TokenCollectorDestination<G> {
+    pub(crate) const fn destination(&self) -> &TokenCollectorDestination {
         match &self.destination {
             Some(destination) => destination,
             None => panic!("token collector destination is not prepared"),
         }
     }
 
-    pub(crate) const fn destination_mut(&mut self) -> &mut TokenCollectorDestination<G> {
+    pub(crate) const fn destination_mut(&mut self) -> &mut TokenCollectorDestination {
         match &mut self.destination {
             Some(destination) => destination,
             None => panic!("token collector destination is not prepared"),
@@ -262,7 +262,7 @@ impl<G> TokenCollector<G> {
 
     pub(crate) fn install_definition_writer(
         &mut self,
-        writer: tex_state::DefinitionBuildWriter<G>,
+        writer: tex_state::DefinitionBuildWriter,
     ) -> Result<(), ()> {
         if !matches!(
             self.destination(),
@@ -276,7 +276,7 @@ impl<G> TokenCollector<G> {
 
     pub(crate) fn definition_writer_mut(
         &mut self,
-    ) -> Option<&mut tex_state::DefinitionBuildWriter<G>> {
+    ) -> Option<&mut tex_state::DefinitionBuildWriter> {
         self.definition_writer.as_mut()
     }
 
@@ -286,7 +286,7 @@ impl<G> TokenCollector<G> {
     pub(crate) fn replacement_run(
         &mut self,
     ) -> Option<(
-        &mut tex_state::DefinitionBuildWriter<G>,
+        &mut tex_state::DefinitionBuildWriter,
         &mut crate::scanner_kernel::ScannerCursor,
     )> {
         if self.phase != TokenCollectorPhase::Replacement || self.pending_parameter.is_some() {
@@ -295,7 +295,7 @@ impl<G> TokenCollector<G> {
         Some((self.definition_writer.as_mut()?, &mut self.cursor))
     }
 
-    pub(crate) fn take_definition_writer(&mut self) -> Option<tex_state::DefinitionBuildWriter<G>> {
+    pub(crate) fn take_definition_writer(&mut self) -> Option<tex_state::DefinitionBuildWriter> {
         self.definition_writer.take()
     }
 

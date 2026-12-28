@@ -52,7 +52,7 @@ impl ScannerState {
 }
 
 #[allow(dead_code)] // invoked by the ordered scanner, macro-call, and conditional milestones
-impl<G> CommandState<G> {
+impl CommandState {
     pub(crate) fn begin_scanner_status(&mut self, status: ScannerStatus) -> ScannerState {
         let prior = std::mem::replace(
             &mut self.scanner,
@@ -93,7 +93,7 @@ impl<G> CommandState<G> {
     }
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Enters one processor-owned scanner episode.
     ///
     /// The returned value retains both the installed semantic status and the

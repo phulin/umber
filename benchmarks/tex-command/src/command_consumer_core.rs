@@ -310,11 +310,11 @@ impl TextConsumer {
     }
 }
 
-impl<G> MainCharacterConsumer<G> for TextConsumer {
+impl MainCharacterConsumer for TextConsumer {
     #[inline(always)]
     fn admit<'state, 'admission, 'fuel, 'effects, 'run>(
         &mut self,
-        state: &'state mut tex_state::CommandContext<'admission, G>,
+        state: &'state mut tex_state::CommandContext<'admission>,
         _fuel: &'fuel mut tex_command::CommandFuel,
         _diagnostic_effects: &'effects mut tex_state::diagnostic::DiagnosticEffects,
         input: MainCharacterInput<'run>,

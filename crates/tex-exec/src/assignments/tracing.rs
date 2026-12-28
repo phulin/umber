@@ -41,14 +41,14 @@ use crate::node_dump::{format_glue_with_unit, format_scaled_for_diagnostics};
 
 /// Renders one primitive/register name through the live `\escapechar`,
 /// matching e-TeX 2.6's own escape-aware `print_esc`-based rendering.
-fn escaped<G>(stores: &mut CommandContext<'_, G>, name: &str) -> String {
+fn escaped(stores: &mut CommandContext<'_>, name: &str) -> String {
     tex_command::print_esc_text(stores, name)
 }
 
 /// Prints `{label name=value}` unconditionally: the caller has already
 /// decided `\tracingassigns` was positive at the moment that mattered.
-fn print_trace<G>(
-    stores: &mut CommandContext<'_, G>,
+fn print_trace(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     label: &str,
     name: &str,
@@ -66,12 +66,12 @@ fn print_trace<G>(
     diagnostic.end(false);
 }
 
-struct RestorationTokenDisplay<'a, 'state, G> {
-    stores: &'a CommandContext<'state, G>,
+struct RestorationTokenDisplay<'a, 'state> {
+    stores: &'a CommandContext<'state>,
     escape_char: i32,
 }
 
-impl<G> TokenDisplayState for RestorationTokenDisplay<'_, '_, G> {
+impl TokenDisplayState for RestorationTokenDisplay<'_, '_> {
     fn display_resolve(&self, symbol: Symbol) -> Option<&str> {
         Some(self.stores.resolve(symbol))
     }
@@ -102,8 +102,8 @@ fn escaped_at(escape_char: i32, name: &str) -> String {
     text
 }
 
-fn restoration_control_sequence_text<G>(
-    stores: &CommandContext<'_, G>,
+fn restoration_control_sequence_text(
+    stores: &CommandContext<'_>,
     escape_char: i32,
     symbol: Symbol,
 ) -> String {
@@ -123,10 +123,10 @@ fn restoration_control_sequence_text<G>(
 
 /// Renders e-TeX [19.282--283]'s `restore_trace` values after state mutation
 /// and before §282 replays any `\aftergroup` token.
-pub(crate) fn trace_group_restorations<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_group_restorations(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-    restorations: &GroupRestorations<G>,
+    restorations: &GroupRestorations,
 ) {
     for entry in restorations.entries() {
         let trace = entry.trace_state();
@@ -168,10 +168,10 @@ pub(crate) fn trace_group_restorations<G>(
     }
 }
 
-fn restoration_text<G>(
-    stores: &mut CommandContext<'_, G>,
+fn restoration_text(
+    stores: &mut CommandContext<'_>,
     cell: GroupRestorationCell,
-    value: GroupRestorationValue<G>,
+    value: GroupRestorationValue,
     escape_char: i32,
 ) -> Option<(String, String, bool)> {
     let escaped = |name: &str| escaped_at(escape_char, name);
@@ -290,8 +290,8 @@ fn restoration_text<G>(
     Some((name, value, box_value))
 }
 
-fn font_identifier_text<G>(
-    stores: &CommandContext<'_, G>,
+fn font_identifier_text(
+    stores: &CommandContext<'_>,
     font: tex_state::ids::FontId,
     escape_char: i32,
 ) -> String {
@@ -305,8 +305,8 @@ fn font_identifier_text<G>(
 /// restore_trace(p, label)`, gated against the *current* (live) state. Used
 /// for the "into"/"reassigning" half of a write, which etex.ch checks after
 /// the mutation has already happened.
-fn emit<G>(
-    stores: &mut CommandContext<'_, G>,
+fn emit(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     label: &str,
     name: &str,
@@ -333,8 +333,8 @@ fn emit<G>(
 /// checked live (post-write) through [`emit`], for the same reason in
 /// reverse.
 #[allow(clippy::too_many_arguments)] // Mirrors e-TeX's independent pre/post assignment trace facts.
-fn trace_scalar<G>(
-    stores: &mut CommandContext<'_, G>,
+fn trace_scalar(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     tracing_before: bool,
     global: bool,
@@ -358,8 +358,8 @@ fn trace_scalar<G>(
     }
 }
 
-pub(crate) fn trace_int_param<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_int_param(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     tracing_before: bool,
@@ -386,8 +386,8 @@ pub(crate) fn trace_int_param<G>(
     );
 }
 
-pub(crate) fn trace_int_register<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_int_register(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     global: bool,
@@ -413,8 +413,8 @@ pub(crate) fn trace_int_register<G>(
     );
 }
 
-pub(crate) fn trace_dimen_param<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_dimen_param(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     global: bool,
@@ -438,8 +438,8 @@ pub(crate) fn trace_dimen_param<G>(
     );
 }
 
-pub(crate) fn trace_dimen_register<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_dimen_register(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     global: bool,
@@ -473,8 +473,8 @@ fn dimen_text(value: Scaled) -> String {
 /// equal immutable specs, while TeX allocates a fresh node for every nonzero
 /// scanned specification. The assignment owner therefore supplies whether
 /// e-TeX [19.277] took the same-pointer `reassigning` return.
-pub(crate) fn trace_glue_param<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_glue_param(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     global: bool,
@@ -503,8 +503,8 @@ pub(crate) fn trace_glue_param<G>(
 }
 
 /// Register counterpart of [`trace_glue_param`].
-pub(crate) fn trace_glue_register<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_glue_register(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     global: bool,
@@ -532,8 +532,8 @@ pub(crate) fn trace_glue_register<G>(
 }
 
 /// Mu-glue register counterpart of [`trace_glue_param`].
-pub(crate) fn trace_muglue_register<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_muglue_register(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     global: bool,
@@ -560,13 +560,13 @@ pub(crate) fn trace_muglue_register<G>(
     );
 }
 
-pub(crate) fn trace_tok_param<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_tok_param(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     global: bool,
-    old: Option<TokenListId<G>>,
-    new: Option<TokenListId<G>>,
+    old: Option<TokenListId>,
+    new: Option<TokenListId>,
 ) {
     let tracing_before = stores.int_param(IntParam::TRACING_ASSIGNS) > 0;
     if !tracing_before {
@@ -587,13 +587,13 @@ pub(crate) fn trace_tok_param<G>(
     );
 }
 
-pub(crate) fn trace_toks_register<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_toks_register(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     global: bool,
-    old: Option<TokenListId<G>>,
-    new: Option<TokenListId<G>>,
+    old: Option<TokenListId>,
+    new: Option<TokenListId>,
 ) {
     let tracing_before = stores.int_param(IntParam::TRACING_ASSIGNS) > 0;
     if !tracing_before {
@@ -617,13 +617,13 @@ pub(crate) fn trace_toks_register<G>(
 /// Traces TeX82 §1077's box-register `eq_define` through e-TeX's generic
 /// assignment hook. The non-void value begins on the newline introduced by
 /// `show_node_list`, exactly as §252's `show_eqtb` does.
-pub(crate) fn trace_box_write<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_box_write(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     global: bool,
     new: Option<&tex_state::page_node_arena::PageListId>,
-    write: impl FnOnce(&mut CommandContext<'_, G>),
+    write: impl FnOnce(&mut CommandContext<'_>),
 ) {
     if stores.int_param(IntParam::TRACING_ASSIGNS) <= 0 {
         write(stores);
@@ -648,17 +648,17 @@ pub(crate) fn trace_box_write<G>(
     .unwrap_or_else(|never| match never {});
 }
 
-fn trace_box_write_rendered<G, E>(
-    stores: &mut CommandContext<'_, G>,
+fn trace_box_write_rendered<E>(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     global: bool,
     (old_text, new_text): (String, String),
     changed: bool,
-    write: impl FnOnce(&mut CommandContext<'_, G>) -> Result<(), E>,
+    write: impl FnOnce(&mut CommandContext<'_>) -> Result<(), E>,
 ) -> Result<(), E> {
-    fn print_box_trace<G>(
-        stores: &mut CommandContext<'_, G>,
+    fn print_box_trace(
+        stores: &mut CommandContext<'_>,
         diagnostic_effects: &mut DiagnosticEffects,
         label: &str,
         name: &str,
@@ -708,7 +708,7 @@ fn trace_box_write_rendered<G, E>(
 /// `show_eqtb` does: the empty shape is `0`, a singleton prints its count and
 /// value, and a longer shape abbreviates everything after its first value as
 /// `\ETC.`.
-fn penalty_array_text<G>(stores: &mut CommandContext<'_, G>, values: &[i32]) -> String {
+fn penalty_array_text(stores: &mut CommandContext<'_>, values: &[i32]) -> String {
     let mut text = values.len().to_string();
     if let Some(first) = values.first() {
         text.push(' ');
@@ -725,8 +725,8 @@ fn penalty_array_text<G>(stores: &mut CommandContext<'_, G>, values: &[i32]) -> 
 /// eqtb writes. Every populated assignment allocates a fresh shape node, so
 /// even equal values are a change; only two null (empty) shapes are the same
 /// local equivalent and therefore produce `reassigning`.
-pub(crate) fn trace_penalty_array<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_penalty_array(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     kind: PenaltyArrayKind,
     global: bool,
@@ -758,7 +758,7 @@ pub(crate) fn trace_penalty_array<G>(
     );
 }
 
-fn tokens_text<G>(stores: &mut CommandContext<'_, G>, tokens: Option<TokenListId<G>>) -> String {
+fn tokens_text(stores: &mut CommandContext<'_>, tokens: Option<TokenListId>) -> String {
     tokens_text_at(
         stores,
         tokens,
@@ -766,9 +766,9 @@ fn tokens_text<G>(stores: &mut CommandContext<'_, G>, tokens: Option<TokenListId
     )
 }
 
-fn tokens_text_at<G>(
-    stores: &CommandContext<'_, G>,
-    tokens: Option<TokenListId<G>>,
+fn tokens_text_at(
+    stores: &CommandContext<'_>,
+    tokens: Option<TokenListId>,
     escape_char: i32,
 ) -> String {
     let display = RestorationTokenDisplay {
@@ -793,9 +793,9 @@ fn tokens_text_at<G>(
 /// before printing the next token. A control sequence that starts below the
 /// bound is therefore printed whole even when its name crosses 32; only a
 /// subsequent token is replaced by `\ETC.`.
-fn bounded_tokens_text_at<G>(
-    stores: &CommandContext<'_, G>,
-    tokens: Option<TokenListId<G>>,
+fn bounded_tokens_text_at(
+    stores: &CommandContext<'_>,
+    tokens: Option<TokenListId>,
     escape_char: i32,
 ) -> String {
     const BREADTH: usize = 32;
@@ -825,8 +825,8 @@ fn bounded_tokens_text_at<G>(
 /// element tables written through the same `eq_word_define`/`geq_word_define`
 /// as the integer parameter family, so their trace is a plain integer value
 /// keyed by the character code rather than a register index.
-pub(crate) fn trace_code<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_code(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     primitive_name: &str,
     ch: char,
@@ -867,13 +867,13 @@ pub(crate) fn trace_code<G>(
 /// `\futurelet` that installs an already-installed meaning is. Callers pass
 /// that decision explicitly rather than this module re-deriving it from a
 /// `Meaning` equality check, which would accept the `\def` case too.
-pub(crate) fn trace_meaning_write<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_meaning_write(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     token: Token,
     changed: bool,
     global: bool,
-    write: impl FnOnce(&mut CommandContext<'_, G>),
+    write: impl FnOnce(&mut CommandContext<'_>),
 ) {
     let tracing_before = stores.int_param(IntParam::TRACING_ASSIGNS) > 0;
     if !tracing_before {
@@ -916,11 +916,11 @@ pub(crate) fn trace_meaning_write<G>(
 /// observes it through the same `eq_define` hook as the later committed
 /// meaning. Carrying the copyable pre-image across the scan/apply seam lets
 /// this renderer preserve that ownership without replaying the mutation.
-pub(crate) fn trace_completed_provisional_meaning_write<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn trace_completed_provisional_meaning_write(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     token: Token,
-    old: ResolvedMeaning<G>,
+    old: ResolvedMeaning,
     new: Meaning,
     global: bool,
 ) {
@@ -946,9 +946,9 @@ pub(crate) fn trace_completed_provisional_meaning_write<G>(
 }
 
 /// TeX82 §252's bounded `show_eqtb` value for a detached meaning pre-image.
-fn meaning_value_text_at<G>(
-    stores: &CommandContext<'_, G>,
-    meaning: ResolvedMeaning<G>,
+fn meaning_value_text_at(
+    stores: &CommandContext<'_>,
+    meaning: ResolvedMeaning,
     escape_char: i32,
 ) -> String {
     let escaped = |name: &str| escaped_at(escape_char, name);

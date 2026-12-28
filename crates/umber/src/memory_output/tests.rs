@@ -1,4 +1,4 @@
-use tex_state::{GenerationBrand, PrintSink, StreamSlot, Universe, World};
+use tex_state::{PrintSink, StreamSlot, Universe, World};
 
 use super::*;
 
@@ -14,10 +14,7 @@ fn output_world() -> World {
     world
 }
 
-fn with_stores<R>(
-    world: World,
-    use_stores: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
-) -> R {
+fn with_stores<R>(world: World, use_stores: impl FnOnce(&mut Universe) -> R) -> R {
     crate::with_engine_world(world, use_stores).expect("fresh universe")
 }
 

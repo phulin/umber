@@ -7,7 +7,7 @@ use tex_typeset::{HpackParams, PackSpec, VpackParams};
 
 use super::{hpack, vtop};
 
-fn log_text<G>(stores: &tex_state::Universe<G>) -> String {
+fn log_text(stores: &tex_state::Universe) -> String {
     stores
         .world()
         .effect_records()

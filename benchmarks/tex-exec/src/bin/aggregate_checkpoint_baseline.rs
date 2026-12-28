@@ -297,7 +297,7 @@ fn assert_mode_page_flat_gate(
     );
 }
 
-fn fixture<G>(universe: &mut Universe<G>, units: usize) -> (CommandState<G>, ModeNest) {
+fn fixture(universe: &mut Universe, units: usize) -> (CommandState, ModeNest) {
     let mut command = CommandState::new(CommandProfile::TEX82);
     let mut modes = ModeNest::new();
     let token_words = vec![
@@ -406,7 +406,7 @@ fn fixture<G>(universe: &mut Universe<G>, units: usize) -> (CommandState<G>, Mod
     (command, modes)
 }
 
-fn fixture_checksum<G>(universe: &Universe<G>, modes: &ModeNest) -> u64 {
+fn fixture_checksum(universe: &Universe, modes: &ModeNest) -> u64 {
     universe.world().effect_records().len() as u64
         ^ (universe.world().committed_artifacts().len() as u64).rotate_left(7)
         ^ (modes.depth() as u64).rotate_left(13)

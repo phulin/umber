@@ -5,8 +5,7 @@ use tex_state::env::{AssignmentScope, CodeTableKind};
 use tex_state::interner::InternerBudget;
 use tex_state::token::Catcode;
 use tex_state::{
-    CommandContext, GenerationBrand, GroupFrame, GroupKind, InteractionMode, StateError, Universe,
-    World,
+    CommandContext, GroupFrame, GroupKind, InteractionMode, StateError, Universe, World,
 };
 
 /// Generation-aware vocabulary shared by executor tests.
@@ -23,16 +22,12 @@ fn budget() -> InternerBudget {
 ///
 /// TeX82 §74 initializes interaction to `error_stop_mode`; this neutral
 /// fixture preserves that production default.
-pub(crate) fn with_universe<R>(
-    test: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
-) -> R {
+pub(crate) fn with_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
     tex_state::with_universe(budget(), test).expect("test universe allocation")
 }
 
 /// Runs an unattended test with interaction explicitly set to Nonstop.
-pub(crate) fn with_nonstop_universe<R>(
-    test: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
-) -> R {
+pub(crate) fn with_nonstop_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
     with_universe(|universe| {
         universe.set_interaction_mode(InteractionMode::Nonstop);
         test(universe)
@@ -45,9 +40,7 @@ pub(crate) fn with_nonstop_universe<R>(
 /// [`crate::MainControl::tex82_initex`]. The underlying [`with_universe`]
 /// fixture deliberately remains neutral for state tests that exercise
 /// pre-profile invariants.
-pub(crate) fn with_tex82_universe<R>(
-    test: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
-) -> R {
+pub(crate) fn with_tex82_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
     with_universe(|universe| {
         tex_command::install_tex82_expandable_primitives(universe);
         crate::install_unexpandable_primitives(universe);
@@ -56,9 +49,7 @@ pub(crate) fn with_tex82_universe<R>(
 }
 
 /// Installs the TeX82 profile after explicitly selecting Nonstop interaction.
-pub(crate) fn with_nonstop_tex82_universe<R>(
-    test: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
-) -> R {
+pub(crate) fn with_nonstop_tex82_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
     with_nonstop_universe(|universe| {
         tex_command::install_tex82_expandable_primitives(universe);
         crate::install_unexpandable_primitives(universe);
@@ -67,10 +58,7 @@ pub(crate) fn with_nonstop_tex82_universe<R>(
 }
 
 /// Runs one test with a caller-supplied host world inside the fresh brand.
-pub(crate) fn with_world_universe<R>(
-    world: World,
-    test: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
-) -> R {
+pub(crate) fn with_world_universe<R>(world: World, test: impl FnOnce(&mut Universe) -> R) -> R {
     with_universe(|universe| {
         *universe.world_mut() = world;
         test(universe)
@@ -78,9 +66,7 @@ pub(crate) fn with_world_universe<R>(
 }
 
 /// Runs one test with an explicit in-memory host world inside the fresh brand.
-pub(crate) fn with_memory_universe<R>(
-    test: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
-) -> R {
+pub(crate) fn with_memory_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
     with_world_universe(World::memory(), test)
 }
 
@@ -92,8 +78,8 @@ pub(crate) fn with_memory_universe<R>(
 /// the test runs only after that operation succeeds.
 pub(crate) fn with_restored_format_universe<E, R>(
     world: World,
-    restore: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> Result<(), E>,
-    test: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
+    restore: impl FnOnce(&mut Universe) -> Result<(), E>,
+    test: impl FnOnce(&mut Universe) -> R,
 ) -> Result<R, E> {
     with_world_universe(world, |universe| {
         restore(universe)?;
@@ -102,9 +88,9 @@ pub(crate) fn with_restored_format_universe<E, R>(
 }
 
 /// Runs test setup through one admitted command-state episode.
-pub(crate) fn with_admitted<G, R>(
-    universe: &mut Universe<G>,
-    setup: impl FnOnce(&mut CommandContext<'_, G>) -> R,
+pub(crate) fn with_admitted<R>(
+    universe: &mut Universe,
+    setup: impl FnOnce(&mut CommandContext<'_>) -> R,
 ) -> R {
     let mut context = universe.command_context().expect("command admission");
     setup(&mut context)
@@ -112,8 +98,8 @@ pub(crate) fn with_admitted<G, R>(
 
 /// Publishes a complete immutable page list through the production command
 /// mutation boundary while keeping fixture setup concise.
-pub(crate) fn publish_page_nodes<G>(
-    universe: &mut Universe<G>,
+pub(crate) fn publish_page_nodes(
+    universe: &mut Universe,
     nodes: impl IntoIterator<Item = tex_state::node::Node>,
 ) -> tex_state::page_node_arena::PageListId {
     with_admitted(universe, |context| {
@@ -122,8 +108,8 @@ pub(crate) fn publish_page_nodes<G>(
 }
 
 /// Assigns an integer parameter through the admitted state boundary.
-pub(crate) fn assign_int_param<G>(
-    universe: &mut Universe<G>,
+pub(crate) fn assign_int_param(
+    universe: &mut Universe,
     parameter: IntParam,
     value: i32,
     scope: AssignmentScope,
@@ -134,16 +120,16 @@ pub(crate) fn assign_int_param<G>(
 }
 
 /// Runs related PDF fixture setup under one command admission.
-pub(crate) fn with_pdf_setup<G, R>(
-    universe: &mut Universe<G>,
-    setup: impl FnOnce(&mut CommandContext<'_, G>) -> R,
+pub(crate) fn with_pdf_setup<R>(
+    universe: &mut Universe,
+    setup: impl FnOnce(&mut CommandContext<'_>) -> R,
 ) -> R {
     with_admitted(universe, setup)
 }
 
 /// Opens a group through admitted command state and returns its durable frame.
-pub(crate) fn begin_group<G>(
-    universe: &mut Universe<G>,
+pub(crate) fn begin_group(
+    universe: &mut Universe,
     kind: GroupKind,
     entered_line: u32,
 ) -> Result<GroupFrame, StateError> {
@@ -151,9 +137,7 @@ pub(crate) fn begin_group<G>(
 }
 
 /// Runs one test with plain.tex's printable category-code prelude installed.
-pub(crate) fn with_plain_universe<R>(
-    test: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
-) -> R {
+pub(crate) fn with_plain_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
     with_tex82_universe(|universe| {
         install_plain_catcodes(universe);
         test(universe)
@@ -161,16 +145,14 @@ pub(crate) fn with_plain_universe<R>(
 }
 
 /// Installs the Plain prelude after explicitly selecting Nonstop interaction.
-pub(crate) fn with_nonstop_plain_universe<R>(
-    test: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
-) -> R {
+pub(crate) fn with_nonstop_plain_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
     with_nonstop_tex82_universe(|universe| {
         install_plain_catcodes(universe);
         test(universe)
     })
 }
 
-fn install_plain_catcodes<G>(universe: &mut Universe<G>) {
+fn install_plain_catcodes(universe: &mut Universe) {
     with_admitted(universe, |context| {
         for (character, catcode) in [
             ('{', Catcode::BeginGroup),
@@ -198,17 +180,17 @@ mod tests {
     use super::*;
     use tex_state::meaning::InternalInteger;
 
-    fn assert_typed_vocabulary<G>(
-        _tokens: Option<vocabulary::TokenListId<G>>,
+    fn assert_typed_vocabulary(
+        _tokens: Option<vocabulary::TokenListId>,
         _origin: Option<vocabulary::OriginId>,
-        _meaning: Option<vocabulary::ResolvedMeaning<G>>,
+        _meaning: Option<vocabulary::ResolvedMeaning>,
         _dependency_error: Option<vocabulary::DependencyRegionError>,
     ) {
     }
 
     #[test]
     fn shared_vocabulary_preserves_the_generation_brand() {
-        with_universe(|_| assert_typed_vocabulary::<GenerationBrand<'_>>(None, None, None, None));
+        with_universe(|_| assert_typed_vocabulary(None, None, None, None));
     }
 
     #[test]

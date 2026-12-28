@@ -9,8 +9,8 @@ use tex_exec::{CheckpointSink, EngineBoundary};
 use tex_out::dvi::{DviError, DviPagePlan, DviStreamWriter};
 use tex_state::env::banks::IntParam;
 use tex_state::{
-    CommittedArtifact, ContentHash, EffectRecord, FileContent, GenerationBrand, PrintSink,
-    Universe, World, WorldError,
+    CommittedArtifact, ContentHash, EffectRecord, FileContent, PrintSink, Universe, World,
+    WorldError,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -192,7 +192,7 @@ struct NoCheckpoints;
 /// The higher-ranked callback prevents runtime ids, checkpoints, or arena
 /// borrows from escaping into host-owned state.
 pub fn with_engine_universe<R>(
-    use_universe: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
+    use_universe: impl FnOnce(&mut Universe) -> R,
 ) -> Result<R, tex_state::StateError> {
     tex_state::with_universe_for_profile(
         tex_state::EngineCapacityProfile::Texlive2026,
@@ -203,7 +203,7 @@ pub fn with_engine_universe<R>(
 /// Installs a host-owned world before entering one freshly branded episode.
 pub fn with_engine_world<R>(
     world: World,
-    use_universe: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
+    use_universe: impl FnOnce(&mut Universe) -> R,
 ) -> Result<R, tex_state::StateError> {
     with_engine_universe(|universe| {
         *universe.world_mut() = world;
@@ -211,22 +211,22 @@ pub fn with_engine_world<R>(
     })
 }
 
-impl<G> CheckpointSink<G> for NoCheckpoints {
+impl CheckpointSink for NoCheckpoints {
     fn wants_checkpoint(&self, _boundary: EngineBoundary) -> bool {
         false
     }
 
     fn checkpoint(
         &mut self,
-        _checkpoint: tex_exec::EngineCheckpoint<G>,
-        _universe: &tex_state::Universe<G>,
+        _checkpoint: tex_exec::EngineCheckpoint,
+        _universe: &tex_state::Universe,
     ) {
     }
 }
 
 /// Runs one retained immutable root through canonical main control.
-pub fn run_retained_root<G>(
-    stores: &mut Universe<G>,
+pub fn run_retained_root(
+    stores: &mut Universe,
     request: RetainedRootRequest,
     host: &mut dyn ResourceHost,
 ) -> Result<RunResult, SessionError> {
@@ -688,7 +688,7 @@ impl From<tex_exec::EnginePublicationError> for FinalizationError {
 /// TeX82 initializes only the category codes named in tex.web §232. In
 /// particular, `{`, `}`, `$`, `&`, `#`, `^`, and `_` remain `other_char`
 /// until the format source assigns them.
-pub fn prepare_initex_stores<G>(stores: &mut Universe<G>) {
+pub fn prepare_initex_stores(stores: &mut Universe) {
     stores
         .assign_int_param(
             IntParam::END_LINE_CHAR,
@@ -710,28 +710,28 @@ pub fn prepare_initex_stores<G>(stores: &mut Universe<G>) {
 /// (tex.web §232); the format assigns them, so Umber -- which has no dumped
 /// plain format -- synthesizes that part of the format prelude here rather
 /// than in [`Universe::new`]'s INITEX code tables.
-pub fn prepare_run_stores<G>(stores: &mut Universe<G>) {
+pub fn prepare_run_stores(stores: &mut Universe) {
     prepare_initex_stores(stores);
     install_plain_catcodes(stores);
 }
 
 /// Installs the primitive/state setup used by `umber run --etex`.
-pub fn prepare_etex_run_stores<G>(stores: &mut Universe<G>) {
+pub fn prepare_etex_run_stores(stores: &mut Universe) {
     prepare_run_stores(stores);
     tex_command::install_etex_expandable_primitives(stores);
     tex_exec::install_etex_unexpandable_primitives(stores);
 }
 
 /// Installs the primitive/state setup used by `umber run --pdftex`.
-pub fn prepare_pdftex_run_stores<G>(stores: &mut Universe<G>) {
+pub fn prepare_pdftex_run_stores(stores: &mut Universe) {
     prepare_etex_run_stores(stores);
     pdftex::install_pdftex_layer(stores);
     stores.enable_pdf_output();
 }
 
 /// Restores driver-selected pdfTeX meanings after loading a format image.
-pub fn install_pdftex_format_primitives<G>(
-    stores: &mut Universe<G>,
+pub fn install_pdftex_format_primitives(
+    stores: &mut Universe,
 ) -> Result<(), tex_state::FormatError> {
     tex_exec::register_unexpandable_primitives(stores)?;
     tex_command::register_tex82_expandable_primitives(stores);
@@ -742,7 +742,7 @@ pub fn install_pdftex_format_primitives<G>(
     Ok(())
 }
 
-fn install_latex_compatibility_layer<G>(stores: &mut Universe<G>) {
+fn install_latex_compatibility_layer(stores: &mut Universe) {
     tex_command::install_latex_expandable_primitives(stores);
     let mut context = stores
         .command_context()
@@ -759,7 +759,7 @@ fn install_latex_compatibility_layer<G>(stores: &mut Universe<G>) {
     }
 }
 
-fn install_plain_catcodes<G>(stores: &mut Universe<G>) {
+fn install_plain_catcodes(stores: &mut Universe) {
     let mut context = stores.command_context().expect("fresh plain admission");
     for (character, catcode) in [
         ('{', tex_state::token::Catcode::BeginGroup),
@@ -782,8 +782,8 @@ fn install_plain_catcodes<G>(stores: &mut Universe<G>) {
 }
 
 /// Reconstructs the driver-selected LaTeX primitive registry after loading a format image.
-pub fn install_latex_format_primitives<G>(
-    stores: &mut Universe<G>,
+pub fn install_latex_format_primitives(
+    stores: &mut Universe,
 ) -> Result<(), tex_state::FormatError> {
     install_pdflatex_format_primitives(stores)
 }
@@ -791,20 +791,20 @@ pub fn install_latex_format_primitives<G>(
 /// Installs pdfTeX's primitive layer and LaTeX's compatibility layer for DVI.
 /// pdftex.web §§236, 413 register `\pdfoutput` and `\pdftexversion`
 /// independently: DVI mode must retain the pdfTeX engine identity.
-pub fn prepare_latex_run_stores<G>(stores: &mut Universe<G>) {
+pub fn prepare_latex_run_stores(stores: &mut Universe) {
     prepare_pdftex_run_stores(stores);
     install_latex_compatibility_layer(stores);
 }
 
 /// Installs the composed pdfTeX and LaTeX setup used by pdfLaTeX runs.
-pub fn prepare_pdflatex_run_stores<G>(stores: &mut Universe<G>) {
+pub fn prepare_pdflatex_run_stores(stores: &mut Universe) {
     prepare_pdftex_run_stores(stores);
     install_latex_compatibility_layer(stores);
 }
 
 /// Reconstructs the composed pdfTeX and LaTeX primitive registry after format load.
-pub fn install_pdflatex_format_primitives<G>(
-    stores: &mut Universe<G>,
+pub fn install_pdflatex_format_primitives(
+    stores: &mut Universe,
 ) -> Result<(), tex_state::FormatError> {
     install_pdftex_format_primitives(stores)?;
     tex_command::register_latex_expandable_primitives(stores);
@@ -825,28 +825,28 @@ mod primitive_mode_tests {
     };
     use tex_state::token::{Catcode, Token};
 
-    struct AdmittedTestStores<'a, G>(&'a mut Universe<G>);
+    struct AdmittedTestStores<'a>(&'a mut Universe);
 
-    impl<G> core::ops::Deref for AdmittedTestStores<'_, G> {
-        type Target = Universe<G>;
+    impl core::ops::Deref for AdmittedTestStores<'_> {
+        type Target = Universe;
 
         fn deref(&self) -> &Self::Target {
             self.0
         }
     }
 
-    impl<G> core::ops::DerefMut for AdmittedTestStores<'_, G> {
+    impl core::ops::DerefMut for AdmittedTestStores<'_> {
         fn deref_mut(&mut self) -> &mut Self::Target {
             self.0
         }
     }
 
-    impl<G> AdmittedTestStores<'_, G> {
+    impl AdmittedTestStores<'_> {
         fn intern(&mut self, name: &str) -> SymbolId {
             self.0.intern(name).expect("test symbol interning")
         }
 
-        fn meaning(&mut self, symbol: SymbolId) -> ResolvedMeaning<G> {
+        fn meaning(&mut self, symbol: SymbolId) -> ResolvedMeaning {
             self.0
                 .command_context()
                 .expect("admitted test episode")
@@ -864,11 +864,7 @@ mod primitive_mode_tests {
         }
     }
 
-    fn with_stores<R>(
-        use_stores: impl for<'id> FnOnce(
-            &mut AdmittedTestStores<'_, tex_state::GenerationBrand<'id>>,
-        ) -> R,
-    ) -> R {
+    fn with_stores<R>(use_stores: impl FnOnce(&mut AdmittedTestStores<'_>) -> R) -> R {
         with_engine_universe(|universe| use_stores(&mut AdmittedTestStores(universe)))
             .expect("fresh universe")
     }
@@ -1060,11 +1056,11 @@ mod primitive_mode_tests {
         .expect("load format");
     }
 
-    fn token_list_text<G>(stores: &mut Universe<G>, parameter: TokParam) -> String {
+    fn token_list_text(stores: &mut Universe, parameter: TokParam) -> String {
         let context = stores
             .command_context()
             .expect("admitted token-list inspection");
-        let id: TokenListId<G> = context
+        let id: TokenListId = context
             .token_parameter(parameter)
             .expect("token parameter")
             .expect("assigned token parameter");
@@ -1472,8 +1468,8 @@ mod primitive_mode_tests {
 }
 
 /// Runs one retained root through canonical main control.
-pub fn run_input_with_context<G>(
-    stores: &mut Universe<G>,
+pub fn run_input_with_context(
+    stores: &mut Universe,
     request: RetainedRootRequest,
     host: &mut dyn ResourceHost,
 ) -> Result<String, SessionError> {
@@ -1481,8 +1477,8 @@ pub fn run_input_with_context<G>(
 }
 
 /// Runs one retained root with the explicitly selected command profile.
-pub fn run_input_with_context_and_profile<G>(
-    stores: &mut Universe<G>,
+pub fn run_input_with_context_and_profile(
+    stores: &mut Universe,
     request: RetainedRootRequest,
     host: &mut dyn ResourceHost,
     profile: CommandProfile,
@@ -1492,8 +1488,8 @@ pub fn run_input_with_context_and_profile<G>(
 }
 
 /// Runs input and returns the artifact ids emitted by `\shipout` in order.
-pub fn run_input_collecting_artifacts<G>(
-    stores: &mut Universe<G>,
+pub fn run_input_collecting_artifacts(
+    stores: &mut Universe,
     request: RetainedRootRequest,
     host: &mut dyn ResourceHost,
 ) -> Result<RunResult, SessionError> {
@@ -1506,8 +1502,8 @@ pub fn run_input_collecting_artifacts<G>(
 /// responsibilities. In particular, a pdfTeX store must be paired with
 /// [`CommandProfile::PDFTEX14029`] so shipout finalizes PDF-only deferred nodes as
 /// PDF rather than applying the exact DVI-mode rejection.
-pub fn run_input_collecting_artifacts_with_profile<G>(
-    stores: &mut Universe<G>,
+pub fn run_input_collecting_artifacts_with_profile(
+    stores: &mut Universe,
     mut request: RetainedRootRequest,
     host: &mut dyn ResourceHost,
     profile: CommandProfile,
@@ -1517,8 +1513,8 @@ pub fn run_input_collecting_artifacts_with_profile<G>(
 }
 
 /// Reads committed page artifacts from `World` and writes a complete DVI file.
-pub fn dvi_from_artifacts<G>(
-    stores: &Universe<G>,
+pub fn dvi_from_artifacts(
+    stores: &Universe,
     artifacts: &[ContentHash],
 ) -> Result<Vec<u8>, DviBuildError> {
     write_dvi_from_artifacts(stores, artifacts, Vec::new())
@@ -1563,8 +1559,8 @@ pub fn write_dvi_from_committed_artifacts<W: std::io::Write>(
 }
 
 /// Decodes, validates, emits, and drops each artifact before loading the next.
-pub fn write_dvi_from_artifacts<G, W: std::io::Write>(
-    stores: &Universe<G>,
+pub fn write_dvi_from_artifacts<W: std::io::Write>(
+    stores: &Universe,
     artifacts: &[ContentHash],
     sink: W,
 ) -> Result<W, DviBuildError> {
@@ -1597,8 +1593,8 @@ pub fn html_from_committed_artifacts<R: tex_out::html::HtmlFontAssets>(
 }
 
 /// Replays durable artifacts through the HTML driver one page at a time.
-pub fn html_from_artifacts<G, R: tex_out::html::HtmlFontAssets>(
-    stores: &Universe<G>,
+pub fn html_from_artifacts<R: tex_out::html::HtmlFontAssets>(
+    stores: &Universe,
     artifacts: &[ContentHash],
     assets: &R,
     options: &tex_out::html::HtmlOptions,
@@ -1615,17 +1611,14 @@ pub fn html_from_artifacts<G, R: tex_out::html::HtmlFontAssets>(
 }
 
 /// Runs in-memory TeX through the `umber run` executor setup.
-pub fn run_memory_with_stores<G>(
-    source: &str,
-    stores: &mut Universe<G>,
-) -> Result<String, SessionError> {
+pub fn run_memory_with_stores(source: &str, stores: &mut Universe) -> Result<String, SessionError> {
     run_memory_collecting_artifacts(source, stores).map(|result| result.terminal_text)
 }
 
 /// Runs in-memory input with an explicit command profile and output backend.
-pub fn run_memory_with_stores_and_profile<G>(
+pub fn run_memory_with_stores_and_profile(
     source: &str,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     profile: CommandProfile,
     emit_dvi: bool,
 ) -> Result<String, SessionError> {
@@ -1634,17 +1627,17 @@ pub fn run_memory_with_stores_and_profile<G>(
 }
 
 /// Runs in-memory TeX and preserves its completed status and artifacts.
-pub fn run_memory_collecting_artifacts<G>(
+pub fn run_memory_collecting_artifacts(
     source: &str,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
 ) -> Result<RunResult, SessionError> {
     run_memory_collecting_artifacts_with_profile(source, stores, CommandProfile::TEX82, true)
 }
 
 /// Runs in-memory input with an explicit profile while preserving its status.
-pub fn run_memory_collecting_artifacts_with_profile<G>(
+pub fn run_memory_collecting_artifacts_with_profile(
     source: &str,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     profile: CommandProfile,
     emit_dvi: bool,
 ) -> Result<RunResult, SessionError> {
@@ -1664,9 +1657,9 @@ pub fn run_memory_collecting_artifacts_with_profile<G>(
 }
 
 #[cfg(test)]
-pub(crate) fn run_memory_collecting_initex_artifacts_with_profile<G>(
+pub(crate) fn run_memory_collecting_initex_artifacts_with_profile(
     source: &str,
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     profile: CommandProfile,
 ) -> Result<RunResult, SessionError> {
     let mut host = FileSessionResolvers::new(Path::new("texput.tex"), Vec::new(), Vec::new());
@@ -2180,7 +2173,7 @@ mod tests {
 
     #[test]
     fn retained_memory_roots_project_local_text_and_keep_effect_cursors_rollbackable() {
-        fn run<G>(source: &'static [u8], stores: &mut Universe<G>) -> super::RunResult {
+        fn run(source: &'static [u8], stores: &mut Universe) -> super::RunResult {
             let mut host =
                 FileSessionResolvers::new(Path::new("texput.tex"), Vec::new(), Vec::new());
             let mut session = crate::EngineSession::new(stores, CommandProfile::TEX82);
@@ -2257,7 +2250,7 @@ mod tests {
         png[25] = 0;
         let root = b"\\font\\tenrm=cmr10 \\tenrm A\\pdfoutput=1\\pdfximage image.png\\end";
 
-        fn exercise<G>(stores: &mut Universe<G>, mode: EngineMode) {
+        fn exercise(stores: &mut Universe, mode: EngineMode) {
             let selected_root = stores
                 .world_mut()
                 .read_file("/project/job.tex")

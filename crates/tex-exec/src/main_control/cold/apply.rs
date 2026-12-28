@@ -10,9 +10,9 @@ use super::operation::*;
 use super::pdf::*;
 use super::support::*;
 
-pub(in crate::main_control) fn enter_group<G>(
-    stores: &mut tex_state::CommandContext<'_, G>,
-    command: &mut tex_command::CommandState<G>,
+pub(in crate::main_control) fn enter_group(
+    stores: &mut tex_state::CommandContext<'_>,
+    command: &mut tex_command::CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
     kind: GroupKind,
 ) {
@@ -24,9 +24,9 @@ pub(in crate::main_control) fn enter_group<G>(
     stores.trace_group_enter(diagnostic_effects, frame.kind(), level, entered_line);
 }
 
-pub(in crate::main_control) fn leave_group_payloads<G>(
-    stores: &mut tex_state::CommandContext<'_, G>,
-    command: &mut tex_command::CommandState<G>,
+pub(in crate::main_control) fn leave_group_payloads(
+    stores: &mut tex_state::CommandContext<'_>,
+    command: &mut tex_command::CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
     kind: GroupKind,
 ) -> Result<Vec<tex_state::token::TracedTokenWord>, tex_command::CommandGroupError> {
@@ -57,10 +57,10 @@ pub(in crate::main_control) fn leave_group_payloads<G>(
 /// `word_define` or `define` of a scanned value. The admitted run's cold
 /// arms and the command lane share it. Returns `None` for every other
 /// operation.
-pub(in crate::main_control) fn commit_scalar_assignment<G>(
-    operation: &ColdOperation<G>,
+pub(in crate::main_control) fn commit_scalar_assignment(
+    operation: &ColdOperation,
     profile: CommandProfile,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
 ) -> Option<crate::assignments::committer::MutationReceipt> {
     let mut committer = AssignmentCommitter::new(stores, diagnostic_effects);
@@ -114,14 +114,14 @@ pub(in crate::main_control) fn commit_scalar_assignment<G>(
 }
 
 #[allow(clippy::too_many_arguments)] // applies the complete canonical replay state atomically
-pub(in crate::main_control) fn apply<G>(
-    scanned: &mut PreparedColdCommand<G>,
-    stores: &mut tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn apply(
+    scanned: &mut PreparedColdCommand,
+    stores: &mut tex_state::CommandContext<'_>,
     modes: &mut ModeNest,
     next_alignment_identity: &mut u64,
-    active_alignment: &mut Option<ActiveReplayAlignment<G>>,
-    command: &mut CommandMachine<'_, '_, G>,
-    boxes: &mut ReplayBoxes<G>,
+    active_alignment: &mut Option<ActiveReplayAlignment>,
+    command: &mut CommandMachine<'_, '_>,
+    boxes: &mut ReplayBoxes,
     active_discretionaries: &[ActiveDiscretionary],
     active_math_choices: &[usize],
     active_math_fields: &mut Vec<ActiveMathFieldTarget>,
@@ -1317,7 +1317,7 @@ pub(in crate::main_control) fn apply<G>(
                 report_font_size_recovery(stores, command.diagnostic_effects, recovery)?;
             }
             let bind_null_font =
-                |stores: &mut tex_state::CommandContext<'_, G>,
+                |stores: &mut tex_state::CommandContext<'_>,
                  diagnostic_effects: &mut DiagnosticEffects| {
                     let record = font_definition_mutation(
                         stores,

@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn install_identity<G>(universe: &mut tex_state::Universe<G>, name: &str, body: &[Token]) -> Token {
+fn install_identity(universe: &mut tex_state::Universe, name: &str, body: &[Token]) -> Token {
     let definition = universe
         .allocate_definition(
             &[TokenWord::pack(Token::Param(1))],

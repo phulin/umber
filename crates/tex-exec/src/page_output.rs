@@ -36,12 +36,12 @@ pub(crate) enum SelectedPageOutput {
 /// Selects and packages one pending page without accessing input. Main control
 /// main control owns the subsequent mode/group transition; command control
 /// owns replay of `\\output` itself.
-pub(crate) fn select_pending_page_output<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn select_pending_page_output(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fire_up: PageFireUp,
-    diagnostic_context: ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: ExecutionDiagnosticContext<'_>,
 ) -> Result<SelectedPageOutput, ExecError> {
     prepare_box255(
         stores,
@@ -83,11 +83,11 @@ pub(crate) fn select_pending_page_output<G>(
 
 /// TeX82 §1026's input-free tail after the command-owned output list has
 /// closed.  `output_nodes` is the internal-vertical list built by the routine.
-pub(crate) fn resume_page_builder_after_output<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn resume_page_builder_after_output(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     output_nodes: tex_state::page_node_arena::PageListId,
-    diagnostic_context: ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
     if let Some(box255) = stores.take_box_to_page(255) {
         let context = diagnostic_context.output_text(stores);
@@ -106,12 +106,12 @@ pub(crate) fn resume_page_builder_after_output<G>(
     )
 }
 
-pub(crate) fn prepare_box255<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn prepare_box255(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fire_up: PageFireUp,
-    diagnostic_context: &ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
     if let Some(box255) = stores.take_box_to_page(255) {
         let context = diagnostic_context.output_text(stores);
@@ -167,8 +167,8 @@ pub(crate) fn prepare_box255<G>(
     Ok(())
 }
 
-fn update_page_marks_at_fire_up<G>(
-    stores: &mut CommandContext<'_, G>,
+fn update_page_marks_at_fire_up(
+    stores: &mut CommandContext<'_>,
     page_nodes: &tex_state::page_node_arena::PageListId,
 ) {
     let mut classes = stores.page_mark_classes().collect::<BTreeSet<_>>();
@@ -261,11 +261,11 @@ struct SplitInsertionContext {
     floating_penalty: i32,
 }
 
-fn distribute_insertions<G>(
-    stores: &mut CommandContext<'_, G>,
+fn distribute_insertions(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &ExecutionDiagnosticContext<'_>,
     page_nodes: tex_state::page_node_arena::PageListId,
 ) -> Result<DistributedInsertions, ExecError> {
     if stores.int_param(IntParam::HOLDING_INSERTS) > 0 {
@@ -380,11 +380,11 @@ fn distribute_insertions<G>(
     })
 }
 
-fn insertion_box_nodes<G>(
-    stores: &mut CommandContext<'_, G>,
+fn insertion_box_nodes(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     class: u16,
-    diagnostic_context: &ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &ExecutionDiagnosticContext<'_>,
 ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
     // TeX82 §1018 calls §993's `ensure_vbox` again here because an output
     // routine or assignment can replace the class register after page setup.
@@ -415,11 +415,11 @@ fn insertion_box_nodes<G>(
     Ok(children)
 }
 
-fn split_insertion_remainder<G>(
-    stores: &mut CommandContext<'_, G>,
+fn split_insertion_remainder(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &ExecutionDiagnosticContext<'_>,
     queue: &mut InsertionQueue,
     context: SplitInsertionContext,
 ) -> Result<Option<Node>, ExecError> {
@@ -463,11 +463,11 @@ fn split_insertion_remainder<G>(
     }))
 }
 
-fn package_insertion_box<G>(
-    stores: &mut CommandContext<'_, G>,
+fn package_insertion_box(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &ExecutionDiagnosticContext<'_>,
     class: u16,
     nodes: tex_state::page_node_arena::PageListId,
 ) {
@@ -484,8 +484,8 @@ fn package_insertion_box<G>(
         .expect("insertion box stays in admitted page storage");
 }
 
-pub(crate) fn prepend_output_heldover<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn prepend_output_heldover(
+    stores: &mut CommandContext<'_>,
     output_nodes: tex_state::page_node_arena::PageListId,
     discard_rewritten_break: bool,
 ) {
@@ -530,8 +530,8 @@ pub(crate) fn prepend_output_heldover<G>(
     stores.prepend_page_contributions(heldover);
 }
 
-fn output_penalty_and_rewrite_break<G>(
-    stores: &mut CommandContext<'_, G>,
+fn output_penalty_and_rewrite_break(
+    stores: &mut CommandContext<'_>,
     after_break: tex_state::page_node_arena::PageListId,
     fire_up: PageFireUp,
 ) -> (i32, tex_state::page_node_arena::PageListId) {
@@ -577,8 +577,8 @@ fn output_penalty_and_rewrite_break<G>(
 /// supplies §82's context. Main control renders its live command
 /// stack; only the explicit source-free test seam renders the last published
 /// input summary.
-pub(crate) fn report_output_loop<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_output_loop(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     dead_cycles: i32,
     context: String,
@@ -601,8 +601,8 @@ pub(crate) fn report_output_loop<G>(
 }
 
 /// TeX.web §1015's `<Ensure that box 255 is empty before output>`.
-fn report_box255_not_void<G>(
-    stores: &mut CommandContext<'_, G>,
+fn report_box255_not_void(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     deleted: PageListId,
     error_context: Option<&str>,
@@ -624,8 +624,8 @@ fn report_box255_not_void<G>(
 }
 
 /// TeX.web §1028's `<Ensure that box 255 is empty after output>`.
-pub(crate) fn report_box255_not_emptied<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_box255_not_emptied(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     deleted: PageListId,
     context: String,
@@ -647,8 +647,8 @@ pub(crate) fn report_box255_not_emptied<G>(
 }
 
 /// TeX82 §199's `box_error` tail after the caller's recoverable error.
-fn report_deleted_box<G>(
-    stores: &mut CommandContext<'_, G>,
+fn report_deleted_box(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     deleted: PageListId,
 ) {
@@ -670,8 +670,8 @@ fn report_deleted_box<G>(
     diagnostic.end(true);
 }
 
-pub(crate) fn take_box255_node<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn take_box255_node(
+    stores: &mut CommandContext<'_>,
 ) -> Result<crate::main_control::PreparedShipout, ExecError> {
     let Some(owner) = stores.take_box_to_page(255) else {
         return Err(ExecError::MissingToken { context: "box" });
@@ -702,7 +702,7 @@ pub(crate) fn take_box255_node<G>(
 ///
 /// `tail_append` is a plain list append, so none of §679's `append_to_vlist`
 /// baselineskip interposition applies and `prev_depth` is left alone.
-pub(crate) fn append_end_job_contributions<G>(stores: &mut CommandContext<'_, G>) {
+pub(crate) fn append_end_job_contributions(stores: &mut CommandContext<'_>) {
     let empty = tex_state::page_node_arena::PageListId::empty();
     stores.append_page_contribution(Node::HList(BoxNode::new(BoxNodeFields {
         width: stores.dimen_param(DimenParam::H_SIZE),
@@ -737,7 +737,7 @@ pub(crate) fn append_end_job_contributions<G>(stores: &mut CommandContext<'_, G>
 /// §1051's `privileged` has already restricted this to outer vertical mode,
 /// where `head`/`tail` *is* the contribution list, so `head=tail` is exactly
 /// "no contributions are waiting for `build_page`".
-pub(crate) fn job_is_all_over<G>(stores: &CommandContext<'_, G>) -> bool {
+pub(crate) fn job_is_all_over(stores: &CommandContext<'_>) -> bool {
     stores.current_page_len() == 0
         && stores.page_contributions().is_empty()
         && stores.page_integer(PageInteger::DeadCycles) == 0

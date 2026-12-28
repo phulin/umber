@@ -104,7 +104,7 @@ fn materialized_candidate_can_admit_epoch_only_active_character() {
     impl RetainedStateOperation for InternActive {
         type Output = crate::interner::Symbol;
 
-        fn run<G: 'static>(self, mut admitted: RetainedStateAdmission<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: RetainedStateAdmission<'_>) -> Self::Output {
             admitted
                 .universe()
                 .command_context()
@@ -118,7 +118,7 @@ fn materialized_candidate_can_admit_epoch_only_active_character() {
     impl RetainedStateOperation for CheckCandidateActive {
         type Output = (crate::interner::Symbol, bool);
 
-        fn run<G: 'static>(self, mut admitted: RetainedStateAdmission<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: RetainedStateAdmission<'_>) -> Self::Output {
             let mut context = admitted
                 .universe()
                 .command_context()
@@ -1108,7 +1108,7 @@ fn format_materialization_rebuilds_definition_contents_and_state_identity() {
     impl RetainedStateOperation for ReadLoadedIdentity {
         type Output = (Vec<TokenWord>, Vec<TokenWord>, Option<u64>, Option<u64>);
 
-        fn run<G: 'static>(self, mut admitted: RetainedStateAdmission<'_, G>) -> Self::Output {
+        fn run(self, mut admitted: RetainedStateAdmission<'_>) -> Self::Output {
             let universe = admitted.universe();
             let command = universe
                 .intern("identitymacro")

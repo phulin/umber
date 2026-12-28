@@ -100,7 +100,7 @@ fn main() -> ExitCode {
         .expect("create the locator's branded runtime")
 }
 
-fn run_locator<G>(stores: &mut Universe<G>, source: &str) -> ExitCode {
+fn run_locator(stores: &mut Universe, source: &str) -> ExitCode {
     let mut session = EngineSession::tex82_initex(stores);
     let root_source = format!("\\input plain.tex \\input {source}.tex\n");
     session
@@ -108,7 +108,7 @@ fn run_locator<G>(stores: &mut Universe<G>, source: &str) -> ExitCode {
         .expect("register the locator's authored root");
 
     let mut host = CorpusHost;
-    let mut checkpoints: Vec<EngineCheckpoint<G>> = Vec::new();
+    let mut checkpoints: Vec<EngineCheckpoint> = Vec::new();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         session.run(&mut host, &mut checkpoints)
     }));
@@ -157,7 +157,7 @@ fn run_locator<G>(stores: &mut Universe<G>, source: &str) -> ExitCode {
     }
 }
 
-fn report_error<G>(source: &str, session: &mut EngineSession<'_, G>, error: &SessionError) {
+fn report_error(source: &str, session: &mut EngineSession<'_>, error: &SessionError) {
     eprintln!("first_failure_locator: {source} run stopped");
     eprintln!("current mode: {:?}", session.current_mode());
     match error {
@@ -177,11 +177,7 @@ fn report_error<G>(source: &str, session: &mut EngineSession<'_, G>, error: &Ses
     }
 }
 
-fn report_panic<G>(
-    source: &str,
-    session: &EngineSession<'_, G>,
-    payload: &(dyn std::any::Any + Send),
-) {
+fn report_panic(source: &str, session: &EngineSession<'_>, payload: &(dyn std::any::Any + Send)) {
     // The default panic hook already printed the Rust-side "panicked at
     // src/file.rs:LINE:COL" location (and a backtrace under
     // RUST_BACKTRACE=1) before unwinding reached this catch_unwind boundary.

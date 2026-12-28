@@ -77,9 +77,9 @@ struct HyphenationWalk<'walk, 'projection> {
 
 impl HyphenationWalk<'_, '_> {
     #[inline(never)]
-    fn visit_source<G>(
+    fn visit_source(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         source: &tex_state::page_node_arena::PageListId,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     ) -> Result<(), ExecError> {
@@ -146,8 +146,8 @@ impl HyphenationWalk<'_, '_> {
 
 /// Installs patterns whose §963 duplicate diagnostics were already reported
 /// by the canonical live scanner.
-pub(crate) fn apply_scanned_patterns<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn apply_scanned_patterns(
+    stores: &mut CommandContext<'_>,
     patterns: Vec<PatternSpec>,
 ) -> Result<(), ExecError> {
     let language = current_language(stores);
@@ -180,8 +180,8 @@ pub(crate) fn pattern_capacity_error(
 /// Installs exception words the canonical live scanner already normalized, so
 /// §935's `Not a letter` was reported where §82 could still show the offending
 /// character (`tex_command::ScannedHyphenationData`).
-pub(crate) fn apply_scanned_hyphenation_exceptions<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn apply_scanned_hyphenation_exceptions(
+    stores: &mut CommandContext<'_>,
     words: Vec<Vec<char>>,
 ) {
     let language = current_language(stores);
@@ -194,8 +194,8 @@ pub(crate) fn apply_scanned_hyphenation_exceptions<G>(
     }
 }
 
-fn hyphenated_hlist_with_projections<G>(
-    stores: &mut CommandContext<'_, G>,
+fn hyphenated_hlist_with_projections(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: tex_state::page_node_arena::PageListId,
     initial_context: HyphenationContext,
@@ -249,8 +249,8 @@ fn hyphenated_hlist_with_projections<G>(
 /// semantic pre-break list used by line breaking, while TeX's linked-list
 /// representation exposes the preceding reconstituted character span in the
 /// discretionary's diagnostic pre-break branch.
-pub(crate) fn hyphenated_hlist_with_initial_context<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn hyphenated_hlist_with_initial_context(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: tex_state::page_node_arena::PageListId,
     initial_context: (u8, u8, u8),
@@ -295,8 +295,8 @@ pub(crate) fn hyphenated_hlist_with_initial_context<G>(
 }
 
 #[cfg(test)]
-fn hyphenated_hlist_with_fuel<G>(
-    stores: &mut CommandContext<'_, G>,
+fn hyphenated_hlist_with_fuel(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: tex_state::page_node_arena::PageListId,
     scratch: &mut crate::mode::HorizontalModeScratch,
@@ -313,8 +313,8 @@ fn hyphenated_hlist_with_fuel<G>(
     )
 }
 
-fn project_physical_hlist<G>(
-    stores: &mut CommandContext<'_, G>,
+fn project_physical_hlist(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     semantic: &tex_state::page_node_arena::PageListId,
     post_overrides: &[(usize, tex_state::page_node_arena::PageListId)],
@@ -391,8 +391,8 @@ fn project_physical_hlist<G>(
     Ok(stores.finalize_page_active_list(&mut physical))
 }
 
-fn physical_pre_break_pending<G>(
-    stores: &CommandContext<'_, G>,
+fn physical_pre_break_pending(
+    stores: &CommandContext<'_>,
     semantic: &tex_state::page_node_arena::PageListId,
     index: usize,
 ) -> Option<SmallVec<[PendingHChar; 64]>> {
@@ -497,8 +497,8 @@ fn update_hyphenation_context(
 }
 
 #[allow(clippy::too_many_arguments)] // Hyphenation traversal keeps cursor, fuel, and projection state independent.
-fn hyphenate_candidate_after_glue<G>(
-    stores: &mut CommandContext<'_, G>,
+fn hyphenate_candidate_after_glue(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: &tex_state::page_node_arena::PageListId,
     start: usize,
@@ -615,8 +615,8 @@ enum HyphenationRightBoundary {
 
 /// Implements TeX82 §§891--895's bounded scan from the glue after which a
 /// potentially hyphenatable part begins through the same-font letter span.
-fn find_hyphenation_candidate<G>(
-    stores: &CommandContext<'_, G>,
+fn find_hyphenation_candidate(
+    stores: &CommandContext<'_>,
     source: &tex_state::page_node_arena::PageListId,
     start: usize,
     context: (u8, usize, usize),
@@ -791,8 +791,8 @@ fn find_hyphenation_candidate<G>(
     })
 }
 
-fn first_word_char<G>(
-    stores: &CommandContext<'_, G>,
+fn first_word_char(
+    stores: &CommandContext<'_>,
     language: u8,
     node: tex_state::NodeView<'_>,
 ) -> Option<(tex_state::ids::FontId, char, char)> {
@@ -826,8 +826,8 @@ fn is_pre_word_skip(node: tex_state::NodeView<'_>) -> bool {
     )
 }
 
-fn parse_exception_word<G>(
-    stores: &CommandContext<'_, G>,
+fn parse_exception_word(
+    stores: &CommandContext<'_>,
     language: u8,
     word: &[char],
     normalize: bool,
@@ -872,21 +872,17 @@ fn parse_exception_word<G>(
     )
 }
 
-fn normalized_lccode<G>(stores: &CommandContext<'_, G>, ch: char) -> Option<char> {
+fn normalized_lccode(stores: &CommandContext<'_>, ch: char) -> Option<char> {
     char::from_u32(stores.lccode(ch)).filter(|&mapped| mapped != '\0')
 }
 
-fn normalized_hyphen_code<G>(
-    stores: &CommandContext<'_, G>,
-    language: u8,
-    ch: char,
-) -> Option<char> {
+fn normalized_hyphen_code(stores: &CommandContext<'_>, language: u8, ch: char) -> Option<char> {
     stores
         .saved_hyphenation_code(language, ch)
         .unwrap_or_else(|| normalized_lccode(stores, ch))
 }
 
-fn current_language<G>(stores: &CommandContext<'_, G>) -> u8 {
+fn current_language(stores: &CommandContext<'_>) -> u8 {
     u8::try_from(stores.int_param(IntParam::LANGUAGE)).unwrap_or(0)
 }
 
@@ -901,8 +897,8 @@ fn right_boundary_cell(boundary: HyphenationRightBoundary) -> LigatureRightBound
 /// Runs one branch directly into its final page-list builder. Nested replays
 /// borrow the parent cursor's tape window, so neither a node list nor an event
 /// list is needed between TFM and the page arena.
-fn reconstitute_branch<G>(
-    stores: &mut CommandContext<'_, G>,
+fn reconstitute_branch(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: &[PendingHChar],
     no_left_boundary: bool,
@@ -957,7 +953,7 @@ struct PreBreakSink<'a> {
 }
 
 impl PreBreakSink<'_> {
-    fn emit_fallback<G>(&mut self, stores: &mut CommandContext<'_, G>) {
+    fn emit_fallback(&mut self, stores: &mut CommandContext<'_>) {
         let glyph = self
             .fallback
             .take()
@@ -970,7 +966,7 @@ impl PreBreakSink<'_> {
 }
 
 impl FinalHNodeSink for PreBreakSink<'_> {
-    fn glyph<G>(&mut self, stores: &mut CommandContext<'_, G>, glyph: PendingHRunChar) {
+    fn glyph(&mut self, stores: &mut CommandContext<'_>, glyph: PendingHRunChar) {
         if !self.saw_output {
             self.saw_output = true;
             if !glyph.ligature_present
@@ -999,9 +995,9 @@ impl FinalHNodeSink for PreBreakSink<'_> {
         sink.glyph(stores, glyph);
     }
 
-    fn glyph_cell<G>(
+    fn glyph_cell(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
         source: &[crate::box_runtime::hmode::LigatureSourceEntry],
     ) {
@@ -1031,7 +1027,7 @@ impl FinalHNodeSink for PreBreakSink<'_> {
         sink.glyph_cell(stores, glyph, source);
     }
 
-    fn kern<G>(&mut self, stores: &mut CommandContext<'_, G>, amount: Scaled, kind: KernKind) {
+    fn kern(&mut self, stores: &mut CommandContext<'_>, amount: Scaled, kind: KernKind) {
         if !self.saw_output {
             self.saw_output = true;
             self.emit_fallback(stores);
@@ -1047,7 +1043,7 @@ impl FinalHNodeSink for PreBreakSink<'_> {
         sink.kern(stores, amount, kind);
     }
 
-    fn explicit_hyphen_disc<G>(&mut self, stores: &mut CommandContext<'_, G>) {
+    fn explicit_hyphen_disc(&mut self, stores: &mut CommandContext<'_>) {
         if !self.saw_output {
             self.saw_output = true;
             self.emit_fallback(stores);
@@ -1063,9 +1059,9 @@ impl FinalHNodeSink for PreBreakSink<'_> {
         sink.explicit_hyphen_disc(stores);
     }
 
-    fn discretionary<G>(
+    fn discretionary(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         kind: DiscKind,
         pre: tex_state::page_node_arena::PageListId,
         post: tex_state::page_node_arena::PageListId,
@@ -1098,8 +1094,8 @@ fn pending_word_range(
         .collect::<SmallVec<_>>()
 }
 
-fn pre_break_branch<G>(
-    stores: &mut CommandContext<'_, G>,
+fn pre_break_branch(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     previous: Option<PreviousOutput>,
     fallback: PendingHRunChar,
@@ -1141,8 +1137,8 @@ fn pre_break_branch<G>(
     }
 }
 
-fn singleton_glyph_branch<G>(
-    stores: &mut CommandContext<'_, G>,
+fn singleton_glyph_branch(
+    stores: &mut CommandContext<'_>,
     glyph: crate::box_runtime::hmode::LigatureGlyphCell,
     tfm_work: &crate::box_runtime::hmode::LigatureWorkList,
 ) -> tex_state::page_node_arena::PageListId {
@@ -1156,8 +1152,8 @@ fn singleton_glyph_branch<G>(
     stores.finalize_page_active_list(&mut output)
 }
 
-fn singleton_kern_branch<G>(
-    stores: &mut CommandContext<'_, G>,
+fn singleton_kern_branch(
+    stores: &mut CommandContext<'_>,
     amount: Scaled,
     kind: KernKind,
 ) -> tex_state::page_node_arena::PageListId {
@@ -1170,8 +1166,8 @@ fn singleton_kern_branch<G>(
     stores.finalize_page_active_list(&mut output)
 }
 
-fn glyph_kern_branch<G>(
-    stores: &mut CommandContext<'_, G>,
+fn glyph_kern_branch(
+    stores: &mut CommandContext<'_>,
     glyph: crate::box_runtime::hmode::LigatureGlyphCell,
     amount: Scaled,
     kind: KernKind,
@@ -1222,14 +1218,14 @@ impl PhysicalMeasureSink {
 }
 
 impl FinalHNodeSink for PhysicalMeasureSink {
-    fn glyph<G>(&mut self, _stores: &mut CommandContext<'_, G>, glyph: PendingHRunChar) {
+    fn glyph(&mut self, _stores: &mut CommandContext<'_>, glyph: PendingHRunChar) {
         self.nodes += 1;
         self.position = self.position.saturating_add(glyph.orig.len());
     }
 
-    fn glyph_cell<G>(
+    fn glyph_cell(
         &mut self,
-        _stores: &mut CommandContext<'_, G>,
+        _stores: &mut CommandContext<'_>,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
         source: &[crate::box_runtime::hmode::LigatureSourceEntry],
     ) {
@@ -1238,9 +1234,9 @@ impl FinalHNodeSink for PhysicalMeasureSink {
         let _ = glyph;
     }
 
-    fn glyph_cell_with_work<G>(
+    fn glyph_cell_with_work(
         &mut self,
-        _stores: &mut CommandContext<'_, G>,
+        _stores: &mut CommandContext<'_>,
         _current: usize,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
         work: &mut crate::box_runtime::hmode::LigatureWorkList,
@@ -1253,13 +1249,13 @@ impl FinalHNodeSink for PhysicalMeasureSink {
         Ok(())
     }
 
-    fn kern<G>(&mut self, _stores: &mut CommandContext<'_, G>, _amount: Scaled, _kind: KernKind) {
+    fn kern(&mut self, _stores: &mut CommandContext<'_>, _amount: Scaled, _kind: KernKind) {
         self.nodes += 1;
     }
 
-    fn kern_with_work<G>(
+    fn kern_with_work(
         &mut self,
-        _stores: &mut CommandContext<'_, G>,
+        _stores: &mut CommandContext<'_>,
         _current: usize,
         _amount: Scaled,
         _kind: KernKind,
@@ -1272,13 +1268,13 @@ impl FinalHNodeSink for PhysicalMeasureSink {
         Ok(())
     }
 
-    fn explicit_hyphen_disc<G>(&mut self, _stores: &mut CommandContext<'_, G>) {
+    fn explicit_hyphen_disc(&mut self, _stores: &mut CommandContext<'_>) {
         self.nodes += 1;
     }
 
-    fn discretionary<G>(
+    fn discretionary(
         &mut self,
-        _stores: &mut CommandContext<'_, G>,
+        _stores: &mut CommandContext<'_>,
         _kind: DiscKind,
         _pre: tex_state::page_node_arena::PageListId,
         _post: tex_state::page_node_arena::PageListId,
@@ -1295,7 +1291,7 @@ struct PhysicalPrefixSink<'a> {
 }
 
 impl FinalHNodeSink for PhysicalPrefixSink<'_> {
-    fn glyph<G>(&mut self, stores: &mut CommandContext<'_, G>, glyph: PendingHRunChar) {
+    fn glyph(&mut self, stores: &mut CommandContext<'_>, glyph: PendingHRunChar) {
         if self.remaining == 0 {
             return;
         }
@@ -1306,9 +1302,9 @@ impl FinalHNodeSink for PhysicalPrefixSink<'_> {
         sink.glyph(stores, glyph);
     }
 
-    fn glyph_cell<G>(
+    fn glyph_cell(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
         source: &[crate::box_runtime::hmode::LigatureSourceEntry],
     ) {
@@ -1322,7 +1318,7 @@ impl FinalHNodeSink for PhysicalPrefixSink<'_> {
         sink.glyph_cell(stores, glyph, source);
     }
 
-    fn kern<G>(&mut self, stores: &mut CommandContext<'_, G>, amount: Scaled, kind: KernKind) {
+    fn kern(&mut self, stores: &mut CommandContext<'_>, amount: Scaled, kind: KernKind) {
         if self.remaining == 0 {
             return;
         }
@@ -1333,7 +1329,7 @@ impl FinalHNodeSink for PhysicalPrefixSink<'_> {
         sink.kern(stores, amount, kind);
     }
 
-    fn explicit_hyphen_disc<G>(&mut self, stores: &mut CommandContext<'_, G>) {
+    fn explicit_hyphen_disc(&mut self, stores: &mut CommandContext<'_>) {
         if self.remaining == 0 {
             return;
         }
@@ -1344,9 +1340,9 @@ impl FinalHNodeSink for PhysicalPrefixSink<'_> {
         sink.explicit_hyphen_disc(stores);
     }
 
-    fn discretionary<G>(
+    fn discretionary(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         kind: DiscKind,
         pre: tex_state::page_node_arena::PageListId,
         post: tex_state::page_node_arena::PageListId,
@@ -1364,8 +1360,8 @@ impl FinalHNodeSink for PhysicalPrefixSink<'_> {
     }
 }
 
-fn physical_post_branch<G>(
-    stores: &mut CommandContext<'_, G>,
+fn physical_post_branch(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: &[PendingHChar],
     right_boundary: LigatureRightBoundary,
@@ -1405,8 +1401,8 @@ fn physical_post_branch<G>(
 }
 
 #[allow(clippy::too_many_arguments)] // TeX's projection keeps source coordinates, branches, tape, diagnostics, and fuel explicit.
-fn physical_projection_for_glyph<G>(
-    stores: &mut CommandContext<'_, G>,
+fn physical_projection_for_glyph(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     word: &[WordChar],
     position: usize,
@@ -1495,9 +1491,9 @@ fn command_error(error: ExecError) -> tex_command::CommandError {
 impl<'output, 'word, 'projection, 'vectors>
     HyphenationReconstitutionCursor<'output, 'word, 'projection, 'vectors>
 {
-    fn automatic_pre<G>(
+    fn automatic_pre(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
         position: usize,
         full_branch_start: Option<usize>,
@@ -1563,9 +1559,9 @@ impl<'output, 'word, 'projection, 'vectors>
         }
     }
 
-    fn append_boundary_disc<G>(
+    fn append_boundary_disc(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
         replacement: Option<(
             Option<crate::box_runtime::hmode::LigatureGlyphCell>,
@@ -1623,9 +1619,9 @@ impl<'output, 'word, 'projection, 'vectors>
         Ok(())
     }
 
-    fn append_through_disc<G>(
+    fn append_through_disc(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
         current: usize,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
@@ -1680,7 +1676,7 @@ impl<'output, 'word, 'projection, 'vectors>
 }
 
 impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
-    fn glyph<G>(&mut self, stores: &mut CommandContext<'_, G>, glyph: PendingHRunChar) {
+    fn glyph(&mut self, stores: &mut CommandContext<'_>, glyph: PendingHRunChar) {
         let mut sink = crate::box_runtime::hmode::PageNodeSink {
             output: self.output,
         };
@@ -1688,9 +1684,9 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
         *self.output_len += 1;
     }
 
-    fn glyph_cell_with_work<G>(
+    fn glyph_cell_with_work(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         current: usize,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
         work: &mut crate::box_runtime::hmode::LigatureWorkList,
@@ -1749,7 +1745,7 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
         Ok(())
     }
 
-    fn kern<G>(&mut self, stores: &mut CommandContext<'_, G>, amount: Scaled, kind: KernKind) {
+    fn kern(&mut self, stores: &mut CommandContext<'_>, amount: Scaled, kind: KernKind) {
         let mut sink = crate::box_runtime::hmode::PageNodeSink {
             output: self.output,
         };
@@ -1758,9 +1754,9 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
         self.previous = None;
     }
 
-    fn kern_with_work<G>(
+    fn kern_with_work(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         _current: usize,
         amount: Scaled,
         kind: KernKind,
@@ -1793,7 +1789,7 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
         Ok(())
     }
 
-    fn explicit_hyphen_disc<G>(&mut self, stores: &mut CommandContext<'_, G>) {
+    fn explicit_hyphen_disc(&mut self, stores: &mut CommandContext<'_>) {
         let mut sink = crate::box_runtime::hmode::PageNodeSink {
             output: self.output,
         };
@@ -1802,9 +1798,9 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
         *self.output_len += 1;
     }
 
-    fn discretionary<G>(
+    fn discretionary(
         &mut self,
-        stores: &mut CommandContext<'_, G>,
+        stores: &mut CommandContext<'_>,
         kind: DiscKind,
         pre: tex_state::page_node_arena::PageListId,
         post: tex_state::page_node_arena::PageListId,
@@ -1821,8 +1817,8 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn append_hyphenated_word<G>(
-    stores: &mut CommandContext<'_, G>,
+fn append_hyphenated_word(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     word: &[WordChar],
     positions: &[usize],
@@ -1866,10 +1862,7 @@ fn append_hyphenated_word<G>(
     Ok(())
 }
 
-fn usable_hyphen_char<G>(
-    stores: &CommandContext<'_, G>,
-    font: tex_state::ids::FontId,
-) -> Option<char> {
+fn usable_hyphen_char(stores: &CommandContext<'_>, font: tex_state::ids::FontId) -> Option<char> {
     let code = u8::try_from(stores.font_hyphen_char(font)).ok()?;
     stores
         .font_character_exists(font, char::from(code))
@@ -1879,8 +1872,8 @@ fn usable_hyphen_char<G>(
 /// TeX82 §929's `new_character(hf, hyf_char)` at automatic-discretionary
 /// construction. An out-of-range hyphen character disables the attempt in
 /// §923, while an in-range missing glyph warns under §581 and yields no node.
-fn automatic_hyphen_char<G>(
-    stores: &CommandContext<'_, G>,
+fn automatic_hyphen_char(
+    stores: &CommandContext<'_>,
     font: tex_state::ids::FontId,
     node_index: usize,
     missing_hyphens: &mut Vec<MissingHyphenDiagnostic>,
@@ -1938,15 +1931,12 @@ mod tests {
         }
     }
 
-    fn candidate<G>(
-        stores: &mut CommandContext<'_, G>,
-        nodes: &[Node],
-    ) -> Option<HyphenationCandidate> {
+    fn candidate(stores: &mut CommandContext<'_>, nodes: &[Node]) -> Option<HyphenationCandidate> {
         let source = stores.publish_page_nodes(nodes.to_vec());
         find_hyphenation_candidate(stores, &source, 0, (0, 1, 1))
     }
 
-    fn second_font<G>(stores: &mut CommandContext<'_, G>) -> tex_state::ids::FontId {
+    fn second_font(stores: &mut CommandContext<'_>) -> tex_state::ids::FontId {
         stores.intern_font(tex_state::font::LoadedFont::new(
             "second",
             "second.tfm",
@@ -1959,7 +1949,7 @@ mod tests {
         ))
     }
 
-    fn hyphenation_font<G>(stores: &mut CommandContext<'_, G>) -> tex_state::ids::FontId {
+    fn hyphenation_font(stores: &mut CommandContext<'_>) -> tex_state::ids::FontId {
         let mut characters = vec![None; 256];
         for code in *b"-.abcd" {
             characters[usize::from(code)] = Some(tex_state::font::CharMetrics {
@@ -2013,8 +2003,8 @@ mod tests {
         ))
     }
 
-    fn hyphenation_source<G>(
-        stores: &mut CommandContext<'_, G>,
+    fn hyphenation_source(
+        stores: &mut CommandContext<'_>,
         font: tex_state::ids::FontId,
     ) -> tex_state::page_node_arena::PageListId {
         let mut nodes = vec![Node::Glue {
@@ -2141,7 +2131,7 @@ mod tests {
         });
     }
 
-    fn diagnostic_text<G>(stores: &tex_state::Universe<G>) -> String {
+    fn diagnostic_text(stores: &tex_state::Universe) -> String {
         stores
             .world()
             .effect_records()

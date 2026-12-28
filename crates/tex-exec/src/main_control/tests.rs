@@ -33,8 +33,8 @@ macro_rules! admitted {
     };
 }
 
-fn assign_static_meaning<G>(
-    stores: &mut Universe<G>,
+fn assign_static_meaning(
+    stores: &mut Universe,
     symbol: tex_state::interner::SymbolId,
     meaning: Meaning,
 ) {
@@ -47,7 +47,7 @@ fn assign_static_meaning<G>(
         .expect("static test meaning assignment"));
 }
 
-fn allocate_tokens<G>(stores: &mut Universe<G>, tokens: &[Token]) -> tex_state::TokenListId<G> {
+fn allocate_tokens(stores: &mut Universe, tokens: &[Token]) -> tex_state::TokenListId {
     let words = tokens
         .iter()
         .copied()
@@ -58,7 +58,7 @@ fn allocate_tokens<G>(stores: &mut Universe<G>, tokens: &[Token]) -> tex_state::
         .expect("test token-list allocation")
 }
 
-fn font_by_name<G>(stores: &mut Universe<G>, name: &str) -> FontId {
+fn font_by_name(stores: &mut Universe, name: &str) -> FontId {
     admitted!(stores, |context| {
         let symbol = context.intern_control_sequence(name);
         match context.meaning(symbol) {
@@ -68,7 +68,7 @@ fn font_by_name<G>(stores: &mut Universe<G>, name: &str) -> FontId {
     })
 }
 
-fn register_source<G>(control: &mut MainControl<G>, bytes: &[u8]) {
+fn register_source(control: &mut MainControl, bytes: &[u8]) {
     control
         .register_root_source(SourceRegistration::new(
             RegisteredSourceKind::Generated,
@@ -77,7 +77,7 @@ fn register_source<G>(control: &mut MainControl<G>, bytes: &[u8]) {
         .expect("root source registers and opens");
 }
 
-fn page_vec<G>(stores: &Universe<G>, root: &tex_state::page_node_arena::PageListId) -> Vec<Node> {
+fn page_vec(stores: &Universe, root: &tex_state::page_node_arena::PageListId) -> Vec<Node> {
     stores
         .page_node_list(root)
         .expect("test list belongs to the page arena")
@@ -87,7 +87,7 @@ fn page_vec<G>(stores: &Universe<G>, root: &tex_state::page_node_arena::PageList
         .collect()
 }
 
-fn mode_vec<G>(control: &MainControl<G>, stores: &mut Universe<G>) -> Vec<Node> {
+fn mode_vec(control: &MainControl, stores: &mut Universe) -> Vec<Node> {
     admitted!(stores, |context| control
         .modes
         .current_list()
@@ -97,7 +97,7 @@ fn mode_vec<G>(control: &MainControl<G>, stores: &mut Universe<G>) -> Vec<Node> 
         .collect())
 }
 
-fn current_list_owner_vec<G>(control: &MainControl<G>, stores: &mut Universe<G>) -> Vec<Node> {
+fn current_list_owner_vec(control: &MainControl, stores: &mut Universe) -> Vec<Node> {
     if crate::vertical::is_outer_vertical(&control.modes) {
         admitted!(stores, |context| context.page_contributions().to_vec())
     } else {
@@ -255,7 +255,7 @@ impl ResourceHost for ImmediateInputProbeResourceHost {
     }
 }
 
-fn register_cmr10_as<G>(control: &mut MainControl<G>, stores: &mut Universe<G>, name: &str) {
+fn register_cmr10_as(control: &mut MainControl, stores: &mut Universe, name: &str) {
     const CMR10: &[u8] = include_bytes!("../../../tex-fonts/tests/fixtures/cm/cmr10.tfm");
     stores
         .world_mut()
@@ -277,7 +277,7 @@ fn register_cmr10_as<G>(control: &mut MainControl<G>, stores: &mut Universe<G>, 
 
 const TEST_STEP_LIMIT: usize = 16_384;
 
-fn run_to_end<G>(control: &mut MainControl<G>, stores: &mut Universe<G>) {
+fn run_to_end(control: &mut MainControl, stores: &mut Universe) {
     let mut finished = false;
     for _ in 0..TEST_STEP_LIMIT {
         match control.advance(stores).unwrap_or_else(|error| {
@@ -301,7 +301,7 @@ fn run_to_end<G>(control: &mut MainControl<G>, stores: &mut Universe<G>) {
     );
 }
 
-fn box_child_nodes<G>(stores: &mut Universe<G>, register: u16) -> Vec<Node> {
+fn box_child_nodes(stores: &mut Universe, register: u16) -> Vec<Node> {
     let list = stores
         .copy_box_to_page(register)
         .unwrap_or_else(|| panic!("box register {register} is nonvoid"));
@@ -316,14 +316,14 @@ fn box_child_nodes<G>(stores: &mut Universe<G>, register: u16) -> Vec<Node> {
     page_vec(stores, &children)
 }
 
-fn first_published_node<G>(
-    stores: &Universe<G>,
+fn first_published_node(
+    stores: &Universe,
     list: tex_state::page_node_arena::PageListId,
 ) -> Option<Node> {
     page_vec(stores, &list).into_iter().next()
 }
 
-fn tabskip_widths<G>(stores: &Universe<G>, nodes: &[Node], widths: &mut Vec<i32>) {
+fn tabskip_widths(stores: &Universe, nodes: &[Node], widths: &mut Vec<i32>) {
     for node in nodes {
         match node {
             Node::Glue {
@@ -354,9 +354,7 @@ struct AlignmentRuntimeSnapshot {
     cell_prev_depth: Option<i32>,
 }
 
-fn active_alignment_runtime_snapshot<G>(
-    control: &MainControl<G>,
-) -> Option<AlignmentRuntimeSnapshot> {
+fn active_alignment_runtime_snapshot(control: &MainControl) -> Option<AlignmentRuntimeSnapshot> {
     let active = control.active_alignment.as_ref()?;
     if !active.row_open || !active.cell_open {
         return None;
@@ -381,9 +379,9 @@ fn active_alignment_runtime_snapshot<G>(
     })
 }
 
-fn step_until_alignment_snapshot<G>(
-    control: &mut MainControl<G>,
-    stores: &mut Universe<G>,
+fn step_until_alignment_snapshot(
+    control: &mut MainControl,
+    stores: &mut Universe,
     observations: &mut dyn CommandObserver,
     accept: impl Fn(AlignmentRuntimeSnapshot) -> bool,
 ) -> AlignmentRuntimeSnapshot {
@@ -426,9 +424,9 @@ enum PackagedRowItem {
     VerticalCell(Vec<i32>),
 }
 
-fn packaged_row_projection<G>(stores: &Universe<G>, row: &Node) -> Vec<PackagedRowItem> {
-    fn material_widths<G>(
-        stores: &Universe<G>,
+fn packaged_row_projection(stores: &Universe, row: &Node) -> Vec<PackagedRowItem> {
+    fn material_widths(
+        stores: &Universe,
         nodes: &tex_state::page_node_arena::PageListId,
     ) -> Vec<i32> {
         let mut widths = Vec::new();
@@ -474,11 +472,8 @@ fn packaged_row_projection<G>(stores: &Universe<G>, row: &Node) -> Vec<PackagedR
         .collect()
 }
 
-fn alignment_node_projection<G>(
-    stores: &Universe<G>,
-    nodes: &[Node],
-) -> Vec<AlignmentNodeProjection> {
-    fn kerns<G>(stores: &Universe<G>, nodes: tex_state::page_node_arena::PageListId) -> Vec<i32> {
+fn alignment_node_projection(stores: &Universe, nodes: &[Node]) -> Vec<AlignmentNodeProjection> {
+    fn kerns(stores: &Universe, nodes: tex_state::page_node_arena::PageListId) -> Vec<i32> {
         let mut out = Vec::new();
         for node in page_vec(stores, &nodes) {
             match node {
@@ -536,7 +531,7 @@ fn restoration_trace_lines(text: &str) -> String {
         .collect()
 }
 
-fn etex_initex<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn etex_initex(stores: &mut Universe) -> MainControl {
     tex_command::install_tex82_expandable_primitives(stores);
     tex_command::install_etex_expandable_primitives(stores);
     crate::install_unexpandable_primitives(stores);
@@ -544,7 +539,7 @@ fn etex_initex<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::prepared_initex(CommandProfile::ETEX26)
 }
 
-fn pdftex_initex<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_initex(stores: &mut Universe) -> MainControl {
     tex_command::install_tex82_expandable_primitives(stores);
     tex_command::install_etex_expandable_primitives(stores);
     tex_command::install_pdftex_expandable_primitives(stores);
@@ -554,9 +549,9 @@ fn pdftex_initex<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::prepared_initex(CommandProfile::PDFTEX14029)
 }
 
-fn run_to_end_observed<G>(
-    control: &mut MainControl<G>,
-    stores: &mut Universe<G>,
+fn run_to_end_observed(
+    control: &mut MainControl,
+    stores: &mut Universe,
     observations: &mut dyn CommandObserver,
 ) {
     let mut finished = false;
@@ -579,7 +574,7 @@ fn run_to_end_observed<G>(
     );
 }
 
-fn terminal_text<G>(stores: &Universe<G>) -> String {
+fn terminal_text(stores: &Universe) -> String {
     let committed = stores
         .world()
         .memory_terminal_output()
@@ -603,7 +598,7 @@ fn terminal_text<G>(stores: &Universe<G>) -> String {
     committed + &pending
 }
 
-fn pending_sink_text<G>(stores: &Universe<G>, terminal: bool) -> String {
+fn pending_sink_text(stores: &Universe, terminal: bool) -> String {
     stores
         .world()
         .effect_records()
@@ -629,7 +624,7 @@ fn pending_sink_text<G>(stores: &Universe<G>, terminal: bool) -> String {
         .collect()
 }
 
-fn macro_words<G>(stores: &mut Universe<G>, name: &str) -> Vec<tex_state::token::TokenWord> {
+fn macro_words(stores: &mut Universe, name: &str) -> Vec<tex_state::token::TokenWord> {
     let symbol = stores
         .intern(name)
         .expect("macro control sequence")
@@ -642,7 +637,7 @@ fn macro_words<G>(stores: &mut Universe<G>, name: &str) -> Vec<tex_state::token:
     })
 }
 
-fn macro_character_text<G>(stores: &mut Universe<G>, name: &str) -> String {
+fn macro_character_text(stores: &mut Universe, name: &str) -> String {
     macro_words(stores, name)
         .into_iter()
         .filter_map(|word| match word.semantic_token() {
@@ -652,7 +647,7 @@ fn macro_character_text<G>(stores: &mut Universe<G>, name: &str) -> String {
         .collect()
 }
 
-fn macro_semantic_tokens<G>(stores: &mut Universe<G>, name: &str) -> Vec<Token> {
+fn macro_semantic_tokens(stores: &mut Universe, name: &str) -> Vec<Token> {
     macro_words(stores, name)
         .into_iter()
         .map(tex_state::token::TokenWord::semantic_token)
@@ -738,7 +733,7 @@ fn ordinary_command_episode_evidence(
     let mut overlapping_frame_moves = 0;
     {
         let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-        let mut frame = CommandEpisode::<()>::default();
+        let mut frame = CommandEpisode::default();
         let stationary_address = std::ptr::addr_of!(frame);
         for _ in 0..repetitions {
             frame.admit_immediate_pdf(UnexpandablePrimitive::PdfObject);
@@ -797,7 +792,7 @@ fn resident_cold_scan_evidence(
     let mut checksum = 0_u64;
     {
         let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-        let mut frame = CommandEpisode::<()>::default();
+        let mut frame = CommandEpisode::default();
         let mut cold = ColdOperationSlot::<()>::default();
         let stationary_frame = std::ptr::addr_of!(frame);
         let stationary_leaf = std::ptr::addr_of!(cold);
@@ -886,11 +881,7 @@ const PREFIXED_DEFINITION_RESOURCE_SOURCE: &[u8] = br"
 \end
 ";
 
-fn register_file_size_probe<G>(
-    control: &mut MainControl<G>,
-    need: &ResourceNeed,
-    bytes: &'static [u8],
-) {
+fn register_file_size_probe(control: &mut MainControl, need: &ResourceNeed, bytes: &'static [u8]) {
     let ResourceNeed::InputProbe { request } = need else {
         panic!("expected file-size probe, got {need:?}");
     };
@@ -903,11 +894,7 @@ fn register_file_size_probe<G>(
     );
 }
 
-fn register_named_file_size_probe<G>(
-    control: &mut MainControl<G>,
-    name: &str,
-    bytes: &'static [u8],
-) {
+fn register_named_file_size_probe(control: &mut MainControl, name: &str, bytes: &'static [u8]) {
     control.capabilities_mut().register_input_probe(
         name,
         tex_command::FileEnquiryResource::new(
@@ -917,7 +904,7 @@ fn register_named_file_size_probe<G>(
     );
 }
 
-fn next_input_probe<G>(control: &mut MainControl<G>, stores: &mut Universe<G>) -> ResourceNeed {
+fn next_input_probe(control: &mut MainControl, stores: &mut Universe) -> ResourceNeed {
     for _ in 0..TEST_STEP_LIMIT {
         match control
             .advance_episode(stores)
@@ -931,7 +918,7 @@ fn next_input_probe<G>(control: &mut MainControl<G>, stores: &mut Universe<G>) -
     panic!("prefixed-definition probe exceeded the bounded semantic driver")
 }
 
-fn recursive_test_box<G>(stores: &mut Universe<G>) -> tex_state::page_node_arena::PageListId {
+fn recursive_test_box(stores: &mut Universe) -> tex_state::page_node_arena::PageListId {
     use tex_state::font::NULL_FONT;
     use tex_state::glue::Order;
     use tex_state::node::{
@@ -1076,15 +1063,15 @@ fn recursive_test_box<G>(stores: &mut Universe<G>) -> tex_state::page_node_arena
     crate::test_harness::publish_page_nodes(stores, [Node::HList(box_node(children))])
 }
 
-fn recursive_node_signature<G>(
-    stores: &Universe<G>,
+fn recursive_node_signature(
+    stores: &Universe,
     list: &tex_state::page_node_arena::PageListId,
 ) -> String {
     recursive_owned_node_signature(stores, list)
 }
 
-fn recursive_owned_node_signature<G>(
-    stores: &Universe<G>,
+fn recursive_owned_node_signature(
+    stores: &Universe,
     list: &tex_state::page_node_arena::PageListId,
 ) -> String {
     use tex_state::node::{LeaderPayload, Node};
@@ -1183,7 +1170,7 @@ fn recursive_owned_node_signature<G>(
         .join("|")
 }
 
-fn pdftex_random_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_random_control(stores: &mut Universe) -> MainControl {
     let set_seed = stores.intern("pdfsetrandomseed").expect("symbol interning");
     assign_static_meaning(
         stores,
@@ -1193,7 +1180,7 @@ fn pdftex_random_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
 }
 
-fn pdftex_timer_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_timer_control(stores: &mut Universe) -> MainControl {
     let reset_timer = stores.intern("pdfresettimer").expect("symbol interning");
     assign_static_meaning(
         stores,
@@ -1203,7 +1190,7 @@ fn pdftex_timer_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
 }
 
-fn pdftex_interword_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_interword_control(stores: &mut Universe) -> MainControl {
     for (name, primitive) in [
         (
             "pdfinterwordspaceon",
@@ -1227,7 +1214,7 @@ fn pdftex_interword_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
 }
 
-fn pdftex_font_action_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_font_action_control(stores: &mut Universe) -> MainControl {
     let nullfont = stores.intern("nullfont").expect("symbol interning");
     assign_static_meaning(stores, nullfont, Meaning::Font(tex_state::font::NULL_FONT));
     for (name, primitive) in [
@@ -1251,7 +1238,7 @@ fn pdftex_font_action_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
 }
 
-fn pdftex_snapping_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_snapping_control(stores: &mut Universe) -> MainControl {
     for (name, primitive) in [
         ("pdfsnaprefpoint", UnexpandablePrimitive::PdfSnapRefPoint),
         ("pdfsnapy", UnexpandablePrimitive::PdfSnapY),
@@ -1263,7 +1250,7 @@ fn pdftex_snapping_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
 }
 
-fn pdftex_graphics_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_graphics_control(stores: &mut Universe) -> MainControl {
     for (name, primitive) in [
         ("pdfliteral", UnexpandablePrimitive::PdfLiteral),
         ("pdfsetmatrix", UnexpandablePrimitive::PdfSetMatrix),
@@ -1278,7 +1265,7 @@ fn pdftex_graphics_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
 }
 
-fn pdftex_outline_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_outline_control(stores: &mut Universe) -> MainControl {
     let outline = stores.intern("pdfoutline").expect("symbol interning");
     assign_static_meaning(
         stores,
@@ -1288,7 +1275,7 @@ fn pdftex_outline_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
 }
 
-fn pdftex_thread_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_thread_control(stores: &mut Universe) -> MainControl {
     for (name, primitive) in [
         ("pdfthread", UnexpandablePrimitive::PdfThread),
         ("pdfstartthread", UnexpandablePrimitive::PdfStartThread),
@@ -1300,7 +1287,7 @@ fn pdftex_thread_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
 }
 
-fn pdftex_object_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_object_control(stores: &mut Universe) -> MainControl {
     for (name, primitive) in [
         ("pdfobj", UnexpandablePrimitive::PdfObject),
         ("pdfrefobj", UnexpandablePrimitive::PdfReferenceObject),
@@ -1312,7 +1299,7 @@ fn pdftex_object_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
 }
 
-fn pdftex_form_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_form_control(stores: &mut Universe) -> MainControl {
     for (name, primitive) in [
         ("pdfxform", UnexpandablePrimitive::PdfXForm),
         ("pdfrefxform", UnexpandablePrimitive::PdfRefXForm),
@@ -1324,7 +1311,7 @@ fn pdftex_form_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
 }
 
-fn pdftex_image_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_image_control(stores: &mut Universe) -> MainControl {
     for (name, primitive) in [
         ("pdfximage", UnexpandablePrimitive::PdfXImage),
         ("pdfrefximage", UnexpandablePrimitive::PdfRefXImage),
@@ -1354,7 +1341,7 @@ fn test_pdf_image_source() -> tex_state::PdfExternalImageSource {
     }
 }
 
-fn install_test_hbox<G>(stores: &mut Universe<G>, register: u16, width: Scaled) {
+fn install_test_hbox(stores: &mut Universe, register: u16, width: Scaled) {
     let children = tex_state::page_node_arena::PageListId::empty();
     let list = crate::test_harness::publish_page_nodes(
         stores,
@@ -1375,7 +1362,7 @@ fn install_test_hbox<G>(stores: &mut Universe<G>, register: u16, width: Scaled) 
     stores.assign_page_box_local(register, list);
 }
 
-fn install_test_form<G>(stores: &mut Universe<G>) {
+fn install_test_form(stores: &mut Universe) {
     install_test_hbox(stores, 0, Scaled::from_raw(11));
     let list = stores.take_box_to_page(0).expect("test form box");
     admitted!(stores, |context| {
@@ -1397,7 +1384,7 @@ fn install_test_form<G>(stores: &mut Universe<G>) {
     });
 }
 
-fn token_character_text<G>(stores: &mut Universe<G>, tokens: tex_state::TokenListId<G>) -> String {
+fn token_character_text(stores: &mut Universe, tokens: tex_state::TokenListId) -> String {
     admitted!(stores, |context| context
         .token_list(tokens)
         .iter()
@@ -1410,7 +1397,7 @@ fn token_character_text<G>(stores: &mut Universe<G>, tokens: tex_state::TokenLis
     .collect()
 }
 
-fn pdftex_annotation_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_annotation_control(stores: &mut Universe) -> MainControl {
     for (name, primitive) in [
         ("pdfannot", UnexpandablePrimitive::PdfAnnot),
         ("pdfstartlink", UnexpandablePrimitive::PdfStartLink),
@@ -1422,7 +1409,7 @@ fn pdftex_annotation_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
 }
 
-fn pdftex_destination_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
+fn pdftex_destination_control(stores: &mut Universe) -> MainControl {
     let destination = stores.intern("pdfdest").expect("symbol interning");
     assign_static_meaning(
         stores,
@@ -1432,7 +1419,7 @@ fn pdftex_destination_control<G>(stores: &mut Universe<G>) -> MainControl<G> {
     MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
 }
 
-fn step_until_pdf_seed<G>(control: &mut MainControl<G>, stores: &mut Universe<G>, expected: i32) {
+fn step_until_pdf_seed(control: &mut MainControl, stores: &mut Universe, expected: i32) {
     for _ in 0..4 {
         control.advance(stores).expect("random command");
         if stores.world().pdf_random_seed() == expected {
@@ -1479,7 +1466,7 @@ fn observation_tokens(value: &ObservationValue) -> Option<&[tex_command::Observe
 }
 
 /// Collects every `\setlanguage` whatsit inside box register zero.
-fn language_whatsits<G>(stores: &mut Universe<G>) -> Vec<(u8, u8, u8)> {
+fn language_whatsits(stores: &mut Universe) -> Vec<(u8, u8, u8)> {
     let outer = stores
         .copy_box_to_page(0)
         .expect("box 0 holds the constructed hbox");
@@ -1518,10 +1505,7 @@ fn spanning_alignment_source(spans: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-fn with_etex<R>(
-    source: &[u8],
-    test: impl for<'id> FnOnce(&mut Universe<tex_state::GenerationBrand<'id>>) -> R,
-) -> R {
+fn with_etex<R>(source: &[u8], test: impl FnOnce(&mut Universe) -> R) -> R {
     crate::test_harness::with_plain_universe(|stores| {
         tex_command::install_tex82_expandable_primitives(stores);
         tex_command::install_etex_expandable_primitives(stores);

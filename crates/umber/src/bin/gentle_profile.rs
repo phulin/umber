@@ -193,12 +193,12 @@ struct ProfileCheckpointSink {
     hash: u64,
 }
 
-impl<G> CheckpointSink<G> for ProfileCheckpointSink {
+impl CheckpointSink for ProfileCheckpointSink {
     fn wants_checkpoint(&self, _boundary: tex_exec::EngineBoundary) -> bool {
         self.enabled
     }
 
-    fn checkpoint(&mut self, checkpoint: EngineCheckpoint<G>, _universe: &tex_state::Universe<G>) {
+    fn checkpoint(&mut self, checkpoint: EngineCheckpoint, _universe: &tex_state::Universe) {
         self.count += 1;
         let identity = checkpoint.reachable_state_identity().map_or_else(
             || {

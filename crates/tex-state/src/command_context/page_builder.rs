@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl<'a, G> CommandContext<'a, G> {
+impl<'a> CommandContext<'a> {
     #[must_use]
     pub fn page_dimension(&self, dimension: crate::page::PageDimension) -> Scaled {
         self.page.dimension(dimension, false)

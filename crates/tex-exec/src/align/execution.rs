@@ -10,9 +10,9 @@ pub(crate) struct FinishedAlignment {
     pub(crate) aux_space_factor: Option<i32>,
 }
 
-pub(crate) fn append_finished_alignment<G>(
+pub(crate) fn append_finished_alignment(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     finished: FinishedAlignment,
 ) {
     if matches!(nest.current_mode(), Mode::Vertical | Mode::InternalVertical)

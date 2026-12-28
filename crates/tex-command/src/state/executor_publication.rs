@@ -24,7 +24,7 @@ fn stored_replay_name(reason: StoredReplayReason) -> &'static str {
     }
 }
 
-impl<G> CommandState<G> {
+impl CommandState {
     /// Publishes the pushes of executor-requested named token lists, in order.
     ///
     /// The executor publishes them with the rest of the operation's committed
@@ -32,7 +32,7 @@ impl<G> CommandState<G> {
     /// `new_graf`/`box_end`/`init_math` transition that installed the level.
     pub fn publish_named_token_list_pushes(
         &mut self,
-        state: &mut tex_state::CommandContext<'_, G>,
+        state: &mut tex_state::CommandContext<'_>,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
         observer: Option<&mut dyn crate::CommandObserver>,
     ) {

@@ -1,6 +1,6 @@
 use super::*;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Scans TeX82 §1123's `make_accent` accent code.
     ///
     /// §1123 is `scan_char_num; f:=cur_font; p:=new_character(f,cur_val)` and
@@ -31,7 +31,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// is handed to the executor still delivered; only §1124's own `else`
     /// branch replays, and it does so here, inside the delivery episode that
     /// owns the command.
-    pub fn scan_accent_base(&mut self) -> Result<ScannedAccentBase<G>, CommandError> {
+    pub fn scan_accent_base(&mut self) -> Result<ScannedAccentBase, CommandError> {
         let mut destination = None;
         match self.next_non_blank_non_relax_x_token_into(&mut destination)? {
             DeliveryStatus::End => return Ok(ScannedAccentBase::Missing),
@@ -86,9 +86,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// neither backs up assignments nor refetches the first non-assignment it
     /// stops on. This boundary is also used by §1206 after `fin_align`, where
     /// blanks before the display-closing command must not reach main control.
-    pub fn next_do_assignments_command(
-        &mut self,
-    ) -> Result<Option<CurrentCommand<G>>, CommandError> {
+    pub fn next_do_assignments_command(&mut self) -> Result<Option<CurrentCommand>, CommandError> {
         let mut destination = None;
         match self.next_non_blank_non_relax_x_token_into(&mut destination)? {
             DeliveryStatus::End => Ok(None),

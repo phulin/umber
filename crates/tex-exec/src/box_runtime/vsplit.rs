@@ -16,11 +16,11 @@ use crate::diagnostics;
 use crate::packing_params::{vpack, vpack_params};
 use crate::splitting::{prune_page_top_list_with_discards, vpack_natural};
 
-pub(crate) fn split_vbox_register<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn split_vbox_register(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     index: u16,
     height: Scaled,
     error_context: &str,
@@ -120,11 +120,11 @@ pub(crate) fn split_vbox_register<G>(
     )))
 }
 
-fn normalize_split_infinite_shrink<G>(
-    stores: &mut CommandContext<'_, G>,
+fn normalize_split_infinite_shrink(
+    stores: &mut CommandContext<'_>,
     nodes: tex_state::page_node_arena::PageListId,
     indices: &[usize],
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
 ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
     // TeX82 §976 changes only glue whose shrink order is infinite. Most
@@ -185,11 +185,11 @@ fn normalize_split_infinite_shrink<G>(
     Ok(stores.finalize_page_active_list(&mut output))
 }
 
-fn replace_split_source<G>(
-    stores: &mut CommandContext<'_, G>,
+fn replace_split_source(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     index: u16,
     remainder: tex_state::page_node_arena::PageListId,
     split_top_skip: tex_state::glue::GlueSpec,
@@ -216,8 +216,8 @@ fn replace_split_source<G>(
         .expect("split remainder stays in admitted page storage");
 }
 
-fn update_split_marks<G>(
-    stores: &mut CommandContext<'_, G>,
+fn update_split_marks(
+    stores: &mut CommandContext<'_>,
     nodes: &tex_state::page_node_arena::PageListId,
 ) {
     clear_split_marks(stores);
@@ -241,7 +241,7 @@ fn update_split_marks<G>(
     }
 }
 
-fn clear_split_marks<G>(stores: &mut CommandContext<'_, G>) {
+fn clear_split_marks(stores: &mut CommandContext<'_>) {
     stores.clear_page_mark(PageMark::SplitFirst);
     stores.clear_page_mark(PageMark::SplitBot);
     let classes = stores.page_mark_classes().collect::<Vec<_>>();

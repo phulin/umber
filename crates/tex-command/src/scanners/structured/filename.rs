@@ -1,6 +1,6 @@
 use super::*;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// TeX's `scan_file_name`, returning a typed boundary instead of an input
     /// cursor or a backed-up raw command.
     pub fn scan_file_name(&mut self) -> Result<ScannedFileName, Box<CommandError>> {
@@ -374,7 +374,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// spelling and meaning.
     pub(super) fn next_non_space_raw_hot_into(
         &mut self,
-        destination: &mut Option<crate::command::HotCommand<G>>,
+        destination: &mut Option<crate::command::HotCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         loop {
             let delivery = self.get_token_hot_into(destination)?;
@@ -406,7 +406,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// the command.
     pub(super) fn next_non_blank_non_relax_x_token_into(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         loop {
             let delivery = self.request_expanded_token(destination)?;

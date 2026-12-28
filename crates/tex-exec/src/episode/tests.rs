@@ -7,10 +7,7 @@ use crate::{AdvanceOutcome, AdvanceReadiness, MainControl, ResourceNeed, StepRes
 
 fn with_control<R>(
     source: &[u8],
-    test: impl for<'id> FnOnce(
-        &mut MainControl<tex_state::GenerationBrand<'id>>,
-        &mut tex_state::Universe<tex_state::GenerationBrand<'id>>,
-    ) -> R,
+    test: impl FnOnce(&mut MainControl, &mut tex_state::Universe) -> R,
 ) -> R {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = MainControl::tex82_initex(stores);

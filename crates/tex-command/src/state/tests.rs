@@ -15,7 +15,7 @@ enum ResidentRoot<Attempt, Durable> {
     Durable(Durable),
 }
 
-fn admit_braced_macro_frame<G>(state: &mut CommandState<G>) -> ArgumentSetId<G> {
+fn admit_braced_macro_frame(state: &mut CommandState) -> ArgumentSetId {
     let matching = state.scratch.begin_macro_match().expect("macro match");
     let mut writer = state
         .scratch
@@ -63,12 +63,12 @@ fn admit_braced_macro_frame<G>(state: &mut CommandState<G>) -> ArgumentSetId<G> 
         .expect("sealed macro frame")
 }
 
-struct ResidentPromotion<G> {
-    tokens: Vec<ResidentRoot<AttemptTokenListId, TokenListId<G>>>,
-    definitions: Vec<ResidentRoot<AttemptDefinitionId, DefinitionRef<G>>>,
+struct ResidentPromotion {
+    tokens: Vec<ResidentRoot<AttemptTokenListId, TokenListId>>,
+    definitions: Vec<ResidentRoot<AttemptDefinitionId, DefinitionRef>>,
 }
 
-impl<G> ResidentPromotion<G> {
+impl ResidentPromotion {
     fn new(tokens: &[AttemptTokenListId], definitions: &[AttemptDefinitionId]) -> Self {
         Self {
             tokens: tokens.iter().copied().map(ResidentRoot::Attempt).collect(),
@@ -80,14 +80,14 @@ impl<G> ResidentPromotion<G> {
         }
     }
 
-    fn token(&self, index: usize) -> &TokenListId<G> {
+    fn token(&self, index: usize) -> &TokenListId {
         match &self.tokens[index] {
             ResidentRoot::Durable(tokens) => tokens,
             ResidentRoot::Attempt(_) => panic!("token root was not settled"),
         }
     }
 
-    fn definition(&self, index: usize) -> &DefinitionRef<G> {
+    fn definition(&self, index: usize) -> &DefinitionRef {
         match &self.definitions[index] {
             ResidentRoot::Durable(definition) => definition,
             ResidentRoot::Attempt(_) => panic!("definition root was not settled"),
@@ -95,7 +95,7 @@ impl<G> ResidentPromotion<G> {
     }
 }
 
-impl<G> AttemptPromotionDestination<G> for ResidentPromotion<G> {
+impl AttemptPromotionDestination for ResidentPromotion {
     fn token_root_count(&self) -> usize {
         self.tokens.len()
     }
@@ -117,7 +117,7 @@ impl<G> AttemptPromotionDestination<G> for ResidentPromotion<G> {
             .expect("token root remains")
     }
 
-    fn settle_token_root(&mut self, source: AttemptTokenListId, tokens: TokenListId<G>) {
+    fn settle_token_root(&mut self, source: AttemptTokenListId, tokens: TokenListId) {
         let mut matched = 0;
         for root in &mut self.tokens {
             if matches!(root, ResidentRoot::Attempt(candidate) if *candidate == source) {
@@ -149,11 +149,7 @@ impl<G> AttemptPromotionDestination<G> for ResidentPromotion<G> {
             .expect("definition root remains")
     }
 
-    fn settle_definition_root(
-        &mut self,
-        source: AttemptDefinitionId,
-        definition: DefinitionRef<G>,
-    ) {
+    fn settle_definition_root(&mut self, source: AttemptDefinitionId, definition: DefinitionRef) {
         let mut matched = 0;
         for root in &mut self.definitions {
             if matches!(root, ResidentRoot::Attempt(candidate) if *candidate == source) {
@@ -272,8 +268,8 @@ fn source_lexer_mutation_borrows_its_checked_slot_once() {
     });
 }
 
-fn attempt_definition<G>(
-    state: &mut CommandState<G>,
+fn attempt_definition(
+    state: &mut CommandState,
     parameters: &[TracedTokenWord],
     replacement: &[TracedTokenWord],
 ) -> crate::AttemptDefinitionId {
@@ -311,7 +307,7 @@ fn attempt_definition<G>(
 
 #[test]
 fn semantic_diagnostic_transfer_moves_the_ordered_allocation_without_allocating() {
-    let mut state = CommandState::<()>::default();
+    let mut state = CommandState::default();
     state
         .semantic_diagnostics
         .push(CommandSemanticDiagnostic::Trace {
@@ -458,7 +454,7 @@ fn unobserved_named_token_list_publication_allocates_nothing_at_depth_4096() {
 
 #[test]
 fn synchronous_attempt_child_scope_reclaims_only_its_exact_suffix() {
-    let mut state = CommandState::<()>::default();
+    let mut state = CommandState::default();
     let operation = state.begin_attempt_operation();
     let child = state
         .begin_attempt_child_scope()
@@ -487,7 +483,7 @@ fn synchronous_attempt_child_scope_reclaims_only_its_exact_suffix() {
 
 #[test]
 fn synchronous_attempt_child_scope_requires_an_active_operation() {
-    let mut state = CommandState::<()>::default();
+    let mut state = CommandState::default();
     assert_eq!(
         state
             .begin_attempt_child_scope()
@@ -772,8 +768,8 @@ fn one_and_4096_resident_promotions_use_bounded_region_growth_and_keep_owners_st
 #[test]
 fn foreign_attempt_root_rejection_is_mutation_free() {
     crate::test_harness::with_universe(|universe| {
-        let mut state = CommandState::<_>::default();
-        let mut foreign = CommandState::<()>::default();
+        let mut state = CommandState::default();
+        let mut foreign = CommandState::default();
         let foreign_root = foreign
             .attempt
             .arena_mut()
@@ -828,7 +824,7 @@ fn stale_root_rejection_validates_complete_batch_before_mutation() {
 #[test]
 fn operation_discard_truncates_only_the_attempt_suffix() {
     crate::test_harness::with_universe(|_universe| {
-        let mut state = CommandState::<()>::default();
+        let mut state = CommandState::default();
         let retained = state
             .attempt
             .arena_mut()
@@ -854,7 +850,7 @@ fn operation_discard_truncates_only_the_attempt_suffix() {
 
 #[test]
 fn operation_rollback_discards_nested_brace_argument_facts_with_the_frame() {
-    let mut state = CommandState::<()>::default();
+    let mut state = CommandState::default();
     let operation = state.begin_attempt_operation();
     let _frame = admit_braced_macro_frame(&mut state);
     assert_eq!(state.scratch.frame_len(), 1);
@@ -899,7 +895,7 @@ fn ordinary_attempt_lifecycle_has_one_coordinate_owner_and_a_coordinate_free_edg
         "the move-only executor edge must carry no ordinary coordinate"
     );
 
-    let mut state = CommandState::<()>::default();
+    let mut state = CommandState::default();
     let operation = state.begin_attempt_operation();
     assert!(state.active_attempt_operation.is_some());
     state
@@ -911,7 +907,7 @@ fn ordinary_attempt_lifecycle_has_one_coordinate_owner_and_a_coordinate_free_edg
 #[test]
 #[cfg(feature = "profiling")]
 fn warmed_attempt_lifecycle_allocates_nothing() {
-    let mut state = CommandState::<()>::default();
+    let mut state = CommandState::default();
     let warm = state.begin_attempt_operation();
     state
         .commit_attempt_operation(warm)
@@ -1000,7 +996,7 @@ fn warmed_parameterless_macro_rows_copy_only_compact_definition_keys() {
 #[test]
 fn alignment_state_restores_outer_running_depth_after_nested_lifecycle() {
     crate::test_harness::with_universe(|_universe| {
-        let mut state = CommandState::<()>::default();
+        let mut state = CommandState::default();
         let outer = AlignmentIdentity::new(1);
         let inner = AlignmentIdentity::new(2);
         state.begin_alignment(outer);
@@ -1016,7 +1012,7 @@ fn alignment_state_restores_outer_running_depth_after_nested_lifecycle() {
 #[test]
 fn default_command_state_is_quiescent_at_a_cold_summary_boundary() {
     crate::test_harness::with_universe(|_universe| {
-        let state = CommandState::<()>::default();
+        let state = CommandState::default();
         assert!(state.scanner.is_quiescent());
         assert!(state.input.levels.is_empty());
     });

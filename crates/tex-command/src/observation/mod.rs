@@ -328,9 +328,9 @@ pub(crate) fn canonical_command_identity_for_profile(
 /// e-TeX 2.6 [49.1221--1224] stores a sparse register shorthand's array-node
 /// pointer in `cur_chr`. Sections [49.5508--5523] define the portable identity
 /// encoded by that node as its register type and `print_sa_num` index.
-pub(crate) fn canonical_sparse_register_operand<G>(
+pub(crate) fn canonical_sparse_register_operand(
     profile: CommandProfile,
-    meaning: tex_state::ResolvedMeaning<G>,
+    meaning: tex_state::ResolvedMeaning,
 ) -> Option<String> {
     if !profile.capabilities().supports_etex() {
         return None;
@@ -350,23 +350,23 @@ pub(crate) fn canonical_sparse_register_operand<G>(
 /// (257). Both distinctions are carried by `CurrentCommand`, so observation
 /// merely projects command state.
 #[cfg(test)]
-pub(crate) fn canonical_current_command_identity<G>(
-    command: &CurrentCommand<G>,
+pub(crate) fn canonical_current_command_identity(
+    command: &CurrentCommand,
 ) -> (String, Option<i64>) {
     canonical_current_command_identity_for_profile(CommandProfile::TEX82, command)
 }
 
-pub(crate) fn canonical_current_command_identity_for_profile<G>(
+pub(crate) fn canonical_current_command_identity_for_profile(
     profile: CommandProfile,
-    command: &CurrentCommand<G>,
+    command: &CurrentCommand,
 ) -> (String, Option<i64>) {
     canonical_delivery_identity_for_profile(profile, command.identity(), command.meaning())
 }
 
-pub(crate) fn canonical_delivery_identity_for_profile<G>(
+pub(crate) fn canonical_delivery_identity_for_profile(
     profile: CommandProfile,
     identity: CommandIdentity,
-    meaning: ResolvedMeaning<G>,
+    meaning: ResolvedMeaning,
 ) -> (String, Option<i64>) {
     match identity {
         CommandIdentity::Ordinary => {

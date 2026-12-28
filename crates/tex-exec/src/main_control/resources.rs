@@ -2,11 +2,11 @@
 
 use super::*;
 
-impl<G> MainControl<G> {
+impl MainControl {
     pub(super) fn resolve_provider_resource(
         &mut self,
-        stores: &mut Universe<G>,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        stores: &mut Universe,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
         need: &ResourceNeed,
         register_texinputs_alias: bool,
     ) -> Result<Option<ResourceInstallOutcome>, ExecError> {
@@ -43,11 +43,11 @@ impl<G> MainControl<G> {
 
     pub(super) fn resolve_font_resource(
         &mut self,
-        scanned: &mut ColdOperation<G>,
-        stores: &mut Universe<G>,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        scanned: &mut ColdOperation,
+        stores: &mut Universe,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<Option<FontResource>, ExecError> {
-        let ColdOperation::<G>::FontDefinition { request, .. } = scanned else {
+        let ColdOperation::FontDefinition { request, .. } = scanned else {
             return Ok(None);
         };
         stores.poison_dependency_region(TrackedRegionBarrier::UnsupportedHostCapability);
@@ -107,11 +107,11 @@ impl<G> MainControl<G> {
 
     pub(super) fn resolve_input_stream_resource(
         &mut self,
-        scanned: &mut ColdOperation<G>,
-        stores: &mut Universe<G>,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        scanned: &mut ColdOperation,
+        stores: &mut Universe,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<(), ExecError> {
-        let ColdOperation::<G>::InputStream { request, resource } = scanned else {
+        let ColdOperation::InputStream { request, resource } = scanned else {
             return Ok(());
         };
         stores.poison_dependency_region(TrackedRegionBarrier::UnsupportedHostCapability);
@@ -187,11 +187,11 @@ impl<G> MainControl<G> {
 
     pub(super) fn resolve_pdf_image_resource(
         &mut self,
-        scanned: &mut ColdOperation<G>,
-        stores: &mut Universe<G>,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        scanned: &mut ColdOperation,
+        stores: &mut Universe,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<(), ExecError> {
-        let ColdOperation::<G>::PdfXImage { request, resource } = scanned else {
+        let ColdOperation::PdfXImage { request, resource } = scanned else {
             return Ok(());
         };
         stores.poison_dependency_region(TrackedRegionBarrier::UnsupportedHostCapability);
@@ -301,7 +301,7 @@ impl<G> MainControl<G> {
     pub(super) fn refresh_pdf_image_origin(
         &mut self,
         request: &PdfImageRequest,
-        stores: &Universe<G>,
+        stores: &Universe,
     ) -> Result<(), ExecError> {
         let Some((path, _)) = self.capabilities.pdf_image_selection(request) else {
             return Ok(());
@@ -318,7 +318,7 @@ impl<G> MainControl<G> {
     }
 
     pub(super) fn current_pdf_image_output(
-        stores: &Universe<G>,
+        stores: &Universe,
         dependencies: &[tex_state::InputDependency],
         selected_path: &std::path::Path,
     ) -> Result<Option<(PathBuf, tex_state::ContentHash)>, ExecError> {
@@ -358,7 +358,7 @@ impl<G> MainControl<G> {
     }
 
     pub(super) fn record_cached_input_dependencies(
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         dependencies: &[tex_state::InputDependency],
     ) -> Result<(), ExecError> {
         if dependencies.is_empty() {

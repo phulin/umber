@@ -87,14 +87,14 @@ impl MutationReceipt {
 }
 
 /// Borrow-scoped authority for all state written by TeX assignment families.
-pub(crate) struct AssignmentCommitter<'a, 'ctx, G> {
-    stores: &'a mut CommandContext<'ctx, G>,
+pub(crate) struct AssignmentCommitter<'a, 'ctx> {
+    stores: &'a mut CommandContext<'ctx>,
     diagnostic_effects: &'a mut DiagnosticEffects,
 }
 
-impl<'a, 'ctx, G> AssignmentCommitter<'a, 'ctx, G> {
+impl<'a, 'ctx> AssignmentCommitter<'a, 'ctx> {
     pub(crate) fn new(
-        stores: &'a mut CommandContext<'ctx, G>,
+        stores: &'a mut CommandContext<'ctx>,
         diagnostic_effects: &'a mut DiagnosticEffects,
     ) -> Self {
         Self {
@@ -112,7 +112,7 @@ impl<'a, 'ctx, G> AssignmentCommitter<'a, 'ctx, G> {
         )
     }
 
-    fn redundant_zero_glue(&self, current: Option<GlueId<G>>, replacement: &GlueSpec) -> bool {
+    fn redundant_zero_glue(&self, current: Option<GlueId>, replacement: &GlueSpec) -> bool {
         self.stores.int_param(IntParam::ETEX_EXTENDED_MODE) > 0
             && current.is_none()
             && replacement.has_zero_components()
@@ -129,8 +129,8 @@ impl<'a, 'ctx, G> AssignmentCommitter<'a, 'ctx, G> {
     ) -> MutationReceipt
     where
         T: Eq + Copy,
-        Write: FnOnce(&mut CommandContext<'_, G>, bool),
-        Trace: FnOnce(&mut CommandContext<'_, G>, &mut DiagnosticEffects, bool),
+        Write: FnOnce(&mut CommandContext<'_>, bool),
+        Trace: FnOnce(&mut CommandContext<'_>, &mut DiagnosticEffects, bool),
     {
         if self.direct_scoped_word(current, replacement, global, write, trace) {
             MutationReceipt::observed(record)
@@ -155,8 +155,8 @@ impl<'a, 'ctx, G> AssignmentCommitter<'a, 'ctx, G> {
     ) -> bool
     where
         T: Eq + Copy,
-        Write: FnOnce(&mut CommandContext<'_, G>, bool),
-        Trace: FnOnce(&mut CommandContext<'_, G>, &mut DiagnosticEffects, bool),
+        Write: FnOnce(&mut CommandContext<'_>, bool),
+        Trace: FnOnce(&mut CommandContext<'_>, &mut DiagnosticEffects, bool),
     {
         let redundant = redundant_local_assignment(
             self.stores.int_param(IntParam::ETEX_EXTENDED_MODE) > 0,
@@ -177,7 +177,7 @@ impl<'a, 'ctx, G> AssignmentCommitter<'a, 'ctx, G> {
         write: Write,
     ) -> MutationReceipt
     where
-        Write: FnOnce(&mut CommandContext<'_, G>),
+        Write: FnOnce(&mut CommandContext<'_>),
     {
         write(self.stores);
         record.map_or(MutationReceipt::SILENT, MutationReceipt::observed)
@@ -189,7 +189,7 @@ impl<'a, 'ctx, G> AssignmentCommitter<'a, 'ctx, G> {
         write: Write,
     ) -> MutationReceipt
     where
-        Write: FnOnce(&mut CommandContext<'_, G>, &mut DiagnosticEffects),
+        Write: FnOnce(&mut CommandContext<'_>, &mut DiagnosticEffects),
     {
         write(self.stores, self.diagnostic_effects);
         record.map_or(MutationReceipt::SILENT, MutationReceipt::observed)
@@ -201,7 +201,7 @@ impl<'a, 'ctx, G> AssignmentCommitter<'a, 'ctx, G> {
         write: Write,
     ) -> Result<MutationReceipt, E>
     where
-        Write: FnOnce(&mut CommandContext<'_, G>) -> Result<(), E>,
+        Write: FnOnce(&mut CommandContext<'_>) -> Result<(), E>,
     {
         write(self.stores)?;
         Ok(record.map_or(MutationReceipt::SILENT, MutationReceipt::observed))
@@ -375,7 +375,7 @@ impl<'a, 'ctx, G> AssignmentCommitter<'a, 'ctx, G> {
     pub(crate) fn toks(
         &mut self,
         index: u16,
-        value: Option<TokenListId<G>>,
+        value: Option<TokenListId>,
         observed: ObservationValue,
         global: bool,
     ) -> MutationReceipt {
@@ -500,7 +500,7 @@ impl<'a, 'ctx, G> AssignmentCommitter<'a, 'ctx, G> {
     pub(crate) fn token_parameter(
         &mut self,
         index: u16,
-        value: Option<TokenListId<G>>,
+        value: Option<TokenListId>,
         observed: ObservationValue,
         key: String,
         global: bool,
@@ -609,7 +609,7 @@ impl<'a, 'ctx, G> AssignmentCommitter<'a, 'ctx, G> {
         write: F,
     ) -> MutationReceipt
     where
-        F: FnOnce(&mut CommandContext<'_, G>),
+        F: FnOnce(&mut CommandContext<'_>),
     {
         if self.direct_meaning(target, token, meaning, global, write) {
             MutationReceipt::observed(MutationRecord {
@@ -634,7 +634,7 @@ impl<'a, 'ctx, G> AssignmentCommitter<'a, 'ctx, G> {
         write: F,
     ) -> bool
     where
-        F: FnOnce(&mut CommandContext<'_, G>),
+        F: FnOnce(&mut CommandContext<'_>),
     {
         let redundant = !global
             && self.redundant_word(
@@ -664,7 +664,7 @@ impl<'a, 'ctx, G> AssignmentCommitter<'a, 'ctx, G> {
         write: F,
     ) -> MutationReceipt
     where
-        F: FnOnce(&mut CommandContext<'_, G>),
+        F: FnOnce(&mut CommandContext<'_>),
     {
         tracing::trace_box_write(
             self.stores,

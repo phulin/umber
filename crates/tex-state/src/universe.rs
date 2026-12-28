@@ -15,7 +15,7 @@ use crate::env::{
 };
 use crate::font::{FontStore, FontStoreMark};
 use crate::generation::{
-    CheckpointGenerationOwner, GenerationBrand, GenerationCursor, GenerationOwner, with_generation,
+    CheckpointGenerationOwner, GenerationCursor, GenerationOwner, with_generation,
 };
 use crate::glue::GlueSpec;
 use crate::hyphenation::HyphenationCheckpoint;
@@ -42,7 +42,6 @@ use crate::stores::{StateCore, StateCoreRetirement};
 use crate::token::TokenWord;
 use crate::world::World;
 use smallvec::SmallVec;
-use std::marker::PhantomData;
 use std::rc::Rc;
 
 enum CheckpointValidation {
@@ -63,12 +62,12 @@ fn tex_memory_words(nodes: &[Node], etex_node_sizes: bool) -> (usize, usize) {
 
 /// Canonical projection builder for executor-owned roots at memo/checkpoint
 /// boundaries. Runtime coordinates are resolved and masked before hashing.
-pub struct EngineBoundaryHasher<'a, G> {
-    universe: &'a Universe<G>,
+pub struct EngineBoundaryHasher<'a> {
+    universe: &'a Universe,
     hasher: crate::state_hash::StateHasher,
 }
 
-impl<G> EngineBoundaryHasher<'_, G> {
+impl EngineBoundaryHasher<'_> {
     pub fn tag(&mut self, value: u8) {
         self.hasher.tag(value);
     }
@@ -97,7 +96,7 @@ impl<G> EngineBoundaryHasher<'_, G> {
         self.hasher.str(value);
     }
 
-    pub fn token_list(&mut self, id: TokenListId<G>) {
+    pub fn token_list(&mut self, id: TokenListId) {
         let admitted = self.universe.admitted().expect("live boundary generation");
         let words = admitted.token_list(id);
         self.hasher.usize(words.len());
@@ -117,7 +116,7 @@ impl<G> EngineBoundaryHasher<'_, G> {
         }
     }
 
-    pub fn glue(&mut self, id: GlueId<G>) {
+    pub fn glue(&mut self, id: GlueId) {
         self.glue_value(self.universe.glue_value(id));
     }
 
@@ -160,7 +159,7 @@ impl<G> EngineBoundaryHasher<'_, G> {
         }
     }
 
-    pub fn page_node_list(&mut self, _universe: &Universe<G>, list: &PageListId) {
+    pub fn page_node_list(&mut self, _universe: &Universe, list: &PageListId) {
         self.nodes_iter(list.cursor().iter());
     }
 
@@ -196,21 +195,21 @@ impl<G> EngineBoundaryHasher<'_, G> {
 }
 
 /// Aggregate rollback roots retained while one shipout is speculative.
-struct ShipoutRollback<G> {
-    state: StateOperation<G>,
+struct ShipoutRollback {
+    state: StateOperation,
     page: PageCheckpoint,
-    pdf: crate::pdf::PdfStateSnapshot<G>,
+    pdf: crate::pdf::PdfStateSnapshot,
     world: crate::world::WorldSnapshot,
     prepared_mag: Option<i32>,
     engine_usage: crate::command_context::EngineUsageOperationMark,
 }
 
-pub(super) struct PrimitiveRegistry<G> {
+pub(super) struct PrimitiveRegistry {
     pub(super) names: Vec<String>,
-    pub(super) meanings: Vec<MeaningWord<G>>,
+    pub(super) meanings: Vec<MeaningWord>,
 }
 
-impl<G> Default for PrimitiveRegistry<G> {
+impl Default for PrimitiveRegistry {
     fn default() -> Self {
         Self {
             names: Vec::new(),
@@ -224,11 +223,11 @@ impl<G> Default for PrimitiveRegistry<G> {
 ///
 /// The value is opaque outside `tex-state`: consumers can retain and clone it
 /// but cannot extract arena marks or individual store owners.
-pub struct RuntimeCheckpoint<G> {
-    state: StateCheckpoint<G>,
+pub struct RuntimeCheckpoint {
+    state: StateCheckpoint,
     generation: GenerationCursor,
     page: PageCheckpoint,
-    pdf: crate::pdf::PdfStateSnapshot<G>,
+    pdf: crate::pdf::PdfStateSnapshot,
     world: crate::world::WorldSnapshot,
     fonts: FontStoreMark,
     sources: SourceMapMark,
@@ -244,10 +243,9 @@ pub struct RuntimeCheckpoint<G> {
 /// Consumed proof that the destination still owns every runtime coordinate
 /// needed by replay. The opaque addresses keep the proof tied to the exact
 /// Universe and checkpoint without copying engine roots.
-pub struct PreparedRuntimeCheckpointReplay<G> {
+pub struct PreparedRuntimeCheckpointReplay {
     universe: usize,
     checkpoint: usize,
-    brand: PhantomData<fn(&G) -> &G>,
 }
 
 /// Owner-published semantic roots for the state-layer checkpoint families.
@@ -400,7 +398,7 @@ impl RuntimeCheckpointRetention {
     }
 }
 
-impl<G> Clone for RuntimeCheckpoint<G> {
+impl Clone for RuntimeCheckpoint {
     fn clone(&self) -> Self {
         Self {
             state: self.state.clone(),
@@ -421,7 +419,7 @@ impl<G> Clone for RuntimeCheckpoint<G> {
     }
 }
 
-impl<G> RuntimeCheckpoint<G> {
+impl RuntimeCheckpoint {
     #[must_use]
     pub const fn retention(&self) -> RuntimeCheckpointRetention {
         self.retention
@@ -433,7 +431,7 @@ impl<G> RuntimeCheckpoint<G> {
     }
 }
 
-impl<G> std::fmt::Debug for RuntimeCheckpoint<G> {
+impl std::fmt::Debug for RuntimeCheckpoint {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("RuntimeCheckpoint(..)")
     }
@@ -521,28 +519,28 @@ impl SourceFontCheckpointHarness {
 }
 
 /// Exclusive aggregate transaction for one staged shipout.
-pub struct ShipoutTransaction<'a, G> {
-    universe: &'a mut Universe<G>,
-    rollback: Option<ShipoutRollback<G>>,
+pub struct ShipoutTransaction<'a> {
+    universe: &'a mut Universe,
+    rollback: Option<ShipoutRollback>,
     scratch: Option<ShipoutScratchMark>,
-    empty_tokens: TokenListId<G>,
+    empty_tokens: TokenListId,
 }
 
-impl<G> std::ops::Deref for ShipoutTransaction<'_, G> {
-    type Target = Universe<G>;
+impl std::ops::Deref for ShipoutTransaction<'_> {
+    type Target = Universe;
 
     fn deref(&self) -> &Self::Target {
         self.universe
     }
 }
 
-impl<G> std::ops::DerefMut for ShipoutTransaction<'_, G> {
+impl std::ops::DerefMut for ShipoutTransaction<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.universe
     }
 }
 
-impl<G> Drop for ShipoutTransaction<'_, G> {
+impl Drop for ShipoutTransaction<'_> {
     fn drop(&mut self) {
         if let Some(rollback) = self.rollback.take() {
             self.universe
@@ -641,10 +639,10 @@ pub struct TokenListPromotion<'a> {
 ///
 /// Definition positions retain the wire row numbering so sparse environment
 /// roots can relocate directly without materializing unreachable history.
-pub(crate) struct FormatPromotionReceipt<G> {
-    pub definitions: Vec<Option<DefinitionRef<G>>>,
-    pub token_lists: Vec<TokenListId<G>>,
-    pub glue: Vec<GlueId<G>>,
+pub(crate) struct FormatPromotionReceipt {
+    pub definitions: Vec<Option<DefinitionRef>>,
+    pub token_lists: Vec<TokenListId>,
+    pub glue: Vec<GlueId>,
 }
 
 /// Failure to reserve or validate an atomic promotion batch.
@@ -689,11 +687,11 @@ impl From<DurableAllocationError> for PromotionError {
 
 /// Destination coordinates published together after complete batch staging.
 #[derive(Debug)]
-pub struct PromotionReceipt<G> {
-    pub definitions: SmallVec<[DefinitionRef<G>; 4]>,
-    pub token_lists: SmallVec<[TokenListId<G>; 4]>,
-    pub glue: SmallVec<[GlueId<G>; 4]>,
-    pub provenance: SmallVec<[ProvenanceId<G>; 4]>,
+pub struct PromotionReceipt {
+    pub definitions: SmallVec<[DefinitionRef; 4]>,
+    pub token_lists: SmallVec<[TokenListId; 4]>,
+    pub glue: SmallVec<[GlueId; 4]>,
+    pub provenance: SmallVec<[ProvenanceId; 4]>,
 }
 
 /// One checked resident destination for an atomic mixed-value promotion.
@@ -710,12 +708,12 @@ pub struct PromotionReceipt<G> {
 /// This protocol deliberately returns no aggregate receipt. A caller which
 /// needs a promoted owner keeps its final field in the resident destination
 /// and consumes that field after the transition.
-pub trait ResidentPromotionBatch<G> {
+pub trait ResidentPromotionBatch {
     fn definition_source_count(&self) -> usize;
     fn definition_count(&self) -> usize;
     fn definition(&self, index: usize) -> &crate::DefinitionBuilder;
     fn next_definition_mut(&mut self) -> &mut crate::DefinitionBuilder;
-    fn settle_next_definition(&mut self, definition: DefinitionRef<G>);
+    fn settle_next_definition(&mut self, definition: DefinitionRef);
 
     fn token_list_source_count(&self) -> usize;
     fn token_list_count(&self) -> usize;
@@ -723,7 +721,7 @@ pub trait ResidentPromotionBatch<G> {
     fn token_list_word(&self, index: usize, word: usize) -> TokenWord;
     /// Streams the next unsettled source list once, in order.
     fn next_token_list_words(&self) -> impl ExactSizeIterator<Item = TokenWord> + '_;
-    fn settle_next_token_list(&mut self, tokens: TokenListId<G>);
+    fn settle_next_token_list(&mut self, tokens: TokenListId);
 }
 
 /// Failure to promote an exact page-node closure into durable generation
@@ -735,12 +733,12 @@ pub enum NodePromotionError {
 }
 
 /// Fixed-size tex-state portion of a retained aggregate checkpoint.
-pub type StateCheckpointMark<G, Input = ()> =
-    BoundedStateMark<DenseStateCheckpoint<G>, DurableBoxCheckpoint, (), Input>;
+pub type StateCheckpointMark<Input = ()> =
+    BoundedStateMark<DenseStateCheckpoint, DurableBoxCheckpoint, (), Input>;
 
 /// Coarse generation owner plus bounded state cursors.
-pub type StateCheckpoint<G, Input = ()> =
-    GenerationCheckpoint<CheckpointGenerationOwner<G>, StateCheckpointMark<G, Input>>;
+pub type StateCheckpoint<Input = ()> =
+    GenerationCheckpoint<CheckpointGenerationOwner, StateCheckpointMark<Input>>;
 
 impl From<PromotionError> for NodePromotionError {
     fn from(error: PromotionError) -> Self {
@@ -795,19 +793,19 @@ impl From<PageListError> for UniverseError {
 /// The interner lease moves between the accepted and candidate slots. The
 /// primitive registry is immutable after profile installation and is shared
 /// by both slots while a candidate is live.
-pub(crate) struct CommandSessionState<G> {
+pub(crate) struct CommandSessionState {
     pub(crate) interner: Option<InternerLease>,
     pub(crate) error_context_widths: ErrorContextWidths,
-    pub(super) primitive_registry: Rc<PrimitiveRegistry<G>>,
+    pub(super) primitive_registry: Rc<PrimitiveRegistry>,
 }
 
 /// Command-visible semantic stores which follow the retained generation.
 ///
 /// Durable node closures and operation scratch deliberately are not members:
 /// their reclamation boundaries differ from this checkpoint lineage.
-pub(crate) struct RetainedCommandState<G> {
+pub(crate) struct RetainedCommandState {
     pub(crate) fonts: FontStore,
-    pub(crate) pdf: Box<PdfState<G>>,
+    pub(crate) pdf: Box<PdfState>,
     pub(crate) sources: SourceMap,
     pub(crate) hyphenation: HyphenationTable,
     pub(crate) world: World,
@@ -818,7 +816,7 @@ pub(crate) struct RetainedCommandState<G> {
     pub(crate) engine_usage: crate::command_context::EngineUsageRuntime,
 }
 
-impl<G> CommandSessionState<G> {
+impl CommandSessionState {
     #[inline(always)]
     pub(crate) fn interner(&self) -> &Interner {
         self.interner
@@ -835,31 +833,31 @@ impl<G> CommandSessionState<G> {
 }
 
 /// Coarse owner of one session interning epoch and current generation.
-pub struct Universe<G> {
-    pub(crate) command_session: CommandSessionState<G>,
-    pub(crate) command_retained: RetainedCommandState<G>,
+pub struct Universe {
+    pub(crate) command_session: CommandSessionState,
+    pub(crate) command_retained: RetainedCommandState,
     pub(crate) durable_boxes: DurableBoxState,
     pub(crate) durable_forms: DurableFormState,
-    pub(crate) shipout_scratch: ShipoutScratchArena<G>,
+    pub(crate) shipout_scratch: ShipoutScratchArena,
     pub(crate) page: PageBuilderState,
-    pub(crate) core: Option<StateCore<G>>,
+    pub(crate) core: Option<StateCore>,
     pub(crate) provenance_demand: crate::ProvenanceDemand,
     pub(crate) provenance_budgets: crate::ProvenanceBudgets,
-    command_generation_owner: Option<GenerationOwner<G>>,
+    command_generation_owner: Option<GenerationOwner>,
     /// Driver-requested cache policy consumed exactly once by MainControl.
     pure_memo_config: Option<crate::PureMemoConfig>,
     /// Borrow-only capability for the execution-owned cache service.
     pure_memo_capability: std::sync::Weak<std::sync::Mutex<crate::PureMemoRuntime>>,
-    restore_owner: Option<GenerationOwner<G>>,
+    restore_owner: Option<GenerationOwner>,
     checkpoint_font_scan_counters: RuntimeCheckpointFontScanCounters,
 }
 
-impl<G> Universe<G> {
+impl Universe {
     /// Compares only macro-definition-bearing eqtb meanings against one
     /// retained accepted checkpoint. All other reachable-state components are
     /// covered by the aggregate identity before this cold path is entered.
     #[doc(hidden)]
-    pub fn definitions_match_accepted_checkpoint(&self, prior: &RuntimeCheckpoint<G>) -> bool {
+    pub fn definitions_match_accepted_checkpoint(&self, prior: &RuntimeCheckpoint) -> bool {
         let Some(core) = self.core.as_ref() else {
             return false;
         };
@@ -867,7 +865,7 @@ impl<G> Universe<G> {
             && core.definition_meanings_match_accepted_checkpoint(prior.state.mark().journal())
     }
 
-    fn checkpoint_state_is_ready(&self, checkpoint: &RuntimeCheckpoint<G>) -> bool {
+    fn checkpoint_state_is_ready(&self, checkpoint: &RuntimeCheckpoint) -> bool {
         self.checkpoint_state_is_ready_with_durable(
             checkpoint,
             self.durable_boxes
@@ -876,7 +874,7 @@ impl<G> Universe<G> {
         )
     }
 
-    fn checkpoint_state_is_ready_after_replay(&self, checkpoint: &RuntimeCheckpoint<G>) -> bool {
+    fn checkpoint_state_is_ready_after_replay(&self, checkpoint: &RuntimeCheckpoint) -> bool {
         self.checkpoint_state_is_ready_with_durable(
             checkpoint,
             self.durable_boxes
@@ -887,7 +885,7 @@ impl<G> Universe<G> {
 
     fn checkpoint_state_is_ready_with_durable(
         &self,
-        checkpoint: &RuntimeCheckpoint<G>,
+        checkpoint: &RuntimeCheckpoint,
         durable_ready: bool,
         validation: CheckpointValidation,
     ) -> bool {
@@ -915,7 +913,7 @@ impl<G> Universe<G> {
 
     fn activate_checkpoint_state(
         &mut self,
-        checkpoint: &RuntimeCheckpoint<G>,
+        checkpoint: &RuntimeCheckpoint,
         after_direct_replay_discard: bool,
     ) -> Result<(), UniverseError> {
         let mark = checkpoint.state.mark();
@@ -996,7 +994,7 @@ impl<G> Universe<G> {
     #[doc(hidden)]
     pub fn fork_runtime_checkpoint(
         &mut self,
-        checkpoint: &RuntimeCheckpoint<G>,
+        checkpoint: &RuntimeCheckpoint,
     ) -> Result<Self, UniverseError> {
         if !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
@@ -1223,7 +1221,7 @@ impl<G> Universe<G> {
         self.command_retained.dependencies.poison(barrier);
     }
 
-    pub(crate) fn new(interner: InternerLease, mut core: StateCore<G>) -> Self {
+    pub(crate) fn new(interner: InternerLease, mut core: StateCore) -> Self {
         let fonts = FontStore::new();
         let null_font = fonts.get(crate::font::NULL_FONT);
         let prepared = core
@@ -1349,7 +1347,7 @@ impl<G> Universe<G> {
     }
 
     /// Records a static or generation-local frozen primitive meaning.
-    pub fn register_primitive_word(&mut self, name: &str, meaning: MeaningWord<G>) {
+    pub fn register_primitive_word(&mut self, name: &str, meaning: MeaningWord) {
         if let Some(font) = meaning.font() {
             assert!(
                 self.command_retained.fonts.contains(font),
@@ -1415,7 +1413,7 @@ impl<G> Universe<G> {
     /// cell bearing the same spelling.  It therefore cannot bypass `\def`,
     /// `\let`, or another assignment to that control sequence.
     #[must_use]
-    pub fn primitive_handle(&self, name: &str) -> Option<crate::PrimitiveHandle<G>> {
+    pub fn primitive_handle(&self, name: &str) -> Option<crate::PrimitiveHandle> {
         let index = self
             .command_session
             .primitive_registry
@@ -1432,7 +1430,7 @@ impl<G> Universe<G> {
 
     /// Resolves a packed immutable primitive handle by direct indexing.
     #[must_use]
-    pub fn resolve_primitive_handle(&self, handle: crate::PrimitiveHandle<G>) -> Option<Meaning> {
+    pub fn resolve_primitive_handle(&self, handle: crate::PrimitiveHandle) -> Option<Meaning> {
         if handle.session_epoch() != self.command_session.interner().epoch_identity()
             || handle.registry_len() != self.command_session.primitive_registry.meanings.len()
         {
@@ -1506,7 +1504,7 @@ impl<G> Universe<G> {
     pub fn frozen_primitive_resolved(
         &self,
         token: crate::token::Token,
-    ) -> Option<crate::ResolvedMeaning<G>> {
+    ) -> Option<crate::ResolvedMeaning> {
         let crate::token::Token::Frozen(frozen) = token else {
             return None;
         };
@@ -1539,7 +1537,7 @@ impl<G> Universe<G> {
     pub fn meaning(
         &self,
         symbol: Symbol,
-    ) -> Result<crate::meaning::ResolvedMeaning<G>, UniverseError> {
+    ) -> Result<crate::meaning::ResolvedMeaning, UniverseError> {
         self.command_session
             .interner()
             .resolve_local(symbol)
@@ -1662,7 +1660,7 @@ impl<G> Universe<G> {
     pub fn engine_boundary_hash(
         &self,
         domain: u64,
-        build: impl FnOnce(&mut EngineBoundaryHasher<'_, G>),
+        build: impl FnOnce(&mut EngineBoundaryHasher<'_>),
     ) -> u64 {
         let mut projection = EngineBoundaryHasher {
             universe: self,
@@ -1677,7 +1675,7 @@ impl<G> Universe<G> {
     pub fn engine_boundary_hashes(
         &self,
         domains: [u64; 4],
-        build: impl FnOnce(&mut EngineBoundaryHasher<'_, G>),
+        build: impl FnOnce(&mut EngineBoundaryHasher<'_>),
     ) -> [u64; 4] {
         let mut projection = EngineBoundaryHasher {
             universe: self,
@@ -1708,7 +1706,7 @@ impl<G> Universe<G> {
         .normalized()
     }
 
-    fn pdf_token_parameter(&self, tokens: TokenListId<G>) -> crate::pdf::PdfTokenParameter<G> {
+    fn pdf_token_parameter(&self, tokens: TokenListId) -> crate::pdf::PdfTokenParameter {
         let admitted = self.admitted().expect("live shipout generation");
         let words = admitted.token_list(tokens.clone());
         let semantic_id = crate::state_hash::StateHashFragment::from_exact_builder(
@@ -1728,8 +1726,8 @@ impl<G> Universe<G> {
 
     fn current_pdf_page_parameters(
         &self,
-        empty_tokens: TokenListId<G>,
-    ) -> crate::pdf::PdfPageParameters<G> {
+        empty_tokens: TokenListId,
+    ) -> crate::pdf::PdfPageParameters {
         use crate::env::banks::{DimenParam, IntParam, TokParam};
         let token_parameter = |parameter| {
             self.pdf_token_parameter(
@@ -1799,7 +1797,7 @@ impl<G> Universe<G> {
     }
 
     /// Reads one admitted token-register root.
-    pub fn token_register(&self, index: u16) -> Result<Option<TokenListId<G>>, UniverseError> {
+    pub fn token_register(&self, index: u16) -> Result<Option<TokenListId>, UniverseError> {
         Ok(self.live_state()?.token_register(index)?)
     }
 
@@ -1807,17 +1805,17 @@ impl<G> Universe<G> {
     pub fn token_parameter(
         &self,
         parameter: crate::env::banks::TokParam,
-    ) -> Result<Option<TokenListId<G>>, UniverseError> {
+    ) -> Result<Option<TokenListId>, UniverseError> {
         Ok(self.live_state()?.token_parameter(parameter)?)
     }
 
     /// Reads one admitted ordinary glue-register root.
-    pub fn glue_register(&self, index: u16) -> Result<Option<GlueId<G>>, UniverseError> {
+    pub fn glue_register(&self, index: u16) -> Result<Option<GlueId>, UniverseError> {
         Ok(self.live_state()?.glue_register(index)?)
     }
 
     /// Reads one admitted math-glue-register root.
-    pub fn mu_glue_register(&self, index: u16) -> Result<Option<GlueId<G>>, UniverseError> {
+    pub fn mu_glue_register(&self, index: u16) -> Result<Option<GlueId>, UniverseError> {
         Ok(self.live_state()?.mu_glue_register(index)?)
     }
 
@@ -1825,12 +1823,12 @@ impl<G> Universe<G> {
     pub fn glue_parameter(
         &self,
         parameter: crate::env::banks::GlueParam,
-    ) -> Result<Option<GlueId<G>>, UniverseError> {
+    ) -> Result<Option<GlueId>, UniverseError> {
         Ok(self.live_state()?.glue_parameter(parameter)?)
     }
 
     /// Resolves a durable glue coordinate under this generation.
-    pub fn glue(&self, id: GlueId<G>) -> Result<GlueSpec, UniverseError> {
+    pub fn glue(&self, id: GlueId) -> Result<GlueSpec, UniverseError> {
         Ok(self
             .core
             .as_ref()
@@ -1873,7 +1871,7 @@ impl<G> Universe<G> {
     pub fn assign_token_parameter(
         &mut self,
         parameter: crate::env::banks::TokParam,
-        value: Option<TokenListId<G>>,
+        value: Option<TokenListId>,
         scope: AssignmentScope,
     ) -> Result<(), UniverseError> {
         self.live_state_mut()?
@@ -1885,7 +1883,7 @@ impl<G> Universe<G> {
     pub fn assign_glue_parameter(
         &mut self,
         parameter: crate::env::banks::GlueParam,
-        value: Option<GlueId<G>>,
+        value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), UniverseError> {
         self.live_state_mut()?
@@ -1897,7 +1895,7 @@ impl<G> Universe<G> {
     pub fn assign_mu_glue_register(
         &mut self,
         index: u16,
-        value: Option<GlueId<G>>,
+        value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), UniverseError> {
         self.live_state_mut()?
@@ -1942,7 +1940,7 @@ impl<G> Universe<G> {
         &mut self,
         parameter_text: &[TokenWord],
         replacement_text: &[TokenWord],
-    ) -> Result<DefinitionRef<G>, UniverseError> {
+    ) -> Result<DefinitionRef, UniverseError> {
         let id = self
             .core
             .as_mut()
@@ -1965,7 +1963,7 @@ impl<G> Universe<G> {
         &mut self,
         parameter_text: Parameters,
         replacement_text: Replacement,
-    ) -> Result<DefinitionRef<G>, PromotionError>
+    ) -> Result<DefinitionRef, PromotionError>
     where
         Parameters: ExactSizeIterator<Item = TokenWord>,
         Replacement: ExactSizeIterator<Item = TokenWord>,
@@ -1998,7 +1996,7 @@ impl<G> Universe<G> {
     pub fn promote_definition_builder(
         &mut self,
         builder: &mut crate::DefinitionBuilder,
-    ) -> Result<DefinitionRef<G>, PromotionError> {
+    ) -> Result<DefinitionRef, PromotionError> {
         let transient_words = builder
             .parameter_text()
             .len()
@@ -2021,12 +2019,12 @@ impl<G> Universe<G> {
         Ok(id)
     }
 
-    pub(crate) fn glue_value(&self, id: GlueId<G>) -> GlueSpec {
+    pub(crate) fn glue_value(&self, id: GlueId) -> GlueSpec {
         self.core.as_ref().expect("live universe").admit().glue(id)
     }
 
     #[cfg(test)]
-    pub(crate) fn provenance_record(&self, id: ProvenanceId<G>) -> OriginRecord {
+    pub(crate) fn provenance_record(&self, id: ProvenanceId) -> OriginRecord {
         self.core
             .as_ref()
             .expect("live universe")
@@ -2034,14 +2032,14 @@ impl<G> Universe<G> {
             .provenance(id)
     }
 
-    pub(crate) fn admitted(&self) -> Result<crate::stores::AdmittedState<'_, G>, UniverseError> {
+    pub(crate) fn admitted(&self) -> Result<crate::stores::AdmittedState<'_>, UniverseError> {
         Ok(self.core.as_ref().ok_or(UniverseError::Retired)?.admit())
     }
 
     pub fn allocate_token_list(
         &mut self,
         words: &[TokenWord],
-    ) -> Result<TokenListId<G>, UniverseError> {
+    ) -> Result<TokenListId, UniverseError> {
         let id = self
             .core
             .as_mut()
@@ -2054,7 +2052,7 @@ impl<G> Universe<G> {
         Ok(id)
     }
 
-    pub fn allocate_glue(&mut self, value: GlueSpec) -> Result<GlueId<G>, UniverseError> {
+    pub fn allocate_glue(&mut self, value: GlueSpec) -> Result<GlueId, UniverseError> {
         let id = self
             .core
             .as_mut()
@@ -2070,7 +2068,7 @@ impl<G> Universe<G> {
     pub fn allocate_provenance(
         &mut self,
         value: OriginRecord,
-    ) -> Result<ProvenanceId<G>, UniverseError> {
+    ) -> Result<ProvenanceId, UniverseError> {
         Ok(self
             .core
             .as_mut()
@@ -2091,7 +2089,7 @@ impl<G> Universe<G> {
         token_lists: &[TokenListPromotion<'_>],
         glue_values: &[GlueSpec],
         provenance: &[OriginRecord],
-    ) -> Result<PromotionReceipt<G>, PromotionError> {
+    ) -> Result<PromotionReceipt, PromotionError> {
         self.core
             .as_mut()
             .ok_or(PromotionError::Retired)?
@@ -2112,7 +2110,7 @@ impl<G> Universe<G> {
     /// unchanged.
     pub fn promote_resident_batch<B>(&mut self, batch: &mut B) -> Result<(), PromotionError>
     where
-        B: ResidentPromotionBatch<G>,
+        B: ResidentPromotionBatch,
     {
         self.core
             .as_mut()
@@ -2131,7 +2129,7 @@ impl<G> Universe<G> {
         live_definitions: Vec<bool>,
         token_lists: Vec<Vec<u32>>,
         glue_values: Vec<GlueSpec>,
-    ) -> Result<FormatPromotionReceipt<G>, PromotionError> {
+    ) -> Result<FormatPromotionReceipt, PromotionError> {
         self.core
             .as_mut()
             .ok_or(PromotionError::Retired)?
@@ -2204,7 +2202,7 @@ impl<G> Universe<G> {
     pub fn assign_meaning(
         &mut self,
         symbol: SymbolId,
-        value: MeaningWord<G>,
+        value: MeaningWord,
         scope: AssignmentScope,
     ) -> Result<(), UniverseError> {
         self.command_session.interner().resolve_id(symbol)?;
@@ -2257,7 +2255,7 @@ impl<G> Universe<G> {
     pub fn assign_token_register(
         &mut self,
         index: u16,
-        value: Option<TokenListId<G>>,
+        value: Option<TokenListId>,
         scope: AssignmentScope,
     ) -> Result<(), UniverseError> {
         self.live_state_mut()?
@@ -2268,7 +2266,7 @@ impl<G> Universe<G> {
     pub fn assign_glue_register(
         &mut self,
         index: u16,
-        value: Option<GlueId<G>>,
+        value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), UniverseError> {
         self.live_state_mut()?
@@ -2360,8 +2358,8 @@ impl<G> Universe<G> {
     /// lowering.
     pub fn with_durable_token_list<R>(
         &self,
-        id: TokenListId<G>,
-        read: impl FnOnce(crate::TokenListView<G>) -> R,
+        id: TokenListId,
+        read: impl FnOnce(crate::TokenListView) -> R,
     ) -> Result<R, UniverseError> {
         let admitted = self.core.as_ref().ok_or(UniverseError::Retired)?.admit();
         Ok(read(admitted.token_list(id)))
@@ -2379,14 +2377,14 @@ impl<G> Universe<G> {
         Ok(())
     }
 
-    pub fn journal_cursor(&mut self) -> Result<JournalCursor<G>, UniverseError> {
+    pub fn journal_cursor(&mut self) -> Result<JournalCursor, UniverseError> {
         if !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
         Ok(self.live_state_mut()?.journal_cursor()?)
     }
 
-    pub fn begin_state_operation(&mut self) -> Result<StateOperation<G>, UniverseError> {
+    pub fn begin_state_operation(&mut self) -> Result<StateOperation, UniverseError> {
         let mut operation = self.live_state_mut()?.begin_state_transaction();
         operation.attach_durable_box(self.durable_boxes.begin_operation());
         Ok(operation)
@@ -2394,7 +2392,7 @@ impl<G> Universe<G> {
 
     pub fn commit_state_operation(
         &mut self,
-        mut operation: StateOperation<G>,
+        mut operation: StateOperation,
     ) -> Result<(), UniverseError> {
         let durable = operation.take_durable_box();
         self.durable_boxes.commit_operation(durable);
@@ -2418,7 +2416,7 @@ impl<G> Universe<G> {
             .journal_retained_bytes())
     }
 
-    pub fn restore_state(&mut self, mut operation: StateOperation<G>) -> Result<(), UniverseError> {
+    pub fn restore_state(&mut self, mut operation: StateOperation) -> Result<(), UniverseError> {
         let durable = operation.take_durable_box();
         self.durable_boxes.rollback_operation(durable);
         self.live_state_mut()?
@@ -2427,7 +2425,7 @@ impl<G> Universe<G> {
     }
 
     /// Retains one coarse generation beside bounded state cursors.
-    pub fn state_checkpoint(&mut self) -> Result<StateCheckpoint<G>, UniverseError> {
+    pub fn state_checkpoint(&mut self) -> Result<StateCheckpoint, UniverseError> {
         if !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
@@ -2446,7 +2444,7 @@ impl<G> Universe<G> {
     /// Captures the complete state-facing portion of an executor checkpoint.
     /// Runtime ids remain reachable only through the single retained state
     /// generation and opaque subsystem roots.
-    pub fn runtime_checkpoint(&mut self) -> Result<RuntimeCheckpoint<G>, UniverseError> {
+    pub fn runtime_checkpoint(&mut self) -> Result<RuntimeCheckpoint, UniverseError> {
         self.runtime_checkpoint_with_page_roots(false)
     }
 
@@ -2489,7 +2487,7 @@ impl<G> Universe<G> {
     pub fn runtime_checkpoint_with_page_roots(
         &mut self,
         external_page_roots: bool,
-    ) -> Result<RuntimeCheckpoint<G>, UniverseError> {
+    ) -> Result<RuntimeCheckpoint, UniverseError> {
         self.runtime_checkpoint_with_page_roots_and_identity(external_page_roots, false)
     }
 
@@ -2500,7 +2498,7 @@ impl<G> Universe<G> {
         &mut self,
         _external_page_roots: bool,
         wants_reachable_state_identity: bool,
-    ) -> Result<RuntimeCheckpoint<G>, UniverseError> {
+    ) -> Result<RuntimeCheckpoint, UniverseError> {
         if !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
@@ -2523,7 +2521,7 @@ impl<G> Universe<G> {
                     .primitive_registry
                     .meanings
                     .len()
-                    .saturating_mul(std::mem::size_of::<MeaningWord<G>>()),
+                    .saturating_mul(std::mem::size_of::<MeaningWord>()),
             );
         let owner = live_core.checkpoint_generation_owner();
         let core_owner = owner.checkpoint_owner_id();
@@ -2637,10 +2635,10 @@ impl<G> Universe<G> {
     #[doc(hidden)]
     pub fn validate_runtime_checkpoint_release(
         &self,
-        released: &RuntimeCheckpoint<G>,
-        oldest_retained: Option<&RuntimeCheckpoint<G>>,
+        released: &RuntimeCheckpoint,
+        oldest_retained: Option<&RuntimeCheckpoint>,
     ) -> Result<(), UniverseError> {
-        let retained = |checkpoint: &RuntimeCheckpoint<G>| {
+        let retained = |checkpoint: &RuntimeCheckpoint| {
             let durable_ready = self
                 .durable_boxes
                 .validates_checkpoint(checkpoint.state.mark().durable());
@@ -2668,8 +2666,8 @@ impl<G> Universe<G> {
     #[doc(hidden)]
     pub fn release_runtime_checkpoint(
         &mut self,
-        released: &RuntimeCheckpoint<G>,
-        oldest_retained: Option<&RuntimeCheckpoint<G>>,
+        released: &RuntimeCheckpoint,
+        oldest_retained: Option<&RuntimeCheckpoint>,
     ) -> Result<(), UniverseError> {
         self.validate_runtime_checkpoint_release(released, oldest_retained)?;
         Ok(())
@@ -2678,7 +2676,7 @@ impl<G> Universe<G> {
     #[doc(hidden)]
     pub fn release_prevalidated_unretained_runtime_checkpoint(
         &mut self,
-        _released: &RuntimeCheckpoint<G>,
+        _released: &RuntimeCheckpoint,
     ) -> Result<(), UniverseError> {
         Ok(())
     }
@@ -2688,7 +2686,7 @@ impl<G> Universe<G> {
     /// source, or font arena suffix is truncated.
     pub fn restore_runtime_checkpoint_with_roots(
         &mut self,
-        checkpoint: &RuntimeCheckpoint<G>,
+        checkpoint: &RuntimeCheckpoint,
         transfer_external_roots: impl FnOnce(),
     ) -> Result<(), UniverseError> {
         self.restore_runtime_checkpoint_with_roots_mode(
@@ -2704,15 +2702,14 @@ impl<G> Universe<G> {
     /// by [`Self::apply_prepared_runtime_checkpoint_after_replay`].
     pub fn prepare_runtime_checkpoint_after_replay(
         &self,
-        checkpoint: &RuntimeCheckpoint<G>,
-    ) -> Result<PreparedRuntimeCheckpointReplay<G>, UniverseError> {
+        checkpoint: &RuntimeCheckpoint,
+    ) -> Result<PreparedRuntimeCheckpointReplay, UniverseError> {
         if !self.runtime_checkpoint_roots_ready(checkpoint, false, true) {
             return Err(UniverseError::State(StateError::InvalidCursor));
         }
         Ok(PreparedRuntimeCheckpointReplay {
             universe: std::ptr::from_ref(self) as usize,
             checkpoint: std::ptr::from_ref(checkpoint) as usize,
-            brand: PhantomData,
         })
     }
 
@@ -2722,8 +2719,8 @@ impl<G> Universe<G> {
     /// other owner has passed its own preflight.
     pub fn apply_prepared_runtime_checkpoint_after_replay(
         &mut self,
-        checkpoint: &RuntimeCheckpoint<G>,
-        prepared: PreparedRuntimeCheckpointReplay<G>,
+        checkpoint: &RuntimeCheckpoint,
+        prepared: PreparedRuntimeCheckpointReplay,
         transfer_external_roots: impl FnOnce(),
     ) -> Result<(), UniverseError> {
         if prepared.universe != std::ptr::from_ref(self) as usize
@@ -2746,7 +2743,7 @@ impl<G> Universe<G> {
     /// may enter this seam: callers must first unwind their direct mark.
     pub fn restore_runtime_checkpoint_after_replay_with_roots(
         &mut self,
-        checkpoint: &RuntimeCheckpoint<G>,
+        checkpoint: &RuntimeCheckpoint,
         transfer_external_roots: impl FnOnce(),
     ) -> Result<(), UniverseError> {
         let prepared = self.prepare_runtime_checkpoint_after_replay(checkpoint)?;
@@ -2759,7 +2756,7 @@ impl<G> Universe<G> {
 
     fn restore_runtime_checkpoint_with_roots_mode(
         &mut self,
-        checkpoint: &RuntimeCheckpoint<G>,
+        checkpoint: &RuntimeCheckpoint,
         transfer_external_roots: impl FnOnce(),
         generation_fork: bool,
         after_direct_replay_discard: bool,
@@ -2815,7 +2812,7 @@ impl<G> Universe<G> {
 
     fn runtime_checkpoint_roots_ready(
         &self,
-        checkpoint: &RuntimeCheckpoint<G>,
+        checkpoint: &RuntimeCheckpoint,
         generation_fork: bool,
         after_direct_replay_discard: bool,
     ) -> bool {
@@ -2843,7 +2840,7 @@ impl<G> Universe<G> {
 
     /// Begins one exclusive, rollback-capable artifact publication.
     #[must_use]
-    pub fn begin_shipout(&mut self) -> ShipoutTransaction<'_, G> {
+    pub fn begin_shipout(&mut self) -> ShipoutTransaction<'_> {
         let engine_usage = self.command_retained.engine_usage.begin_operation();
         let rollback = ShipoutRollback {
             state: self
@@ -2924,7 +2921,7 @@ impl<G> Universe<G> {
     /// has been restored.
     pub fn restore_state_checkpoint(
         &mut self,
-        checkpoint: &StateCheckpoint<G>,
+        checkpoint: &StateCheckpoint,
     ) -> Result<(), UniverseError> {
         let plan = prepare_restore(self, checkpoint.clone())?;
         plan.apply(self);
@@ -2955,7 +2952,7 @@ impl<G> Universe<G> {
     pub fn end_group(
         &mut self,
         kind: GroupKind,
-    ) -> Result<crate::GroupRestorations<G>, UniverseError> {
+    ) -> Result<crate::GroupRestorations, UniverseError> {
         let core = self.core.as_mut().ok_or(UniverseError::Retired)?;
         let mut admitted = core.admit_mut()?;
         let restored = admitted
@@ -2966,7 +2963,7 @@ impl<G> Universe<G> {
     }
 
     /// Admits matching coarse owners once for a command episode.
-    pub fn command_context(&mut self) -> Result<CommandContext<'_, G>, UniverseError> {
+    pub fn command_context(&mut self) -> Result<CommandContext<'_>, UniverseError> {
         let core = self.core.as_mut().ok_or(UniverseError::Retired)?;
         Ok(CommandContext::new(
             CommandLifetimeOwners {
@@ -3015,7 +3012,7 @@ impl<G> Universe<G> {
 
     /// Retains the complete immutable generation across an in-process
     /// resource suspension. No individual runtime value acquires an owner.
-    pub fn generation_owner(&self) -> Result<GenerationOwner<G>, UniverseError> {
+    pub fn generation_owner(&self) -> Result<GenerationOwner, UniverseError> {
         self.command_generation_owner
             .clone()
             .ok_or(UniverseError::Retired)
@@ -3023,7 +3020,7 @@ impl<G> Universe<G> {
 
     /// Validates a returned continuation owner before its attempt is resumed.
     #[must_use]
-    pub fn owns_generation(&self, owner: &GenerationOwner<G>) -> bool {
+    pub fn owns_generation(&self, owner: &GenerationOwner) -> bool {
         self.core.is_some()
             && self
                 .command_generation_owner
@@ -3031,7 +3028,7 @@ impl<G> Universe<G> {
                 .is_some_and(|current| current.same_generation(owner))
     }
 
-    fn live_state_mut(&mut self) -> Result<&mut crate::env::DenseState<G>, UniverseError> {
+    fn live_state_mut(&mut self) -> Result<&mut crate::env::DenseState, UniverseError> {
         Ok(self
             .core
             .as_mut()
@@ -3039,7 +3036,7 @@ impl<G> Universe<G> {
             .state_mut())
     }
 
-    pub(crate) fn live_state(&self) -> Result<&crate::env::DenseState<G>, StateError> {
+    pub(crate) fn live_state(&self) -> Result<&crate::env::DenseState, StateError> {
         self.core
             .as_ref()
             .ok_or(StateError::InvalidCursor)
@@ -3117,7 +3114,7 @@ impl<G> Universe<G> {
     }
 }
 
-impl<G> ShipoutTransaction<'_, G> {
+impl ShipoutTransaction<'_> {
     fn commit_state_operation(&mut self) {
         let rollback = self
             .rollback
@@ -3197,14 +3194,14 @@ impl<G> ShipoutTransaction<'_, G> {
     }
 }
 
-impl<G> RestoreTarget<CheckpointGenerationOwner<G>, StateCheckpointMark<G>> for Universe<G> {
+impl RestoreTarget<CheckpointGenerationOwner, StateCheckpointMark> for Universe {
     type Error = UniverseError;
     type Output = ();
 
     fn validate_restore(
         &self,
-        owner: &CheckpointGenerationOwner<G>,
-        mark: &StateCheckpointMark<G>,
+        owner: &CheckpointGenerationOwner,
+        mark: &StateCheckpointMark,
     ) -> Result<(), Self::Error> {
         let core = self.core.as_ref().ok_or(UniverseError::Retired)?;
         if !core.owns_generation(owner.generation()) || self.restore_owner.is_some() {
@@ -3220,12 +3217,12 @@ impl<G> RestoreTarget<CheckpointGenerationOwner<G>, StateCheckpointMark<G>> for 
         Ok(())
     }
 
-    fn acquire_target_owner(&mut self, owner: CheckpointGenerationOwner<G>) {
+    fn acquire_target_owner(&mut self, owner: CheckpointGenerationOwner) {
         debug_assert!(self.restore_owner.is_none());
         self.restore_owner = Some(owner.into_generation());
     }
 
-    fn restore_dense_state(&mut self, mark: &StateCheckpointMark<G>) {
+    fn restore_dense_state(&mut self, mark: &StateCheckpointMark) {
         self.core
             .as_mut()
             .expect("restore plan validated a live state core")
@@ -3234,13 +3231,13 @@ impl<G> RestoreTarget<CheckpointGenerationOwner<G>, StateCheckpointMark<G>> for 
             .expect("restore plan prevalidated dense state");
     }
 
-    fn transfer_roots(&mut self, _mark: &StateCheckpointMark<G>) {
+    fn transfer_roots(&mut self, _mark: &StateCheckpointMark) {
         // Dense state owns every state-layer root. Command, mode, source,
         // effect, and output roots are transferred by the aggregate plan
         // composed in later migration stages.
     }
 
-    fn truncate_suffixes(&mut self, mark: &StateCheckpointMark<G>) {
+    fn truncate_suffixes(&mut self, mark: &StateCheckpointMark) {
         self.durable_boxes.restore(mark.durable());
     }
 
@@ -3299,7 +3296,7 @@ impl UniverseRetirement {
 /// Introduces one fresh generation brand and keeps it inside `use_universe`.
 pub fn with_universe<R>(
     budget: InternerBudget,
-    use_universe: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
+    use_universe: impl FnOnce(&mut Universe) -> R,
 ) -> Result<R, StateError> {
     let epoch = SessionInternerEpoch::new(budget);
     let interner = epoch.lease().map_err(|_| StateError::ForeignSession)?;
@@ -3317,7 +3314,7 @@ pub fn with_universe<R>(
 /// capacity profile.
 pub fn with_universe_for_profile<R>(
     profile: crate::EngineCapacityProfile,
-    use_universe: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
+    use_universe: impl FnOnce(&mut Universe) -> R,
 ) -> Result<R, StateError> {
     let epoch = SessionInternerEpoch::new_for_profile(profile);
     let interner = epoch.lease().map_err(|_| StateError::ForeignSession)?;
@@ -3339,7 +3336,7 @@ pub fn with_universe_for_profile<R>(
 /// Introduces one fresh revision generation under an existing session epoch.
 pub fn with_universe_in_epoch<R>(
     epoch: &SessionInternerEpoch,
-    use_universe: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
+    use_universe: impl FnOnce(&mut Universe) -> R,
 ) -> Result<R, SessionEpochError> {
     let interner = epoch.lease()?;
     let meaning_capacity = usize::try_from(interner.physical_slot_capacity())

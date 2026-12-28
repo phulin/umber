@@ -10,7 +10,7 @@ use tex_state::node::{GlueKind, KernKind, Node, Whatsit};
 use tex_state::page::{PageDimension, PageMark};
 use tex_state::scaled::Scaled;
 use tex_state::token::{Token, TokenWord};
-use tex_state::{CommandContext, GenerationBrand, ResolvedMeaning, Universe};
+use tex_state::{CommandContext, ResolvedMeaning, Universe};
 
 use super::{MainControl, MainControlStep, mode_vec};
 
@@ -63,10 +63,7 @@ enum Shape {
 fn with_run<R>(
     source: &[u8],
     with_font: bool,
-    test: impl for<'id> FnOnce(
-        &MainControl<GenerationBrand<'id>>,
-        &mut Universe<GenerationBrand<'id>>,
-    ) -> R,
+    test: impl FnOnce(&MainControl, &mut Universe) -> R,
 ) -> R {
     with_run_profile(source, with_font, false, test)
 }
@@ -74,10 +71,7 @@ fn with_run<R>(
 fn with_pdftex_run<R>(
     source: &[u8],
     with_font: bool,
-    test: impl for<'id> FnOnce(
-        &MainControl<GenerationBrand<'id>>,
-        &mut Universe<GenerationBrand<'id>>,
-    ) -> R,
+    test: impl FnOnce(&MainControl, &mut Universe) -> R,
 ) -> R {
     with_run_profile(source, with_font, true, test)
 }
@@ -86,10 +80,7 @@ fn with_run_profile<R>(
     source: &[u8],
     with_font: bool,
     pdftex: bool,
-    test: impl for<'id> FnOnce(
-        &MainControl<GenerationBrand<'id>>,
-        &mut Universe<GenerationBrand<'id>>,
-    ) -> R,
+    test: impl FnOnce(&MainControl, &mut Universe) -> R,
 ) -> R {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let mut control = if pdftex {
@@ -200,11 +191,7 @@ impl CommandObserver for Observations {
 fn with_run_observed<R>(
     source: &[u8],
     with_font: bool,
-    test: impl for<'id> FnOnce(
-        &MainControl<GenerationBrand<'id>>,
-        &mut Universe<GenerationBrand<'id>>,
-        Observations,
-    ) -> R,
+    test: impl FnOnce(&MainControl, &mut Universe, Observations) -> R,
 ) -> R {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let mut control = MainControl::tex82_initex(universe);
@@ -252,10 +239,7 @@ fn with_run_observed<R>(
 fn with_run_until_count<R>(
     source: &[u8],
     expected_count: i32,
-    test: impl for<'id> FnOnce(
-        &MainControl<GenerationBrand<'id>>,
-        &mut Universe<GenerationBrand<'id>>,
-    ) -> R,
+    test: impl FnOnce(&MainControl, &mut Universe) -> R,
 ) -> R {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let mut control = MainControl::tex82_initex(universe);
@@ -292,10 +276,7 @@ fn word_text(words: &[TokenWord]) -> String {
         .collect()
 }
 
-fn rooted_text<G>(
-    context: &CommandContext<'_, G>,
-    tokens: tex_state::node::NodeTokenKey,
-) -> String {
+fn rooted_text(context: &CommandContext<'_>, tokens: tex_state::node::NodeTokenKey) -> String {
     word_text(
         context
             .node_token_words(tokens)
@@ -303,7 +284,7 @@ fn rooted_text<G>(
     )
 }
 
-fn macro_text<G>(universe: &mut Universe<G>, name: &str) -> String {
+fn macro_text(universe: &mut Universe, name: &str) -> String {
     crate::test_harness::with_admitted(universe, |context| {
         let symbol = context.symbol(name).expect("probe macro is defined");
         let ResolvedMeaning::Macro { definition, .. } = context.meaning(symbol) else {
@@ -313,18 +294,18 @@ fn macro_text<G>(universe: &mut Universe<G>, name: &str) -> String {
     })
 }
 
-fn page_mark_text<G>(universe: &mut Universe<G>, mark: PageMark) -> String {
+fn page_mark_text(universe: &mut Universe, mark: PageMark) -> String {
     crate::test_harness::with_admitted(universe, |context| {
         rooted_text(context, context.page_mark(mark))
     })
 }
 
-fn page_mark_is_none<G>(universe: &mut Universe<G>, mark: PageMark) -> bool {
+fn page_mark_is_none(universe: &mut Universe, mark: PageMark) -> bool {
     crate::test_harness::with_admitted(universe, |context| context.page_mark_value(mark).is_none())
 }
 
-fn page_vec_context<G>(
-    context: &CommandContext<'_, G>,
+fn page_vec_context(
+    context: &CommandContext<'_>,
     root: tex_state::page_node_arena::PageListId,
 ) -> Vec<Node> {
     context
@@ -336,7 +317,7 @@ fn page_vec_context<G>(
         .collect()
 }
 
-fn shapes_context<G>(context: &CommandContext<'_, G>, nodes: &[Node]) -> Vec<Shape> {
+fn shapes_context(context: &CommandContext<'_>, nodes: &[Node]) -> Vec<Shape> {
     nodes
         .iter()
         .map(|node| match node {
@@ -426,25 +407,22 @@ fn shapes_context<G>(context: &CommandContext<'_, G>, nodes: &[Node]) -> Vec<Sha
         .collect()
 }
 
-fn register_shapes<G>(universe: &mut Universe<G>, register: u16) -> Option<Vec<Shape>> {
+fn register_shapes(universe: &mut Universe, register: u16) -> Option<Vec<Shape>> {
     crate::test_harness::with_admitted(universe, |context| {
         let root = context.copy_box_to_page(register)?;
         Some(shapes_context(context, &page_vec_context(context, root)))
     })
 }
 
-fn page_vec<G>(
-    universe: &mut Universe<G>,
-    root: tex_state::page_node_arena::PageListId,
-) -> Vec<Node> {
+fn page_vec(universe: &mut Universe, root: tex_state::page_node_arena::PageListId) -> Vec<Node> {
     crate::test_harness::with_admitted(universe, |context| page_vec_context(context, root))
 }
 
-fn shapes<G>(universe: &mut Universe<G>, nodes: &[Node]) -> Vec<Shape> {
+fn shapes(universe: &mut Universe, nodes: &[Node]) -> Vec<Shape> {
     crate::test_harness::with_admitted(universe, |context| shapes_context(context, nodes))
 }
 
-fn boxed_children<G>(universe: &mut Universe<G>, register: u16) -> Vec<Node> {
+fn boxed_children(universe: &mut Universe, register: u16) -> Vec<Node> {
     crate::test_harness::with_admitted(universe, |context| {
         let root = context
             .copy_box_to_page(register)
@@ -527,11 +505,11 @@ fn glue_zero_spec_origin_survives_scanning_and_box_materialization() {
     );
 }
 
-fn terminal<G>(universe: &Universe<G>) -> String {
+fn terminal(universe: &Universe) -> String {
     super::terminal_text(universe)
 }
 
-fn count_register<G>(universe: &mut Universe<G>, register: u16) -> i32 {
+fn count_register(universe: &mut Universe, register: u16) -> i32 {
     crate::test_harness::with_admitted(universe, |context| {
         context
             .count(register)
@@ -539,18 +517,15 @@ fn count_register<G>(universe: &mut Universe<G>, register: u16) -> i32 {
     })
 }
 
-fn dimen_parameter<G>(universe: &mut Universe<G>, parameter: DimenParam) -> Scaled {
+fn dimen_parameter(universe: &mut Universe, parameter: DimenParam) -> Scaled {
     crate::test_harness::with_admitted(universe, |context| context.dimen_param(parameter))
 }
 
-fn int_parameter<G>(universe: &mut Universe<G>, parameter: IntParam) -> i32 {
+fn int_parameter(universe: &mut Universe, parameter: IntParam) -> i32 {
     crate::test_harness::with_admitted(universe, |context| context.int_param(parameter))
 }
 
-fn glue_parameter<G>(
-    universe: &mut Universe<G>,
-    parameter: GlueParam,
-) -> tex_state::glue::GlueSpec {
+fn glue_parameter(universe: &mut Universe, parameter: GlueParam) -> tex_state::glue::GlueSpec {
     crate::test_harness::with_admitted(universe, |context| {
         let glue = context
             .glue_param(parameter)
@@ -559,7 +534,7 @@ fn glue_parameter<G>(
     })
 }
 
-fn dimen_register<G>(universe: &mut Universe<G>, register: u16) -> Scaled {
+fn dimen_register(universe: &mut Universe, register: u16) -> Scaled {
     crate::test_harness::with_admitted(universe, |context| context.dimen(register))
 }
 
@@ -570,7 +545,7 @@ struct DetachedPageProbe {
     depth: Scaled,
 }
 
-fn detach_page_probe<G>(universe: &mut Universe<G>) -> DetachedPageProbe {
+fn detach_page_probe(universe: &mut Universe) -> DetachedPageProbe {
     crate::test_harness::with_admitted(universe, |context| DetachedPageProbe {
         contents: context.page_contents(),
         contributions: context.page_contributions().iter().cloned().collect(),
@@ -578,11 +553,11 @@ fn detach_page_probe<G>(universe: &mut Universe<G>) -> DetachedPageProbe {
     })
 }
 
-fn page_last_penalty<G>(universe: &mut Universe<G>) -> i32 {
+fn page_last_penalty(universe: &mut Universe) -> i32 {
     crate::test_harness::with_admitted(universe, |context| context.page_last_penalty())
 }
 
-fn outer_vertical_shapes<G>(universe: &mut Universe<G>) -> Vec<Shape> {
+fn outer_vertical_shapes(universe: &mut Universe) -> Vec<Shape> {
     crate::test_harness::with_admitted(universe, |context| {
         let nodes = context
             .current_page_nodes()
@@ -1317,7 +1292,7 @@ fn text_outer_vertical_math_illegal_meaning_and_trigger_provenance_matrix() {
     );
 }
 
-fn register_box<G>(universe: &mut Universe<G>, register: u16) -> tex_state::node::BoxNode {
+fn register_box(universe: &mut Universe, register: u16) -> tex_state::node::BoxNode {
     crate::test_harness::with_admitted(universe, |context| {
         let root = context.copy_box_to_page(register).expect("box register");
         let nodes = page_vec_context(context, root);
@@ -1328,15 +1303,15 @@ fn register_box<G>(universe: &mut Universe<G>, register: u16) -> tex_state::node
     })
 }
 
-fn register_box_width<G>(universe: &mut Universe<G>, register: u16) -> i32 {
+fn register_box_width(universe: &mut Universe, register: u16) -> i32 {
     register_box(universe, register).width.raw()
 }
 
-fn register_box_height<G>(universe: &mut Universe<G>, register: u16) -> i32 {
+fn register_box_height(universe: &mut Universe, register: u16) -> i32 {
     register_box(universe, register).height.raw()
 }
 
-fn register_box_depth<G>(universe: &mut Universe<G>, register: u16) -> i32 {
+fn register_box_depth(universe: &mut Universe, register: u16) -> i32 {
     register_box(universe, register).depth.raw()
 }
 

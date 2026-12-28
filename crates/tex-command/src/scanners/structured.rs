@@ -4,8 +4,6 @@
 //! canonical filename scanning only. Input levels, raw tokens, and macro
 //! argument frames remain private to `tex-command`.
 
-use core::marker::PhantomData;
-
 use tex_state::glue::GlueSpec;
 use tex_state::ids::FontId;
 use tex_state::interner::Symbol;
@@ -82,7 +80,7 @@ pub use pdf_values::{
     ScannedPdfFontAction,
 };
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     // Structured scans run synchronously through the sole command processor.
     // Their typed results cross to the executor only after scanning completes;
     // no scanner continuation survives a resource boundary.
@@ -92,7 +90,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// this operation owns only canonical replay/expansion state.
     pub fn expand_output_replay(
         &mut self,
-        tokens: tex_state::TokenListId<G>,
+        tokens: tex_state::TokenListId,
     ) -> Result<crate::attempt::AttemptTokenListId, CommandError> {
         self.invalidate_delivery_freshness();
         let episode = self.command.push_output_replay_episode(self.state, tokens);
@@ -135,7 +133,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// needs to make that cell addressable. No fuel is charged here.
     fn project_definition_target(
         &mut self,
-        command: &crate::command::HotCommand<G>,
+        command: &crate::command::HotCommand,
     ) -> DefinitionTargetProjection {
         match command.spelling().semantic_token() {
             Token::Cs(symbol) => {
@@ -245,7 +243,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         class: RestrictedIntegerClass,
         provisional_global: bool,
-    ) -> Result<ScannedCharacterDefinition<G>, CommandError> {
+    ) -> Result<ScannedCharacterDefinition, CommandError> {
         let target = self.scan_definition_target()?;
         let provisional_old = self.state.meaning(target);
         self.state
@@ -279,7 +277,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub fn scan_register_definition(
         &mut self,
         provisional_global: bool,
-    ) -> Result<ScannedRegisterDefinition<G>, CommandError> {
+    ) -> Result<ScannedRegisterDefinition, CommandError> {
         let target = self.scan_definition_target()?;
         let provisional_old = self.state.meaning(target);
         self.state

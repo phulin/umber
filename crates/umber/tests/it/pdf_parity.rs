@@ -272,7 +272,7 @@ fn closed_pdf_case(case: &str) -> FixtureCase {
         .unwrap_or_else(|error| panic!("pdf/{case} is not a typed closed fixture case: {error:#}"))
 }
 
-fn detach_pdf_run<G>(stores: &mut Universe<G>, source: &str) -> DetachedPdfCompletion {
+fn detach_pdf_run(stores: &mut Universe, source: &str) -> DetachedPdfCompletion {
     umber::run_memory_with_stores_and_profile(
         source,
         stores,

@@ -117,8 +117,8 @@ impl LiveCapture {
     }
 }
 
-pub(super) fn transcript_channels<G>(
-    stores: &tex_state::Universe<G>,
+pub(super) fn transcript_channels(
+    stores: &tex_state::Universe,
     effects: &[EffectRecord],
 ) -> (Vec<u8>, Vec<u8>) {
     // A shipout commits and drains the live effect prefix into the memory

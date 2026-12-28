@@ -2,7 +2,7 @@
 
 use super::CommandState;
 
-impl<G> CommandState<G> {
+impl CommandState {
     /// Captures every attempt-local table and subordinate builder cursor for
     /// an executor operation.
     pub fn begin_attempt_operation(&mut self) -> crate::CommandAttemptOperation {

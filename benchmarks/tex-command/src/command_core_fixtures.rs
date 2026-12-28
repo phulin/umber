@@ -244,7 +244,7 @@ pub(crate) fn workload(case: Case) -> Workload {
     }
 }
 
-pub(super) fn install_macro<G>(universe: &mut Universe<G>, workload: Workload) -> Option<Symbol> {
+pub(super) fn install_macro(universe: &mut Universe, workload: Workload) -> Option<Symbol> {
     let Some(name) = workload.macro_name else {
         return None;
     };
@@ -334,7 +334,7 @@ pub(super) fn build_stored_words(
     words
 }
 
-pub(super) fn install_benchmark_catcodes<G>(universe: &mut Universe<G>) {
+pub(super) fn install_benchmark_catcodes(universe: &mut Universe) {
     let mut context = universe
         .command_context()
         .expect("matrix command context for catcodes");
@@ -364,7 +364,7 @@ fn token_specs(specs: &[TokenSpec]) -> Vec<TokenWord> {
         .collect()
 }
 
-pub(super) fn open_source<G>(command: &mut CommandState<G>, source: &str) {
+pub(super) fn open_source(command: &mut CommandState, source: &str) {
     let registered = command
         .register_source(SourceRegistration::new(
             RegisteredSourceKind::Generated,
@@ -398,7 +398,7 @@ fn end_group() -> TokenWord {
 }
 
 pub(super) fn with_universe<R>(
-    run: impl for<'id> FnOnce(&mut Universe<tex_state::GenerationBrand<'id>>) -> R,
+    run: impl FnOnce(&mut Universe) -> R,
 ) -> R {
     let budget = tex_state::interner::InternerBudget::new(
         DEFAULT_INTERNER_SLOTS,

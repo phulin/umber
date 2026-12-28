@@ -130,16 +130,16 @@ impl CommandObserver for CountingObserver {
     }
 }
 
-struct ProcessorCase<G> {
-    command: CommandState<G>,
+struct ProcessorCase {
+    command: CommandState,
     operation: tex_command::CommandAttemptOperation,
     capabilities: CommandHostCapabilities,
     diagnostic_effects: tex_state::diagnostic::DiagnosticEffects,
-    replay: Option<TokenListId<G>>,
+    replay: Option<TokenListId>,
 }
 
-struct RenderingCase<G> {
-    command: PrintCommand<G>,
+struct RenderingCase {
+    command: PrintCommand,
     text: String,
 }
 
@@ -180,8 +180,8 @@ fn measure(workload: Workload, configuration: Configuration, perturb: bool) -> S
     })
 }
 
-fn run_one<G>(
-    universe: &mut Universe<G>,
+fn run_one(
+    universe: &mut Universe,
     workload: Workload,
     configuration: Configuration,
     perturb: bool,
@@ -345,13 +345,13 @@ fn print_stats(workload: Workload, configuration: Configuration, stats: Stats) {
 }
 
 fn with_universe<R>(
-    benchmark: impl for<'id> FnOnce(&mut Universe<tex_state::GenerationBrand<'id>>) -> R,
+    benchmark: impl FnOnce(&mut Universe) -> R,
 ) -> R {
     let budget = InternerBudget::new(65_536, 65_536, 8 << 20).expect("benchmark interner budget");
     tex_state::with_universe(budget, benchmark).expect("benchmark universe")
 }
 
-fn processor_case<G>(universe: &mut Universe<G>, workload: Workload) -> ProcessorCase<G> {
+fn processor_case(universe: &mut Universe, workload: Workload) -> ProcessorCase {
     install_benchmark_catcodes(universe);
     let source = match workload {
         Workload::SingleTokenBackup => "x",
@@ -478,7 +478,7 @@ fn processor_case<G>(universe: &mut Universe<G>, workload: Workload) -> Processo
     case
 }
 
-fn install_benchmark_catcodes<G>(universe: &mut Universe<G>) {
+fn install_benchmark_catcodes(universe: &mut Universe) {
     let mut context = universe.command_context().expect("command context");
     for (character, catcode) in [
         ('{', Catcode::BeginGroup),
@@ -497,7 +497,7 @@ fn install_benchmark_catcodes<G>(universe: &mut Universe<G>) {
     }
 }
 
-fn install_macro<G>(universe: &mut Universe<G>) {
+fn install_macro(universe: &mut Universe) {
     let name = universe.intern("m").expect("macro name");
     let definition = universe
         .allocate_definition(
@@ -514,7 +514,7 @@ fn install_macro<G>(universe: &mut Universe<G>) {
         .expect("macro meaning");
 }
 
-fn rendering_case<G>(universe: &mut Universe<G>) -> RenderingCase<G> {
+fn rendering_case(universe: &mut Universe) -> RenderingCase {
     let symbol = universe
         .intern("allocationbaseline")
         .expect("render symbol");

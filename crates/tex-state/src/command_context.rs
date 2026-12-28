@@ -611,28 +611,28 @@ impl EngineUsageRuntime {
 ///
 /// Admission validates coarse owners once. Meaning reads and definition
 /// resolution then index the dense bank and definition arena directly.
-pub(super) struct CommandLifetimeOwners<'a, G> {
-    pub(super) session: &'a mut CommandSessionState<G>,
-    pub(super) retained: &'a mut RetainedCommandState<G>,
+pub(super) struct CommandLifetimeOwners<'a> {
+    pub(super) session: &'a mut CommandSessionState,
+    pub(super) retained: &'a mut RetainedCommandState,
     pub(super) durable_boxes: &'a mut DurableBoxState,
     pub(super) durable_forms: &'a mut DurableFormState,
-    pub(super) shipout_scratch: &'a mut ShipoutScratchArena<G>,
+    pub(super) shipout_scratch: &'a mut ShipoutScratchArena,
 }
 
-pub struct CommandContext<'a, G> {
-    session: &'a mut CommandSessionState<G>,
-    resident: &'a mut RetainedCommandState<G>,
+pub struct CommandContext<'a> {
+    session: &'a mut CommandSessionState,
+    resident: &'a mut RetainedCommandState,
     durable_boxes: &'a mut DurableBoxState,
     durable_forms: &'a mut DurableFormState,
-    shipout_scratch: &'a mut ShipoutScratchArena<G>,
-    admitted: AdmittedStateMut<'a, G>,
+    shipout_scratch: &'a mut ShipoutScratchArena,
+    admitted: AdmittedStateMut<'a>,
     page: &'a mut PageBuilderState,
 }
 
-impl<'a, G> CommandContext<'a, G> {
+impl<'a> CommandContext<'a> {
     pub(super) fn new(
-        owners: CommandLifetimeOwners<'a, G>,
-        admitted: AdmittedStateMut<'a, G>,
+        owners: CommandLifetimeOwners<'a>,
+        admitted: AdmittedStateMut<'a>,
         page: &'a mut PageBuilderState,
     ) -> Self {
         let CommandLifetimeOwners {
@@ -653,7 +653,7 @@ impl<'a, G> CommandContext<'a, G> {
         }
     }
 
-    pub fn begin_state_operation(&mut self) -> crate::StateOperation<G> {
+    pub fn begin_state_operation(&mut self) -> crate::StateOperation {
         let mut operation = self.admitted.state().begin_state_transaction();
         operation.attach_durable_box(self.durable_boxes.begin_operation());
         operation
@@ -666,7 +666,7 @@ impl<'a, G> CommandContext<'a, G> {
         operation(&mut self.resident.world.input_open_context())
     }
 
-    pub fn commit_state_operation(&mut self, mut operation: crate::StateOperation<G>) {
+    pub fn commit_state_operation(&mut self, mut operation: crate::StateOperation) {
         let durable = operation.take_durable_box();
         self.durable_boxes.commit_operation(durable);
         self.admitted
@@ -674,7 +674,7 @@ impl<'a, G> CommandContext<'a, G> {
             .commit_state_transaction(operation.transaction_position());
     }
 
-    pub fn roll_state_operation(&mut self, operation: &mut crate::StateOperation<G>) {
+    pub fn roll_state_operation(&mut self, operation: &mut crate::StateOperation) {
         self.durable_boxes
             .roll_operation(operation.durable_box_mut());
         self.admitted.state().roll_state_transaction(operation);
@@ -682,7 +682,7 @@ impl<'a, G> CommandContext<'a, G> {
 
     pub fn restore_state_operation(
         &mut self,
-        mut operation: crate::StateOperation<G>,
+        mut operation: crate::StateOperation,
     ) -> Result<(), StateError> {
         let durable = operation.take_durable_box();
         self.durable_boxes.rollback_operation(durable);
@@ -759,7 +759,7 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[inline(always)]
-    pub fn meaning(&self, symbol: Symbol) -> ResolvedMeaning<G> {
+    pub fn meaning(&self, symbol: Symbol) -> ResolvedMeaning {
         self.compact_control_sequence_meaning_word(symbol).resolve()
     }
 
@@ -769,7 +769,7 @@ impl<'a, G> CommandContext<'a, G> {
     /// borrow. Static meanings can be decoded in place; a macro caller must
     /// acquire an owner only when constructing the final owned command.
     #[inline(always)]
-    pub fn compact_control_sequence_meaning_word(&self, symbol: Symbol) -> &MeaningWord<G> {
+    pub fn compact_control_sequence_meaning_word(&self, symbol: Symbol) -> &MeaningWord {
         #[cfg(any(test, feature = "profiling"))]
         crate::meaning::record_dense_meaning_row_access();
         self.admitted
@@ -782,7 +782,7 @@ impl<'a, G> CommandContext<'a, G> {
     pub fn assign_resolved_meaning(
         &mut self,
         symbol: Symbol,
-        meaning: ResolvedMeaning<G>,
+        meaning: ResolvedMeaning,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         let word = match meaning {
@@ -816,7 +816,7 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[inline(always)]
-    pub fn meaning_id(&self, symbol: SymbolId) -> Result<ResolvedMeaning<G>, StateError> {
+    pub fn meaning_id(&self, symbol: SymbolId) -> Result<ResolvedMeaning, StateError> {
         // `resolve_id` is the admission check. The compact slot is then a
         // direct index for the lifetime of this context.
         self.session
@@ -866,10 +866,7 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[must_use]
-    pub fn frozen_primitive_resolved(
-        &self,
-        token: crate::token::Token,
-    ) -> Option<ResolvedMeaning<G>> {
+    pub fn frozen_primitive_resolved(&self, token: crate::token::Token) -> Option<ResolvedMeaning> {
         let crate::token::Token::Frozen(frozen) = token else {
             return None;
         };
@@ -884,7 +881,7 @@ impl<'a, G> CommandContext<'a, G> {
     pub(crate) fn frozen_primitive_meaning_word(
         &self,
         token: crate::token::Token,
-    ) -> Option<&MeaningWord<G>> {
+    ) -> Option<&MeaningWord> {
         let crate::token::Token::Frozen(frozen) = token else {
             return None;
         };
@@ -905,7 +902,7 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[must_use]
-    pub fn primitive_resolved(&self, name: &str) -> Option<ResolvedMeaning<G>> {
+    pub fn primitive_resolved(&self, name: &str) -> Option<ResolvedMeaning> {
         self.session
             .primitive_registry
             .names
@@ -916,7 +913,7 @@ impl<'a, G> CommandContext<'a, G> {
 
     /// Resolves a previously bound immutable primitive by direct indexing.
     #[must_use]
-    pub fn resolve_primitive_handle(&self, handle: crate::PrimitiveHandle<G>) -> Option<Meaning> {
+    pub fn resolve_primitive_handle(&self, handle: crate::PrimitiveHandle) -> Option<Meaning> {
         if handle.session_epoch() != self.session.interner().epoch_identity()
             || handle.registry_len() != self.session.primitive_registry.meanings.len()
         {
@@ -930,16 +927,12 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[inline(always)]
-    pub fn definition(&self, id: DefinitionRef<G>) -> DefinitionView<'_, G> {
+    pub fn definition(&self, id: DefinitionRef) -> DefinitionView<'_> {
         self.admitted.definition(id)
     }
 
     #[must_use]
-    pub fn definition_contents_equal(
-        &self,
-        left: DefinitionRef<G>,
-        right: DefinitionRef<G>,
-    ) -> bool {
+    pub fn definition_contents_equal(&self, left: DefinitionRef, right: DefinitionRef) -> bool {
         self.admitted.definition_contents_equal(left, right)
     }
 
@@ -948,11 +941,11 @@ impl<'a, G> CommandContext<'a, G> {
     /// once here, before the input row becomes visible.
     pub fn admit_macro_body(
         &self,
-        id: DefinitionRef<G>,
+        id: DefinitionRef,
     ) -> Option<(
         crate::macro_definition::MacroParameterPattern,
         usize,
-        ResidentMacroBody<G>,
+        ResidentMacroBody,
     )> {
         self.admitted.admit_macro_body(id)
     }
@@ -962,8 +955,8 @@ impl<'a, G> CommandContext<'a, G> {
     /// region owner on the ordinary path.
     pub fn admit_macro_definition(
         &self,
-        id: DefinitionRef<G>,
-    ) -> Option<crate::AdmittedMacroDefinition<G>> {
+        id: DefinitionRef,
+    ) -> Option<crate::AdmittedMacroDefinition> {
         self.admitted.admit_macro_definition(id)
     }
 
@@ -971,7 +964,7 @@ impl<'a, G> CommandContext<'a, G> {
         &mut self,
         global: bool,
         origin: crate::token::OriginId,
-    ) -> Result<crate::DefinitionBuildKey<G>, crate::DefinitionAllocationError> {
+    ) -> Result<crate::DefinitionBuildKey, crate::DefinitionAllocationError> {
         let destination = if global || self.admitted.state_ref().current_level() == 1 {
             crate::DefinitionDestination::Global
         } else {
@@ -985,9 +978,9 @@ impl<'a, G> CommandContext<'a, G> {
     /// crosses a rollback boundary.
     pub fn admit_definition_build_writer(
         &mut self,
-        build: crate::DefinitionBuildKey<G>,
+        build: crate::DefinitionBuildKey,
         phase: crate::DefinitionBuildPhase,
-    ) -> Result<crate::DefinitionBuildWriter<G>, crate::DefinitionBuildError> {
+    ) -> Result<crate::DefinitionBuildWriter, crate::DefinitionBuildError> {
         self.admitted.admit_definition_build_writer(build, phase)
     }
 
@@ -995,14 +988,14 @@ impl<'a, G> CommandContext<'a, G> {
     /// only its stable build frontier across a scanner continuation.
     pub fn release_definition_build_writer(
         &mut self,
-        writer: crate::DefinitionBuildWriter<G>,
-    ) -> Result<crate::DefinitionBuildKey<G>, crate::DefinitionBuildError> {
+        writer: crate::DefinitionBuildWriter,
+    ) -> Result<crate::DefinitionBuildKey, crate::DefinitionBuildError> {
         self.admitted.release_definition_build_writer(writer)
     }
 
     pub fn push_definition_parameter(
         &mut self,
-        build: crate::DefinitionBuildKey<G>,
+        build: crate::DefinitionBuildKey,
         word: TokenWord,
     ) -> Result<(), crate::DefinitionBuildError> {
         self.admitted.push_definition_parameter(build, word)
@@ -1010,14 +1003,14 @@ impl<'a, G> CommandContext<'a, G> {
 
     pub fn finish_definition_parameters(
         &mut self,
-        build: crate::DefinitionBuildKey<G>,
+        build: crate::DefinitionBuildKey,
     ) -> Result<(), crate::DefinitionBuildError> {
         self.admitted.finish_definition_parameters(build)
     }
 
     pub fn set_definition_build_origin(
         &mut self,
-        build: crate::DefinitionBuildKey<G>,
+        build: crate::DefinitionBuildKey,
         origin: crate::token::OriginId,
     ) -> Result<(), crate::DefinitionBuildError> {
         self.admitted.set_definition_build_origin(build, origin)
@@ -1025,7 +1018,7 @@ impl<'a, G> CommandContext<'a, G> {
 
     pub fn push_definition_replacement(
         &mut self,
-        build: crate::DefinitionBuildKey<G>,
+        build: crate::DefinitionBuildKey,
         word: TokenWord,
     ) -> Result<(), crate::DefinitionBuildError> {
         self.admitted.push_definition_replacement(build, word)
@@ -1033,19 +1026,19 @@ impl<'a, G> CommandContext<'a, G> {
 
     pub fn seal_definition_build(
         &mut self,
-        build: crate::DefinitionBuildKey<G>,
-    ) -> Result<DefinitionRef<G>, crate::DefinitionBuildError> {
+        build: crate::DefinitionBuildKey,
+    ) -> Result<DefinitionRef, crate::DefinitionBuildError> {
         self.admitted.seal_definition_build(build)
     }
 
-    pub fn abort_definition_build(&mut self, build: crate::DefinitionBuildKey<G>) {
+    pub fn abort_definition_build(&mut self, build: crate::DefinitionBuildKey) {
         self.admitted.abort_definition_build(build);
     }
 
     pub fn promote_definition_global(
         &mut self,
-        definition: DefinitionRef<G>,
-    ) -> Result<DefinitionRef<G>, crate::DefinitionAllocationError> {
+        definition: DefinitionRef,
+    ) -> Result<DefinitionRef, crate::DefinitionAllocationError> {
         self.admitted.promote_definition_global(definition)
     }
 
@@ -1069,12 +1062,12 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[inline(always)]
-    pub fn token_list(&self, id: TokenListId<G>) -> TokenListView<G> {
+    pub fn token_list(&self, id: TokenListId) -> TokenListView {
         self.admitted.token_list(id)
     }
 
     /// Publishes a copy-only coordinate for a final generation-owned node.
-    pub fn node_token_list(&self, id: &TokenListId<G>) -> crate::node::NodeTokenKey {
+    pub fn node_token_list(&self, id: &TokenListId) -> crate::node::NodeTokenKey {
         self.admitted
             .node_token_key(id)
             .expect("stored token list belongs to the admitted generation")
@@ -1087,11 +1080,11 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[inline(always)]
-    pub fn glue(&self, id: GlueId<G>) -> GlueSpec {
+    pub fn glue(&self, id: GlueId) -> GlueSpec {
         self.admitted.glue(id)
     }
 
-    pub fn allocate_glue(&mut self, value: GlueSpec) -> Result<GlueId<G>, DurableAllocationError> {
+    pub fn allocate_glue(&mut self, value: GlueSpec) -> Result<GlueId, DurableAllocationError> {
         let id = self.admitted.allocate_glue(value)?;
         self.resident.engine_usage.observe_transient_memory(4, 0);
         Ok(id)
@@ -1100,7 +1093,7 @@ impl<'a, G> CommandContext<'a, G> {
     pub fn allocate_token_list(
         &mut self,
         words: &[TokenWord],
-    ) -> Result<TokenListId<G>, DurableAllocationError> {
+    ) -> Result<TokenListId, DurableAllocationError> {
         let id = self.admitted.allocate_token_list(words)?;
         self.resident
             .engine_usage
@@ -1120,16 +1113,14 @@ impl<'a, G> CommandContext<'a, G> {
 
     /// Begins destination-directed construction in this generation's final
     /// durable token-list pool. Nested builders have independent chunk chains.
-    pub fn begin_token_list_builder(
-        &mut self,
-    ) -> Result<TokenListBuilder<G>, DurableAllocationError> {
+    pub fn begin_token_list_builder(&mut self) -> Result<TokenListBuilder, DurableAllocationError> {
         self.admitted.begin_token_list_builder()
     }
 
     /// Appends one final semantic token word without temporary ownership.
     pub fn append_token_list_word(
         &mut self,
-        builder: &TokenListBuilder<G>,
+        builder: &TokenListBuilder,
         word: TokenWord,
     ) -> Result<(), DurableAllocationError> {
         self.admitted.append_token_list_word(builder, word)
@@ -1140,7 +1131,7 @@ impl<'a, G> CommandContext<'a, G> {
     /// provenance lane remains generation-owned separately.
     pub fn append_traced_token_list_word(
         &mut self,
-        builder: &TokenListBuilder<G>,
+        builder: &TokenListBuilder,
         word: crate::token::TracedTokenWord,
     ) -> Result<(), DurableAllocationError> {
         self.admitted
@@ -1150,8 +1141,8 @@ impl<'a, G> CommandContext<'a, G> {
     /// Publishes only a dense row coordinate; the word chunks stay in place.
     pub fn seal_token_list_builder(
         &mut self,
-        builder: TokenListBuilder<G>,
-    ) -> Result<TokenListId<G>, DurableAllocationError> {
+        builder: TokenListBuilder,
+    ) -> Result<TokenListId, DurableAllocationError> {
         let id = self.admitted.seal_token_list_builder(builder)?;
         let words = self.admitted.token_list(id.clone()).len();
         self.resident
@@ -1163,13 +1154,13 @@ impl<'a, G> CommandContext<'a, G> {
     /// Returns an unpublished builder's chain to the generation-owned pool.
     pub fn discard_token_list_builder(
         &mut self,
-        builder: TokenListBuilder<G>,
+        builder: TokenListBuilder,
     ) -> Result<(), DurableAllocationError> {
         self.admitted.discard_token_list_builder(builder)
     }
 
     #[inline(always)]
-    pub fn provenance(&self, id: ProvenanceId<G>) -> OriginRecord {
+    pub fn provenance(&self, id: ProvenanceId) -> OriginRecord {
         self.admitted.provenance(id)
     }
 
@@ -1212,7 +1203,7 @@ impl<'a, G> CommandContext<'a, G> {
         let record = self.admitted.provenance(coordinate);
         let (resolved, generated_origin) = self.detach_origin_source(record, request.demand);
         Ok(
-            crate::provenance_resolver::ProvenanceResolver::<G>::admitted(request.demand)
+            crate::provenance_resolver::ProvenanceResolver::admitted(request.demand)
                 .detach_admitted_origin(request.message, record, resolved, generated_origin),
         )
     }
@@ -1394,7 +1385,7 @@ impl<'a, G> CommandContext<'a, G> {
             start,
             end,
         };
-        let resolved = crate::provenance_resolver::ProvenanceResolver::<G>::admitted(demand)
+        let resolved = crate::provenance_resolver::ProvenanceResolver::admitted(demand)
             .resolve_generated(&span);
         (resolved, generated.then_some(span))
     }
@@ -1447,14 +1438,14 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[inline(always)]
-    pub fn token_register(&self, index: u16) -> Result<Option<TokenListId<G>>, StateError> {
+    pub fn token_register(&self, index: u16) -> Result<Option<TokenListId>, StateError> {
         self.admitted.state_ref().token_register(index)
     }
 
     pub fn assign_token_register(
         &mut self,
         index: u16,
-        value: Option<TokenListId<G>>,
+        value: Option<TokenListId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         self.admitted
@@ -1466,14 +1457,14 @@ impl<'a, G> CommandContext<'a, G> {
     pub fn token_parameter(
         &self,
         parameter: crate::env::banks::TokParam,
-    ) -> Result<Option<TokenListId<G>>, StateError> {
+    ) -> Result<Option<TokenListId>, StateError> {
         self.admitted.state_ref().token_parameter(parameter)
     }
 
     pub fn assign_token_parameter(
         &mut self,
         parameter: crate::env::banks::TokParam,
-        value: Option<TokenListId<G>>,
+        value: Option<TokenListId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         self.admitted
@@ -1482,14 +1473,14 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[inline(always)]
-    pub fn glue_register(&self, index: u16) -> Result<Option<GlueId<G>>, StateError> {
+    pub fn glue_register(&self, index: u16) -> Result<Option<GlueId>, StateError> {
         self.admitted.state_ref().glue_register(index)
     }
 
     pub fn assign_glue_register(
         &mut self,
         index: u16,
-        value: Option<GlueId<G>>,
+        value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         self.admitted
@@ -1500,7 +1491,7 @@ impl<'a, G> CommandContext<'a, G> {
     pub fn assign_mu_glue_register(
         &mut self,
         index: u16,
-        value: Option<GlueId<G>>,
+        value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         self.admitted
@@ -1511,7 +1502,7 @@ impl<'a, G> CommandContext<'a, G> {
     pub fn assign_glue_parameter(
         &mut self,
         parameter: crate::env::banks::GlueParam,
-        value: Option<GlueId<G>>,
+        value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         self.admitted
@@ -1796,7 +1787,7 @@ impl<'a, G> CommandContext<'a, G> {
     pub fn end_group(
         &mut self,
         kind: crate::GroupKind,
-    ) -> Result<crate::GroupRestorations<G>, StateError> {
+    ) -> Result<crate::GroupRestorations, StateError> {
         let restored = self
             .admitted
             .state()
@@ -2669,7 +2660,7 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[must_use]
-    pub fn muskip(&self, index: u16) -> Option<GlueId<G>> {
+    pub fn muskip(&self, index: u16) -> Option<GlueId> {
         self.admitted
             .state_ref()
             .mu_glue_register(index)
@@ -2678,7 +2669,7 @@ impl<'a, G> CommandContext<'a, G> {
     }
 
     #[must_use]
-    pub fn glue_param(&self, parameter: crate::env::banks::GlueParam) -> Option<GlueId<G>> {
+    pub fn glue_param(&self, parameter: crate::env::banks::GlueParam) -> Option<GlueId> {
         self.admitted
             .state_ref()
             .glue_parameter(parameter)
@@ -3208,7 +3199,7 @@ impl<'a, G> CommandContext<'a, G> {
     pub fn restored_paragraph_shape_len(
         &self,
         parameter: crate::env::banks::TokParam,
-        root: Option<TokenListId<G>>,
+        root: Option<TokenListId>,
     ) -> Option<usize> {
         if parameter != crate::env::banks::TokParam::PAR_SHAPE_INTERNAL {
             return None;
@@ -3440,7 +3431,7 @@ impl<'a, G> CommandContext<'a, G> {
         )
     }
 
-    pub fn printer(&mut self) -> crate::print::Printer<'_, G> {
+    pub fn printer(&mut self) -> crate::print::Printer<'_> {
         let newline = self.int_param(IntParam::NEWLINE_CHAR);
         let escape = self.int_param(IntParam::ESCAPE_CHAR);
         let selector = crate::print::Selector::for_interaction(self.resident.interaction_mode);
@@ -3454,7 +3445,7 @@ impl<'a, G> CommandContext<'a, G> {
         )
     }
 
-    pub fn print_err(&mut self, text: &str) -> crate::print::ErrorReport<'_, G> {
+    pub fn print_err(&mut self, text: &str) -> crate::print::ErrorReport<'_> {
         let newline = self.int_param(IntParam::NEWLINE_CHAR);
         let escape = self.int_param(IntParam::ESCAPE_CHAR);
         crate::print::ErrorReport::begin_from_parts(
@@ -3486,7 +3477,7 @@ impl<'a, G> CommandContext<'a, G> {
             .publish_diagnostic_effects_preserving(effects);
     }
 
-    pub fn error_report(&mut self) -> crate::print::ErrorReport<'_, G> {
+    pub fn error_report(&mut self) -> crate::print::ErrorReport<'_> {
         let newline = self.int_param(IntParam::NEWLINE_CHAR);
         let escape = self.int_param(IntParam::ESCAPE_CHAR);
         crate::print::ErrorReport::bare_from_parts(
@@ -3501,7 +3492,7 @@ impl<'a, G> CommandContext<'a, G> {
     pub fn resume_error_report(
         &mut self,
         deferred: crate::print::DeferredErrorReport,
-    ) -> crate::print::ErrorReport<'_, G> {
+    ) -> crate::print::ErrorReport<'_> {
         let newline = self.int_param(IntParam::NEWLINE_CHAR);
         let escape = self.int_param(IntParam::ESCAPE_CHAR);
         crate::print::ErrorReport::resume_from_parts(
@@ -3517,7 +3508,7 @@ impl<'a, G> CommandContext<'a, G> {
     pub fn continue_error_stop_dialog(&mut self, context: &str) -> crate::print::ErrorOutcome {
         let newline = self.int_param(IntParam::NEWLINE_CHAR);
         let escape = self.int_param(IntParam::ESCAPE_CHAR);
-        crate::print::ErrorReport::<G>::continue_from_parts(
+        crate::print::ErrorReport::continue_from_parts(
             &mut self.resident.world,
             &mut self.resident.interaction_mode,
             self.session.error_context_widths,
@@ -3729,18 +3720,18 @@ fn box_glue_setting_text<List>(node: &crate::node::BoxNode<List>) -> String {
     format!(", glue set{sign} {ratio}{order}")
 }
 
-fn page_list_semantic_id<G>(
+fn page_list_semantic_id(
     fonts: &FontStore,
-    admitted: &crate::stores::AdmittedStateMut<'_, G>,
+    admitted: &crate::stores::AdmittedStateMut<'_>,
     root: &PageListId,
 ) -> crate::state_hash::StateHashFragment {
-    struct PageSemanticHasher<'a, G> {
+    struct PageSemanticHasher<'a> {
         fonts: &'a FontStore,
-        admitted: &'a crate::stores::AdmittedStateMut<'a, G>,
+        admitted: &'a crate::stores::AdmittedStateMut<'a>,
         hasher: crate::state_hash::StateHasher,
     }
 
-    impl<G> PageSemanticHasher<'_, G> {
+    impl PageSemanticHasher<'_> {
         fn list(&mut self, root: &PageListId) {
             let list = root.cursor();
             self.hasher.usize(list.len());
@@ -3795,7 +3786,7 @@ fn page_list_semantic_id<G>(
     projection.hasher.finish_fragment()
 }
 
-impl<G> crate::token_show::TokenDisplayState for CommandContext<'_, G> {
+impl crate::token_show::TokenDisplayState for CommandContext<'_> {
     fn display_resolve(&self, symbol: Symbol) -> Option<&str> {
         Some(self.resolve(symbol))
     }

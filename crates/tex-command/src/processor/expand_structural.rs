@@ -21,7 +21,7 @@ use super::{CommandProcessor, DeliveryStatus};
 /// inserted` recovery. Rendering belongs to the diagnostic milestone.
 pub(crate) const MISSING_ENDCSNAME_DIAGNOSTIC: u64 = 0x6373_6e61_6d65_0001;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// TeX.web's `\noexpand`: read normally, then replay exactly one target
     /// from a backed-up level carrying the non-sticky suppression treatment.
     pub(super) fn expand_noexpand(&mut self) -> Result<(), CommandError> {
@@ -45,7 +45,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// an enclosing `\edef` is collecting replacement text.
     pub(super) fn get_token_with_normal_scanner_status_into(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         if matches!(self.command.scanner.status(), ScannerStatus::Normal) {
             return self.get_token_into(destination);
@@ -189,7 +189,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         self.back_input_token(TracedTokenWord::pack(Token::Cs(symbol), opener))
     }
 
-    fn replay_expandafter_first(&mut self, command: HotCommand<G>) -> Result<(), CommandError> {
+    fn replay_expandafter_first(&mut self, command: HotCommand) -> Result<(), CommandError> {
         self.conserve_input_stack_for_descendant()?;
         self.command.record_alignment_phase();
         self.command
@@ -226,7 +226,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 /// TeX82 §366's `cur_cmd>max_command` test on a compact delivery, matching
 /// [`super::expand::is_expandable_command`]: `\endcsname` is unexpandable, while an
 /// undefined control sequence expands into its error.
-fn is_expandable_hot_command<G>(command: &HotCommand<G>) -> bool {
+fn is_expandable_hot_command(command: &HotCommand) -> bool {
     let word = command.command_word();
     match word.class() {
         CommandClass::Macro => true,

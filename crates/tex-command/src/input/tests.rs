@@ -75,7 +75,7 @@ fn diagnostic_coordinate_allocates_only_when_published_and_rejects_stale_input()
         super::reset_diagnostic_context_measurement();
 
         let coordinate = command.diagnostic_context_coordinate();
-        let foreign = CommandState::<()>::default().diagnostic_context_coordinate();
+        let foreign = CommandState::default().diagnostic_context_coordinate();
         assert_eq!(
             super::diagnostic_context_measurement(),
             super::DiagnosticContextMeasurement::default()

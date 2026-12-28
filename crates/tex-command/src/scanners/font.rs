@@ -9,7 +9,7 @@ use tex_state::meaning::{Meaning, ResolvedMeaning, UnexpandablePrimitive};
 use crate::scanners::MathFamilySize;
 use crate::{CommandError, CommandProcessor, processor::DeliveryStatus};
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Scans TeX82 §577's `scan_font_ident` through canonical expanded
     /// delivery.
     ///
@@ -90,7 +90,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 }
 
-fn static_meaning<G>(meaning: ResolvedMeaning<G>) -> Meaning {
+fn static_meaning(meaning: ResolvedMeaning) -> Meaning {
     match meaning {
         ResolvedMeaning::Static(meaning) => meaning,
         ResolvedMeaning::Macro { .. } => Meaning::Undefined,

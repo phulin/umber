@@ -917,7 +917,7 @@ fn one_and_4096_warmed_post_apply_fact_settlements_allocate_and_copy_no_context(
     assert_eq!(one.requested_bytes, 0);
     assert_eq!(many.calls, 0);
     assert_eq!(many.requested_bytes, 0);
-    assert!(std::mem::size_of::<PostApplyFacts>() < std::mem::size_of::<CommandContext<'_, ()>>());
+    assert!(std::mem::size_of::<PostApplyFacts>() < std::mem::size_of::<CommandContext<'_>>());
 }
 #[test]
 fn diagnostic_expand_step_preserves_undefined_for_the_diagnostic_host() {

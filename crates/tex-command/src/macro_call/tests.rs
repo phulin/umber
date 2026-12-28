@@ -30,16 +30,12 @@ fn letter(ch: char) -> Token {
     }
 }
 
-fn install_macro<G>(
-    universe: &mut tex_state::Universe<G>,
-    name: &str,
-    parameters: &[Token],
-) -> Token {
+fn install_macro(universe: &mut tex_state::Universe, name: &str, parameters: &[Token]) -> Token {
     install_macro_with_flags(universe, name, parameters, MeaningFlags::EMPTY)
 }
 
-fn install_macro_with_flags<G>(
-    universe: &mut tex_state::Universe<G>,
+fn install_macro_with_flags(
+    universe: &mut tex_state::Universe,
     name: &str,
     parameters: &[Token],
     flags: MeaningFlags,
@@ -65,7 +61,7 @@ fn install_macro_with_flags<G>(
     Token::Cs(symbol.symbol())
 }
 
-fn install_par<G>(universe: &mut tex_state::Universe<G>) -> Token {
+fn install_par(universe: &mut tex_state::Universe) -> Token {
     let symbol = universe.intern("par").expect("paragraph name");
     universe
         .assign_meaning(
@@ -77,8 +73,8 @@ fn install_par<G>(universe: &mut tex_state::Universe<G>) -> Token {
     Token::Cs(symbol.symbol())
 }
 
-fn install_replacement_macro<G>(
-    universe: &mut tex_state::Universe<G>,
+fn install_replacement_macro(
+    universe: &mut tex_state::Universe,
     name: &str,
     replacement: &[Token],
 ) -> Token {
@@ -103,7 +99,7 @@ fn install_replacement_macro<G>(
     Token::Cs(symbol.symbol())
 }
 
-fn active_argument_tokens<G>(processor: &CommandState<G>) -> Vec<Token> {
+fn active_argument_tokens(processor: &CommandState) -> Vec<Token> {
     let arguments = processor
         .input
         .levels

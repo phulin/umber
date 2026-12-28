@@ -13,17 +13,17 @@ use super::*;
 /// [`Self::take_current`] materializes the ordinary command the admitted
 /// run's own delivery would have produced.
 #[derive(Debug)]
-pub struct LaneCommandSlot<G> {
-    command: Option<HotCommand<G>>,
+pub struct LaneCommandSlot {
+    command: Option<HotCommand>,
 }
 
-impl<G> Default for LaneCommandSlot<G> {
+impl Default for LaneCommandSlot {
     fn default() -> Self {
         Self { command: None }
     }
 }
 
-impl<G> LaneCommandSlot<G> {
+impl LaneCommandSlot {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.command.is_none()
@@ -35,7 +35,7 @@ impl<G> LaneCommandSlot<G> {
     ///
     /// Panics when the slot is empty.
     #[must_use]
-    pub fn meaning(&self) -> ResolvedMeaning<G> {
+    pub fn meaning(&self) -> ResolvedMeaning {
         self.command
             .as_ref()
             .expect("lane slot holds a delivered command")
@@ -61,12 +61,12 @@ impl<G> LaneCommandSlot<G> {
     }
 
     /// Materializes the delivered command, leaving the slot empty.
-    pub fn take_current(&mut self) -> Option<CurrentCommand<G>> {
+    pub fn take_current(&mut self) -> Option<CurrentCommand> {
         self.command.take().map(|command| command.materialize())
     }
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Delivers one command exactly as [`Self::preflight_command_into`]
     /// does, but leaves an ordinary command compact in `slot`.
     ///
@@ -75,7 +75,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// when preflight's destination would.
     pub fn lane_command_into(
         &mut self,
-        slot: &mut LaneCommandSlot<G>,
+        slot: &mut LaneCommandSlot,
     ) -> Result<DeliveryStatus, CommandError> {
         debug_assert!(!self.is_observed(), "the command lane runs unobserved");
         debug_assert!(slot.command.is_none());

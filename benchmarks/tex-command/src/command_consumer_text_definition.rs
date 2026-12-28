@@ -17,8 +17,8 @@ use super::support::{
     validate_receipt,
 };
 use super::{ProfileHooks, Receipt, TextConsumer};
-pub(super) fn run_long_text<G>(
-    universe: &mut Universe<G>,
+pub(super) fn run_long_text(
+    universe: &mut Universe,
     storage: Storage,
     iterations: usize,
     warmups: usize,
@@ -115,7 +115,7 @@ pub(super) fn run_long_text<G>(
     receipt
 }
 
-fn validate_long_text<G>(universe: &mut Universe<G>, storage: Storage, text_chars: usize) {
+fn validate_long_text(universe: &mut Universe, storage: Storage, text_chars: usize) {
     let mut command = prepare_command(universe, WorkloadKind::LongText, storage, 1, text_chars, 0);
     let mut fuel = CommandFuelLedger::default();
     let mut consumer = TextConsumer::new(text_chars);
@@ -142,8 +142,8 @@ fn validate_long_text<G>(universe: &mut Universe<G>, storage: Storage, text_char
     assert!(destination.is_none());
 }
 
-pub(super) fn run_definition_body<G>(
-    universe: &mut Universe<G>,
+pub(super) fn run_definition_body(
+    universe: &mut Universe,
     storage: Storage,
     iterations: usize,
     warmups: usize,
@@ -274,8 +274,8 @@ pub(super) fn run_definition_body<G>(
     receipt
 }
 
-fn validate_definition_fixture<G>(
-    universe: &mut Universe<G>,
+fn validate_definition_fixture(
+    universe: &mut Universe,
     storage: Storage,
     body_words: usize,
     symbols: fixtures::DefinitionSymbols,

@@ -56,7 +56,7 @@ fn unclosed_group_report_uses_live_escapechar_and_interaction_selector() {
 
 use crate::{MainControl, MainControlStep};
 
-fn channel_text<G>(universe: &Universe<G>, matches_sink: impl Fn(PrintSink) -> bool) -> String {
+fn channel_text(universe: &Universe, matches_sink: impl Fn(PrintSink) -> bool) -> String {
     universe
         .world()
         .effect_records()
@@ -68,20 +68,20 @@ fn channel_text<G>(universe: &Universe<G>, matches_sink: impl Fn(PrintSink) -> b
         .collect()
 }
 
-fn terminal_text<G>(universe: &Universe<G>) -> String {
+fn terminal_text(universe: &Universe) -> String {
     channel_text(universe, |sink| {
         matches!(sink, PrintSink::Terminal | PrintSink::TerminalAndLog)
     })
 }
 
-fn log_text<G>(universe: &Universe<G>) -> String {
+fn log_text(universe: &Universe) -> String {
     channel_text(universe, |sink| {
         matches!(sink, PrintSink::Log | PrintSink::TerminalAndLog)
     })
 }
 
-fn finish_test_job<G>(
-    universe: &mut Universe<G>,
+fn finish_test_job(
+    universe: &mut Universe,
     profile: CommandProfile,
     binary: EngineBinaryIdentity,
     job_name: &str,
@@ -94,7 +94,7 @@ fn finish_test_job<G>(
     finish_job(universe, profile, binary, usage, job_name, dvi, pdf);
 }
 
-fn assign_global_int<G>(universe: &mut Universe<G>, parameter: IntParam, value: i32) {
+fn assign_global_int(universe: &mut Universe, parameter: IntParam, value: i32) {
     crate::test_harness::assign_int_param(
         universe,
         parameter,
@@ -134,10 +134,7 @@ fn format_dump_publication_confirmation_obeys_selector_and_is_one_shot() {
 /// the still-live engine to assertions that need committed page evidence.
 fn with_source_to_end<R>(
     source: &[u8],
-    test: impl for<'id> FnOnce(
-        &mut MainControl<tex_state::GenerationBrand<'id>>,
-        &mut Universe<tex_state::GenerationBrand<'id>>,
-    ) -> R,
+    test: impl FnOnce(&mut MainControl, &mut Universe) -> R,
 ) -> R {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let mut control = MainControl::tex82_initex(universe);

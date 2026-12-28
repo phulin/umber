@@ -69,8 +69,8 @@ fn non_glyph_or_different_font_cannot_seed_reconstitution() {
     assert!(preceding_glyph(NodeView::from(&kern), NULL_FONT).is_none());
 }
 
-fn test_font<G>(
-    stores: &mut CommandContext<'_, G>,
+fn test_font(
+    stores: &mut CommandContext<'_>,
     name: &str,
     characters: &[u8],
     tagged: &[(u8, usize)],
@@ -111,8 +111,8 @@ fn test_font<G>(
     font
 }
 
-fn hyphenated_nodes<G>(
-    stores: &mut CommandContext<'_, G>,
+fn hyphenated_nodes(
+    stores: &mut CommandContext<'_>,
     font: FontId,
     first: Node,
     word: &str,

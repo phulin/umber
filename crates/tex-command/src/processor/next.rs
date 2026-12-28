@@ -19,11 +19,11 @@ use crate::observation::{
     CommandProvenance, observed_token,
 };
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Delivers one raw command directly into caller-provided final storage.
     pub fn get_next_into(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<super::DeliveryStatus, CommandError> {
         loop {
             match self.raw_next(destination)? {
@@ -58,7 +58,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// existing rich entry remains the one exceptional materialization here.
     pub(crate) fn get_next_hot_into(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Result<super::DeliveryStatus, CommandError> {
         loop {
             let status = self.raw_next_hot(destination)?;
@@ -75,7 +75,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub(super) fn settle_hot_raw_step(
         &mut self,
         status: super::DeliveryStatus,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Result<Option<super::DeliveryStatus>, CommandError> {
         match status {
             super::DeliveryStatus::ReplayCompleted(_) => Ok(None),
@@ -103,7 +103,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// Delivers raw replay-aware input into caller-provided command storage.
     pub fn get_next_with_replay_completion_into(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<super::DeliveryStatus, CommandError> {
         let delivery = self.raw_next_with_replay_completion(destination)?;
         debug_assert!(matches!(
@@ -132,7 +132,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// hash table exactly as any other `get_token` reader would.
     pub(crate) fn get_next_character_code(
         &mut self,
-    ) -> Result<Option<CurrentCommand<G>>, CommandError> {
+    ) -> Result<Option<CurrentCommand>, CommandError> {
         let mut destination = None;
         match self.get_token_into(&mut destination)? {
             super::DeliveryStatus::End => return Ok(None),
@@ -162,7 +162,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// Delivers one raw token directly into caller-provided final storage.
     pub fn get_token_into(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<super::DeliveryStatus, CommandError> {
         debug_assert!(!self.create_source_control_sequences);
         self.create_source_control_sequences = true;
@@ -177,7 +177,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// settlement; no matcher-specific delivery wrapper is constructed.
     pub(crate) fn get_macro_match_token(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Result<super::DeliveryStatus, CommandError> {
         let delivery = self.get_token_hot_into(destination);
         #[cfg(test)]
@@ -201,7 +201,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// the settled hot command remains reusable by the caller.
     pub(crate) fn get_token_hot_into(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Result<super::DeliveryStatus, CommandError> {
         debug_assert!(!self.create_source_control_sequences);
         self.create_source_control_sequences = true;
@@ -212,7 +212,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// Compact resident-command observation.  Delivery
     /// settlement may already own a hot command; observing it in place keeps
     /// the scanner/expansion path free of a rich command projection.
-    pub(super) fn observe_resident_hot_command(&mut self, command: &HotCommand<G>) {
+    pub(super) fn observe_resident_hot_command(&mut self, command: &HotCommand) {
         let adjustment = command.alignment_adjustment();
         let previous_align_state = match adjustment {
             crate::processor::AlignmentDeliveryAdjustment::BeginGroup => {
@@ -283,7 +283,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
     pub(crate) fn observed_command_spelling(
         &self,
-        command: &CurrentCommand<G>,
+        command: &CurrentCommand,
     ) -> crate::observation::ObservedToken {
         observed_command_spelling_for(
             self.state,
@@ -298,7 +298,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// rules without first materializing `CurrentCommand`.
     pub(crate) fn observed_hot_command_spelling(
         &self,
-        command: &crate::command::HotCommand<G>,
+        command: &crate::command::HotCommand,
     ) -> crate::observation::ObservedToken {
         observed_command_spelling_for(
             self.state,
@@ -307,7 +307,7 @@ impl<G> CommandProcessor<'_, '_, G> {
             command.resolved_meaning(),
         )
     }
-    fn observe_raw_hot_delivery(&mut self, command: &HotCommand<G>) {
+    fn observe_raw_hot_delivery(&mut self, command: &HotCommand) {
         observe!(self, {
             #[cfg(test)]
             {}
@@ -344,11 +344,11 @@ impl<G> CommandProcessor<'_, '_, G> {
 /// merely to retain a cold diagnostic token, while ensuring both delivery
 /// forms apply the same frozen-sentinel rules.
 #[inline]
-pub(super) fn observed_command_spelling_for<G>(
-    state: &tex_state::CommandContext<'_, G>,
+pub(super) fn observed_command_spelling_for(
+    state: &tex_state::CommandContext<'_>,
     spelling: TracedTokenWord,
     control_sequence: Option<Symbol>,
-    meaning: ResolvedMeaning<G>,
+    meaning: ResolvedMeaning,
 ) -> crate::observation::ObservedToken {
     if let Some(symbol) = control_sequence {
         // §353's `get_next` resolves an active character through its own

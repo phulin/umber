@@ -88,9 +88,9 @@ fn etex_direction_meanings_share_valigns_vertical_mode_paragraph_entry() {
         UnexpandablePrimitive::BeginR,
         UnexpandablePrimitive::EndR,
     ] {
-        assert!(starts_paragraph_in_vertical_mode::<()>(
-            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(primitive))
-        ));
+        assert!(starts_paragraph_in_vertical_mode(ResolvedMeaning::Static(
+            Meaning::UnexpandablePrimitive(primitive)
+        )));
     }
 }
 #[test]
@@ -174,8 +174,8 @@ fn alignment_v_template_continues_the_pending_ligkern_run() {
 
         run_to_end(&mut control, stores);
 
-        fn collect_ligatures<G>(
-            stores: &Universe<G>,
+        fn collect_ligatures(
+            stores: &Universe,
             root: tex_state::page_node_arena::PageListId,
             found: &mut Vec<Vec<char>>,
         ) {

@@ -1,6 +1,5 @@
 //! Dense source and token-list input-level ownership.
 
-use core::marker::PhantomData;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use tex_state::packed_input::{InputFrameFlags, InputFrameKind};
@@ -116,24 +115,24 @@ pub(crate) fn packed_token_frame(
 /// represented here. Both character profiles use this same level structure.
 #[derive(Debug, Eq, Hash, PartialEq)]
 #[repr(u8)]
-pub(crate) enum InputLevel<G> {
-    Source(SourceLevel<G>),
-    Resident(ResidentTokenRow<G>),
+pub(crate) enum InputLevel {
+    Source(SourceLevel),
+    Resident(ResidentTokenRow),
 }
 
 /// Specialized resident cursor over a definition arena replacement span.
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub(crate) struct MacroBodyCursor<G> {
-    pub(crate) body: tex_state::ResidentMacroBody<G>,
-    pub(crate) arguments: Option<crate::execution_scratch::ArgumentSetId<G>>,
+pub(crate) struct MacroBodyCursor {
+    pub(crate) body: tex_state::ResidentMacroBody,
+    pub(crate) arguments: Option<crate::execution_scratch::ArgumentSetId>,
     pub(crate) name: tex_state::interner::Symbol,
     pub(crate) invocation: OriginId,
 }
 
-impl<G> MacroBodyCursor<G> {
+impl MacroBodyCursor {
     pub(crate) fn new(
-        body: tex_state::ResidentMacroBody<G>,
-        arguments: Option<crate::execution_scratch::ArgumentSetId<G>>,
+        body: tex_state::ResidentMacroBody,
+        arguments: Option<crate::execution_scratch::ArgumentSetId>,
         name: tex_state::interner::Symbol,
         invocation: OriginId,
     ) -> Self {
@@ -148,17 +147,16 @@ impl<G> MacroBodyCursor<G> {
 
 /// One registered-source level and its exact delivery identity.
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub(crate) struct SourceLevel<G> {
+pub(crate) struct SourceLevel {
     pub(crate) frame: PackedInputFrame,
     /// Stable owner slot for all variable source state. The input row carries
     /// one pointer to this authoritative owner; checkpoint execution state
     /// contains only its checked key and reversible cursor/owner values.
     pub(crate) slot: SourceSlotKey,
-    pub(crate) generation: PhantomData<fn() -> G>,
     pub(crate) rollback: RowRollbackMarker,
 }
 
-impl<G> SourceLevel<G> {
+impl SourceLevel {
     pub(crate) fn identity(&self) -> InputLevelId {
         InputLevelId(self.frame.identity())
     }
@@ -174,14 +172,14 @@ impl SourceSlotKey {
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub(crate) struct SourceSlot<G> {
+pub(crate) struct SourceSlot {
     pub(crate) cursor: SourceCursor,
     /// Cached contribution of the currently loaded line to TeX's shared
     /// `buffer`. Only cold line/backing owner transitions may update it.
     pub(crate) occupied_buffer_slots: usize,
     /// e-TeX §24.362's once-only token list, pushed above this source when
     /// natural EOF is first observed and before `end_file_reading`.
-    pub(crate) every_eof: Option<tex_state::TokenListId<G>>,
+    pub(crate) every_eof: Option<tex_state::TokenListId>,
     /// e-TeX 2.6 [23.328]'s source-opening group/conditional ancestry.
     pub(crate) open_depths: Option<SourceOpenDepths>,
     /// tex.web §303's `name` classification and §360 retirement rule belong
@@ -190,10 +188,10 @@ pub(crate) struct SourceSlot<G> {
     pub(crate) retirement: SourceRetirement,
 }
 
-impl<G> SourceSlot<G> {
+impl SourceSlot {
     pub(crate) fn new(
         cursor: SourceCursor,
-        every_eof: Option<tex_state::TokenListId<G>>,
+        every_eof: Option<tex_state::TokenListId>,
         open_depths: Option<SourceOpenDepths>,
         name_class: SourceNameClass,
         retirement: SourceRetirement,
@@ -239,32 +237,31 @@ pub(crate) enum SourceRetirement {
 /// selects delivery, rollback, retirement, provenance context, and the next
 /// semantic word position lives here exactly once.
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub(crate) struct TokenRowHeader<G> {
+pub(crate) struct TokenRowHeader {
     pub(crate) frame: PackedInputFrame,
-    generation: PhantomData<fn() -> G>,
     pub(crate) rollback: RowRollbackMarker,
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub(crate) struct ResidentTokenRow<G> {
-    pub(crate) header: TokenRowHeader<G>,
-    pub(crate) storage: ResidentTokenStorage<G>,
+pub(crate) struct ResidentTokenRow {
+    pub(crate) header: TokenRowHeader,
+    pub(crate) storage: ResidentTokenStorage,
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub(crate) enum ResidentTokenStorage<G> {
+pub(crate) enum ResidentTokenStorage {
     Replay {
-        replay: ReplayPayloadId<G>,
+        replay: ReplayPayloadId,
         cursor: ResidentReplayCursor,
     },
     /// TeX82 §325's `back_input` of one delivered token. The single backed-up
     /// word lives inline in its row, so pushing and retiring the level admits
     /// and releases nothing in the replay lane.
     BackedUpWord(TracedTokenWord),
-    Durable(tex_state::TokenListId<G>),
+    Durable(tex_state::TokenListId),
     Attempt(AttemptTokenListId),
-    MacroBody(MacroBodyCursor<G>),
-    MacroArgument(MacroArgumentCursor<G>),
+    MacroBody(MacroBodyCursor),
+    MacroArgument(MacroArgumentCursor),
 }
 
 /// First-class input cursor over one admitted absolute macro-argument range.
@@ -275,17 +272,17 @@ pub(crate) enum ResidentTokenStorage<G> {
 /// lane directly. The same frame is the lineage inherited by child token
 /// lists.
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub(crate) struct MacroArgumentCursor<G> {
-    pub(crate) range: crate::execution_scratch::MacroArgumentRange<G>,
+pub(crate) struct MacroArgumentCursor {
+    pub(crate) range: crate::execution_scratch::MacroArgumentRange,
     pub(crate) slot: u8,
     /// Index of the provenance run containing the current absolute word.
     /// It advances only when sequential replay crosses a run boundary.
     pub(crate) origin_run: u32,
 }
 
-impl<G> MacroArgumentCursor<G> {
+impl MacroArgumentCursor {
     pub(crate) fn new(
-        range: crate::execution_scratch::MacroArgumentRange<G>,
+        range: crate::execution_scratch::MacroArgumentRange,
         slot: u8,
         origin_run: u32,
     ) -> Self {
@@ -300,7 +297,7 @@ impl<G> MacroArgumentCursor<G> {
     pub(crate) fn advance_delivery(
         &mut self,
         position: u32,
-        scratch: &crate::execution_scratch::ExecutionScratch<G>,
+        scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> Option<(TokenWord, OriginId)> {
         let absolute = self.range.start().checked_add(position)?;
         if absolute >= self.range.end() {
@@ -312,7 +309,7 @@ impl<G> MacroArgumentCursor<G> {
     }
 }
 
-impl<G> TokenRowHeader<G> {
+impl TokenRowHeader {
     pub(crate) fn new(
         _behavior: TokenBehavior,
         _retirement: RetirementBehavior,
@@ -321,7 +318,6 @@ impl<G> TokenRowHeader<G> {
     ) -> Self {
         Self {
             frame,
-            generation: PhantomData,
             rollback: RowRollbackMarker::default(),
         }
     }
@@ -401,7 +397,7 @@ impl<G> TokenRowHeader<G> {
     }
 }
 
-impl<G> ResidentTokenRow<G> {
+impl ResidentTokenRow {
     pub(crate) fn trace(&self) -> ReplayTrace {
         match self.header.frame.kind() {
             InputFrameKind::Parameter => ReplayTrace::MacroParameter {
@@ -436,7 +432,7 @@ impl<G> ResidentTokenRow<G> {
     }
 }
 
-impl<G> InputLevel<G> {
+impl InputLevel {
     pub(crate) fn trace(&self) -> Option<ReplayTrace> {
         match self {
             Self::Resident(row) => Some(row.trace()),
@@ -445,7 +441,7 @@ impl<G> InputLevel<G> {
     }
 
     #[cfg(test)] // Macro and input lifecycle tests inspect the resident row.
-    pub(crate) fn macro_body(&self) -> Option<&MacroBodyCursor<G>> {
+    pub(crate) fn macro_body(&self) -> Option<&MacroBodyCursor> {
         match self {
             Self::Resident(ResidentTokenRow {
                 storage: ResidentTokenStorage::MacroBody(body),
@@ -485,14 +481,14 @@ impl<G> InputLevel<G> {
         core::mem::swap(self.rollback_marker_mut(), displaced.rollback_marker_mut());
     }
 
-    pub(crate) fn stored_common(&self) -> Option<&TokenRowHeader<G>> {
+    pub(crate) fn stored_common(&self) -> Option<&TokenRowHeader> {
         match self {
             Self::Resident(row) => Some(&row.header),
             Self::Source(_) => None,
         }
     }
 
-    pub(crate) fn stored_common_mut(&mut self) -> Option<&mut TokenRowHeader<G>> {
+    pub(crate) fn stored_common_mut(&mut self) -> Option<&mut TokenRowHeader> {
         match self {
             Self::Resident(row) => Some(&mut row.header),
             Self::Source(_) => None,
@@ -511,7 +507,7 @@ impl<G> InputLevel<G> {
     }
 
     #[cold]
-    pub(crate) fn stored_span_cold(&self) -> Option<PackedTokenSpanHandle<G>> {
+    pub(crate) fn stored_span_cold(&self) -> Option<PackedTokenSpanHandle> {
         match self {
             Self::Resident(ResidentTokenRow {
                 header,
@@ -549,8 +545,8 @@ impl<G> InputLevel<G> {
     #[cold]
     pub(crate) fn stored_indexed_token_at_cold(
         &self,
-        sources: PackedTokenSources<'_, G>,
-        _state: &tex_state::CommandContext<'_, G>,
+        sources: PackedTokenSources<'_>,
+        _state: &tex_state::CommandContext<'_>,
     ) -> Option<PackedTokenAt> {
         let span = self.stored_span_cold()?;
         sources.indexed_token_at_cold(&span, self.stored_position()?)
@@ -571,15 +567,12 @@ pub(crate) type PackedTokenAt = (TokenWord, OriginId);
 /// replay coordinate beside the input frame. The variants are a
 /// storage-boundary lifetime distinction, not separate delivery objects.
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub(crate) enum PackedTokenSpanHandle<G> {
+pub(crate) enum PackedTokenSpanHandle {
     /// Compact coordinate into the generation-owned replay lane.
-    Replay {
-        replay: ReplayPayloadId<G>,
-        len: u32,
-    },
+    Replay { replay: ReplayPayloadId, len: u32 },
     /// One generation-durable immutable token list.
     DurableList {
-        list: tex_state::TokenListId<G>,
+        list: tex_state::TokenListId,
         len: u32,
     },
     /// One attempt-local token list, replayed literally by range.
@@ -588,7 +581,7 @@ pub(crate) enum PackedTokenSpanHandle<G> {
     Word(TracedTokenWord),
 }
 
-impl<G> Clone for PackedTokenSpanHandle<G> {
+impl Clone for PackedTokenSpanHandle {
     fn clone(&self) -> Self {
         match self {
             Self::Replay { replay, len } => Self::Replay {
@@ -609,17 +602,17 @@ impl<G> Clone for PackedTokenSpanHandle<G> {
 }
 
 /// Borrowed storage boundary for every immutable stored-token source.
-pub(crate) struct PackedTokenSources<'a, G> {
-    replay: &'a ReplayLane<G>,
-    attempt: &'a crate::attempt::AttemptArena<G>,
+pub(crate) struct PackedTokenSources<'a> {
+    replay: &'a ReplayLane,
+    attempt: &'a crate::attempt::AttemptArena,
     #[cfg(any(test, feature = "profiling"))]
     benchmark_macro: Option<&'a [TokenWord]>,
 }
 
-impl<'a, G> PackedTokenSources<'a, G> {
+impl<'a> PackedTokenSources<'a> {
     pub(crate) const fn new(
-        replay: &'a ReplayLane<G>,
-        attempt: &'a crate::attempt::AttemptArena<G>,
+        replay: &'a ReplayLane,
+        attempt: &'a crate::attempt::AttemptArena,
     ) -> Self {
         Self {
             replay,
@@ -638,7 +631,7 @@ impl<'a, G> PackedTokenSources<'a, G> {
     #[cfg(any(test, feature = "profiling"))]
     fn benchmark_token_at(
         &self,
-        span: &PackedTokenSpanHandle<G>,
+        span: &PackedTokenSpanHandle,
         index: usize,
     ) -> Option<PackedTokenAt> {
         match span {
@@ -664,7 +657,7 @@ impl<'a, G> PackedTokenSources<'a, G> {
     #[cold]
     pub(crate) fn indexed_token_at_cold(
         &self,
-        span: &PackedTokenSpanHandle<G>,
+        span: &PackedTokenSpanHandle,
         index: usize,
     ) -> Option<PackedTokenAt> {
         match span {
@@ -759,7 +752,7 @@ pub(crate) struct SourceLexExecutionState {
 }
 
 impl SourceLexExecutionState {
-    pub(crate) fn capture<G>(source: &SourceLevel<G>, slot: &SourceSlot<G>) -> Self {
+    pub(crate) fn capture(source: &SourceLevel, slot: &SourceSlot) -> Self {
         Self {
             slot: source.slot,
             position: source.frame.position(),
@@ -786,7 +779,7 @@ impl SourceLexExecutionState {
 }
 
 #[derive(Debug)]
-pub(crate) enum SourceLevelExecutionState<G> {
+pub(crate) enum SourceLevelExecutionState {
     Cursor {
         slot: SourceSlotKey,
         position: u32,
@@ -796,7 +789,7 @@ pub(crate) enum SourceLevelExecutionState<G> {
         slot: SourceSlotKey,
         position: u32,
         cursor: SourceCursorExecutionState,
-        every_eof: Option<tex_state::TokenListId<G>>,
+        every_eof: Option<tex_state::TokenListId>,
     },
     Backing {
         slot: SourceSlotKey,
@@ -816,7 +809,7 @@ pub(crate) enum SourceLevelExecutionState<G> {
     },
 }
 
-impl<G> SourceLevelExecutionState<G> {
+impl SourceLevelExecutionState {
     pub(crate) fn rehome_physical_backing(
         &mut self,
         slot: SourceSlotKey,
@@ -879,7 +872,7 @@ impl<G> SourceLevelExecutionState<G> {
         }
     }
 
-    pub(crate) fn cursor(source: &SourceLevel<G>, slot: &mut SourceSlot<G>) -> Self {
+    pub(crate) fn cursor(source: &SourceLevel, slot: &mut SourceSlot) -> Self {
         Self::Cursor {
             slot: source.slot,
             position: source.frame.position(),
@@ -887,7 +880,7 @@ impl<G> SourceLevelExecutionState<G> {
         }
     }
 
-    pub(crate) fn every_eof(source: &SourceLevel<G>, slot: &mut SourceSlot<G>) -> Self {
+    pub(crate) fn every_eof(source: &SourceLevel, slot: &mut SourceSlot) -> Self {
         Self::EveryEof {
             slot: source.slot,
             position: source.frame.position(),
@@ -897,8 +890,8 @@ impl<G> SourceLevelExecutionState<G> {
     }
 
     pub(crate) fn backing(
-        source: &SourceLevel<G>,
-        slot: &mut SourceSlot<G>,
+        source: &SourceLevel,
+        slot: &mut SourceSlot,
         replacement: RegisteredSource,
     ) -> Self {
         let cursor = slot.cursor.take_execution_state();
@@ -917,8 +910,8 @@ impl<G> SourceLevelExecutionState<G> {
     }
 
     pub(crate) fn physical_backing(
-        source: &SourceLevel<G>,
-        slot: &mut SourceSlot<G>,
+        source: &SourceLevel,
+        slot: &mut SourceSlot,
         replacement: RegisteredSource,
     ) -> Self {
         let backing = std::mem::replace(&mut slot.cursor.backing, replacement);
@@ -933,7 +926,7 @@ impl<G> SourceLevelExecutionState<G> {
     }
 }
 
-impl<G> InputLevel<G> {
+impl InputLevel {
     /// External source context inherited when this semantic input row became
     /// visible. Source owners remain exclusively in `InputStack`; this is the
     /// compact execution fact delivered commands need for checkpoint origin.
@@ -1003,10 +996,10 @@ impl<G> InputLevel<G> {
     }
 }
 
-impl<G> SourceLevel<G> {
+impl SourceLevel {
     pub(crate) fn swap_lex_state(
         &mut self,
-        slot: &mut SourceSlot<G>,
+        slot: &mut SourceSlot,
         state: &mut SourceLexExecutionState,
     ) {
         assert_eq!(self.slot, state.slot, "source inverse names the live slot");
@@ -1028,8 +1021,8 @@ impl<G> SourceLevel<G> {
 
     pub(crate) fn swap_execution_state(
         &mut self,
-        owner: &mut SourceSlot<G>,
-        state: &mut SourceLevelExecutionState<G>,
+        owner: &mut SourceSlot,
+        state: &mut SourceLevelExecutionState,
     ) {
         match state {
             SourceLevelExecutionState::Cursor {
@@ -1407,24 +1400,23 @@ impl<T> SegmentedReplayLane<T> {
 }
 
 #[derive(Debug)]
-pub(crate) struct ReplayPayloadId<G> {
+pub(crate) struct ReplayPayloadId {
     entry: u32,
-    _generation: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Copy for ReplayPayloadId<G> {}
-impl<G> Clone for ReplayPayloadId<G> {
+impl Copy for ReplayPayloadId {}
+impl Clone for ReplayPayloadId {
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<G> PartialEq for ReplayPayloadId<G> {
+impl PartialEq for ReplayPayloadId {
     fn eq(&self, other: &Self) -> bool {
         self.entry == other.entry
     }
 }
-impl<G> Eq for ReplayPayloadId<G> {}
-impl<G> Hash for ReplayPayloadId<G> {
+impl Eq for ReplayPayloadId {}
+impl Hash for ReplayPayloadId {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.entry.hash(state);
     }
@@ -1437,24 +1429,23 @@ impl<G> Hash for ReplayPayloadId<G> {
 /// publishes only the resulting coordinate; no attempt-local list or token
 /// promotion copy exists.
 #[derive(Debug)]
-pub(crate) struct ReplayInputBuilderId<G> {
+pub(crate) struct ReplayInputBuilderId {
     slot: u32,
-    _generation: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Copy for ReplayInputBuilderId<G> {}
-impl<G> Clone for ReplayInputBuilderId<G> {
+impl Copy for ReplayInputBuilderId {}
+impl Clone for ReplayInputBuilderId {
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<G> PartialEq for ReplayInputBuilderId<G> {
+impl PartialEq for ReplayInputBuilderId {
     fn eq(&self, other: &Self) -> bool {
         self.slot == other.slot
     }
 }
-impl<G> Eq for ReplayInputBuilderId<G> {}
-impl<G> Hash for ReplayInputBuilderId<G> {
+impl Eq for ReplayInputBuilderId {}
+impl Hash for ReplayInputBuilderId {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.slot.hash(state);
     }
@@ -1544,17 +1535,16 @@ impl ReplayEntry {
 }
 
 #[derive(Debug)]
-pub(crate) struct ReplayLane<G> {
+pub(crate) struct ReplayLane {
     entries: Vec<ReplayEntry>,
     input_builders: Vec<OwnedReplayWords>,
     spare_input_builders: Vec<OwnedReplayWords>,
     input_builder_high_water: usize,
     words: SegmentedReplayLane<TracedTokenWord>,
     transient_depth: u32,
-    _generation: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Default for ReplayLane<G> {
+impl Default for ReplayLane {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
@@ -1563,12 +1553,11 @@ impl<G> Default for ReplayLane<G> {
             input_builder_high_water: 0,
             words: SegmentedReplayLane::default(),
             transient_depth: 0,
-            _generation: PhantomData,
         }
     }
 }
 
-impl<G> Clone for ReplayLane<G> {
+impl Clone for ReplayLane {
     fn clone(&self) -> Self {
         let input_builder_high_water = self
             .entries
@@ -1583,20 +1572,19 @@ impl<G> Clone for ReplayLane<G> {
             input_builder_high_water,
             words: self.words.clone(),
             transient_depth: 0,
-            _generation: PhantomData,
         }
     }
 }
 
-impl<G> PartialEq for ReplayLane<G> {
+impl PartialEq for ReplayLane {
     fn eq(&self, other: &Self) -> bool {
         self.entries == other.entries
             && self.input_builders == other.input_builders
             && self.words == other.words
     }
 }
-impl<G> Eq for ReplayLane<G> {}
-impl<G> Hash for ReplayLane<G> {
+impl Eq for ReplayLane {}
+impl Hash for ReplayLane {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.entries.hash(state);
         self.input_builders.hash(state);
@@ -1604,7 +1592,7 @@ impl<G> Hash for ReplayLane<G> {
     }
 }
 
-impl<G> ReplayLane<G> {
+impl ReplayLane {
     pub(crate) fn retained_bytes(&self) -> usize {
         let owned = self
             .entries
@@ -1645,7 +1633,7 @@ impl<G> ReplayLane<G> {
         &mut self,
         tokens: impl IntoIterator<Item = BackedUpToken>,
         ownership: PackedTokenOwnership,
-    ) -> Result<PackedTokenSpanHandle<G>, crate::execution_scratch::ScratchError> {
+    ) -> Result<PackedTokenSpanHandle, crate::execution_scratch::ScratchError> {
         let word_mark = self.words.mark();
         let mut start = None;
         let mut len = 0_u32;
@@ -1675,10 +1663,7 @@ impl<G> ReplayLane<G> {
             released: false,
         });
         Ok(PackedTokenSpanHandle::Replay {
-            replay: ReplayPayloadId {
-                entry,
-                _generation: PhantomData,
-            },
+            replay: ReplayPayloadId { entry },
             len,
         })
     }
@@ -1686,7 +1671,7 @@ impl<G> ReplayLane<G> {
     /// Allocates the final owner for one escaping inserted token list.
     pub(crate) fn begin_input_builder(
         &mut self,
-    ) -> Result<ReplayInputBuilderId<G>, crate::execution_scratch::ScratchError> {
+    ) -> Result<ReplayInputBuilderId, crate::execution_scratch::ScratchError> {
         let slot = u32::try_from(self.input_builders.len())
             .map_err(|_| crate::execution_scratch::ScratchError::CapacityOverflow)?;
         self.input_builders
@@ -1710,16 +1695,13 @@ impl<G> ReplayLane<G> {
             }
         };
         self.input_builders.push(words);
-        Ok(ReplayInputBuilderId {
-            slot,
-            _generation: PhantomData,
-        })
+        Ok(ReplayInputBuilderId { slot })
     }
 
     /// Appends directly to an escaping inserted list's final storage.
     pub(crate) fn push_input_builder_word(
         &mut self,
-        builder: ReplayInputBuilderId<G>,
+        builder: ReplayInputBuilderId,
         word: TracedTokenWord,
     ) -> Result<(), crate::execution_scratch::ScratchError> {
         let words = self
@@ -1736,7 +1718,7 @@ impl<G> ReplayLane<G> {
 
     pub(crate) fn input_builder_get(
         &self,
-        builder: ReplayInputBuilderId<G>,
+        builder: ReplayInputBuilderId,
         index: usize,
     ) -> Option<&TracedTokenWord> {
         self.input_builders
@@ -1744,7 +1726,7 @@ impl<G> ReplayLane<G> {
             .indexed_get_cold(index)
     }
 
-    pub(crate) fn input_builder_len(&self, builder: ReplayInputBuilderId<G>) -> Option<u32> {
+    pub(crate) fn input_builder_len(&self, builder: ReplayInputBuilderId) -> Option<u32> {
         self.input_builders
             .get(builder.slot as usize)
             .map(|words| words.len)
@@ -1753,8 +1735,8 @@ impl<G> ReplayLane<G> {
     /// Publishes an escaping list without copying its words.
     pub(crate) fn finish_input_builder(
         &mut self,
-        builder: ReplayInputBuilderId<G>,
-    ) -> Result<PackedTokenSpanHandle<G>, crate::execution_scratch::ScratchError> {
+        builder: ReplayInputBuilderId,
+    ) -> Result<PackedTokenSpanHandle, crate::execution_scratch::ScratchError> {
         if builder.slot as usize + 1 != self.input_builders.len() {
             return Err(crate::execution_scratch::ScratchError::InvalidCoordinate);
         }
@@ -1776,17 +1758,14 @@ impl<G> ReplayLane<G> {
             released: false,
         });
         Ok(PackedTokenSpanHandle::Replay {
-            replay: ReplayPayloadId {
-                entry,
-                _generation: PhantomData,
-            },
+            replay: ReplayPayloadId { entry },
             len,
         })
     }
 
     pub(crate) fn discard_input_builder(
         &mut self,
-        builder: ReplayInputBuilderId<G>,
+        builder: ReplayInputBuilderId,
     ) -> Result<(), crate::execution_scratch::ScratchError> {
         if builder.slot as usize + 1 != self.input_builders.len() {
             return Err(crate::execution_scratch::ScratchError::InvalidCoordinate);
@@ -1800,10 +1779,7 @@ impl<G> ReplayLane<G> {
         Ok(())
     }
 
-    pub(crate) fn resident_cursor(
-        &self,
-        replay: ReplayPayloadId<G>,
-    ) -> Option<ResidentReplayCursor> {
+    pub(crate) fn resident_cursor(&self, replay: ReplayPayloadId) -> Option<ResidentReplayCursor> {
         let entry = self.entries.get(replay.entry as usize)?;
         if entry.released {
             return None;
@@ -1836,7 +1812,7 @@ impl<G> ReplayLane<G> {
     #[inline(always)]
     pub(crate) fn advance_sequential(
         &self,
-        replay: ReplayPayloadId<G>,
+        replay: ReplayPayloadId,
         cursor: &mut ResidentReplayCursor,
         #[cfg(test)] segment_inspections: &mut u64,
         #[cfg(test)] run_transitions: &mut u64,
@@ -1884,7 +1860,7 @@ impl<G> ReplayLane<G> {
     #[inline(never)]
     fn refresh_resident_run(
         &self,
-        replay: ReplayPayloadId<G>,
+        replay: ReplayPayloadId,
         cursor: &mut ResidentReplayCursor,
         #[cfg(test)] segment_inspections: &mut u64,
         #[cfg(test)] run_transitions: &mut u64,
@@ -1909,7 +1885,7 @@ impl<G> ReplayLane<G> {
     #[cold]
     pub(crate) fn indexed_get_cold(
         &self,
-        replay: ReplayPayloadId<G>,
+        replay: ReplayPayloadId,
         index: usize,
     ) -> Option<TracedTokenWord> {
         let entry = self.entries.get(replay.entry as usize)?;
@@ -1934,7 +1910,7 @@ impl<G> ReplayLane<G> {
         Some(spelling)
     }
 
-    pub(crate) fn ownership(&self, replay: ReplayPayloadId<G>) -> Option<PackedTokenOwnership> {
+    pub(crate) fn ownership(&self, replay: ReplayPayloadId) -> Option<PackedTokenOwnership> {
         self.entries
             .get(replay.entry as usize)
             .filter(|entry| !entry.released)
@@ -1943,7 +1919,7 @@ impl<G> ReplayLane<G> {
 
     pub(crate) fn prepend_backed_up(
         &mut self,
-        replay: ReplayPayloadId<G>,
+        replay: ReplayPayloadId,
         prefix: impl IntoIterator<Item = BackedUpToken>,
     ) -> Result<u32, crate::execution_scratch::ScratchError> {
         let expected = self
@@ -1973,7 +1949,7 @@ impl<G> ReplayLane<G> {
 
     pub(crate) fn release(
         &mut self,
-        replay: ReplayPayloadId<G>,
+        replay: ReplayPayloadId,
     ) -> Result<(), crate::execution_scratch::ScratchError> {
         let index = replay.entry as usize;
         if index >= self.entries.len()
@@ -2008,7 +1984,7 @@ impl<G> ReplayLane<G> {
         }
     }
 
-    pub(crate) fn reactivate(&mut self, replay: ReplayPayloadId<G>) {
+    pub(crate) fn reactivate(&mut self, replay: ReplayPayloadId) {
         if let Some(entry) = self.entries.get_mut(replay.entry as usize) {
             entry.released = false;
         }
@@ -2073,18 +2049,18 @@ impl<G> ReplayLane<G> {
     }
 }
 
-pub(crate) trait PackedTokenSpanSource<G> {
+pub(crate) trait PackedTokenSpanSource {
     fn admit(
         self,
-        lane: &mut ReplayLane<G>,
-    ) -> Result<PackedTokenSpanHandle<G>, crate::execution_scratch::ScratchError>;
+        lane: &mut ReplayLane,
+    ) -> Result<PackedTokenSpanHandle, crate::execution_scratch::ScratchError>;
 }
 
-impl<G> PackedTokenSpanSource<G> for PackedTokenSpanHandle<G> {
+impl PackedTokenSpanSource for PackedTokenSpanHandle {
     fn admit(
         self,
-        _lane: &mut ReplayLane<G>,
-    ) -> Result<PackedTokenSpanHandle<G>, crate::execution_scratch::ScratchError> {
+        _lane: &mut ReplayLane,
+    ) -> Result<PackedTokenSpanHandle, crate::execution_scratch::ScratchError> {
         Ok(self)
     }
 }
@@ -2093,11 +2069,11 @@ pub(crate) struct TracedReplaySeed<I> {
     tokens: I,
     ownership: PackedTokenOwnership,
 }
-impl<G, I: Iterator<Item = TracedTokenWord>> PackedTokenSpanSource<G> for TracedReplaySeed<I> {
+impl<I: Iterator<Item = TracedTokenWord>> PackedTokenSpanSource for TracedReplaySeed<I> {
     fn admit(
         self,
-        lane: &mut ReplayLane<G>,
-    ) -> Result<PackedTokenSpanHandle<G>, crate::execution_scratch::ScratchError> {
+        lane: &mut ReplayLane,
+    ) -> Result<PackedTokenSpanHandle, crate::execution_scratch::ScratchError> {
         lane.push_words(
             self.tokens.map(|spelling| BackedUpToken { spelling }),
             self.ownership,
@@ -2110,11 +2086,11 @@ pub(crate) struct SemanticReplaySeed<I> {
     origin: OriginId,
     ownership: PackedTokenOwnership,
 }
-impl<G, I: Iterator<Item = Token>> PackedTokenSpanSource<G> for SemanticReplaySeed<I> {
+impl<I: Iterator<Item = Token>> PackedTokenSpanSource for SemanticReplaySeed<I> {
     fn admit(
         self,
-        lane: &mut ReplayLane<G>,
-    ) -> Result<PackedTokenSpanHandle<G>, crate::execution_scratch::ScratchError> {
+        lane: &mut ReplayLane,
+    ) -> Result<PackedTokenSpanHandle, crate::execution_scratch::ScratchError> {
         lane.push_words(
             self.tokens.map(|token| BackedUpToken {
                 spelling: TracedTokenWord::pack(token, self.origin),
@@ -2127,11 +2103,11 @@ impl<G, I: Iterator<Item = Token>> PackedTokenSpanSource<G> for SemanticReplaySe
 pub(crate) struct BackedReplaySeed<I> {
     tokens: I,
 }
-impl<G, I: Iterator<Item = BackedUpToken>> PackedTokenSpanSource<G> for BackedReplaySeed<I> {
+impl<I: Iterator<Item = BackedUpToken>> PackedTokenSpanSource for BackedReplaySeed<I> {
     fn admit(
         self,
-        lane: &mut ReplayLane<G>,
-    ) -> Result<PackedTokenSpanHandle<G>, crate::execution_scratch::ScratchError> {
+        lane: &mut ReplayLane,
+    ) -> Result<PackedTokenSpanHandle, crate::execution_scratch::ScratchError> {
         lane.push_words(self.tokens, PackedTokenOwnership::BackedUp)
     }
 }
@@ -2142,11 +2118,11 @@ pub(crate) struct StoredReplaySeed<'a, I> {
     origins: I,
 }
 #[cfg(test)]
-impl<G, I: Iterator<Item = OriginId>> PackedTokenSpanSource<G> for StoredReplaySeed<'_, I> {
+impl<I: Iterator<Item = OriginId>> PackedTokenSpanSource for StoredReplaySeed<'_, I> {
     fn admit(
         mut self,
-        lane: &mut ReplayLane<G>,
-    ) -> Result<PackedTokenSpanHandle<G>, crate::execution_scratch::ScratchError> {
+        lane: &mut ReplayLane,
+    ) -> Result<PackedTokenSpanHandle, crate::execution_scratch::ScratchError> {
         lane.push_words(
             self.tokens.iter().copied().map(|token| BackedUpToken {
                 spelling: TracedTokenWord::pack(
@@ -2159,7 +2135,7 @@ impl<G, I: Iterator<Item = OriginId>> PackedTokenSpanSource<G> for StoredReplayS
     }
 }
 
-impl PackedTokenSpanHandle<()> {
+impl PackedTokenSpanHandle {
     #[cfg(test)]
     pub(crate) fn stored(
         tokens: &[Token],
@@ -2202,8 +2178,8 @@ impl PackedTokenSpanHandle<()> {
     }
 }
 
-impl<G> PackedTokenSpanHandle<G> {
-    pub(crate) fn durable(words: tex_state::TokenListView<G>) -> Self {
+impl PackedTokenSpanHandle {
+    pub(crate) fn durable(words: tex_state::TokenListView) -> Self {
         let len = u32::try_from(words.len()).expect("durable token-list length exceeds u32");
         Self::DurableList {
             list: words.into_id(),
@@ -2228,14 +2204,14 @@ impl<G> PackedTokenSpanHandle<G> {
 /// end-of-span retirement, and scalar rollback; it creates no alternate
 /// command-delivery semantics.
 #[cfg(any(test, feature = "profiling"))]
-pub struct MixedPackedCursorBenchmark<G> {
-    spans: [PackedTokenSpanHandle<G>; 4],
+pub struct MixedPackedCursorBenchmark {
+    spans: [PackedTokenSpanHandle; 4],
     behaviors: [TokenBehavior; 4],
-    macro_argument: crate::execution_scratch::MacroArgumentRange<G>,
+    macro_argument: crate::execution_scratch::MacroArgumentRange,
     positions: [u32; 5],
-    replay: ReplayLane<G>,
-    attempt: crate::attempt::AttemptArena<G>,
-    scratch: crate::execution_scratch::ExecutionScratch<G>,
+    replay: ReplayLane,
+    attempt: crate::attempt::AttemptArena,
+    scratch: crate::execution_scratch::ExecutionScratch,
     semantic: [TokenWord; 4],
 }
 
@@ -2250,9 +2226,9 @@ pub struct MixedPackedCursorReceipt {
 }
 
 #[cfg(any(test, feature = "profiling"))]
-impl<G> MixedPackedCursorBenchmark<G> {
+impl MixedPackedCursorBenchmark {
     /// Admits replay, macro replacement/argument, attempt, and durable spans.
-    pub fn new(universe: &mut tex_state::Universe<G>) -> Self {
+    pub fn new(universe: &mut tex_state::Universe) -> Self {
         let semantic = ['r', 'm', 'a', 'd'].map(|ch| {
             TokenWord::pack(Token::Char {
                 ch,
@@ -2402,10 +2378,10 @@ impl<G> MixedPackedCursorBenchmark<G> {
 /// The span crosses several fixed execution-scratch chunks. [`Self::run`]
 /// exercises only direct absolute range lookup and scalar cursor restoration.
 #[cfg(any(test, feature = "profiling"))]
-pub struct LongMacroArgumentCursorBenchmark<G> {
-    range: crate::execution_scratch::MacroArgumentRange<G>,
+pub struct LongMacroArgumentCursorBenchmark {
+    range: crate::execution_scratch::MacroArgumentRange,
     absolute: u32,
-    scratch: crate::execution_scratch::ExecutionScratch<G>,
+    scratch: crate::execution_scratch::ExecutionScratch,
 }
 
 /// Absolute work receipt from one warmed long-argument cursor run.
@@ -2419,14 +2395,14 @@ pub struct LongMacroArgumentCursorReceipt {
 }
 
 #[cfg(any(test, feature = "profiling"))]
-impl<G> Default for LongMacroArgumentCursorBenchmark<G> {
+impl Default for LongMacroArgumentCursorBenchmark {
     fn default() -> Self {
         Self::new()
     }
 }
 
 #[cfg(any(test, feature = "profiling"))]
-impl<G> LongMacroArgumentCursorBenchmark<G> {
+impl LongMacroArgumentCursorBenchmark {
     /// Seals one 16,385-word argument, crossing five 4,096-word chunks.
     pub fn new() -> Self {
         const WORDS: u32 = 16_385;

@@ -29,20 +29,20 @@ pub(super) struct DirectionPermutation {
     pub(super) order: Vec<usize>,
 }
 
-struct NormalizeExpansion<'a, G> {
-    write_expander: &'a mut super::WriteExpander<'a, G>,
-    replay_expander: &'a mut super::ReplayTextExpander<'a, G>,
+struct NormalizeExpansion<'a> {
+    write_expander: &'a mut super::WriteExpander<'a>,
+    replay_expander: &'a mut super::ReplayTextExpander<'a>,
 }
 
 #[allow(clippy::too_many_arguments)] // Output traversal keeps independent immutable/replay inputs.
-pub(super) fn normalize_page<G>(
+pub(super) fn normalize_page(
     root: tex_state::ShipoutListId,
     root_box: (bool, tex_state::node::BoxLr),
     effects_and_context: (PendingPageEffects, String, bool),
-    stores: &mut Universe<G>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    write_expander: &mut super::WriteExpander<'_, G>,
-    replay_expander: &mut super::ReplayTextExpander<'_, G>,
+    write_expander: &mut super::WriteExpander<'_>,
+    replay_expander: &mut super::ReplayTextExpander<'_>,
     color_target: tex_state::PdfColorStackTarget,
 ) -> Result<PageOverlay, ExecError> {
     let (root_vertical, root_box_lr) = root_box;
@@ -123,48 +123,48 @@ pub(super) fn normalize_page<G>(
     Ok(overlay)
 }
 
-enum NormalizeNode<G> {
+enum NormalizeNode {
     Leaf,
     List(tex_state::ShipoutListId, bool, bool, tex_state::node::BoxLr),
     Lists([tex_state::ShipoutListId; 3]),
-    Whatsit(PreparedWhatsit<G>),
+    Whatsit(PreparedWhatsit),
     Math(tex_state::math::MathListNode),
     Unsupported(&'static str),
 }
 
-enum PreparedWhatsit<G> {
+enum PreparedWhatsit {
     DeferredWrite {
         sink: PrintSink,
-        tokens: tex_state::ShipoutTokenSource<G>,
+        tokens: tex_state::ShipoutTokenSource,
     },
     DeferredSpecial {
         class: String,
-        tokens: tex_state::ShipoutTokenSource<G>,
+        tokens: tex_state::ShipoutTokenSource,
     },
     DeferredPdfLiteral {
         mode: tex_state::node::PdfLiteralMode,
-        tokens: tex_state::ShipoutTokenSource<G>,
+        tokens: tex_state::ShipoutTokenSource,
     },
     PdfThread {
-        identifier: PreparedPdfIdentifier<G>,
+        identifier: PreparedPdfIdentifier,
         dimensions: tex_state::PdfAnnotationDimensions,
-        attributes: tex_state::ShipoutTokenSource<G>,
+        attributes: tex_state::ShipoutTokenSource,
         running: bool,
     },
     PdfDestination {
-        identifier: PreparedPdfIdentifier<G>,
+        identifier: PreparedPdfIdentifier,
         structure: Option<u32>,
         kind: tex_state::node::PdfDestinationKind,
     },
     PdfColorStack {
         id: u32,
-        source: tex_state::ShipoutNodeSource<G>,
+        source: tex_state::ShipoutNodeSource,
     },
     Other(Whatsit),
 }
 
-enum PreparedPdfIdentifier<G> {
-    Tokens(tex_state::ShipoutTokenSource<G>),
+enum PreparedPdfIdentifier {
+    Tokens(tex_state::ShipoutTokenSource),
     Number(u32),
 }
 
@@ -182,10 +182,10 @@ struct NormalizeListContext {
     depth: usize,
 }
 
-fn normalize_list<G>(
-    stores: &mut Universe<G>,
+fn normalize_list(
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    expansion: &mut NormalizeExpansion<'_, G>,
+    expansion: &mut NormalizeExpansion<'_>,
     list: tex_state::ShipoutListId,
     context: NormalizeListContext,
     overlay: &mut PageOverlay,
@@ -349,10 +349,10 @@ fn direct_node_requires_normalization(
 }
 
 #[allow(clippy::too_many_arguments)] // Recursive normalization carries explicit replay and overlay state.
-fn normalize_index<G>(
-    stores: &mut Universe<G>,
+fn normalize_index(
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    expansion: &mut NormalizeExpansion<'_, G>,
+    expansion: &mut NormalizeExpansion<'_>,
     list: tex_state::ShipoutListId,
     index: usize,
     suppress_deferred_streams: bool,
@@ -491,13 +491,13 @@ fn normalize_index<G>(
     Ok(())
 }
 
-fn classify_page_node<G>(
+fn classify_page_node(
     node: tex_state::node_view::NodeView<'_>,
     source: tex_state::ShipoutListId,
     index: usize,
     suppress_deferred_streams: bool,
     in_hlist: bool,
-) -> NormalizeNode<G> {
+) -> NormalizeNode {
     if let tex_state::node_view::NodeView::MathList(math) = node {
         return NormalizeNode::Math(math);
     }
@@ -512,13 +512,13 @@ fn classify_page_node<G>(
     )
 }
 
-fn classify_scratch_node<G>(
+fn classify_scratch_node(
     node: &tex_state::ShipoutScratchNode,
     source: tex_state::ShipoutListId,
     index: usize,
     suppress_deferred_streams: bool,
     in_hlist: bool,
-) -> NormalizeNode<G> {
+) -> NormalizeNode {
     if let Node::Whatsit(whatsit) = node {
         return NormalizeNode::Whatsit(prepare_whatsit(whatsit, source, index, |glue| glue));
     }
@@ -530,12 +530,12 @@ fn classify_scratch_node<G>(
     )
 }
 
-fn prepare_whatsit<G, Glue: Copy, Tokens: Clone>(
+fn prepare_whatsit<Glue: Copy, Tokens: Clone>(
     whatsit: &Whatsit<Glue, Tokens>,
     source: tex_state::ShipoutListId,
     index: usize,
     resolve_glue: impl Fn(Glue) -> tex_state::glue::GlueSpec,
-) -> PreparedWhatsit<G> {
+) -> PreparedWhatsit {
     let identifier = |identifier: &tex_state::node::NodePdfActionIdentifier<Tokens>,
                       field: tex_state::ShipoutTokenField| {
         match identifier {
@@ -615,12 +615,12 @@ fn prepare_whatsit<G, Glue: Copy, Tokens: Clone>(
     }
 }
 
-fn classify_transient_node<G, List: Clone, Glue, Tokens>(
+fn classify_transient_node<List: Clone, Glue, Tokens>(
     node: &Node<List, Glue, Tokens>,
     map: impl Fn(List) -> tex_state::ShipoutListId,
     suppress_deferred_streams: bool,
     in_hlist: bool,
-) -> NormalizeNode<G> {
+) -> NormalizeNode {
     match node {
         Node::HList(box_node) => NormalizeNode::List(
             map(box_node.children.clone()),
@@ -680,7 +680,7 @@ fn classify_transient_node<G, List: Clone, Glue, Tokens>(
 }
 
 #[cfg(test)]
-fn prepared_whatsit_visit_kind<G>(whatsit: &PreparedWhatsit<G>) -> Option<BaseWhatsitVisitKind> {
+fn prepared_whatsit_visit_kind(whatsit: &PreparedWhatsit) -> Option<BaseWhatsitVisitKind> {
     match whatsit {
         PreparedWhatsit::DeferredWrite { .. } => Some(BaseWhatsitVisitKind::DeferredWrite),
         PreparedWhatsit::Other(whatsit) => base_whatsit_visit_kind(whatsit),
@@ -704,8 +704,8 @@ fn base_whatsit_visit_kind(whatsit: &Whatsit) -> Option<BaseWhatsitVisitKind> {
     }
 }
 
-fn prepared_whatsit_is_anchored<G>(
-    whatsit: &PreparedWhatsit<G>,
+fn prepared_whatsit_is_anchored(
+    whatsit: &PreparedWhatsit,
     suppress_deferred_streams: bool,
 ) -> bool {
     match whatsit {
@@ -720,12 +720,12 @@ fn prepared_whatsit_is_anchored<G>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn append_prepared_pdf_thread<G>(
-    stores: &mut Universe<G>,
+fn append_prepared_pdf_thread(
+    stores: &mut Universe,
     overlay: &mut PageOverlay,
-    identifier: PreparedPdfIdentifier<G>,
+    identifier: PreparedPdfIdentifier,
     dimensions: tex_state::PdfAnnotationDimensions,
-    attributes: tex_state::ShipoutTokenSource<G>,
+    attributes: tex_state::ShipoutTokenSource,
     running: bool,
     suppress_deferred_streams: bool,
     location: NormalizeLocation,
@@ -793,9 +793,9 @@ fn append_prepared_pdf_thread<G>(
     Ok(())
 }
 
-fn render_prepared_pdf_identity<G>(
-    stores: &mut Universe<G>,
-    identifier: PreparedPdfIdentifier<G>,
+fn render_prepared_pdf_identity(
+    stores: &mut Universe,
+    identifier: PreparedPdfIdentifier,
 ) -> tex_state::PdfDestinationIdentity {
     match identifier {
         PreparedPdfIdentifier::Number(number) => tex_state::PdfDestinationIdentity::Number(number),
@@ -819,10 +819,10 @@ fn render_prepared_pdf_identity<G>(
     }
 }
 
-fn append_prepared_pdf_destination<G>(
-    stores: &mut Universe<G>,
+fn append_prepared_pdf_destination(
+    stores: &mut Universe,
     overlay: &mut PageOverlay,
-    identifier: PreparedPdfIdentifier<G>,
+    identifier: PreparedPdfIdentifier,
     structure: Option<u32>,
     kind: tex_state::node::PdfDestinationKind,
     suppress_deferred_streams: bool,
@@ -898,12 +898,12 @@ fn append_prepared_pdf_destination<G>(
     Ok(())
 }
 
-fn append_whatsit_effect<G>(
-    stores: &mut Universe<G>,
+fn append_whatsit_effect(
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    expansion: &mut NormalizeExpansion<'_, G>,
+    expansion: &mut NormalizeExpansion<'_>,
     overlay: &mut PageOverlay,
-    whatsit: PreparedWhatsit<G>,
+    whatsit: PreparedWhatsit,
     suppress_deferred_streams: bool,
     location: NormalizeLocation,
 ) -> Result<(), ExecError> {
@@ -1256,8 +1256,8 @@ fn append_whatsit_effect<G>(
 /// Resolves TeX82 §1370's live selector when a deferred write reaches
 /// shipout. `Stream`, `TerminalAndLog`, and `Log` retain §1342's normalized
 /// numbered, above-range, and negative stream identities until this point.
-pub(super) fn deferred_write_sink<G>(
-    stores: &mut Universe<G>,
+pub(super) fn deferred_write_sink(
+    stores: &mut Universe,
     sink: tex_state::PrintSink,
 ) -> Option<tex_state::PrintSink> {
     let selector = tex_state::print::Selector::for_interaction(stores.interaction_mode());
@@ -1279,8 +1279,8 @@ pub(super) fn deferred_write_sink<G>(
 }
 
 /// TeX82 §§1373--1374's `out_what` open loop.
-fn retry_openout_target<G>(
-    stores: &mut Universe<G>,
+fn retry_openout_target(
+    stores: &mut Universe,
     name: String,
     context: &str,
 ) -> Result<String, ExecError> {
@@ -1533,7 +1533,7 @@ impl DirectionPermutationBuilder {
 /// §1370 writes an unopened stream through `print_nl("")`, whose guard is
 /// `((term_offset>0)and(odd(selector)))or((file_offset>0)and(selector>=
 /// log_only))`. A `\write` to a real file has no column to break.
-pub(super) fn write_line_is_open<G>(stores: &Universe<G>, sink: tex_state::PrintSink) -> bool {
+pub(super) fn write_line_is_open(stores: &Universe, sink: tex_state::PrintSink) -> bool {
     let bufs = stores.world().stream_bufs();
     let terminal = bufs.terminal_offset() != 0;
     let log = bufs.log_offset() != 0;

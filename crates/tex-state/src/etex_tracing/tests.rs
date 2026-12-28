@@ -4,14 +4,12 @@ use crate::interner::InternerBudget;
 use crate::world::{EffectRecord, PrintSink};
 use crate::{GroupKind, Universe};
 
-fn with_test_universe<R>(
-    use_universe: impl for<'id> FnOnce(&mut Universe<crate::GenerationBrand<'id>>) -> R,
-) -> R {
+fn with_test_universe<R>(use_universe: impl FnOnce(&mut Universe) -> R) -> R {
     let budget = InternerBudget::new(16, 16, 256).expect("budget");
     crate::with_universe(budget, use_universe).expect("fresh universe")
 }
 
-fn routed_log<G>(universe: &Universe<G>) -> String {
+fn routed_log(universe: &Universe) -> String {
     universe
         .world()
         .effect_records()
@@ -26,13 +24,13 @@ fn routed_log<G>(universe: &Universe<G>) -> String {
         .collect()
 }
 
-fn enable_tracing<G>(universe: &mut Universe<G>) {
+fn enable_tracing(universe: &mut Universe) {
     universe
         .assign_int_param(IntParam::TRACING_GROUPS, 1, AssignmentScope::Global)
         .expect("enable tracinggroups");
 }
 
-fn trace_enter<G>(universe: &mut Universe<G>, kind: GroupKind, level: u32, line: u32) {
+fn trace_enter(universe: &mut Universe, kind: GroupKind, level: u32, line: u32) {
     let mut effects = crate::diagnostic::DiagnosticEffects::new();
     universe
         .command_context()
@@ -41,7 +39,7 @@ fn trace_enter<G>(universe: &mut Universe<G>, kind: GroupKind, level: u32, line:
     universe.world_mut().publish_diagnostic_effects(effects);
 }
 
-fn trace_leave<G>(universe: &mut Universe<G>, kind: GroupKind, level: u32, line: u32) {
+fn trace_leave(universe: &mut Universe, kind: GroupKind, level: u32, line: u32) {
     let mut effects = crate::diagnostic::DiagnosticEffects::new();
     universe
         .command_context()

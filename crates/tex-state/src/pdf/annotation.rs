@@ -20,12 +20,12 @@ impl PdfAnnotationDimensions {
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub struct PdfAnnotationData<G> {
+pub struct PdfAnnotationData {
     pub dimensions: PdfAnnotationDimensions,
-    pub entries: TokenListId<G>,
+    pub entries: TokenListId,
 }
 
-impl<G> Clone for PdfAnnotationData<G> {
+impl Clone for PdfAnnotationData {
     fn clone(&self) -> Self {
         Self {
             dimensions: self.dimensions,
@@ -35,12 +35,12 @@ impl<G> Clone for PdfAnnotationData<G> {
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub struct PdfAnnotationRecord<G> {
+pub struct PdfAnnotationRecord {
     object: u32,
-    data: Option<PdfAnnotationData<G>>,
+    data: Option<PdfAnnotationData>,
 }
 
-impl<G> Clone for PdfAnnotationRecord<G> {
+impl Clone for PdfAnnotationRecord {
     fn clone(&self) -> Self {
         Self {
             object: self.object,
@@ -49,7 +49,7 @@ impl<G> Clone for PdfAnnotationRecord<G> {
     }
 }
 
-impl<G> PdfAnnotationRecord<G> {
+impl PdfAnnotationRecord {
     pub(super) const fn reserved(object: u32) -> Self {
         Self { object, data: None }
     }
@@ -58,10 +58,10 @@ impl<G> PdfAnnotationRecord<G> {
         self.object
     }
     #[must_use]
-    pub fn data(&self) -> Option<PdfAnnotationData<G>> {
+    pub fn data(&self) -> Option<PdfAnnotationData> {
         self.data.clone()
     }
-    pub(super) fn initialize(&mut self, data: PdfAnnotationData<G>) -> Result<(), ()> {
+    pub(super) fn initialize(&mut self, data: PdfAnnotationData) -> Result<(), ()> {
         if self.data.is_some() {
             return Err(());
         }
@@ -71,14 +71,14 @@ impl<G> PdfAnnotationRecord<G> {
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub struct PdfLinkRecord<G> {
+pub struct PdfLinkRecord {
     object: u32,
     dimensions: PdfAnnotationDimensions,
-    attributes: TokenListId<G>,
-    action: PdfActionSpec<G>,
+    attributes: TokenListId,
+    action: PdfActionSpec,
 }
 
-impl<G> Clone for PdfLinkRecord<G> {
+impl Clone for PdfLinkRecord {
     fn clone(&self) -> Self {
         Self {
             object: self.object,
@@ -90,12 +90,12 @@ impl<G> Clone for PdfLinkRecord<G> {
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub struct PdfOpenLink<G> {
-    pub record: PdfLinkRecord<G>,
+pub struct PdfOpenLink {
+    pub record: PdfLinkRecord,
     pub nesting_depth: u32,
 }
 
-impl<G> Clone for PdfOpenLink<G> {
+impl Clone for PdfOpenLink {
     fn clone(&self) -> Self {
         Self {
             record: self.record.clone(),
@@ -104,12 +104,12 @@ impl<G> Clone for PdfOpenLink<G> {
     }
 }
 
-impl<G> PdfLinkRecord<G> {
+impl PdfLinkRecord {
     pub(super) const fn new(
         object: u32,
         dimensions: PdfAnnotationDimensions,
-        attributes: TokenListId<G>,
-        action: PdfActionSpec<G>,
+        attributes: TokenListId,
+        action: PdfActionSpec,
     ) -> Self {
         Self {
             object,
@@ -127,11 +127,11 @@ impl<G> PdfLinkRecord<G> {
         self.dimensions
     }
     #[must_use]
-    pub fn attributes(&self) -> TokenListId<G> {
+    pub fn attributes(&self) -> TokenListId {
         self.attributes.clone()
     }
     #[must_use]
-    pub fn action(&self) -> PdfActionSpec<G> {
+    pub fn action(&self) -> PdfActionSpec {
         self.action.clone()
     }
 }

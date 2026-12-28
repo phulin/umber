@@ -220,19 +220,18 @@ impl Selector {
 }
 
 /// tex.web §§57-65's print primitives over one [`Selector`].
-pub struct Printer<'a, G> {
+pub struct Printer<'a> {
     world: &'a mut crate::World,
     interaction_mode: &'a mut InteractionMode,
     newline_char: i32,
     escape_char: i32,
     max_print_line: usize,
     selector: Selector,
-    generation: core::marker::PhantomData<fn(G) -> G>,
 }
 
-impl<'a, G> Printer<'a, G> {
+impl<'a> Printer<'a> {
     /// Opens a print scope routed by `selector`.
-    pub fn new(universe: &'a mut Universe<G>, selector: Selector) -> Self {
+    pub fn new(universe: &'a mut Universe, selector: Selector) -> Self {
         let newline_char = universe.int_param(IntParam::NEWLINE_CHAR);
         let escape_char = universe.int_param(IntParam::ESCAPE_CHAR);
         let max_print_line = universe.error_context_widths().max_print_line();
@@ -261,7 +260,6 @@ impl<'a, G> Printer<'a, G> {
             escape_char,
             max_print_line,
             selector,
-            generation: core::marker::PhantomData,
         }
     }
 
@@ -462,8 +460,8 @@ impl<'a, G> Printer<'a, G> {
 /// The message text is printed as the report is built; §79's help lines and
 /// §1283's `use_err_help` are accumulated and shown by [`Self::error`].
 #[must_use = "an opened error report must be completed with `error` or `int_error`"]
-pub struct ErrorReport<'a, G> {
-    printer: Printer<'a, G>,
+pub struct ErrorReport<'a> {
+    printer: Printer<'a>,
     help: Vec<String>,
     err_help: Option<String>,
     context: Option<String>,
@@ -543,7 +541,7 @@ impl ErrorOutcome {
     }
 }
 
-impl<'a, G> ErrorReport<'a, G> {
+impl<'a> ErrorReport<'a> {
     fn default_kind(text: &str) -> &'static str {
         if text
             .as_bytes()
@@ -595,12 +593,12 @@ impl<'a, G> ErrorReport<'a, G> {
         )
     }
 
-    fn begin(universe: &'a mut Universe<G>, text: &str) -> Self {
+    fn begin(universe: &'a mut Universe, text: &str) -> Self {
         let selector = Selector::for_interaction(universe.interaction_mode());
         Self::begin_with_selector(universe, text, selector)
     }
 
-    fn begin_with_selector(universe: &'a mut Universe<G>, text: &str, selector: Selector) -> Self {
+    fn begin_with_selector(universe: &'a mut Universe, text: &str, selector: Selector) -> Self {
         // tex.web §73: `print_nl("! "); print(#)`.
         let mut printer = Printer::new(universe, selector);
         printer.print_nl("! ").print(text);
@@ -1315,7 +1313,7 @@ impl ErrorChannel {
     }
 }
 
-impl<G> Universe<G> {
+impl Universe {
     /// pdftex.web §73's `print_ignored_err`: an original-TeX error that
     /// pdfTeX deliberately records only in the transcript, without the word
     /// `error` that humans and tooling treat specially.
@@ -1327,7 +1325,7 @@ impl<G> Universe<G> {
     }
 
     /// tex.web §73's `print_err`, opening a recoverable-error report.
-    pub fn print_err(&mut self, text: &str) -> ErrorReport<'_, G> {
+    pub fn print_err(&mut self, text: &str) -> ErrorReport<'_> {
         ErrorReport::begin(self, text)
     }
 
@@ -1343,7 +1341,7 @@ impl<G> Universe<G> {
         &mut self,
         text: &str,
         transcript_open: bool,
-    ) -> ErrorReport<'_, G> {
+    ) -> ErrorReport<'_> {
         let selector = Selector::for_interaction_and_log(self.interaction_mode(), transcript_open);
         ErrorReport::begin_with_selector(self, text, selector)
     }
@@ -1354,7 +1352,7 @@ impl<G> Universe<G> {
     /// §1293's `\show` completion is the one such site: §1294 and §1297 print
     /// their `>␣` line through the ordinary print routines and then reach
     /// `common_ending`'s bare `error`.
-    pub fn error_report(&mut self) -> ErrorReport<'_, G> {
+    pub fn error_report(&mut self) -> ErrorReport<'_> {
         let selector = Selector::for_interaction(self.interaction_mode());
         ErrorReport {
             printer: Printer::new(self, selector),
@@ -1368,7 +1366,7 @@ impl<G> Universe<G> {
     }
 
     /// Resumes a report paused by [`ErrorReport::defer`].
-    pub fn resume_error_report(&mut self, deferred: DeferredErrorReport) -> ErrorReport<'_, G> {
+    pub fn resume_error_report(&mut self, deferred: DeferredErrorReport) -> ErrorReport<'_> {
         ErrorReport {
             printer: Printer::new(self, deferred.selector),
             help: deferred.help,
@@ -1398,7 +1396,7 @@ impl<G> Universe<G> {
 
     /// An ordinary print scope at the §75 selector the current interaction
     /// mode implies.
-    pub fn printer(&mut self) -> Printer<'_, G> {
+    pub fn printer(&mut self) -> Printer<'_> {
         let selector = Selector::for_interaction(self.interaction_mode());
         Printer::new(self, selector)
     }

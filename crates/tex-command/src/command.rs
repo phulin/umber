@@ -81,21 +81,21 @@ pub(crate) enum CommandClass {
 /// meaning resolution does not first decode a [`ResolvedMeaning`] and then
 /// rematch it to discover the expansion branch.
 #[derive(Debug, Eq, Hash, PartialEq)]
-pub(crate) struct CommandWord<G> {
+pub(crate) struct CommandWord {
     code: CommandClass,
     flags: MeaningFlags,
-    operand: CommandOperandWord<G>,
+    operand: CommandOperandWord,
 }
 
-impl<G> Clone for CommandWord<G> {
+impl Clone for CommandWord {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for CommandWord<G> {}
+impl Copy for CommandWord {}
 
-impl<G> CommandWord<G> {
+impl CommandWord {
     fn from_static_word(word: u64) -> Self {
         let code = match Meaning::runtime_word_class(word) {
             StaticCommandClass::Undefined => CommandClass::Undefined,
@@ -113,7 +113,7 @@ impl<G> CommandWord<G> {
         }
     }
 
-    fn from_meaning(meaning: ResolvedMeaning<G>) -> (Self, Option<FontId>) {
+    fn from_meaning(meaning: ResolvedMeaning) -> (Self, Option<FontId>) {
         match meaning {
             ResolvedMeaning::Static(Meaning::Font(font)) => (
                 Self {
@@ -214,7 +214,7 @@ impl<G> CommandWord<G> {
         ))
     }
 
-    pub(crate) fn resolved_meaning(&self, font: Option<FontId>) -> ResolvedMeaning<G> {
+    pub(crate) fn resolved_meaning(&self, font: Option<FontId>) -> ResolvedMeaning {
         match self.code {
             CommandClass::Macro => ResolvedMeaning::Macro {
                 flags: self.flags,
@@ -241,7 +241,7 @@ impl<G> CommandWord<G> {
     }
 }
 
-const _: () = assert!(core::mem::size_of::<CommandWord<()>>() == 16);
+const _: () = assert!(core::mem::size_of::<CommandWord>() == 16);
 
 /// Compact coordinates and one-delivery policy attached to a hot token.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -264,16 +264,16 @@ pub(crate) struct HotToken {
 
 /// Sole compact command owner inside raw and expanded delivery loops.
 #[derive(Debug)]
-pub(crate) struct HotCommand<G> {
+pub(crate) struct HotCommand {
     token: HotToken,
-    command: CommandWord<G>,
+    command: CommandWord,
     /// Font identities carry a runtime namespace and generation that cannot
     /// be reconstructed from their dense slot. Keep that opaque capability
     /// beside the fixed-width command word only for the font command class.
     font: Option<FontId>,
 }
 
-impl<G> PartialEq for HotCommand<G> {
+impl PartialEq for HotCommand {
     fn eq(&self, other: &Self) -> bool {
         self.token == other.token
             && self.command.class() == other.command.class()
@@ -283,9 +283,9 @@ impl<G> PartialEq for HotCommand<G> {
     }
 }
 
-impl<G> Eq for HotCommand<G> {}
+impl Eq for HotCommand {}
 
-impl<G> core::hash::Hash for HotCommand<G> {
+impl core::hash::Hash for HotCommand {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.token.hash(state);
         self.command.class().hash(state);
@@ -299,9 +299,9 @@ impl<G> core::hash::Hash for HotCommand<G> {
 // copyable `CommandWord`; its generation parameter brands opaque definition
 // capabilities but is not itself a runtime field. Keep the copy contract
 // independent of whether the generation marker happens to implement `Copy`.
-impl<G> Copy for HotCommand<G> {}
+impl Copy for HotCommand {}
 
-impl<G> Clone for HotCommand<G> {
+impl Clone for HotCommand {
     fn clone(&self) -> Self {
         *self
     }
@@ -315,9 +315,9 @@ impl<G> Clone for HotCommand<G> {
 /// scanner call; its delivery stamp identifies the live cursor transition and
 /// is never reconstructed from token equality.
 #[derive(Debug)]
-pub struct CurrentCommand<G> {
+pub struct CurrentCommand {
     spelling: TracedTokenWord,
-    meaning: ResolvedMeaning<G>,
+    meaning: ResolvedMeaning,
     identity: CommandIdentity,
     control_sequence: Option<Symbol>,
     delivery: DeliveryStamp,
@@ -367,7 +367,7 @@ impl CommandDeliveryFlags {
     }
 }
 
-impl<G> Clone for CurrentCommand<G> {
+impl Clone for CurrentCommand {
     fn clone(&self) -> Self {
         #[cfg(test)]
         update_command_ownership_counters(|counters| {
@@ -387,7 +387,7 @@ impl<G> Clone for CurrentCommand<G> {
     }
 }
 
-impl<G> PartialEq for CurrentCommand<G> {
+impl PartialEq for CurrentCommand {
     fn eq(&self, other: &Self) -> bool {
         self.spelling == other.spelling
             && self.meaning == other.meaning
@@ -401,9 +401,9 @@ impl<G> PartialEq for CurrentCommand<G> {
     }
 }
 
-impl<G> Eq for CurrentCommand<G> {}
+impl Eq for CurrentCommand {}
 
-impl<G> core::hash::Hash for CurrentCommand<G> {
+impl core::hash::Hash for CurrentCommand {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.spelling.hash(state);
         self.meaning.hash(state);
@@ -551,7 +551,7 @@ impl CommandIdentity {
     }
 }
 
-impl<G> PackedCommandTarget<G> for HotCommand<G> {
+impl PackedCommandTarget for HotCommand {
     #[inline(always)]
     fn write_control_sequence(&mut self, control_sequence: Option<Symbol>) {
         self.token.site.control_sequence = control_sequence;
@@ -574,7 +574,7 @@ impl<G> PackedCommandTarget<G> for HotCommand<G> {
     }
 
     #[inline(always)]
-    fn write_macro_meaning(&mut self, flags: MeaningFlags, definition: DefinitionRef<G>) {
+    fn write_macro_meaning(&mut self, flags: MeaningFlags, definition: DefinitionRef) {
         self.command = CommandWord {
             code: CommandClass::Macro,
             flags,
@@ -584,7 +584,7 @@ impl<G> PackedCommandTarget<G> for HotCommand<G> {
     }
 }
 
-impl<G> HotCommand<G> {
+impl HotCommand {
     /// Initializes or overwrites a caller that explicitly requests raw command delivery.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
@@ -598,7 +598,7 @@ impl<G> HotCommand<G> {
         direct_source: bool,
         direct_source_line: Option<u32>,
         suppress_expandable: bool,
-        state: &CommandContext<'_, G>,
+        state: &CommandContext<'_>,
     ) -> tex_state::token::PackedMeaningResolution {
         if let Some(command) = destination {
             command.write_resolved_delivery(
@@ -630,7 +630,7 @@ impl<G> HotCommand<G> {
     }
 }
 
-impl<G> HotCommand<G> {
+impl HotCommand {
     /// Resolves a resident word into a newly-owned hot command without first
     /// constructing an empty destination. The command word is initialized to
     /// a valid value before the packed resolver overwrites it; unlike
@@ -646,7 +646,7 @@ impl<G> HotCommand<G> {
         direct_source: bool,
         direct_source_line: Option<u32>,
         suppress_expandable: bool,
-        state: &CommandContext<'_, G>,
+        state: &CommandContext<'_>,
     ) -> (Self, tex_state::token::PackedMeaningResolution) {
         let mut command = Self::delivery_storage(
             word,
@@ -736,7 +736,7 @@ impl<G> HotCommand<G> {
         direct_source: bool,
         direct_source_line: Option<u32>,
         suppress_expandable: bool,
-        state: &CommandContext<'_, G>,
+        state: &CommandContext<'_>,
     ) -> tex_state::token::PackedMeaningResolution {
         #[cfg(test)]
         update_command_ownership_counters(|counters| {
@@ -763,7 +763,7 @@ impl<G> HotCommand<G> {
     }
 
     #[inline(always)]
-    pub(crate) const fn command_word(&self) -> CommandWord<G> {
+    pub(crate) const fn command_word(&self) -> CommandWord {
         self.command
     }
 
@@ -792,7 +792,7 @@ impl<G> HotCommand<G> {
     }
 
     #[allow(dead_code)] // profiling-only direct-delivery harness
-    pub(crate) fn resolved_meaning(&self) -> ResolvedMeaning<G> {
+    pub(crate) fn resolved_meaning(&self) -> ResolvedMeaning {
         self.command.resolved_meaning(self.font)
     }
 
@@ -925,7 +925,7 @@ impl<G> HotCommand<G> {
             )
     }
 
-    pub(crate) fn macro_parts(&self) -> Option<(MeaningFlags, DefinitionRef<G>)> {
+    pub(crate) fn macro_parts(&self) -> Option<(MeaningFlags, DefinitionRef)> {
         matches!(self.command.class(), CommandClass::Macro).then(|| {
             (
                 self.command.flags(),
@@ -948,7 +948,7 @@ impl<G> HotCommand<G> {
         self.token.site.control_sequence = None;
     }
 
-    pub(crate) fn materialize(&self) -> CurrentCommand<G> {
+    pub(crate) fn materialize(&self) -> CurrentCommand {
         #[cfg(any(test, feature = "profiling"))]
         update_command_ownership_counters(|counters| {
             counters.rich_materializations = counters.rich_materializations.saturating_add(1);
@@ -981,7 +981,7 @@ impl<G> HotCommand<G> {
         }
     }
 
-    pub(crate) fn from_current(command: CurrentCommand<G>) -> Self {
+    pub(crate) fn from_current(command: CurrentCommand) -> Self {
         #[cfg(any(test, feature = "profiling"))]
         update_command_ownership_counters(|counters| {
             counters.hot_reconstructions = counters.hot_reconstructions.saturating_add(1);
@@ -1005,7 +1005,7 @@ impl<G> HotCommand<G> {
         }
     }
 
-    pub(crate) fn from_current_ref(command: &CurrentCommand<G>) -> Self {
+    pub(crate) fn from_current_ref(command: &CurrentCommand) -> Self {
         #[cfg(any(test, feature = "profiling"))]
         update_command_ownership_counters(|counters| {
             counters.hot_reconstructions = counters.hot_reconstructions.saturating_add(1);
@@ -1030,7 +1030,7 @@ impl<G> HotCommand<G> {
     }
 }
 
-impl<G> CurrentCommand<G> {
+impl CurrentCommand {
     /// Resolves one delivered spelling into TeX's effective current command.
     ///
     /// TeX82's `get_next` preserves the input token as `cur_tok` while it
@@ -1045,7 +1045,7 @@ impl<G> CurrentCommand<G> {
         source_provenance: Option<SourceProvenance>,
         direct_source: bool,
         direct_source_line: Option<u32>,
-        state: &CommandContext<'_, G>,
+        state: &CommandContext<'_>,
     ) -> Self {
         let mut command = HotCommand::empty();
         let active_source = source_provenance.map(|provenance| {
@@ -1178,13 +1178,13 @@ impl<G> CurrentCommand<G> {
 
     /// Returns the effective meaning resolved at this delivery.
     #[must_use]
-    pub fn meaning(&self) -> ResolvedMeaning<G> {
+    pub fn meaning(&self) -> ResolvedMeaning {
         self.meaning
     }
 
     /// Borrows the effective meaning without creating a transient alias.
     #[must_use]
-    pub const fn meaning_ref(&self) -> &ResolvedMeaning<G> {
+    pub const fn meaning_ref(&self) -> &ResolvedMeaning {
         &self.meaning
     }
 

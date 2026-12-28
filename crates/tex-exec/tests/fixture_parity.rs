@@ -315,7 +315,7 @@ fn fixture_runner_enforces_step_and_fuel_limits() {
     );
 }
 
-fn channel_text<G>(stores: &Universe<G>, channel: PrintSink) -> String {
+fn channel_text(stores: &Universe, channel: PrintSink) -> String {
     let committed = match channel {
         PrintSink::Terminal => stores.world().memory_terminal_output(),
         PrintSink::Log => stores.world().memory_log_output(),

@@ -29,8 +29,8 @@ use tex_state::diagnostic::DiagnosticEffects;
 /// [`String::new`] only for a site with no input stack to display at all. The
 /// renderer consumes an already-admitted command context and never resolves
 /// input or source ownership itself.
-pub(crate) fn report_error<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_error(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     message: &str,
     help: &[&str],
@@ -44,8 +44,8 @@ pub(crate) fn report_error<G>(
 
 /// [`report_error`] after publishing the operation-local diagnostics that
 /// precede this synchronous World-facing dialogue.
-pub(crate) fn report_ordered_error<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_ordered_error(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     message: &str,
     help: &[&str],

@@ -1,6 +1,6 @@
 use super::*;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Scans TeX82 §1350's `new_write_whatsit` stream number for a
     /// `write_node_size` extension.
     ///
@@ -123,7 +123,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn finish_immediate_pdf(
         &mut self,
-        command: CurrentCommand<G>,
+        command: CurrentCommand,
         primitive: UnexpandablePrimitive,
         pdf_output_enabled: bool,
     ) -> Result<ImmediateExtension, CommandError> {
@@ -187,7 +187,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// attempt id remains entirely command-owned.
     pub fn expand_durable_write_text(
         &mut self,
-        tokens: tex_state::TokenListId<G>,
+        tokens: tex_state::TokenListId,
     ) -> Result<ExpandedWriteText, CommandError> {
         let tokens = self.copy_durable_token_list_into_attempt(Some(tokens))?;
         self.expand_write_text(tokens)

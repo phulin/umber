@@ -35,11 +35,11 @@ pub(crate) enum UnsetPackContext {
 /// field, so the guard belongs here rather than at each individual caller --
 /// every present and future §796 packaging site inherits it.
 #[allow(clippy::too_many_arguments)] // TeX unset packing keeps pack services and node facts explicit.
-pub(crate) fn make_unset_node<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn make_unset_node(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     children: tex_state::page_node_arena::PageListId,
     kind: UnsetKind,
     span_count: u16,

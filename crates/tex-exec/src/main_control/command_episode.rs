@@ -50,24 +50,24 @@ pub(super) enum LeaderGlueResult {
 /// this adjacent typed slot; preparation and application borrow that same
 /// value in place. The slot moves with the frame only at a genuine typed
 /// suspension boundary.
-pub(super) struct ColdOperationSlot<G> {
-    pub(super) operation: Option<PreparedColdCommand<G>>,
+pub(super) struct ColdOperationSlot {
+    pub(super) operation: Option<PreparedColdCommand>,
 }
 
-impl<G> Default for ColdOperationSlot<G> {
+impl Default for ColdOperationSlot {
     fn default() -> Self {
         Self { operation: None }
     }
 }
 
-impl<G> ColdOperationSlot<G> {
+impl ColdOperationSlot {
     /// Moves a completed leaf into the slot at a genuine suspension handoff.
     ///
     /// Ordinary scanner helpers construct directly through `write_cold_scan!`;
     /// this by-value boundary remains only where the operation itself must
     /// move into the unavailable-resource owner.
     #[inline(always)]
-    pub(super) fn write(&mut self, operation: ColdOperation<G>) {
+    pub(super) fn write(&mut self, operation: ColdOperation) {
         assert!(
             self.operation.is_none(),
             "one command episode owns one cold leaf"
@@ -76,9 +76,9 @@ impl<G> ColdOperationSlot<G> {
     }
 }
 
-pub(super) struct ColdExecutionEpisode<'operation, G> {
-    pub(super) operation: &'operation mut PreparedColdCommand<G>,
-    pub(super) alignment_preamble: Option<PreparedAlignmentPreamble<G>>,
+pub(super) struct ColdExecutionEpisode<'operation> {
+    pub(super) operation: &'operation mut PreparedColdCommand,
+    pub(super) alignment_preamble: Option<PreparedAlignmentPreamble>,
     /// Active font payload returned by the provider or materialized from a
     /// retained capability. It is scoped to this cold application only; the
     /// capability owner keeps a copy with active World records stripped. Any
@@ -107,9 +107,9 @@ impl TypedOperationError {
 /// Completed hot operands return directly to their admitted caller and never
 /// enter it. A resource miss unwinds this owner; no caller or scanner frame
 /// survives the host boundary.
-pub(super) struct CommandEpisode<G> {
+pub(super) struct CommandEpisode {
     pub(super) error: Option<ExecError>,
-    pub(super) command: Option<tex_command::CurrentCommand<G>>,
+    pub(super) command: Option<tex_command::CurrentCommand>,
     pub(super) phase: Option<PreflightCommandPhase>,
     pub(super) cursor: Option<tex_command::CommandDeliveryCursor>,
     /// Host/VFS source role active when this detached operation was formed.
@@ -118,7 +118,7 @@ pub(super) struct CommandEpisode<G> {
     pub(super) source_role: Option<tex_command::SourceRole>,
 }
 
-impl<G> Default for CommandEpisode<G> {
+impl Default for CommandEpisode {
     fn default() -> Self {
         Self {
             error: None,
@@ -130,10 +130,10 @@ impl<G> Default for CommandEpisode<G> {
     }
 }
 
-impl<G> CommandEpisode<G> {
+impl CommandEpisode {
     pub(super) fn admit_settled(
         &mut self,
-        command: tex_command::CurrentCommand<G>,
+        command: tex_command::CurrentCommand,
         cursor: Option<tex_command::CommandDeliveryCursor>,
     ) {
         self.admit_command(command, PreflightCommandPhase::Settled, cursor);
@@ -141,7 +141,7 @@ impl<G> CommandEpisode<G> {
 
     pub(super) fn admit_command(
         &mut self,
-        command: tex_command::CurrentCommand<G>,
+        command: tex_command::CurrentCommand,
         phase: PreflightCommandPhase,
         cursor: Option<tex_command::CommandDeliveryCursor>,
     ) {
@@ -194,23 +194,23 @@ impl<G> CommandEpisode<G> {
         self.cursor = None;
     }
 
-    pub(super) fn current(&self) -> &tex_command::CurrentCommand<G> {
+    pub(super) fn current(&self) -> &tex_command::CurrentCommand {
         self.command
             .as_ref()
             .expect("live operation frame owns its admitted command")
     }
 
-    pub(super) fn current_option(&self) -> Option<&tex_command::CurrentCommand<G>> {
+    pub(super) fn current_option(&self) -> Option<&tex_command::CurrentCommand> {
         self.command.as_ref()
     }
 
-    pub(super) fn take_current(&mut self) -> tex_command::CurrentCommand<G> {
+    pub(super) fn take_current(&mut self) -> tex_command::CurrentCommand {
         self.command
             .take()
             .expect("live operation frame owns its admitted command")
     }
 
-    pub(super) fn replace_current(&mut self, command: tex_command::CurrentCommand<G>) {
+    pub(super) fn replace_current(&mut self, command: tex_command::CurrentCommand) {
         self.command = Some(command);
     }
 
@@ -277,26 +277,26 @@ impl<G> CommandEpisode<G> {
             .expect("failed preparation writes its diagnostic into the frame")
     }
 
-    pub(super) fn has_unavailable(&self, cold: &ColdOperationSlot<G>) -> bool {
+    pub(super) fn has_unavailable(&self, cold: &ColdOperationSlot) -> bool {
         cold.operation.is_some()
     }
 
     pub(super) fn write_unavailable(
         &mut self,
-        cold: &mut ColdOperationSlot<G>,
-        operation: ColdOperation<G>,
+        cold: &mut ColdOperationSlot,
+        operation: ColdOperation,
     ) {
         cold.write(operation);
     }
 
-    pub(super) fn mark_resident_cold(&mut self, cold: &ColdOperationSlot<G>) {
+    pub(super) fn mark_resident_cold(&mut self, cold: &ColdOperationSlot) {
         assert!(
             cold.operation.is_some(),
             "cold scanning fills the resident leaf before publishing its tag"
         );
     }
 
-    pub(super) fn unavailable<'a>(&self, cold: &'a ColdOperationSlot<G>) -> &'a ColdOperation<G> {
+    pub(super) fn unavailable<'a>(&self, cold: &'a ColdOperationSlot) -> &'a ColdOperation {
         cold.operation
             .as_ref()
             .expect("operation frame owns its unavailable cold leaf")
@@ -304,20 +304,20 @@ impl<G> CommandEpisode<G> {
 
     pub(super) fn unavailable_mut<'a>(
         &self,
-        cold: &'a mut ColdOperationSlot<G>,
-    ) -> &'a mut ColdOperation<G> {
+        cold: &'a mut ColdOperationSlot,
+    ) -> &'a mut ColdOperation {
         cold.operation
             .as_mut()
             .expect("operation frame owns its unavailable cold leaf")
     }
 
-    pub(super) fn clear_cold(&mut self, cold: &mut ColdOperationSlot<G>) {
+    pub(super) fn clear_cold(&mut self, cold: &mut ColdOperationSlot) {
         cold.operation = None;
     }
 }
 
-impl<G> std::ops::Deref for CommandEpisode<G> {
-    type Target = tex_command::CurrentCommand<G>;
+impl std::ops::Deref for CommandEpisode {
+    type Target = tex_command::CurrentCommand;
 
     fn deref(&self) -> &Self::Target {
         self.current()
@@ -328,22 +328,20 @@ impl<G> std::ops::Deref for CommandEpisode<G> {
 ///
 /// The hot variant is a family-sized borrow-release operand. Only the cold
 /// variant materializes a typed cold operation.
-pub(super) enum ScannedOperation<G> {
-    Hot(hot_apply::HotOperation<G>),
+pub(super) enum ScannedOperation {
+    Hot(hot_apply::HotOperation),
     Cold,
 }
 
-pub(super) fn retain_cold_operation<G>(
-    frame: &mut CommandEpisode<G>,
-    cold: &mut ColdOperationSlot<G>,
-    operation: ColdOperation<G>,
-) -> ScannedOperation<G> {
+pub(super) fn retain_cold_operation(
+    frame: &mut CommandEpisode,
+    cold: &mut ColdOperationSlot,
+    operation: ColdOperation,
+) -> ScannedOperation {
     frame.write_unavailable(cold, operation);
     ScannedOperation::Cold
 }
 
-pub(super) fn retain_hot_operation<G>(
-    operation: hot_apply::HotOperation<G>,
-) -> ScannedOperation<G> {
+pub(super) fn retain_hot_operation(operation: hot_apply::HotOperation) -> ScannedOperation {
     ScannedOperation::Hot(operation)
 }

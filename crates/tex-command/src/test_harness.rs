@@ -2,7 +2,7 @@
 
 use tex_state::interner::InternerBudget;
 use tex_state::token::{OriginId, Token, TracedTokenWord};
-use tex_state::{CommandContext, GenerationBrand, Universe};
+use tex_state::{CommandContext, Universe};
 
 use crate::input::{PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, TokenBehavior};
 use crate::{
@@ -11,9 +11,7 @@ use crate::{
 };
 
 /// Assert a successful raw delivery at tests that inspect its command value.
-pub(crate) fn expect_raw_command<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-) -> CurrentCommand<G> {
+pub(crate) fn expect_raw_command(processor: &mut CommandProcessor<'_, '_>) -> CurrentCommand {
     let mut destination = None;
     assert_eq!(
         processor
@@ -25,9 +23,7 @@ pub(crate) fn expect_raw_command<G>(
 }
 
 /// Assert a successful source-token delivery at tests that inspect its value.
-pub(crate) fn expect_token_command<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-) -> CurrentCommand<G> {
+pub(crate) fn expect_token_command(processor: &mut CommandProcessor<'_, '_>) -> CurrentCommand {
     let mut destination = None;
     assert_eq!(
         processor
@@ -39,9 +35,7 @@ pub(crate) fn expect_token_command<G>(
 }
 
 /// Assert a successful expanded delivery at tests that inspect its command.
-pub(crate) fn expect_expanded_command<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-) -> CurrentCommand<G> {
+pub(crate) fn expect_expanded_command(processor: &mut CommandProcessor<'_, '_>) -> CurrentCommand {
     let mut destination = None;
     assert_eq!(
         processor
@@ -57,9 +51,7 @@ fn budget() -> InternerBudget {
 }
 
 /// Runs one test inside the fresh generation brand that owns every live id.
-pub(crate) fn with_universe<R>(
-    test: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>) -> R,
-) -> R {
+pub(crate) fn with_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
     tex_state::with_universe(budget(), |universe| {
         universe.set_interaction_mode(tex_state::InteractionMode::Nonstop);
         test(universe)
@@ -72,7 +64,7 @@ pub(crate) fn traced(token: Token) -> TracedTokenWord {
     TracedTokenWord::pack(token, OriginId::UNKNOWN)
 }
 
-pub(crate) fn push<G>(command: &mut CommandState<G>, tokens: impl IntoIterator<Item = Token>) {
+pub(crate) fn push(command: &mut CommandState, tokens: impl IntoIterator<Item = Token>) {
     command.push_token_level(
         PackedTokenSpanHandle::transient(tokens.into_iter().map(traced)),
         TokenBehavior::Ordinary,
@@ -81,13 +73,13 @@ pub(crate) fn push<G>(command: &mut CommandState<G>, tokens: impl IntoIterator<I
     );
 }
 
-pub(crate) fn processor<'episode, 'admission, G>(
-    command: &'episode mut CommandState<G>,
-    context: &'episode mut CommandContext<'admission, G>,
+pub(crate) fn processor<'episode, 'admission>(
+    command: &'episode mut CommandState,
+    context: &'episode mut CommandContext<'admission>,
     capabilities: &'episode mut CommandHostCapabilities,
     fuel: &'episode mut CommandFuelLedger,
     diagnostic_effects: &'episode mut tex_state::diagnostic::DiagnosticEffects,
-) -> CommandProcessor<'episode, 'admission, G> {
+) -> CommandProcessor<'episode, 'admission> {
     CommandProcessor::new(
         command,
         context,

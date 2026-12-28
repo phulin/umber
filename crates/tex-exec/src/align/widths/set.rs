@@ -28,17 +28,17 @@ struct SetConfig<'a> {
 }
 
 #[allow(clippy::too_many_arguments)] // Alignment resolution applies one explicit immutable width plan.
-pub(super) fn set_alignment_nodes<G>(
+pub(super) fn set_alignment_nodes(
     kind: AlignmentKind,
     rows: PageListId,
     resolved: &ResolvedWidths,
     prototype: &Prototype,
     empty: PageListId,
     offset: Scaled,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
 ) -> Result<PageListId, ExecError> {
     let config = SetConfig {
         kind,
@@ -89,7 +89,7 @@ pub(super) fn set_alignment_nodes<G>(
     Ok(stores.publish_page_nodes(out))
 }
 
-fn single_node_list<G>(stores: &mut CommandContext<'_, G>, node: Node) -> PageListId {
+fn single_node_list(stores: &mut CommandContext<'_>, node: Node) -> PageListId {
     let mut builder = PageMaterialActiveListBuilder::vacant();
     stores.open_page_active_list(&mut builder);
     stores.push_page_active_list(&mut builder, node);
@@ -107,15 +107,15 @@ fn single_node_list<G>(stores: &mut CommandContext<'_, G>, node: Node) -> PageLi
 /// leaving the rule unwrapped left it starting at the margin while every row
 /// beside it was indented (`umber2-jnfg`).
 #[allow(clippy::too_many_arguments)] // Running-rule packing keeps its output services explicit.
-fn set_running_rule<G>(
+fn set_running_rule(
     config: &SetConfig<'_>,
     width: Option<Scaled>,
     height: Option<Scaled>,
     depth: Option<Scaled>,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
 ) -> Node {
     let prototype = &config.prototype.box_node;
     // TeX82 §808 applies all three tests independently; alignment direction
@@ -144,10 +144,10 @@ fn set_running_rule<G>(
     Node::HList(packed)
 }
 
-fn set_row<G>(
+fn set_row(
     config: &SetConfig<'_>,
     row: &UnsetNode,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
 ) -> Result<Node, ExecError> {
     let children = set_row_children(config, row, stores)?;
     let fields = match config.kind {
@@ -180,10 +180,10 @@ fn set_row<G>(
     })
 }
 
-fn set_row_children<G>(
+fn set_row_children(
     config: &SetConfig<'_>,
     row: &UnsetNode,
-    stores: &mut CommandContext<'_, G>,
+    stores: &mut CommandContext<'_>,
 ) -> Result<PageListId, ExecError> {
     let source = row.children.as_slice();
     let mut result = Vec::new();
@@ -223,13 +223,13 @@ fn set_row_children<G>(
     Ok(stores.publish_page_nodes(result))
 }
 
-fn set_cell<G>(
+fn set_cell(
     config: &SetConfig<'_>,
     row: &UnsetNode,
     cell: &UnsetNode<PageListId>,
     column: usize,
     span: usize,
-    stores: &CommandContext<'_, G>,
+    stores: &CommandContext<'_>,
 ) -> Result<Node, ExecError> {
     let width = config.resolved.columns[column];
     let target = spanned_target(column, span, config.resolved, config.prototype, stores)?;
@@ -264,12 +264,12 @@ fn set_cell<G>(
     })
 }
 
-fn spanned_target<G>(
+fn spanned_target(
     column: usize,
     span: usize,
     resolved: &ResolvedWidths,
     prototype: &Prototype,
-    _stores: &CommandContext<'_, G>,
+    _stores: &CommandContext<'_>,
 ) -> Result<Scaled, ExecError> {
     let mut target = resolved.columns[column];
     for offset in 1..span {

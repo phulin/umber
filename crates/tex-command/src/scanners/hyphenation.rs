@@ -23,7 +23,7 @@ use tex_state::token::Catcode;
 
 use crate::{CommandError, CommandProcessor, processor::DeliveryStatus};
 
-fn static_meaning<G>(meaning: ResolvedMeaning<G>) -> Meaning {
+fn static_meaning(meaning: ResolvedMeaning) -> Meaning {
     match meaning {
         ResolvedMeaning::Static(meaning) => meaning,
         ResolvedMeaning::Macro { .. } => Meaning::Undefined,
@@ -78,7 +78,7 @@ pub(super) struct HyphenationProgress {
     pending_pattern_paths: BTreeMap<Vec<char>, bool>,
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Reports whether TeX82 §960 may still add patterns to the uninitialized
     /// hyphenation trie.
     #[must_use]

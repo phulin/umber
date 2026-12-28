@@ -19,7 +19,7 @@ fn word(ch: char) -> TracedTokenWord {
 
 #[test]
 fn resident_empty_range_does_not_read_a_later_attempt_list() {
-    let mut attempt = AttemptArena::<()>::default();
+    let mut attempt = AttemptArena::default();
     let empty = attempt
         .allocate_token_list([])
         .expect("empty attempt token list allocates");
@@ -40,12 +40,12 @@ enum TestRoot<Attempt, Durable> {
     Durable(Durable),
 }
 
-struct TestPromotionDestination<G> {
-    token_lists: Vec<TestRoot<AttemptTokenListId, TokenListId<G>>>,
-    definitions: Vec<TestRoot<AttemptDefinitionId, DefinitionRef<G>>>,
+struct TestPromotionDestination {
+    token_lists: Vec<TestRoot<AttemptTokenListId, TokenListId>>,
+    definitions: Vec<TestRoot<AttemptDefinitionId, DefinitionRef>>,
 }
 
-impl<G> TestPromotionDestination<G> {
+impl TestPromotionDestination {
     fn new(token_lists: &[AttemptTokenListId], definitions: &[AttemptDefinitionId]) -> Self {
         Self {
             token_lists: token_lists.iter().copied().map(TestRoot::Attempt).collect(),
@@ -53,14 +53,14 @@ impl<G> TestPromotionDestination<G> {
         }
     }
 
-    fn token_list(&self, index: usize) -> &TokenListId<G> {
+    fn token_list(&self, index: usize) -> &TokenListId {
         match &self.token_lists[index] {
             TestRoot::Durable(tokens) => tokens,
             TestRoot::Attempt(_) => panic!("token root was not settled"),
         }
     }
 
-    fn definition(&self, index: usize) -> &DefinitionRef<G> {
+    fn definition(&self, index: usize) -> &DefinitionRef {
         match &self.definitions[index] {
             TestRoot::Durable(definition) => definition,
             TestRoot::Attempt(_) => panic!("definition root was not settled"),
@@ -68,7 +68,7 @@ impl<G> TestPromotionDestination<G> {
     }
 }
 
-impl<G> AttemptPromotionDestination<G> for TestPromotionDestination<G> {
+impl AttemptPromotionDestination for TestPromotionDestination {
     fn token_root_count(&self) -> usize {
         self.token_lists.len()
     }
@@ -90,7 +90,7 @@ impl<G> AttemptPromotionDestination<G> for TestPromotionDestination<G> {
             .expect("token root remains")
     }
 
-    fn settle_token_root(&mut self, source: AttemptTokenListId, tokens: TokenListId<G>) {
+    fn settle_token_root(&mut self, source: AttemptTokenListId, tokens: TokenListId) {
         let mut matched = 0;
         for root in &mut self.token_lists {
             if matches!(root, TestRoot::Attempt(candidate) if *candidate == source) {
@@ -122,11 +122,7 @@ impl<G> AttemptPromotionDestination<G> for TestPromotionDestination<G> {
             .expect("definition root remains")
     }
 
-    fn settle_definition_root(
-        &mut self,
-        source: AttemptDefinitionId,
-        definition: DefinitionRef<G>,
-    ) {
+    fn settle_definition_root(&mut self, source: AttemptDefinitionId, definition: DefinitionRef) {
         let mut matched = 0;
         for root in &mut self.definitions {
             if matches!(root, TestRoot::Attempt(candidate) if *candidate == source) {
@@ -138,8 +134,8 @@ impl<G> AttemptPromotionDestination<G> for TestPromotionDestination<G> {
     }
 }
 
-fn definition<G>(
-    attempt: &mut AttemptArena<G>,
+fn definition(
+    attempt: &mut AttemptArena,
     parameters: &[TracedTokenWord],
     replacement: &[TracedTokenWord],
 ) -> super::AttemptDefinitionId {
@@ -207,9 +203,9 @@ fn mark_truncates_every_suffix_without_inspecting_values() {
 #[test]
 fn foreign_marks_and_offsets_are_rejected() {
     tex_state::with_universe(budget(), |_universe| {
-        let first = AttemptArena::<()>::default();
+        let first = AttemptArena::default();
         let mark = first.mark();
-        let mut second = AttemptArena::<()>::default();
+        let mut second = AttemptArena::default();
         assert_eq!(second.truncate(mark), Err(AttemptError::ForeignAttempt));
     })
     .expect("test fixture is valid");
@@ -313,7 +309,7 @@ fn warmed_generic_single_definition_promotion_uses_no_semantic_apply_allocations
 #[test]
 fn nested_builders_keep_outer_and_inner_scratch_disjoint() {
     tex_state::with_universe(budget(), |_universe| {
-        let mut attempt = AttemptArena::<()>::default();
+        let mut attempt = AttemptArena::default();
         let outer = attempt.begin_token_list().expect("test fixture is valid");
         attempt
             .push_token(outer, word('a'))
@@ -347,7 +343,7 @@ fn nested_builders_keep_outer_and_inner_scratch_disjoint() {
 #[test]
 fn scanner_destinations_share_fixed_chunks_and_are_mark_bounded() {
     tex_state::with_universe(budget(), |_universe| {
-        let mut attempt = AttemptArena::<()>::default();
+        let mut attempt = AttemptArena::default();
         let mark = attempt.mark();
         let buffer = attempt
             .allocate_token_buffer()
@@ -411,7 +407,7 @@ fn scanner_destinations_share_fixed_chunks_and_are_mark_bounded() {
 
 #[test]
 fn nested_scanner_suffix_truncation_preserves_the_parent_destination() {
-    let mut attempt = AttemptArena::<()>::default();
+    let mut attempt = AttemptArena::default();
     let outer = attempt
         .allocate_token_buffer()
         .expect("outer scanner destination");
@@ -455,7 +451,7 @@ fn nested_scanner_suffix_truncation_preserves_the_parent_destination() {
 #[test]
 fn one_and_4096_child_scanner_splices_transfer_ownership_without_copy() {
     for token_count in [1, 4_096] {
-        let mut attempt = AttemptArena::<()>::default();
+        let mut attempt = AttemptArena::default();
         let parent = attempt
             .allocate_token_buffer()
             .expect("parent scanner destination");
@@ -514,7 +510,7 @@ fn one_and_4096_child_scanner_splices_transfer_ownership_without_copy() {
 #[cfg(feature = "profiling")]
 #[test]
 fn one_and_4096_parent_owned_scans_reuse_chunks_without_allocation_or_transfer() {
-    fn run(attempt: &mut AttemptArena<()>) {
+    fn run(attempt: &mut AttemptArena) {
         let mark = attempt.mark();
         let buffer = attempt.allocate_token_buffer().expect("scanner buffer");
         for _ in 0..65 {
@@ -537,7 +533,7 @@ fn one_and_4096_parent_owned_scans_reuse_chunks_without_allocation_or_transfer()
     }
 
     fn evidence(scans: u64) {
-        let mut attempt = AttemptArena::<()>::default();
+        let mut attempt = AttemptArena::default();
         run(&mut attempt);
         assert_eq!(attempt.token_lane.retained_chunks(), 2);
         let counters_before = attempt.token_lane.counters();
@@ -581,7 +577,7 @@ fn one_and_4096_parent_owned_scans_reuse_chunks_without_allocation_or_transfer()
 
 #[test]
 fn retired_definition_builder_reuses_its_word_allocation() {
-    let mut attempt = AttemptArena::<()>::default();
+    let mut attempt = AttemptArena::default();
     let mark = attempt.mark();
     let definition = attempt
         .allocate_definition_builder()
@@ -626,11 +622,11 @@ fn retired_definition_builder_reuses_its_word_allocation() {
 
 #[test]
 fn definition_builder_ids_reject_foreign_stale_and_double_finish_without_mutation() {
-    let mut first = AttemptArena::<()>::default();
+    let mut first = AttemptArena::default();
     let definition = first
         .allocate_definition_builder()
         .expect("definition builder");
-    let mut foreign = AttemptArena::<()>::default();
+    let mut foreign = AttemptArena::default();
     let foreign_mark = foreign.mark();
     assert_eq!(
         foreign.push_definition_parameter(definition, word('x').token_word()),
@@ -680,8 +676,8 @@ fn definition_builder_ids_reject_foreign_stale_and_double_finish_without_mutatio
 #[cfg(feature = "profiling")]
 #[test]
 fn warmed_definition_builder_attempts_allocate_zero_heap() {
-    let mut attempt = AttemptArena::<()>::default();
-    let run = |attempt: &mut AttemptArena<()>| {
+    let mut attempt = AttemptArena::default();
+    let run = |attempt: &mut AttemptArena| {
         let mark = attempt.mark();
         let definition = attempt
             .allocate_definition_builder()
@@ -715,7 +711,7 @@ fn warmed_definition_builder_attempts_allocate_zero_heap() {
 #[test]
 fn truncated_row_cannot_alias_a_reallocated_coordinate() {
     tex_state::with_universe(budget(), |_universe| {
-        let mut attempt = AttemptArena::<()>::default();
+        let mut attempt = AttemptArena::default();
         let mark = attempt.mark();
         let stale = attempt
             .allocate_token_list([word('a')])
@@ -761,7 +757,7 @@ fn pending_owner_rejects_retirement_without_partially_retiring_universe() {
 
 #[test]
 fn owned_scopes_close_exact_lifo_and_reject_stale_coordinates() {
-    let mut attempt = AttemptArena::<()>::default();
+    let mut attempt = AttemptArena::default();
     let retained = attempt
         .allocate_token_list([word('p')])
         .expect("parent value");
@@ -804,7 +800,7 @@ fn owned_scopes_close_exact_lifo_and_reject_stale_coordinates() {
 
 #[test]
 fn four_hundred_thousand_scope_handoffs_keep_arena_metadata_constant() {
-    let mut attempt = AttemptArena::<()>::default();
+    let mut attempt = AttemptArena::default();
     let operation = attempt.begin_owned_scope().expect("operation scope");
     let mut scanner = attempt.begin_owned_scope().expect("scanner scope");
     let output = attempt
@@ -839,7 +835,7 @@ fn four_hundred_thousand_scope_handoffs_keep_arena_metadata_constant() {
 
 #[test]
 fn deferred_scanner_result_survives_a_younger_immediate_retirement() {
-    let mut attempt = AttemptArena::<()>::default();
+    let mut attempt = AttemptArena::default();
     let operation = attempt.begin_owned_scope().expect("operation scope");
     let mut scanner = attempt.begin_owned_scope().expect("scanner scope");
     let result = attempt
@@ -872,7 +868,7 @@ fn deferred_scanner_result_survives_a_younger_immediate_retirement() {
 
 #[test]
 fn successful_handoff_does_not_consult_an_obsolete_child_opening_mark() {
-    let mut attempt = AttemptArena::<()>::default();
+    let mut attempt = AttemptArena::default();
     let operation = attempt.begin_owned_scope().expect("operation scope");
     let operation_opening = operation.opening;
     attempt
@@ -902,7 +898,7 @@ fn successful_handoff_does_not_consult_an_obsolete_child_opening_mark() {
 
 #[test]
 fn preallocated_scanner_sink_survives_a_younger_operation_rollback() {
-    let mut attempt = AttemptArena::<()>::default();
+    let mut attempt = AttemptArena::default();
     let opening_operation = attempt.begin_owned_scope().expect("opening operation");
     let mut scanner = attempt.begin_owned_scope().expect("scanner scope");
     let output = attempt
@@ -952,9 +948,9 @@ fn preallocated_scanner_sink_survives_a_younger_operation_rollback() {
 
 #[test]
 fn foreign_deferred_child_is_rejected_without_consuming_the_live_operation() {
-    let mut attempt = CommandAttempt::<()>::default();
+    let mut attempt = CommandAttempt::default();
     let operation = attempt.begin_operation(0).expect("operation scope");
-    let mut foreign = CommandAttempt::<()>::default();
+    let mut foreign = CommandAttempt::default();
     let _foreign_operation = foreign.begin_operation(0).expect("foreign operation");
     let foreign_child = foreign.begin_child_scope().expect("foreign child");
 
@@ -969,7 +965,7 @@ fn foreign_deferred_child_is_rejected_without_consuming_the_live_operation() {
 
 #[test]
 fn rollback_truncates_a_child_that_inherited_the_operation_owner() {
-    let mut attempt = CommandAttempt::<()>::default();
+    let mut attempt = CommandAttempt::default();
     let operation = attempt.begin_operation(0).expect("operation scope");
     let child = attempt.begin_child_scope().expect("scanner child");
     let rejected = attempt

@@ -60,12 +60,12 @@ impl PdfDocumentFragmentKind {
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
-struct PdfDocumentFragment<G> {
+struct PdfDocumentFragment {
     kind: PdfDocumentFragmentKind,
-    value: PdfTokenParameter<G>,
+    value: PdfTokenParameter,
 }
 
-impl<G> Clone for PdfDocumentFragment<G> {
+impl Clone for PdfDocumentFragment {
     fn clone(&self) -> Self {
         Self {
             kind: self.kind,
@@ -76,12 +76,12 @@ impl<G> Clone for PdfDocumentFragment<G> {
 
 /// Owned document fragments copied into explicit PDF checkpoints.
 #[derive(Debug)]
-pub(crate) struct PdfDocumentFragments<G> {
-    fragments: PdfRows<PdfDocumentFragment<G>>,
+pub(crate) struct PdfDocumentFragments {
+    fragments: PdfRows<PdfDocumentFragment>,
     fingerprint: StateHashFragment,
 }
 
-impl<G> Clone for PdfDocumentFragments<G> {
+impl Clone for PdfDocumentFragments {
     fn clone(&self) -> Self {
         Self {
             fragments: self.fragments.clone(),
@@ -90,7 +90,7 @@ impl<G> Clone for PdfDocumentFragments<G> {
     }
 }
 
-impl<G> Default for PdfDocumentFragments<G> {
+impl Default for PdfDocumentFragments {
     fn default() -> Self {
         let fragments = PdfRows::default();
         Self {
@@ -100,7 +100,7 @@ impl<G> Default for PdfDocumentFragments<G> {
     }
 }
 
-impl<G> PdfDocumentFragments<G> {
+impl PdfDocumentFragments {
     pub(crate) fn len(&self) -> usize {
         self.fragments.len()
     }
@@ -115,7 +115,7 @@ impl<G> PdfDocumentFragments<G> {
         self.fingerprint
     }
 
-    pub(crate) fn append(&mut self, kind: PdfDocumentFragmentKind, value: PdfTokenParameter<G>) {
+    pub(crate) fn append(&mut self, kind: PdfDocumentFragmentKind, value: PdfTokenParameter) {
         self.fragments.push(PdfDocumentFragment { kind, value });
         self.fingerprint = fingerprint(&self.fragments);
     }
@@ -123,7 +123,7 @@ impl<G> PdfDocumentFragments<G> {
     pub(crate) fn values(
         &self,
         kind: PdfDocumentFragmentKind,
-    ) -> impl Iterator<Item = crate::TokenListId<G>> + '_ {
+    ) -> impl Iterator<Item = crate::TokenListId> + '_ {
         self.fragments
             .iter()
             .filter(move |fragment| fragment.kind == kind)
@@ -131,7 +131,7 @@ impl<G> PdfDocumentFragments<G> {
     }
 }
 
-fn fingerprint<G>(fragments: &PdfRows<PdfDocumentFragment<G>>) -> StateHashFragment {
+fn fingerprint(fragments: &PdfRows<PdfDocumentFragment>) -> StateHashFragment {
     let mut hasher = StateHasher::new(PDF_DOCUMENT_FRAGMENTS_DOMAIN);
     hasher.usize(fragments.len());
     for fragment in fragments.iter() {

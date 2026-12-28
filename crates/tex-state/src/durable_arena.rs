@@ -1,11 +1,9 @@
 //! Typed publishers for generation-durable immutable values.
 
-use core::marker::PhantomData;
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::rc::Rc;
 
-use crate::generation::ArenaToken;
 use crate::glue::GlueSpec;
 use crate::memory_accounting::MemoryAccounting;
 use crate::provenance::OriginRecord;
@@ -14,10 +12,6 @@ use crate::token::TokenWord;
 #[cfg(test)]
 #[path = "durable_arena/tests.rs"]
 mod tests;
-
-pub(super) enum TokenListNamespace {}
-pub(super) enum GlueNamespace {}
-pub(super) enum ProvenanceNamespace {}
 
 const TOKEN_CHUNK_WORDS: usize = 64;
 const NO_CHUNK: u32 = u32::MAX;
@@ -33,45 +27,43 @@ fn fresh_token_store_owner() -> u32 {
 
 macro_rules! semantic_dense_id {
     ($name:ident) => {
-        pub struct $name<G> {
+        pub struct $name {
             packed: u64,
-            _brand: PhantomData<fn(&G) -> &G>,
         }
 
-        impl<G> Clone for $name<G> {
+        impl Clone for $name {
             fn clone(&self) -> Self {
                 *self
             }
         }
 
-        impl<G> Copy for $name<G> {}
+        impl Copy for $name {}
 
-        impl<G> PartialEq for $name<G> {
+        impl PartialEq for $name {
             fn eq(&self, other: &Self) -> bool {
                 self.packed as u32 == other.packed as u32
             }
         }
 
-        impl<G> Eq for $name<G> {}
+        impl Eq for $name {}
 
-        impl<G> core::hash::Hash for $name<G> {
+        impl core::hash::Hash for $name {
             fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
                 (self.packed as u32).hash(state);
             }
         }
 
-        impl<G> core::fmt::Debug for $name<G> {
+        impl core::fmt::Debug for $name {
             fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 formatter.write_str(concat!(stringify!($name), "(..)"))
             }
         }
 
-        impl<G> $name<G> {
+        impl $name {
             fn from_row_with_semantic(row: NonZeroU32, semantic_identity: u64) -> Self {
                 Self {
                     packed: u64::from(row.get())
                         | (u64::from((semantic_identity as u32).max(1)) << 32),
-                    _brand: PhantomData,
                 }
             }
 
@@ -95,39 +87,35 @@ macro_rules! semantic_dense_id {
 
 semantic_dense_id!(GlueId);
 
-pub struct ProvenanceId<G> {
+pub struct ProvenanceId {
     row: NonZeroU32,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Clone for ProvenanceId<G> {
+impl Clone for ProvenanceId {
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<G> Copy for ProvenanceId<G> {}
-impl<G> PartialEq for ProvenanceId<G> {
+impl Copy for ProvenanceId {}
+impl PartialEq for ProvenanceId {
     fn eq(&self, other: &Self) -> bool {
         self.row == other.row
     }
 }
-impl<G> Eq for ProvenanceId<G> {}
-impl<G> core::hash::Hash for ProvenanceId<G> {
+impl Eq for ProvenanceId {}
+impl core::hash::Hash for ProvenanceId {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.row.hash(state);
     }
 }
-impl<G> core::fmt::Debug for ProvenanceId<G> {
+impl core::fmt::Debug for ProvenanceId {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("ProvenanceId(..)")
     }
 }
-impl<G> ProvenanceId<G> {
+impl ProvenanceId {
     fn from_row(row: NonZeroU32) -> Self {
-        Self {
-            row,
-            _brand: PhantomData,
-        }
+        Self { row }
     }
     fn index(self) -> usize {
         self.row.get() as usize - 1
@@ -141,25 +129,23 @@ impl<G> ProvenanceId<G> {
 ///
 /// The wrapper is generation branded and deliberately non-`Copy`. Cloning it
 /// records a genuine semantic alias through non-atomic shared ownership.
-pub struct TokenListId<G> {
+pub struct TokenListId {
     packed_identity: u64,
     words: Rc<[TokenWord]>,
     accounting: MemoryAccounting,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Clone for TokenListId<G> {
+impl Clone for TokenListId {
     fn clone(&self) -> Self {
         Self {
             packed_identity: self.packed_identity,
             words: Rc::clone(&self.words),
             accounting: self.accounting.clone(),
-            _brand: PhantomData,
         }
     }
 }
 
-impl<G> Drop for TokenListId<G> {
+impl Drop for TokenListId {
     fn drop(&mut self) {
         if Rc::strong_count(&self.words) == 1 {
             self.accounting
@@ -168,27 +154,27 @@ impl<G> Drop for TokenListId<G> {
     }
 }
 
-impl<G> PartialEq for TokenListId<G> {
+impl PartialEq for TokenListId {
     fn eq(&self, other: &Self) -> bool {
         self.packed_identity as u32 == other.packed_identity as u32
     }
 }
 
-impl<G> Eq for TokenListId<G> {}
+impl Eq for TokenListId {}
 
-impl<G> core::hash::Hash for TokenListId<G> {
+impl core::hash::Hash for TokenListId {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         (self.packed_identity as u32).hash(state);
     }
 }
 
-impl<G> core::fmt::Debug for TokenListId<G> {
+impl core::fmt::Debug for TokenListId {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("TokenListId(..)")
     }
 }
 
-impl<G> TokenListId<G> {
+impl TokenListId {
     fn from_words(
         serial: NonZeroU32,
         words: Rc<[TokenWord]>,
@@ -203,7 +189,6 @@ impl<G> TokenListId<G> {
                     << 32),
             words,
             accounting,
-            _brand: PhantomData,
         }
     }
 
@@ -254,7 +239,7 @@ fn token_list_memory_words(word_len: usize) -> usize {
         .expect("validated token-list length has a canonical word count")
 }
 
-impl<G> ProvenanceId<G> {
+impl ProvenanceId {
     pub(crate) fn from_origin_index(index: u32) -> Option<Self> {
         index
             .checked_add(1)
@@ -320,10 +305,9 @@ impl Default for BuilderSlot {
 /// Constructors and coordinates are private. The invariant brand prevents a
 /// builder from being used through another admitted generation.
 #[must_use = "a durable token-list builder must be sealed or discarded"]
-pub struct TokenListBuilder<G> {
+pub struct TokenListBuilder {
     slot: u32,
     serial: u64,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
 /// A stable sequential coordinate into one sealed durable token list.
@@ -331,12 +315,12 @@ pub struct TokenListBuilder<G> {
 /// The fields are private so suspended command state can retain the typed
 /// coordinate but cannot forge a cross-list or cross-generation position.
 #[derive(Debug)]
-pub struct TokenListCursor<G> {
-    list: TokenListId<G>,
+pub struct TokenListCursor {
+    list: TokenListId,
     offset: u32,
 }
 
-impl<G> Clone for TokenListCursor<G> {
+impl Clone for TokenListCursor {
     fn clone(&self) -> Self {
         Self {
             list: self.list.clone(),
@@ -344,9 +328,9 @@ impl<G> Clone for TokenListCursor<G> {
         }
     }
 }
-impl<G> TokenListCursor<G> {
+impl TokenListCursor {
     #[must_use]
-    pub fn list(&self) -> TokenListId<G> {
+    pub fn list(&self) -> TokenListId {
         self.list.clone()
     }
 
@@ -377,13 +361,13 @@ impl<G> TokenListCursor<G> {
         true
     }
 }
-impl<G> PartialEq for TokenListCursor<G> {
+impl PartialEq for TokenListCursor {
     fn eq(&self, other: &Self) -> bool {
         self.list == other.list && self.offset == other.offset
     }
 }
-impl<G> Eq for TokenListCursor<G> {}
-impl<G> core::hash::Hash for TokenListCursor<G> {
+impl Eq for TokenListCursor {}
+impl core::hash::Hash for TokenListCursor {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.list.hash(state);
         self.offset.hash(state);
@@ -391,11 +375,11 @@ impl<G> core::hash::Hash for TokenListCursor<G> {
 }
 
 /// Cheap owning sequential view of one sealed durable token list.
-pub struct TokenListView<G> {
-    list: TokenListId<G>,
+pub struct TokenListView {
+    list: TokenListId,
 }
 
-impl<G> Clone for TokenListView<G> {
+impl Clone for TokenListView {
     fn clone(&self) -> Self {
         Self {
             list: self.list.clone(),
@@ -403,7 +387,7 @@ impl<G> Clone for TokenListView<G> {
     }
 }
 
-impl<G> TokenListView<G> {
+impl TokenListView {
     #[must_use]
     pub fn len(&self) -> usize {
         self.list.words.len()
@@ -418,12 +402,12 @@ impl<G> TokenListView<G> {
     /// clone. Input uses this once while adapting a durable list to its
     /// uniform packed span handle.
     #[must_use]
-    pub fn into_id(self) -> TokenListId<G> {
+    pub fn into_id(self) -> TokenListId {
         self.list
     }
 
     #[must_use]
-    pub fn cursor(&self) -> TokenListCursor<G> {
+    pub fn cursor(&self) -> TokenListCursor {
         TokenListCursor {
             list: self.list.clone(),
             offset: 0,
@@ -431,7 +415,7 @@ impl<G> TokenListView<G> {
     }
 
     #[must_use]
-    pub fn iter(&self) -> TokenListWords<G> {
+    pub fn iter(&self) -> TokenListWords {
         TokenListWords {
             cursor: self.cursor(),
         }
@@ -446,20 +430,20 @@ impl<G> TokenListView<G> {
     }
 }
 
-impl<G> core::fmt::Debug for TokenListView<G> {
+impl core::fmt::Debug for TokenListView {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.debug_list().entries(self.iter()).finish()
     }
 }
 
-impl<G> PartialEq for TokenListView<G> {
+impl PartialEq for TokenListView {
     fn eq(&self, other: &Self) -> bool {
         self.len() == other.len() && self.iter().eq(other.iter())
     }
 }
-impl<G> Eq for TokenListView<G> {}
+impl Eq for TokenListView {}
 
-impl<G> core::hash::Hash for TokenListView<G> {
+impl core::hash::Hash for TokenListView {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.len().hash(state);
         for word in self.iter() {
@@ -469,11 +453,11 @@ impl<G> core::hash::Hash for TokenListView<G> {
 }
 
 /// Allocation-free owning iterator over a sealed durable token list.
-pub struct TokenListWords<G> {
-    cursor: TokenListCursor<G>,
+pub struct TokenListWords {
+    cursor: TokenListCursor,
 }
 
-impl<G> Clone for TokenListWords<G> {
+impl Clone for TokenListWords {
     fn clone(&self) -> Self {
         Self {
             cursor: self.cursor.clone(),
@@ -481,7 +465,7 @@ impl<G> Clone for TokenListWords<G> {
     }
 }
 
-impl<G> Iterator for TokenListWords<G> {
+impl Iterator for TokenListWords {
     type Item = TokenWord;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -493,11 +477,11 @@ impl<G> Iterator for TokenListWords<G> {
         (len, Some(len))
     }
 }
-impl<G> ExactSizeIterator for TokenListWords<G> {}
+impl ExactSizeIterator for TokenListWords {}
 
-impl<G> IntoIterator for TokenListView<G> {
+impl IntoIterator for TokenListView {
     type Item = TokenWord;
-    type IntoIter = TokenListWords<G>;
+    type IntoIter = TokenListWords;
 
     fn into_iter(self) -> Self::IntoIter {
         TokenListWords {
@@ -515,7 +499,7 @@ impl<G> IntoIterator for TokenListView<G> {
 /// words into their final shared allocation and immediately recycles the
 /// builder chain. The publisher retains one owner so node token coordinates
 /// remain valid until rollback removes their row or the generation retires.
-pub(crate) struct TokenListArena<G> {
+pub(crate) struct TokenListArena {
     owner: u32,
     next_serial: u32,
     next_publication_serial: u32,
@@ -530,7 +514,6 @@ pub(crate) struct TokenListArena<G> {
     staging: Vec<TokenWord>,
     accounting: MemoryAccounting,
     semantic_identity_enabled: bool,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
 struct PublishedTokenList {
@@ -548,15 +531,12 @@ impl Drop for PublishedTokenList {
     }
 }
 
-impl<G> TokenListArena<G> {
+impl TokenListArena {
     pub(crate) const fn cursor(&self) -> u32 {
         self.next_serial
     }
 
-    pub(super) fn new(
-        _token: ArenaToken<G, TokenListNamespace>,
-        accounting: MemoryAccounting,
-    ) -> Self {
+    pub(super) fn new(accounting: MemoryAccounting) -> Self {
         Self {
             owner: fresh_token_store_owner(),
             next_serial: 0,
@@ -570,7 +550,6 @@ impl<G> TokenListArena<G> {
             staging: Vec::new(),
             accounting,
             semantic_identity_enabled: false,
-            _brand: PhantomData,
         }
     }
 
@@ -579,7 +558,7 @@ impl<G> TokenListArena<G> {
     pub(crate) fn allocate(
         &mut self,
         words: &[TokenWord],
-    ) -> Result<TokenListId<G>, DurableAllocationError> {
+    ) -> Result<TokenListId, DurableAllocationError> {
         self.allocate_from_iter(words.iter().copied())
     }
 
@@ -591,7 +570,7 @@ impl<G> TokenListArena<G> {
     pub(crate) fn allocate_from_iter<Words>(
         &mut self,
         words: Words,
-    ) -> Result<TokenListId<G>, DurableAllocationError>
+    ) -> Result<TokenListId, DurableAllocationError>
     where
         Words: ExactSizeIterator<Item = TokenWord>,
     {
@@ -620,7 +599,7 @@ impl<G> TokenListArena<G> {
     pub(crate) fn install_format_rows(
         &mut self,
         rows: Vec<Vec<u32>>,
-    ) -> Result<Vec<TokenListId<G>>, DurableAllocationError> {
+    ) -> Result<Vec<TokenListId>, DurableAllocationError> {
         if self.next_serial != 0 || !self.published.is_empty() {
             return Err(DurableAllocationError::CapacityOverflow);
         }
@@ -709,7 +688,7 @@ impl<G> TokenListArena<G> {
 
     #[must_use]
     #[inline(always)]
-    pub(crate) fn get(&self, id: TokenListId<G>) -> TokenListView<G> {
+    pub(crate) fn get(&self, id: TokenListId) -> TokenListView {
         TokenListView { list: id }
     }
 
@@ -738,7 +717,7 @@ impl<G> TokenListArena<G> {
         Some(&published.words)
     }
 
-    pub(crate) fn node_key(&self, id: &TokenListId<G>) -> Option<crate::node::NodeTokenKey> {
+    pub(crate) fn node_key(&self, id: &TokenListId) -> Option<crate::node::NodeTokenKey> {
         let block_ordinal = id.format_index();
         let published = self.published.get(block_ordinal as usize)?;
         if !Rc::ptr_eq(&published.words, &id.words) {
@@ -759,7 +738,7 @@ impl<G> TokenListArena<G> {
 
     pub(crate) fn append_node_words_to_builder(
         &mut self,
-        builder: &TokenListBuilder<G>,
+        builder: &TokenListBuilder,
         key: crate::node::NodeTokenKey,
     ) -> Result<(), DurableAllocationError> {
         if key.is_empty() {
@@ -776,7 +755,7 @@ impl<G> TokenListArena<G> {
         Ok(())
     }
 
-    pub(crate) fn begin_builder(&mut self) -> Result<TokenListBuilder<G>, DurableAllocationError> {
+    pub(crate) fn begin_builder(&mut self) -> Result<TokenListBuilder, DurableAllocationError> {
         let slot = if let Some(slot) = self.free_builder_slots.pop() {
             slot
         } else {
@@ -801,11 +780,7 @@ impl<G> TokenListArena<G> {
             live: true,
             ..BuilderSlot::default()
         };
-        Ok(TokenListBuilder {
-            slot,
-            serial,
-            _brand: PhantomData,
-        })
+        Ok(TokenListBuilder { slot, serial })
     }
 
     /// Appends the final semantic word in O(1). Token origins deliberately do
@@ -813,7 +788,7 @@ impl<G> TokenListArena<G> {
     /// token lane from `TracedTokenWord` at emission and append it here.
     pub(crate) fn push_builder_word(
         &mut self,
-        builder: &TokenListBuilder<G>,
+        builder: &TokenListBuilder,
         word: TokenWord,
     ) -> Result<(), DurableAllocationError> {
         let slot = self.builder_slot(builder)?;
@@ -846,8 +821,8 @@ impl<G> TokenListArena<G> {
 
     pub(crate) fn seal_builder(
         &mut self,
-        builder: TokenListBuilder<G>,
-    ) -> Result<TokenListId<G>, DurableAllocationError> {
+        builder: TokenListBuilder,
+    ) -> Result<TokenListId, DurableAllocationError> {
         next_row(self.next_serial as usize)?;
         let slot = *self.builder_slot(&builder)?;
         let mut staging = std::mem::take(&mut self.staging);
@@ -868,7 +843,7 @@ impl<G> TokenListArena<G> {
     fn publish_words(
         &mut self,
         words: Rc<[TokenWord]>,
-    ) -> Result<TokenListId<G>, DurableAllocationError> {
+    ) -> Result<TokenListId, DurableAllocationError> {
         let serial = next_row(self.next_serial as usize)?;
         let publication_serial = self.next_publication_serial;
         self.next_publication_serial = self
@@ -913,7 +888,7 @@ impl<G> TokenListArena<G> {
 
     pub(crate) fn discard_builder(
         &mut self,
-        builder: TokenListBuilder<G>,
+        builder: TokenListBuilder,
     ) -> Result<(), DurableAllocationError> {
         self.release_builder_slot(builder, true)
     }
@@ -931,7 +906,7 @@ impl<G> TokenListArena<G> {
 
     fn builder_slot(
         &self,
-        builder: &TokenListBuilder<G>,
+        builder: &TokenListBuilder,
     ) -> Result<&BuilderSlot, DurableAllocationError> {
         self.builder_slots
             .get(builder.slot as usize)
@@ -941,7 +916,7 @@ impl<G> TokenListArena<G> {
 
     fn builder_slot_mut(
         &mut self,
-        builder: &TokenListBuilder<G>,
+        builder: &TokenListBuilder,
     ) -> Result<&mut BuilderSlot, DurableAllocationError> {
         self.builder_slots
             .get_mut(builder.slot as usize)
@@ -967,7 +942,7 @@ impl<G> TokenListArena<G> {
 
     fn release_builder_slot(
         &mut self,
-        builder: TokenListBuilder<G>,
+        builder: TokenListBuilder,
         release_chunks: bool,
     ) -> Result<(), DurableAllocationError> {
         let slot = self.builder_slot_mut(&builder)?;
@@ -994,37 +969,31 @@ impl<G> TokenListArena<G> {
 }
 
 /// Durable immutable glue specifications.
-pub(crate) struct GlueArena<G> {
+pub(crate) struct GlueArena {
     rows: Vec<GlueSpec>,
     semantic_identity_enabled: bool,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Clone for GlueArena<G> {
+impl Clone for GlueArena {
     fn clone(&self) -> Self {
         let mut rows = Vec::with_capacity(self.rows.len().saturating_add(64));
         rows.extend_from_slice(&self.rows);
         Self {
             rows,
             semantic_identity_enabled: self.semantic_identity_enabled,
-            _brand: PhantomData,
         }
     }
 }
 
-impl<G> GlueArena<G> {
-    pub(super) fn new(_token: ArenaToken<G, GlueNamespace>) -> Self {
+impl GlueArena {
+    pub(super) fn new() -> Self {
         Self {
             rows: Vec::new(),
             semantic_identity_enabled: false,
-            _brand: PhantomData,
         }
     }
 
-    pub(crate) fn allocate(
-        &mut self,
-        value: GlueSpec,
-    ) -> Result<GlueId<G>, DurableAllocationError> {
+    pub(crate) fn allocate(&mut self, value: GlueSpec) -> Result<GlueId, DurableAllocationError> {
         let row = next_row(self.rows.len())?;
         self.rows
             .try_reserve(1)
@@ -1070,7 +1039,7 @@ impl<G> GlueArena<G> {
 
     #[must_use]
     #[inline(always)]
-    pub(crate) fn get(&self, id: GlueId<G>) -> GlueSpec {
+    pub(crate) fn get(&self, id: GlueId) -> GlueSpec {
         self.rows[id.index()]
     }
 
@@ -1100,34 +1069,27 @@ impl<G> GlueArena<G> {
 }
 
 /// Durable generation-local provenance records.
-pub(crate) struct ProvenanceArena<G> {
+pub(crate) struct ProvenanceArena {
     rows: Vec<OriginRecord>,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Clone for ProvenanceArena<G> {
+impl Clone for ProvenanceArena {
     fn clone(&self) -> Self {
         let mut rows = Vec::with_capacity(self.rows.len().saturating_add(64));
         rows.extend_from_slice(&self.rows);
-        Self {
-            rows,
-            _brand: PhantomData,
-        }
+        Self { rows }
     }
 }
 
-impl<G> ProvenanceArena<G> {
-    pub(super) fn new(_token: ArenaToken<G, ProvenanceNamespace>) -> Self {
-        Self {
-            rows: Vec::new(),
-            _brand: PhantomData,
-        }
+impl ProvenanceArena {
+    pub(super) fn new() -> Self {
+        Self { rows: Vec::new() }
     }
 
     pub(crate) fn allocate(
         &mut self,
         value: OriginRecord,
-    ) -> Result<ProvenanceId<G>, DurableAllocationError> {
+    ) -> Result<ProvenanceId, DurableAllocationError> {
         let row = next_row(self.rows.len())?;
         self.rows
             .try_reserve(1)
@@ -1136,7 +1098,7 @@ impl<G> ProvenanceArena<G> {
         Ok(ProvenanceId::from_row(row))
     }
 
-    pub(crate) fn coordinate_at(&self, index: u32) -> Option<ProvenanceId<G>> {
+    pub(crate) fn coordinate_at(&self, index: u32) -> Option<ProvenanceId> {
         ((index as usize) < self.rows.len()).then(|| {
             ProvenanceId::from_origin_index(index).expect("live provenance index is nonzero")
         })
@@ -1156,7 +1118,7 @@ impl<G> ProvenanceArena<G> {
 
     #[must_use]
     #[inline(always)]
-    pub(crate) fn get(&self, id: ProvenanceId<G>) -> OriginRecord {
+    pub(crate) fn get(&self, id: ProvenanceId) -> OriginRecord {
         self.rows[id.index()]
     }
 

@@ -91,8 +91,8 @@ impl PackedDirection {
 ///
 /// `packed` is the finished box: §663 abbreviates its list and §198 shows the
 /// box itself.
-pub(crate) fn report_pack_diagnostics<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_pack_diagnostics(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     context: &PackDiagnosticContext,
     direction: PackedDirection,
@@ -115,8 +115,8 @@ pub(crate) fn report_pack_diagnostics<G>(
 
 /// e-TeX [33.649]'s LR anomaly report followed by TeX82 §663's common
 /// horizontal-box diagnostic tail.
-pub(crate) fn report_lr_problems<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn report_lr_problems(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     context: &PackDiagnosticContext,
     missing: usize,
@@ -145,8 +145,8 @@ pub(crate) fn report_lr_problems<G>(
     scope.end(true);
 }
 
-fn report_one<G>(
-    stores: &mut CommandContext<'_, G>,
+fn report_one(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     context: &PackDiagnosticContext,
     direction: PackedDirection,
@@ -254,8 +254,8 @@ fn origin_text(context: &PackDiagnosticContext) -> String {
 /// a discretionary's own pre-break and post-break text followed by skipping
 /// its replacement count. e-TeX 2.6's §175 change prints its L/R direction
 /// subtypes as `[]` instead of ordinary math `$` markers.
-fn short_display<G>(
-    stores: &CommandContext<'_, G>,
+fn short_display(
+    stores: &CommandContext<'_>,
     list: tex_state::page_node_arena::PageListId,
     list_layout: DiagnosticListLayout,
 ) -> String {
@@ -285,11 +285,7 @@ impl ShortDisplayRenderer {
     }
 
     #[cfg(test)]
-    pub(crate) fn render_nodes<G>(
-        &mut self,
-        stores: &CommandContext<'_, G>,
-        nodes: &[Node],
-    ) -> String {
+    pub(crate) fn render_nodes(&mut self, stores: &CommandContext<'_>, nodes: &[Node]) -> String {
         let mut out = String::new();
         append_short_display_nodes(
             stores,
@@ -301,9 +297,9 @@ impl ShortDisplayRenderer {
         out
     }
 
-    pub(crate) fn render_node_range<G>(
+    pub(crate) fn render_node_range(
         &mut self,
-        stores: &CommandContext<'_, G>,
+        stores: &CommandContext<'_>,
         nodes: tex_state::node_view::NodeCursor<'_>,
         range: core::ops::Range<usize>,
     ) -> String {
@@ -321,17 +317,17 @@ impl ShortDisplayRenderer {
     }
 
     #[cfg(test)]
-    fn render_list<G>(
+    fn render_list(
         &mut self,
-        stores: &CommandContext<'_, G>,
+        stores: &CommandContext<'_>,
         list: tex_state::page_node_arena::PageListId,
     ) -> String {
         self.render_list_with_layout(stores, list, DiagnosticListLayout::FrozenList)
     }
 
-    fn render_list_with_layout<G>(
+    fn render_list_with_layout(
         &mut self,
-        stores: &CommandContext<'_, G>,
+        stores: &CommandContext<'_>,
         list: tex_state::page_node_arena::PageListId,
         list_layout: DiagnosticListLayout,
     ) -> String {
@@ -341,8 +337,8 @@ impl ShortDisplayRenderer {
     }
 }
 
-fn append_short_display<G>(
-    stores: &CommandContext<'_, G>,
+fn append_short_display(
+    stores: &CommandContext<'_>,
     list: tex_state::page_node_arena::PageListId,
     list_layout: DiagnosticListLayout,
     font_in_short_display: &mut Option<u32>,
@@ -378,8 +374,8 @@ enum DiscReplacementLayout {
 }
 
 #[cfg(test)]
-fn append_short_display_nodes<G>(
-    stores: &CommandContext<'_, G>,
+fn append_short_display_nodes(
+    stores: &CommandContext<'_>,
     nodes: &[Node],
     disc_layout: DiscReplacementLayout,
     font_in_short_display: &mut Option<u32>,
@@ -396,8 +392,8 @@ fn append_short_display_nodes<G>(
     );
 }
 
-fn append_short_display_cursor<G>(
-    stores: &CommandContext<'_, G>,
+fn append_short_display_cursor(
+    stores: &CommandContext<'_>,
     nodes: tex_state::node_view::NodeCursor<'_>,
     start: usize,
     end: usize,
@@ -481,8 +477,8 @@ fn append_short_display_cursor<G>(
     }
 }
 
-fn append_short_char<G>(
-    stores: &CommandContext<'_, G>,
+fn append_short_char(
+    stores: &CommandContext<'_>,
     font: tex_state::ids::FontId,
     ch: char,
     font_in_short_display: &mut Option<u32>,

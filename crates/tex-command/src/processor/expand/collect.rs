@@ -8,11 +8,11 @@ use crate::{CommandError, CommandProcessor, DeliveryStatus};
 use tex_state::interner::Symbol;
 use tex_state::token::{Catcode, TracedTokenWord};
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     pub(crate) fn collect_unexpanded_replacement(
         &mut self,
         parameters: Option<(u8, Option<Symbol>)>,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
     ) -> Result<(), CommandError> {
         self.invalidate_delivery_freshness();
         let result = if self.is_observed() {
@@ -32,7 +32,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     fn consume_replacement_run(
         &mut self,
         macro_definition: bool,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
     ) -> Result<bool, CommandError> {
         let Some((writer, cursor)) = collector.replacement_run() else {
             return Ok(false);
@@ -60,7 +60,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     fn collect_unexpanded_words<const OBSERVED: bool>(
         &mut self,
         parameters: Option<(u8, Option<Symbol>)>,
-        collector: &mut TokenCollector<G>,
+        collector: &mut TokenCollector,
     ) -> Result<(), CommandError> {
         loop {
             if !OBSERVED {
@@ -140,9 +140,9 @@ impl<G> CommandProcessor<'_, '_, G> {
                 // Only illegal parameter recovery needs a backed-up command.
                 // A control-sequence meaning is retained from its single lookup;
                 // a literal's meaning is decoded lazily on this error branch.
-                let meaning: TokenMeaning<G> =
+                let meaning: TokenMeaning =
                     meaning.unwrap_or_else(|| processor.resolve_read(&word).0);
-                let mut command: HotCommand<G> = word.materialize(&meaning);
+                let mut command: HotCommand = word.materialize(&meaning);
                 command.set_alignment_adjustment(adjustment);
                 processor.admit_materialized_read(&word, &command);
                 processor.back_input_hot(command)

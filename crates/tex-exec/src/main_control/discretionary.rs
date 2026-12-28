@@ -2,13 +2,13 @@
 
 use super::*;
 
-impl<G> MainControl<G> {
+impl MainControl {
     /// Enters TeX82 §1117's live `disc_group` after the command processor has
     /// consumed only its opening brace.
     pub(super) fn begin_discretionary(
         &mut self,
         _opening: ScannedDiscretionaryOpening,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<ReplayStep, ExecError> {
         if matches!(
@@ -43,7 +43,7 @@ impl<G> MainControl<G> {
 
     pub(super) fn open_discretionary_part(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<(), ExecError> {
         // TeX82 §216 checks nest capacity before saving the current semantic
@@ -73,9 +73,9 @@ impl<G> MainControl<G> {
     /// brace or append the completed three-part node.
     pub(super) fn finish_discretionary_part(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         let mut level = {
             let mut context = stores.command_context().expect("live generation");
@@ -267,7 +267,7 @@ impl<G> MainControl<G> {
     pub(super) fn apply_discretionary_hyphen(
         &mut self,
         origin: OriginId,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<ReplayStep, ExecError> {
         if matches!(

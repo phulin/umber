@@ -707,8 +707,8 @@ fn register_format_tfm_resource(
     })
 }
 
-fn capture_loaded_projection<G>(
-    universe: &mut tex_state::Universe<G>,
+fn capture_loaded_projection(
+    universe: &mut tex_state::Universe,
     demand: &LoadedFormatProjectionDemand,
     completion: tex_exec::RootCompletionPolicy,
 ) -> Result<LoadedFormatProjection, FormatFixtureError> {
@@ -817,8 +817,8 @@ fn loaded_format_outputs(world: &tex_state::World) -> Vec<LoadedFormatOutput> {
         .collect()
 }
 
-fn push_detached_node_outline<G>(
-    universe: &tex_state::Universe<G>,
+fn push_detached_node_outline(
+    universe: &tex_state::Universe,
     root: tex_state::page_node_arena::PageListId,
     path: &mut Vec<usize>,
     depth: u8,
@@ -830,8 +830,8 @@ fn push_detached_node_outline<G>(
     push_detached_node_children(universe, list.nodes(), path, depth, output)
 }
 
-fn push_detached_node_children<G>(
-    universe: &tex_state::Universe<G>,
+fn push_detached_node_children(
+    universe: &tex_state::Universe,
     nodes: tex_state::node_view::NodeCursor<'_>,
     path: &mut Vec<usize>,
     depth: u8,
@@ -952,15 +952,15 @@ pub(crate) fn construct_format_in_worker(
 #[cfg(test)]
 struct NoCheckpoints;
 #[cfg(test)]
-impl<G> CheckpointSink<G> for NoCheckpoints {
+impl CheckpointSink for NoCheckpoints {
     fn wants_checkpoint(&self, _boundary: tex_exec::EngineBoundary) -> bool {
         false
     }
 
     fn checkpoint(
         &mut self,
-        _checkpoint: tex_exec::EngineCheckpoint<G>,
-        _universe: &tex_state::Universe<G>,
+        _checkpoint: tex_exec::EngineCheckpoint,
+        _universe: &tex_state::Universe,
     ) {
     }
 }
@@ -992,7 +992,7 @@ impl GuardCheckpoints {
     }
 }
 
-impl<G> CheckpointSink<G> for &GuardCheckpoints {
+impl CheckpointSink for &GuardCheckpoints {
     fn wants_checkpoint(&self, _boundary: tex_exec::EngineBoundary) -> bool {
         false
     }
@@ -1013,8 +1013,8 @@ impl<G> CheckpointSink<G> for &GuardCheckpoints {
 
     fn checkpoint(
         &mut self,
-        _checkpoint: tex_exec::EngineCheckpoint<G>,
-        _universe: &tex_state::Universe<G>,
+        _checkpoint: tex_exec::EngineCheckpoint,
+        _universe: &tex_state::Universe,
     ) {
     }
 }

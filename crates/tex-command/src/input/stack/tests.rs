@@ -5,7 +5,7 @@ use crate::input::{
     SourceRegistration, StoredReplayReason, TokenBehavior,
 };
 
-fn load_top_source_line<G>(state: &mut CommandState<G>) {
+fn load_top_source_line(state: &mut CommandState) {
     state
         .input
         .levels
@@ -26,7 +26,7 @@ fn retirement_receipt_is_copy_small_and_owns_no_replay_trace() {
 #[test]
 fn one_exhausted_token_level_retires_once_with_its_semantic_reason() {
     crate::test_harness::with_universe(|_universe| {
-        let mut state = CommandState::<()>::default();
+        let mut state = CommandState::default();
         let identity = state.push_token_level(
             PackedTokenSpanHandle::transient([]),
             TokenBehavior::Ordinary,
@@ -52,7 +52,7 @@ fn one_exhausted_token_level_retires_once_with_its_semantic_reason() {
 
 #[test]
 fn attempt_input_admission_rejects_a_mismatched_extent() {
-    let mut state = CommandState::<()>::default();
+    let mut state = CommandState::default();
     let list = state
         .attempt
         .profile_allocate_token_list([crate::test_harness::traced(tex_state::token::Token::Char {
@@ -77,7 +77,7 @@ fn attempt_input_admission_rejects_a_mismatched_extent() {
 #[test]
 fn retirement_rejects_a_stale_level_identity_before_mutation() {
     crate::test_harness::with_universe(|_universe| {
-        let mut state = CommandState::<()>::default();
+        let mut state = CommandState::default();
         let older = state.push_token_level(
             PackedTokenSpanHandle::transient([]),
             TokenBehavior::Ordinary,
@@ -140,7 +140,7 @@ fn canonical_push_keeps_runtime_maximum_across_root_rollback() {
 fn occupied_source_buffer_slots_stay_exact_at_deep_input_depth() {
     crate::test_harness::with_universe(|_universe| {
         const DEPTH: usize = 4_096;
-        let mut state = CommandState::<()>::default();
+        let mut state = CommandState::default();
         for _ in 0..DEPTH {
             let source = state
                 .register_source(SourceRegistration::new(
@@ -174,7 +174,7 @@ fn occupied_source_buffer_slots_stay_exact_at_deep_input_depth() {
 fn unicode_source_read_does_not_recount_the_loaded_line() {
     const SCALARS: usize = 8_192;
     let text = "λ".repeat(SCALARS);
-    let mut state = CommandState::<()>::new(crate::CommandProfile::unicode_extended(
+    let mut state = CommandState::new(crate::CommandProfile::unicode_extended(
         crate::CommandDialect::Tex82,
     ));
     let source = state
@@ -310,7 +310,7 @@ fn firmed_line_replacement_owner_survives_candidate_rollback() {
 #[test]
 fn source_retirement_returns_only_the_prepared_copy_boundary() {
     crate::test_harness::with_universe(|_universe| {
-        let mut state = CommandState::<()>::default();
+        let mut state = CommandState::default();
         let source = state
             .register_source(SourceRegistration::new(
                 RegisteredSourceKind::Generated,

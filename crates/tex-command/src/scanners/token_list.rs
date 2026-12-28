@@ -19,10 +19,10 @@ use crate::{AttemptTokenListId, CommandError, CommandProcessor, processor::Deliv
 /// e-TeX's 15-bit sparse-register bound. The token list is already frozen by
 /// the command-owned collector or copied from an internal token-list value.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ScannedTokenRegisterAssignment<G> {
+pub struct ScannedTokenRegisterAssignment {
     pub index: u16,
     pub tokens: Option<AttemptTokenListId>,
-    pub source: Option<tex_state::TokenListId<G>>,
+    pub source: Option<tex_state::TokenListId>,
 }
 
 /// A completed TeX token-parameter assignment operand.
@@ -31,19 +31,19 @@ pub struct ScannedTokenRegisterAssignment<G> {
 /// imply a nonempty list: §1226 copies a present source pointer even when its
 /// list is empty, while a newly scanned empty braced list becomes null.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ScannedTokenParameterAssignment<G> {
+pub struct ScannedTokenParameterAssignment {
     pub tokens: Option<AttemptTokenListId>,
-    pub source: Option<tex_state::TokenListId<G>>,
+    pub source: Option<tex_state::TokenListId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct ScannedTokenListRightHandSide<G> {
+struct ScannedTokenListRightHandSide {
     tokens: Option<AttemptTokenListId>,
-    source: Option<tex_state::TokenListId<G>>,
+    source: Option<tex_state::TokenListId>,
     pointer_present: bool,
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Scans the operand sequence of TeX82's `\toks` assignment.
     ///
     /// This follows TeX82 §§403/470's register scan, optional equals, and
@@ -54,7 +54,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub fn scan_token_register_assignment(
         &mut self,
         owner: Symbol,
-    ) -> Result<ScannedTokenRegisterAssignment<G>, CommandError> {
+    ) -> Result<ScannedTokenRegisterAssignment, CommandError> {
         let index = self.scan_profile_register_index()?;
         self.scan_optional_equals()?;
         let value = self.scan_token_list_right_hand_side(owner, false)?;
@@ -72,13 +72,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub fn scan_token_register_value(
         &mut self,
         owner: Symbol,
-    ) -> Result<
-        (
-            Option<AttemptTokenListId>,
-            Option<tex_state::TokenListId<G>>,
-        ),
-        CommandError,
-    > {
+    ) -> Result<(Option<AttemptTokenListId>, Option<tex_state::TokenListId>), CommandError> {
         self.scan_optional_equals()?;
         let value = self.scan_token_list_right_hand_side(owner, false)?;
         Ok((value.tokens, value.source))
@@ -103,7 +97,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         parameter: TokParam,
         owner: Symbol,
-    ) -> Result<ScannedTokenParameterAssignment<G>, CommandError> {
+    ) -> Result<ScannedTokenParameterAssignment, CommandError> {
         self.scan_optional_equals()?;
         let right_hand_side =
             self.scan_token_list_right_hand_side(owner, parameter == TokParam::OUTPUT)?;
@@ -120,7 +114,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         owner: Symbol,
         enclose_collected: bool,
-    ) -> Result<ScannedTokenListRightHandSide<G>, CommandError> {
+    ) -> Result<ScannedTokenListRightHandSide, CommandError> {
         let command = loop {
             let mut command = None;
             if self.request_expanded_token(&mut command)? != DeliveryStatus::Command {
@@ -262,7 +256,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         })
     }
 
-    fn token_register_rhs(&self, index: u16) -> ScannedTokenListRightHandSide<G> {
+    fn token_register_rhs(&self, index: u16) -> ScannedTokenListRightHandSide {
         let tokens = self
             .state
             .token_register(index)
@@ -275,7 +269,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 }
 
-fn static_meaning<G>(meaning: ResolvedMeaning<G>) -> Meaning {
+fn static_meaning(meaning: ResolvedMeaning) -> Meaning {
     match meaning {
         ResolvedMeaning::Static(meaning) => meaning,
         ResolvedMeaning::Macro { .. } => Meaning::Undefined,

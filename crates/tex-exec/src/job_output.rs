@@ -24,9 +24,9 @@ pub(crate) enum JobOutputOpenError {
 }
 
 impl JobOutput {
-    pub(crate) fn dvi_name<G>(
+    pub(crate) fn dvi_name(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         job_name: &str,
     ) -> Result<&str, JobOutputOpenError> {
         if self.dvi_name.is_none() {
@@ -42,9 +42,9 @@ impl JobOutput {
         Ok(self.dvi_name.as_deref().expect("DVI name was initialized"))
     }
 
-    pub(crate) fn open_log<G>(
+    pub(crate) fn open_log(
         &mut self,
-        stores: &mut Universe<G>,
+        stores: &mut Universe,
         job_name: &str,
     ) -> Result<&str, JobOutputOpenError> {
         if self.log_name.is_none() {
@@ -72,8 +72,8 @@ fn derived_name(job_name: &str, extension: &str) -> String {
     )
 }
 
-fn open_with_retry<G>(
-    stores: &mut Universe<G>,
+fn open_with_retry(
+    stores: &mut Universe,
     mut candidate: String,
     default_extension: &str,
     transcript: bool,

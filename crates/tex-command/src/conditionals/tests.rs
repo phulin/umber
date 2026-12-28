@@ -41,8 +41,8 @@ fn space() -> Token {
     }
 }
 
-fn install<G>(
-    universe: &mut tex_state::Universe<G>,
+fn install(
+    universe: &mut tex_state::Universe,
     name: &str,
     primitive: ExpandablePrimitive,
 ) -> Token {
@@ -57,7 +57,7 @@ fn install<G>(
     Token::Cs(symbol.symbol())
 }
 
-fn next_character<G>(processor: &mut CommandProcessor<'_, '_, G>) -> char {
+fn next_character(processor: &mut CommandProcessor<'_, '_>) -> char {
     let mut destination = None;
     assert_eq!(
         processor
@@ -74,7 +74,7 @@ fn next_character<G>(processor: &mut CommandProcessor<'_, '_, G>) -> char {
     }
 }
 
-fn assert_expanded_end<G>(processor: &mut CommandProcessor<'_, '_, G>) {
+fn assert_expanded_end(processor: &mut CommandProcessor<'_, '_>) {
     let mut destination = None;
     assert_eq!(
         processor
@@ -85,7 +85,7 @@ fn assert_expanded_end<G>(processor: &mut CommandProcessor<'_, '_, G>) {
     assert!(destination.is_none());
 }
 
-fn ifx_branch<G>(universe: &mut tex_state::Universe<G>, first: Token, second: Token) -> char {
+fn ifx_branch(universe: &mut tex_state::Universe, first: Token, second: Token) -> char {
     let if_x = install(universe, "ifx", ExpandablePrimitive::IfX);
     let otherwise = install(universe, "else", ExpandablePrimitive::Else);
     let fi = install(universe, "fi", ExpandablePrimitive::Fi);
@@ -316,7 +316,7 @@ fn skipped_macro_parameter_preserves_empty_and_forwarded_arguments() {
             ch: '}',
             cat: Catcode::EndGroup,
         };
-        let install_macro = |universe: &mut tex_state::Universe<_>, name, body: &[Token]| {
+        let install_macro = |universe: &mut tex_state::Universe, name, body: &[Token]| {
             let replacement = body
                 .iter()
                 .copied()
@@ -1107,8 +1107,8 @@ fn ifx_macro_equality_uses_flags_and_borrowed_token_content() {
     });
 }
 
-fn push_unless_boolean_cases<G>(
-    command: &mut CommandState<G>,
+fn push_unless_boolean_cases(
+    command: &mut CommandState,
     unless: Token,
     if_true: Token,
     if_false: Token,
@@ -1136,7 +1136,7 @@ fn push_unless_boolean_cases<G>(
     );
 }
 
-fn assert_unless_boolean_cases<G>(processor: &mut CommandProcessor<'_, '_, G>) {
+fn assert_unless_boolean_cases(processor: &mut CommandProcessor<'_, '_>) {
     assert_eq!(next_character(processor), 'T');
     let frame = processor
         .command
@@ -1215,8 +1215,8 @@ fn unless_inverts_boolean_conditions_and_restores_the_scanner_after_fi() {
     });
 }
 
-fn assert_unless_illegal_operand_recovers_to_relax_and_continues<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
+fn assert_unless_illegal_operand_recovers_to_relax_and_continues(
+    processor: &mut CommandProcessor<'_, '_>,
     relax: Token,
 ) {
     let mut destination = None;

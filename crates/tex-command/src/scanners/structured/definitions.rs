@@ -1,6 +1,6 @@
 use super::*;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Scans TeX's balanced general text through the canonical `scan_toks`
     /// collector. `expanded` controls its TeX82 expanded-collection mode.
     pub fn scan_balanced_text(
@@ -96,7 +96,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         &mut self,
         expanded: bool,
         global: bool,
-    ) -> Result<ScannedMacroDefinition<G>, CommandError> {
+    ) -> Result<ScannedMacroDefinition, CommandError> {
         let target = self.scan_definition_target()?;
         let scanned = self.scan_toks_buffers(ScanToksMode::MacroDefinitionFor {
             expanded,
@@ -128,7 +128,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub fn scan_let_assignment(
         &mut self,
         future: bool,
-    ) -> Result<(Symbol, ResolvedMeaning<G>), CommandError> {
+    ) -> Result<(Symbol, ResolvedMeaning), CommandError> {
         // §1221 inspects only each token's spelling and meaning, so every
         // operand stays in its compact delivery.
         let mut destination = None;
@@ -153,7 +153,7 @@ impl<G> CommandProcessor<'_, '_, G> {
             self.back_input_saved_hot(first)?;
             meaning
         } else {
-            let is_space = |command: &crate::command::HotCommand<G>| {
+            let is_space = |command: &crate::command::HotCommand| {
                 matches!(
                     command.static_meaning(),
                     Some(Meaning::CharToken {

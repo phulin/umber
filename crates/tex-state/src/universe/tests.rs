@@ -1891,7 +1891,7 @@ fn engine_boundary_hash_resolves_node_token_coordinates() {
             (left, right)
         };
 
-        let hash = |universe: &super::Universe<_>, key| {
+        let hash = |universe: &super::Universe, key| {
             universe.engine_boundary_hash(29, |hash| {
                 hash.nodes(&[Node::Mark {
                     class: 7,

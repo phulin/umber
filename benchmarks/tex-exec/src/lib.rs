@@ -19,7 +19,7 @@ pub const CHARACTER_DEPTH: i32 = 100;
 
 /// Installs the format-level category codes needed by the synthetic Plain
 /// workload without introducing a live template or compatibility Universe.
-pub fn prepare_plain_catcodes<G>(stores: &mut tex_state::Universe<G>) {
+pub fn prepare_plain_catcodes(stores: &mut tex_state::Universe) {
     let mut context = stores.command_context().expect("fresh benchmark admission");
     for (character, catcode) in [
         ('{', tex_state::token::Catcode::BeginGroup),

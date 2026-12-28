@@ -28,7 +28,7 @@ fn run_fixture(words: usize) {
         .expect("benchmark universe");
 }
 
-fn run_in_universe<G>(universe: &mut Universe<G>, words: usize) {
+fn run_in_universe(universe: &mut Universe, words: usize) {
     let relax = TokenWord::pack(Token::frozen_relax());
     let prefix = vec![
         relax;

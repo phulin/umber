@@ -25,7 +25,7 @@ pub trait TokenDisplayState {
     fn display_escape_char(&self) -> i32;
 }
 
-impl<G> TokenDisplayState for Universe<G> {
+impl TokenDisplayState for Universe {
     fn display_resolve(&self, symbol: crate::interner::Symbol) -> Option<&str> {
         self.resolve(symbol)
     }
@@ -50,30 +50,26 @@ impl<G> TokenDisplayState for Universe<G> {
     }
 }
 
-pub(crate) trait MeaningDisplayState<G>: TokenDisplayState {
+pub(crate) trait MeaningDisplayState: TokenDisplayState {
     fn display_active_character_symbol(&self, ch: char) -> Option<crate::interner::Symbol>;
-    fn display_meaning(&self, symbol: crate::interner::Symbol) -> Option<ResolvedMeaning<G>>;
-    fn display_macro_words(&self, definition: DefinitionRef<G>)
-    -> (Vec<TokenWord>, Vec<TokenWord>);
+    fn display_meaning(&self, symbol: crate::interner::Symbol) -> Option<ResolvedMeaning>;
+    fn display_macro_words(&self, definition: DefinitionRef) -> (Vec<TokenWord>, Vec<TokenWord>);
     fn display_font_name(&self, font: crate::ids::FontId) -> String;
     fn display_primitive_name(&self, meaning: Meaning) -> Option<&str>;
     fn display_symbol_name(&self, symbol: crate::interner::Symbol) -> Option<&str>;
 }
 
-impl<G> MeaningDisplayState<G> for Universe<G> {
+impl MeaningDisplayState for Universe {
     fn display_active_character_symbol(&self, ch: char) -> Option<crate::interner::Symbol> {
         self.active_character_symbol(ch)
             .map(|symbol| symbol.symbol())
     }
 
-    fn display_meaning(&self, symbol: crate::interner::Symbol) -> Option<ResolvedMeaning<G>> {
+    fn display_meaning(&self, symbol: crate::interner::Symbol) -> Option<ResolvedMeaning> {
         self.meaning(symbol).ok()
     }
 
-    fn display_macro_words(
-        &self,
-        definition: DefinitionRef<G>,
-    ) -> (Vec<TokenWord>, Vec<TokenWord>) {
+    fn display_macro_words(&self, definition: DefinitionRef) -> (Vec<TokenWord>, Vec<TokenWord>) {
         let admitted = self.admitted().expect("live universe");
         let definition = admitted.definition(definition);
         (
@@ -95,19 +91,16 @@ impl<G> MeaningDisplayState<G> for Universe<G> {
     }
 }
 
-impl<G> MeaningDisplayState<G> for CommandContext<'_, G> {
+impl MeaningDisplayState for CommandContext<'_> {
     fn display_active_character_symbol(&self, ch: char) -> Option<crate::interner::Symbol> {
         self.active_character_symbol(ch)
     }
 
-    fn display_meaning(&self, symbol: crate::interner::Symbol) -> Option<ResolvedMeaning<G>> {
+    fn display_meaning(&self, symbol: crate::interner::Symbol) -> Option<ResolvedMeaning> {
         Some(self.meaning(symbol))
     }
 
-    fn display_macro_words(
-        &self,
-        definition: DefinitionRef<G>,
-    ) -> (Vec<TokenWord>, Vec<TokenWord>) {
+    fn display_macro_words(&self, definition: DefinitionRef) -> (Vec<TokenWord>, Vec<TokenWord>) {
         let definition = self.definition(definition);
         (
             definition.parameter_text().to_vec(),
@@ -130,11 +123,11 @@ impl<G> MeaningDisplayState<G> for CommandContext<'_, G> {
 
 /// Renders the meaning TeX82's `\meaning` and `\show` expose for one token.
 #[must_use]
-pub fn meaning_text<G>(stores: &Universe<G>, token: Token) -> String {
+pub fn meaning_text(stores: &Universe, token: Token) -> String {
     meaning_text_with(stores, token)
 }
 
-pub(crate) fn meaning_text_with<G, S: MeaningDisplayState<G> + ?Sized>(
+pub(crate) fn meaning_text_with<S: MeaningDisplayState + ?Sized>(
     stores: &S,
     token: Token,
 ) -> String {
@@ -225,11 +218,11 @@ pub(crate) fn meaning_text_with<G, S: MeaningDisplayState<G> + ?Sized>(
 
 /// TeX82 §252's `show_eqtb` meaning text, bounded like `show_token_list`.
 #[must_use]
-pub fn bounded_meaning_text<G>(stores: &Universe<G>, token: Token, breadth: usize) -> String {
+pub fn bounded_meaning_text(stores: &Universe, token: Token, breadth: usize) -> String {
     bounded_meaning_text_with(stores, token, breadth)
 }
 
-pub(crate) fn bounded_meaning_text_with<G, S: MeaningDisplayState<G> + ?Sized>(
+pub(crate) fn bounded_meaning_text_with<S: MeaningDisplayState + ?Sized>(
     stores: &S,
     token: Token,
     breadth: usize,

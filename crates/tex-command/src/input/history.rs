@@ -111,12 +111,12 @@ enum SourceOwnerTransition {
 }
 
 impl SourceOwnerTransition {
-    fn apply<G>(
+    fn apply(
         self,
-        source: &SourceLevel<G>,
-        slot: &mut SourceSlot<G>,
+        source: &SourceLevel,
+        slot: &mut SourceSlot,
         retain_inverse: bool,
-    ) -> Option<SourceLevelExecutionState<G>> {
+    ) -> Option<SourceLevelExecutionState> {
         match (self, retain_inverse) {
             (Self::Cursor, true) => Some(SourceLevelExecutionState::cursor(source, slot)),
             (Self::EveryEof, true) => Some(SourceLevelExecutionState::every_eof(source, slot)),
@@ -145,9 +145,9 @@ impl SourceOwnerTransition {
     }
 }
 
-pub(crate) struct ResidentSourceTop<'a, G> {
-    pub(crate) source: &'a mut SourceLevel<G>,
-    pub(crate) slot: &'a mut SourceSlot<G>,
+pub(crate) struct ResidentSourceTop<'a> {
+    pub(crate) source: &'a mut SourceLevel,
+    pub(crate) slot: &'a mut SourceSlot,
 }
 
 pub(crate) enum ResidentSourceAdvance {
@@ -229,7 +229,7 @@ impl BorrowedSourceCharacterRun<'_> {
     }
 }
 
-impl<G> ResidentSourceTop<'_, G> {
+impl ResidentSourceTop<'_> {
     /// File position remembered by the §342 diagnostic observer. Terminal
     /// and `\read` levels have `name<=17`, so they leave its prior site alone.
     pub(crate) fn diagnostic_location(
@@ -332,9 +332,9 @@ impl<G> ResidentSourceTop<'_, G> {
     #[inline(always)]
     pub(crate) fn advance_character_run<E>(
         &mut self,
-        state: &mut tex_state::CommandContext<'_, G>,
+        state: &mut tex_state::CommandContext<'_>,
         mut consume: impl FnMut(
-            &mut tex_state::CommandContext<'_, G>,
+            &mut tex_state::CommandContext<'_>,
             char,
             tex_state::token::OriginId,
         ) -> Result<bool, E>,
@@ -417,7 +417,7 @@ impl<G> ResidentSourceTop<'_, G> {
         &mut self,
         profile: crate::CommandProfile,
         force_eof: bool,
-        state: &mut tex_state::CommandContext<'_, G>,
+        state: &mut tex_state::CommandContext<'_>,
         create_control_sequences: bool,
     ) -> Result<ResidentSourceAdvance, ()> {
         record_source_lex_slot_borrow();
@@ -541,7 +541,7 @@ fn record_source_owner_slot_lookup() {
 /// Source owners and displaced rows live in generation-checked reusable slabs;
 /// the journal retains only their compact handles. Token and macro-argument
 /// frame state is copy-small and remains inline.
-pub(crate) enum InputUndo<G> {
+pub(crate) enum InputUndo {
     Inline {
         index: u32,
         state: InputLevelInlineState,
@@ -553,7 +553,6 @@ pub(crate) enum InputUndo<G> {
     SourceOwner {
         index: u32,
         payload: PayloadHandle,
-        generation: core::marker::PhantomData<fn() -> G>,
     },
     /// An editor-root backing substitution. Keeping this distinct from a
     /// complete owner capture lets an exposure boundary retain the row's
@@ -561,7 +560,6 @@ pub(crate) enum InputUndo<G> {
     PhysicalBacking {
         index: u32,
         payload: PayloadHandle,
-        generation: core::marker::PhantomData<fn() -> G>,
     },
     /// One active external-source scalar changed by editor-root rebinding.
     /// This remains separate from exposed-row cursor capture so a later
@@ -693,14 +691,14 @@ struct InputStackFork {
 /// Stable rows cover sources, stored spans, and direct macro-argument ranges.
 /// All mutable execution state, cold source-owner swaps, row replacement, and
 /// lifecycle changes share the single ordered [`InputUndo`] journal.
-pub(crate) struct InputStack<G> {
-    pub(crate) rows: Vec<InputLevel<G>>,
+pub(crate) struct InputStack {
+    pub(crate) rows: Vec<InputLevel>,
     pub(crate) top: usize,
-    pub(crate) undo: PackedJournal<InputUndo<G>, INPUT_UNDO_RECORDS_PER_CHUNK>,
-    displaced_rows: PayloadSlab<InputLevel<G>>,
+    pub(crate) undo: PackedJournal<InputUndo, INPUT_UNDO_RECORDS_PER_CHUNK>,
+    displaced_rows: PayloadSlab<InputLevel>,
     pub(crate) source_lex_states: PayloadSlab<SourceLexExecutionState>,
-    source_owner_states: PayloadSlab<SourceLevelExecutionState<G>>,
-    pub(crate) source_slots: PayloadSlab<SourceSlot<G>>,
+    source_owner_states: PayloadSlab<SourceLevelExecutionState>,
+    pub(crate) source_slots: PayloadSlab<SourceSlot>,
     occupied_source_buffer_slots: usize,
     active_macro_bodies: usize,
     active_macro_parameters: usize,
@@ -714,7 +712,7 @@ pub(crate) struct InputStack<G> {
     pub(crate) cursor_mutations: InputCursorMutationCounters,
 }
 
-impl<G> Default for InputStack<G> {
+impl Default for InputStack {
     fn default() -> Self {
         Self {
             rows: Vec::new(),
@@ -739,7 +737,7 @@ impl<G> Default for InputStack<G> {
     }
 }
 
-impl<G: core::fmt::Debug> core::fmt::Debug for InputStack<G> {
+impl core::fmt::Debug for InputStack {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_struct("InputStack")
@@ -749,7 +747,7 @@ impl<G: core::fmt::Debug> core::fmt::Debug for InputStack<G> {
     }
 }
 
-impl<G: PartialEq> PartialEq for InputStack<G> {
+impl PartialEq for InputStack {
     fn eq(&self, other: &Self) -> bool {
         self.as_slice().len() == other.as_slice().len()
             && self
@@ -767,9 +765,9 @@ impl<G: PartialEq> PartialEq for InputStack<G> {
     }
 }
 
-impl<G: Eq> Eq for InputStack<G> {}
+impl Eq for InputStack {}
 
-impl<G: Hash> Hash for InputStack<G> {
+impl Hash for InputStack {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_slice().len().hash(state);
         for level in self.as_slice() {
@@ -781,17 +779,17 @@ impl<G: Hash> Hash for InputStack<G> {
     }
 }
 
-impl<G> Deref for InputStack<G> {
-    type Target = [InputLevel<G>];
+impl Deref for InputStack {
+    type Target = [InputLevel];
 
     fn deref(&self) -> &Self::Target {
         self.as_slice()
     }
 }
 
-impl<G, I> Index<I> for InputStack<G>
+impl<I> Index<I> for InputStack
 where
-    I: SliceIndex<[InputLevel<G>]>,
+    I: SliceIndex<[InputLevel]>,
 {
     type Output = I::Output;
 
@@ -800,16 +798,16 @@ where
     }
 }
 
-impl<'a, G> IntoIterator for &'a InputStack<G> {
-    type Item = &'a InputLevel<G>;
-    type IntoIter = core::slice::Iter<'a, InputLevel<G>>;
+impl<'a> IntoIterator for &'a InputStack {
+    type Item = &'a InputLevel;
+    type IntoIter = core::slice::Iter<'a, InputLevel>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
 }
 
-impl<G> InputStack<G> {
+impl InputStack {
     pub(crate) const fn active_macro_parameters(&self) -> usize {
         self.active_macro_parameters
     }
@@ -818,7 +816,7 @@ impl<G> InputStack<G> {
         self.active_macro_bodies
     }
 
-    pub(crate) fn push_macro_body(&mut self, value: InputLevel<G>, parameter_count: usize) {
+    pub(crate) fn push_macro_body(&mut self, value: InputLevel, parameter_count: usize) {
         debug_assert!(matches!(
             value,
             InputLevel::Resident(super::ResidentTokenRow {
@@ -953,29 +951,28 @@ impl<G> InputStack<G> {
         }
     }
 
-    pub(crate) fn push_source(&mut self, frame: super::PackedInputFrame, slot: SourceSlot<G>) {
+    pub(crate) fn push_source(&mut self, frame: super::PackedInputFrame, slot: SourceSlot) {
         self.source_slots.warm_first_page();
         let slot = SourceSlotKey::new(self.source_slots.insert(slot));
         self.push_row(InputLevel::Source(SourceLevel {
             frame,
             slot,
-            generation: core::marker::PhantomData,
             rollback: RowRollbackMarker::default(),
         }));
     }
 
-    pub(crate) fn source_slot(&self, key: SourceSlotKey) -> &SourceSlot<G> {
+    pub(crate) fn source_slot(&self, key: SourceSlotKey) -> &SourceSlot {
         record_source_owner_slot_lookup();
         self.source_slots
             .value(key.0)
             .expect("source row names its live ABA-checked slot")
     }
 
-    pub(crate) fn source_level_slot(&self, source: &SourceLevel<G>) -> &SourceSlot<G> {
+    pub(crate) fn source_level_slot(&self, source: &SourceLevel) -> &SourceSlot {
         self.source_slot(source.slot)
     }
 
-    pub(crate) fn top_source(&self) -> Option<(&SourceLevel<G>, &SourceSlot<G>)> {
+    pub(crate) fn top_source(&self) -> Option<(&SourceLevel, &SourceSlot)> {
         let InputLevel::Source(source) = self.rows.get(self.top.checked_sub(1)?)? else {
             return None;
         };
@@ -1028,7 +1025,6 @@ impl<G> InputStack<G> {
             self.undo.append(InputUndo::PhysicalBacking {
                 index: u32::try_from(index).expect("input row index fits u32"),
                 payload,
-                generation: core::marker::PhantomData,
             });
         }
         for index in 0..self.top {
@@ -1074,7 +1070,7 @@ impl<G> InputStack<G> {
     /// [`Self::mutate_top_source`] so buffer occupancy is updated once.
     pub(crate) fn mutate_top_source_lex<R>(
         &mut self,
-        mutate: impl FnOnce(&mut SourceLevel<G>, &mut SourceSlot<G>) -> R,
+        mutate: impl FnOnce(&mut SourceLevel, &mut SourceSlot) -> R,
     ) -> Option<R> {
         let index = self.top.checked_sub(1)?;
         let (rows, slots) = (&mut self.rows, &mut self.source_slots);
@@ -1102,7 +1098,7 @@ pub(crate) struct ResidentRun {
     pub(crate) at_transition: bool,
 }
 
-impl<G> crate::CommandState<G> {
+impl crate::CommandState {
     /// Consumes the ordinary prefix of the active macro-body or argument span
     /// directly into a macro-argument writer or an open definition.
     ///
@@ -1113,9 +1109,9 @@ impl<G> crate::CommandState<G> {
     /// whole admitted physical span rather than once per ordinary token.
     pub(crate) fn consume_plain_resident_run(
         &mut self,
-        writer: &mut impl crate::execution_scratch::PlainRunSink<G>,
+        writer: &mut impl crate::execution_scratch::PlainRunSink,
         fuel: &mut crate::fuel::CommandFuel,
-        mut admission: crate::execution_scratch::ArgumentRunAdmission<'_, '_, G>,
+        mut admission: crate::execution_scratch::ArgumentRunAdmission<'_, '_>,
     ) -> Result<ResidentRun, crate::CommandError> {
         let Some(resident_index) = self.roots.input.levels.top.checked_sub(1) else {
             return Ok(ResidentRun::default());
@@ -1271,7 +1267,7 @@ impl<G> crate::CommandState<G> {
     pub(crate) fn push_resident_parameter_cursor(
         &mut self,
         slot: u8,
-        arguments: Option<crate::execution_scratch::ArgumentSetId<G>>,
+        arguments: Option<crate::execution_scratch::ArgumentSetId>,
         active_source: Option<tex_state::packed_input::SourceContext>,
         observer: &mut Option<&mut dyn CommandObserver>,
     ) -> Result<(), ()> {
@@ -1506,7 +1502,7 @@ pub(crate) fn observed_retirement_reason(
     }
 }
 
-impl<G> InputStack<G> {
+impl InputStack {
     #[cfg(any(test, feature = "profiling"))]
     pub(crate) fn set_top_token_retirement(
         &mut self,
@@ -1597,7 +1593,7 @@ impl<G> InputStack<G> {
         self.set_top_token_retirement(retirement)
     }
 
-    pub(crate) fn push(&mut self, value: InputLevel<G>) {
+    pub(crate) fn push(&mut self, value: InputLevel) {
         assert!(
             !matches!(value, InputLevel::Source(_)),
             "source rows are admitted with their sole owner slot"
@@ -1605,7 +1601,7 @@ impl<G> InputStack<G> {
         self.push_row(value);
     }
 
-    fn push_row(&mut self, mut value: InputLevel<G>) {
+    fn push_row(&mut self, mut value: InputLevel) {
         self.row_admissions = self.row_admissions.saturating_add(1);
         value
             .rollback_marker_mut()
@@ -1640,7 +1636,7 @@ impl<G> InputStack<G> {
 
     pub(crate) fn pop_project<R>(
         &mut self,
-        project: impl FnOnce(&InputLevel<G>, Option<&SourceSlot<G>>) -> R,
+        project: impl FnOnce(&InputLevel, Option<&SourceSlot>) -> R,
     ) -> Option<R> {
         let index = self.top.checked_sub(1)?;
         let source = match &self.rows[index] {
@@ -1679,21 +1675,21 @@ impl<G> InputStack<G> {
         self.capture_exposed_top();
     }
 
-    pub(super) fn resident_at(&self, index: usize) -> &InputLevel<G> {
+    pub(super) fn resident_at(&self, index: usize) -> &InputLevel {
         debug_assert_eq!(index.checked_add(1), Some(self.top));
         &self.rows[index]
     }
 
     pub(crate) fn mutate_top_source_cursor<R>(
         &mut self,
-        mutate: impl FnOnce(&mut SourceLevel<G>, &mut SourceSlot<G>) -> R,
+        mutate: impl FnOnce(&mut SourceLevel, &mut SourceSlot) -> R,
     ) -> Option<R> {
         self.mutate_top_source(SourceOwnerTransition::Cursor, mutate)
     }
 
     pub(crate) fn mutate_top_source_every_eof<R>(
         &mut self,
-        mutate: impl FnOnce(&mut SourceLevel<G>, &mut SourceSlot<G>) -> R,
+        mutate: impl FnOnce(&mut SourceLevel, &mut SourceSlot) -> R,
     ) -> Option<R> {
         self.mutate_top_source(SourceOwnerTransition::EveryEof, mutate)
     }
@@ -1701,7 +1697,7 @@ impl<G> InputStack<G> {
     pub(crate) fn mutate_top_source_backing<R>(
         &mut self,
         replacement: super::RegisteredSource,
-        mutate: impl FnOnce(&mut SourceLevel<G>, &mut SourceSlot<G>) -> R,
+        mutate: impl FnOnce(&mut SourceLevel, &mut SourceSlot) -> R,
     ) -> Option<R> {
         self.mutate_top_source(SourceOwnerTransition::Backing(replacement), mutate)
     }
@@ -1716,7 +1712,7 @@ impl<G> InputStack<G> {
     fn mutate_top_source<R>(
         &mut self,
         transition: SourceOwnerTransition,
-        mutate: impl FnOnce(&mut SourceLevel<G>, &mut SourceSlot<G>) -> R,
+        mutate: impl FnOnce(&mut SourceLevel, &mut SourceSlot) -> R,
     ) -> Option<R> {
         let index = self.top.checked_sub(1)?;
         if !matches!(self.rows[index], InputLevel::Source(_)) {
@@ -1760,7 +1756,6 @@ impl<G> InputStack<G> {
             self.undo.append(InputUndo::SourceOwner {
                 index: u32::try_from(index).expect("input row index fits u32"),
                 payload,
-                generation: core::marker::PhantomData,
             });
             self.rows[index]
                 .rollback_marker_mut()
@@ -1951,7 +1946,7 @@ impl<G> InputStack<G> {
         self.begin_interval();
     }
 
-    pub(crate) fn as_slice(&self) -> &[InputLevel<G>] {
+    pub(crate) fn as_slice(&self) -> &[InputLevel] {
         &self.rows[..self.top]
     }
 
@@ -1975,7 +1970,7 @@ impl<G> InputStack<G> {
             .saturating_add(
                 self.rows
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<InputLevel<G>>()),
+                    .saturating_mul(std::mem::size_of::<InputLevel>()),
             )
             .saturating_add(self.undo.retained_bytes())
             .saturating_add(self.displaced_rows.retained_bytes())
@@ -2159,16 +2154,16 @@ impl<G> InputStack<G> {
     }
 }
 
-type InputUndoState<'a, G> = (
-    &'a mut Vec<InputLevel<G>>,
-    &'a mut PayloadSlab<InputLevel<G>>,
+type InputUndoState<'a> = (
+    &'a mut Vec<InputLevel>,
+    &'a mut PayloadSlab<InputLevel>,
     &'a mut PayloadSlab<SourceLexExecutionState>,
-    &'a mut PayloadSlab<SourceLevelExecutionState<G>>,
-    &'a mut PayloadSlab<SourceSlot<G>>,
+    &'a mut PayloadSlab<SourceLevelExecutionState>,
+    &'a mut PayloadSlab<SourceSlot>,
 );
 
-impl<G> InputUndo<G> {
-    fn swap(&mut self, state: &mut InputUndoState<'_, G>) {
+impl InputUndo {
+    fn swap(&mut self, state: &mut InputUndoState<'_>) {
         let (rows, displaced, source_lex, source_owners, source_slots) = state;
         match self {
             Self::Inline { index, state } => {
@@ -2218,10 +2213,10 @@ impl<G> InputUndo<G> {
 
     fn release(
         self,
-        displaced: &mut PayloadSlab<InputLevel<G>>,
+        displaced: &mut PayloadSlab<InputLevel>,
         source_lex: &mut PayloadSlab<SourceLexExecutionState>,
-        source_owners: &mut PayloadSlab<SourceLevelExecutionState<G>>,
-        source_slots: &mut PayloadSlab<SourceSlot<G>>,
+        source_owners: &mut PayloadSlab<SourceLevelExecutionState>,
+        source_slots: &mut PayloadSlab<SourceSlot>,
     ) {
         match self {
             Self::Replacement { payload, .. } => {

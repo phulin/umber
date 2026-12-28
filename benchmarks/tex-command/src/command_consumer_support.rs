@@ -12,14 +12,14 @@ use super::fixtures::{
 use super::{ProfileHooks, Receipt, StructuralDelta, StructuralSnapshot, TextConsumer};
 
 const INVALID_COMMAND_CHECKSUM: u64 = 0xDEAD_C001;
-pub(super) fn prepare_command<G>(
-    universe: &mut Universe<G>,
+pub(super) fn prepare_command(
+    universe: &mut Universe,
     kind: WorkloadKind,
     storage: Storage,
     operations: usize,
     text_chars: usize,
     body_words: usize,
-) -> CommandState<G> {
+) -> CommandState {
     let mut command = CommandState::default();
     match storage {
         Storage::Source => {
@@ -34,8 +34,8 @@ pub(super) fn prepare_command<G>(
     command
 }
 
-pub(super) fn main_step<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
+pub(super) fn main_step(
+    processor: &mut CommandProcessor<'_, '_>,
     consumer: &mut TextConsumer,
 ) -> bool {
     let mut destination = None;
@@ -45,10 +45,10 @@ pub(super) fn main_step<G>(
     status == DeliveryStatus::CharacterRun && destination.is_none()
 }
 
-pub(super) fn record_command<G>(
+pub(super) fn record_command(
     evidence: &mut Evidence,
     status: DeliveryStatus,
-    destination: Option<tex_command::CurrentCommand<G>>,
+    destination: Option<tex_command::CurrentCommand>,
 ) -> bool {
     if status != DeliveryStatus::Command {
         evidence.count = evidence.count.saturating_add(1);
@@ -75,9 +75,9 @@ pub(super) fn record_command<G>(
     }
 }
 
-pub(super) fn assert_main_end<G>(
-    universe: &mut Universe<G>,
-    command: &mut CommandState<G>,
+pub(super) fn assert_main_end(
+    universe: &mut Universe,
+    command: &mut CommandState,
     fuel: &mut CommandFuelLedger,
 ) {
     let mut capabilities = CommandHostCapabilities::default();
@@ -94,7 +94,7 @@ pub(super) fn assert_main_end<G>(
     assert_main_end_with_processor(&mut processor);
 }
 
-pub(super) fn assert_main_end_with_processor<G>(processor: &mut CommandProcessor<'_, '_, G>) {
+pub(super) fn assert_main_end_with_processor(processor: &mut CommandProcessor<'_, '_>) {
     let mut destination = None;
     let status = processor
         .main_loop_source_step_into(&mut destination, &mut TextConsumer::new(1))
@@ -103,7 +103,7 @@ pub(super) fn assert_main_end_with_processor<G>(processor: &mut CommandProcessor
     assert!(destination.is_none());
 }
 
-pub(super) fn assert_raw_end<G>(processor: &mut CommandProcessor<'_, '_, G>) {
+pub(super) fn assert_raw_end(processor: &mut CommandProcessor<'_, '_>) {
     let mut destination = None;
     let status = processor
         .get_next_into(&mut destination)
@@ -112,9 +112,9 @@ pub(super) fn assert_raw_end<G>(processor: &mut CommandProcessor<'_, '_, G>) {
     assert!(destination.is_none());
 }
 
-pub(super) fn assert_expanded_end<G>(
-    universe: &mut Universe<G>,
-    command: &mut CommandState<G>,
+pub(super) fn assert_expanded_end(
+    universe: &mut Universe,
+    command: &mut CommandState,
     fuel: &mut CommandFuelLedger,
 ) {
     let mut capabilities = CommandHostCapabilities::default();
@@ -133,7 +133,7 @@ pub(super) fn assert_expanded_end<G>(
     assert_expanded_end_in_processor(&mut processor);
 }
 
-pub(super) fn assert_expanded_end_in_processor<G>(processor: &mut CommandProcessor<'_, '_, G>) {
+pub(super) fn assert_expanded_end_in_processor(processor: &mut CommandProcessor<'_, '_>) {
     let mut destination = None;
     let status = processor
         .get_x_token_into(&mut destination)

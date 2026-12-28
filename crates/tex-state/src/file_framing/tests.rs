@@ -4,17 +4,12 @@ use super::*;
 use crate::interner::InternerBudget;
 use crate::world::{EffectRecord, PrintSink};
 
-fn with_test_universe<R>(
-    use_universe: impl for<'id> FnOnce(&mut crate::Universe<crate::GenerationBrand<'id>>) -> R,
-) -> R {
+fn with_test_universe<R>(use_universe: impl FnOnce(&mut crate::Universe) -> R) -> R {
     let budget = InternerBudget::new(16, 16, 256).expect("budget");
     crate::with_universe(budget, use_universe).expect("fresh universe")
 }
 
-fn channel_text<G>(
-    universe: &crate::Universe<G>,
-    matches_sink: impl Fn(PrintSink) -> bool,
-) -> String {
+fn channel_text(universe: &crate::Universe, matches_sink: impl Fn(PrintSink) -> bool) -> String {
     universe
         .world()
         .effect_records()
@@ -26,13 +21,13 @@ fn channel_text<G>(
         .collect()
 }
 
-fn terminal_text<G>(universe: &crate::Universe<G>) -> String {
+fn terminal_text(universe: &crate::Universe) -> String {
     channel_text(universe, |sink| {
         matches!(sink, PrintSink::Terminal | PrintSink::TerminalAndLog)
     })
 }
 
-fn log_text<G>(universe: &crate::Universe<G>) -> String {
+fn log_text(universe: &crate::Universe) -> String {
     channel_text(universe, |sink| {
         matches!(sink, PrintSink::Log | PrintSink::TerminalAndLog)
     })

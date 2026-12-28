@@ -11,7 +11,7 @@ use crate::observation::{
 
 use super::CommandProcessor;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     pub(super) fn attempt_token_list_string_text(
         &mut self,
         tokens: crate::AttemptTokenListId,
@@ -91,7 +91,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// choosing its own token type. `first` is the inserted list's leading
     /// token: §323's trace seam reports the current token of the level it just
     /// pushed, and an empty inserted list has none to report.
-    pub(crate) fn insert_expansion_list<P: crate::input::PackedTokenSpanSource<G>>(
+    pub(crate) fn insert_expansion_list<P: crate::input::PackedTokenSpanSource>(
         &mut self,
         payload: P,
         first: Option<Token>,
@@ -99,7 +99,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         self.insert_expansion_list_with_behavior(payload, first, TokenBehavior::Recovery);
     }
 
-    fn insert_expansion_list_with_behavior<P: crate::input::PackedTokenSpanSource<G>>(
+    fn insert_expansion_list_with_behavior<P: crate::input::PackedTokenSpanSource>(
         &mut self,
         payload: P,
         first: Option<Token>,

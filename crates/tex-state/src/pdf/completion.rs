@@ -394,10 +394,10 @@ pub(crate) struct PdfCompletionScalars {
     pub clock: JobClock,
 }
 
-pub(crate) fn detach<G>(
-    pdf: &PdfState<G>,
+pub(crate) fn detach(
+    pdf: &PdfState,
     scalars: PdfCompletionScalars,
-    mut tokens: impl FnMut(crate::TokenListId<G>) -> Result<Vec<u8>, PdfCompletionError>,
+    mut tokens: impl FnMut(crate::TokenListId) -> Result<Vec<u8>, PdfCompletionError>,
     mut font_recipe: impl FnMut(crate::ids::FontId) -> FontArtifactRecipe,
     mut font_metrics: impl FnMut(crate::ids::FontId, u8) -> Option<crate::font::CharMetrics>,
     mut font_parameter: impl FnMut(crate::ids::FontId, u32) -> Scaled,
@@ -669,10 +669,10 @@ pub(crate) fn detach<G>(
     })
 }
 
-fn fragment_bytes<G>(
-    pdf: &PdfState<G>,
+fn fragment_bytes(
+    pdf: &PdfState,
     kind: PdfDocumentFragmentKind,
-    tokens: &mut impl FnMut(crate::TokenListId<G>) -> Result<Vec<u8>, PdfCompletionError>,
+    tokens: &mut impl FnMut(crate::TokenListId) -> Result<Vec<u8>, PdfCompletionError>,
 ) -> Result<Vec<u8>, PdfCompletionError> {
     let mut result = Vec::new();
     for value in pdf.document_fragments(kind) {
@@ -681,9 +681,9 @@ fn fragment_bytes<G>(
     Ok(result)
 }
 
-fn detach_action_record<G>(
-    record: PdfActionRecord<G>,
-    tokens: &mut impl FnMut(crate::TokenListId<G>) -> Result<Vec<u8>, PdfCompletionError>,
+fn detach_action_record(
+    record: PdfActionRecord,
+    tokens: &mut impl FnMut(crate::TokenListId) -> Result<Vec<u8>, PdfCompletionError>,
 ) -> Result<DetachedPdfActionRecord, PdfCompletionError> {
     Ok(DetachedPdfActionRecord {
         id: record.id(),
@@ -693,9 +693,9 @@ fn detach_action_record<G>(
     })
 }
 
-fn detach_action<G>(
-    action: PdfActionSpec<G>,
-    tokens: &mut impl FnMut(crate::TokenListId<G>) -> Result<Vec<u8>, PdfCompletionError>,
+fn detach_action(
+    action: PdfActionSpec,
+    tokens: &mut impl FnMut(crate::TokenListId) -> Result<Vec<u8>, PdfCompletionError>,
 ) -> Result<DetachedPdfAction, PdfCompletionError> {
     Ok(match action {
         PdfActionSpec::User(value) => DetachedPdfAction::User(tokens(value)?),
@@ -706,9 +706,9 @@ fn detach_action<G>(
     })
 }
 
-fn detach_destination<G>(
-    destination: PdfActionDestination<G>,
-    tokens: &mut impl FnMut(crate::TokenListId<G>) -> Result<Vec<u8>, PdfCompletionError>,
+fn detach_destination(
+    destination: PdfActionDestination,
+    tokens: &mut impl FnMut(crate::TokenListId) -> Result<Vec<u8>, PdfCompletionError>,
 ) -> Result<DetachedPdfActionDestination, PdfCompletionError> {
     Ok(DetachedPdfActionDestination {
         file: destination.file.map(&mut *tokens).transpose()?,
@@ -729,9 +729,9 @@ fn detach_destination<G>(
     })
 }
 
-fn detach_identifier<G>(
-    identifier: PdfActionIdentifier<G>,
-    tokens: &mut impl FnMut(crate::TokenListId<G>) -> Result<Vec<u8>, PdfCompletionError>,
+fn detach_identifier(
+    identifier: PdfActionIdentifier,
+    tokens: &mut impl FnMut(crate::TokenListId) -> Result<Vec<u8>, PdfCompletionError>,
 ) -> Result<DetachedPdfActionIdentifier, PdfCompletionError> {
     Ok(match identifier {
         PdfActionIdentifier::Name(value) => DetachedPdfActionIdentifier::Name(tokens(value)?),

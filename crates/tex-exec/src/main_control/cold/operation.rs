@@ -14,7 +14,7 @@ pub(in crate::main_control) struct RootedBalancedText<T> {
     pub(in crate::main_control) provenance: tex_command::StructuredProvenance,
 }
 
-impl<G> From<tex_command::ScannedBalancedText> for RootedBalancedText<OperationTokenRoot<G>> {
+impl From<tex_command::ScannedBalancedText> for RootedBalancedText<OperationTokenRoot> {
     fn from(text: tex_command::ScannedBalancedText) -> Self {
         Self {
             tokens: text.tokens.into(),
@@ -37,7 +37,7 @@ pub(in crate::main_control) struct RootedPdfImageRequest<T> {
     pub(in crate::main_control) attr: Option<T>,
 }
 
-impl<G> From<tex_command::PdfImageRequest> for RootedPdfImageRequest<OperationTokenRoot<G>> {
+impl From<tex_command::PdfImageRequest> for RootedPdfImageRequest<OperationTokenRoot> {
     fn from(request: tex_command::PdfImageRequest) -> Self {
         Self {
             name: request.name,
@@ -239,9 +239,9 @@ pub(in crate::main_control) enum RootedImmediateExtension<T> {
     PdfImage(RootedPdfImageRequest<T>),
 }
 
-fn rooted_pdf_identifier<G>(
+fn rooted_pdf_identifier(
     identifier: tex_command::PdfActionIdentifier,
-) -> RootedPdfActionIdentifier<OperationTokenRoot<G>> {
+) -> RootedPdfActionIdentifier<OperationTokenRoot> {
     match identifier {
         tex_command::PdfActionIdentifier::Name(tokens) => {
             RootedPdfActionIdentifier::Name(tokens.into())
@@ -255,12 +255,12 @@ fn rooted_pdf_identifier<G>(
     }
 }
 
-fn rooted_pdf_action<G>(
+fn rooted_pdf_action(
     action: tex_command::PdfActionSpec,
-) -> RootedPdfActionSpec<OperationTokenRoot<G>> {
-    fn destination<G>(
+) -> RootedPdfActionSpec<OperationTokenRoot> {
+    fn destination(
         destination: tex_command::PdfActionDestination,
-    ) -> RootedPdfActionDestination<OperationTokenRoot<G>> {
+    ) -> RootedPdfActionDestination<OperationTokenRoot> {
         let target = match destination.target {
             tex_command::PdfActionTarget::Page { number, view } => RootedPdfActionTarget::Page {
                 number,
@@ -272,7 +272,7 @@ fn rooted_pdf_action<G>(
         };
         RootedPdfActionDestination {
             file: destination.file.map(Into::into),
-            structure: destination.structure.map(rooted_pdf_identifier::<G>),
+            structure: destination.structure.map(rooted_pdf_identifier),
             target,
             window: destination.window,
         }
@@ -280,16 +280,14 @@ fn rooted_pdf_action<G>(
 
     match action {
         tex_command::PdfActionSpec::User(tokens) => RootedPdfActionSpec::User(tokens.into()),
-        tex_command::PdfActionSpec::GoTo(value) => {
-            RootedPdfActionSpec::GoTo(destination::<G>(value))
-        }
+        tex_command::PdfActionSpec::GoTo(value) => RootedPdfActionSpec::GoTo(destination(value)),
         tex_command::PdfActionSpec::Thread(value) => {
-            RootedPdfActionSpec::Thread(destination::<G>(value))
+            RootedPdfActionSpec::Thread(destination(value))
         }
     }
 }
 
-impl<G> From<tex_command::PdfGraphicsRequest> for RootedPdfGraphicsRequest<OperationTokenRoot<G>> {
+impl From<tex_command::PdfGraphicsRequest> for RootedPdfGraphicsRequest<OperationTokenRoot> {
     fn from(request: tex_command::PdfGraphicsRequest) -> Self {
         match request {
             tex_command::PdfGraphicsRequest::Literal {
@@ -329,7 +327,7 @@ impl<G> From<tex_command::PdfGraphicsRequest> for RootedPdfGraphicsRequest<Opera
     }
 }
 
-impl<G> From<tex_command::PdfObjectRequest> for RootedPdfObjectRequest<OperationTokenRoot<G>> {
+impl From<tex_command::PdfObjectRequest> for RootedPdfObjectRequest<OperationTokenRoot> {
     fn from(request: tex_command::PdfObjectRequest) -> Self {
         match request {
             tex_command::PdfObjectRequest::Reserve => Self::Reserve,
@@ -350,7 +348,7 @@ impl<G> From<tex_command::PdfObjectRequest> for RootedPdfObjectRequest<Operation
     }
 }
 
-impl<G> From<tex_command::PdfFormRequest> for RootedPdfFormRequest<OperationTokenRoot<G>> {
+impl From<tex_command::PdfFormRequest> for RootedPdfFormRequest<OperationTokenRoot> {
     fn from(request: tex_command::PdfFormRequest) -> Self {
         match request {
             tex_command::PdfFormRequest::Create {
@@ -367,21 +365,19 @@ impl<G> From<tex_command::PdfFormRequest> for RootedPdfFormRequest<OperationToke
     }
 }
 
-impl<G> From<tex_command::PdfDocumentFragmentRequest>
-    for RootedPdfDocumentFragmentRequest<OperationTokenRoot<G>>
+impl From<tex_command::PdfDocumentFragmentRequest>
+    for RootedPdfDocumentFragmentRequest<OperationTokenRoot>
 {
     fn from(request: tex_command::PdfDocumentFragmentRequest) -> Self {
         Self {
             kind: request.kind,
             text: request.text.into(),
-            open_action: request.open_action.map(rooted_pdf_action::<G>),
+            open_action: request.open_action.map(rooted_pdf_action),
         }
     }
 }
 
-impl<G> From<tex_command::PdfNavigationRequest>
-    for RootedPdfNavigationRequest<OperationTokenRoot<G>>
-{
+impl From<tex_command::PdfNavigationRequest> for RootedPdfNavigationRequest<OperationTokenRoot> {
     fn from(request: tex_command::PdfNavigationRequest) -> Self {
         match request {
             tex_command::PdfNavigationRequest::Annotation(request) => {
@@ -404,14 +400,14 @@ impl<G> From<tex_command::PdfNavigationRequest>
                 Self::StartLink(RootedPdfStartLinkRequest {
                     dimensions: request.dimensions,
                     attributes: request.attributes.map(Into::into),
-                    action: rooted_pdf_action::<G>(request.action),
+                    action: rooted_pdf_action(request.action),
                 })
             }
             tex_command::PdfNavigationRequest::EndLink => Self::EndLink,
             tex_command::PdfNavigationRequest::Outline(request) => {
                 Self::Outline(RootedPdfOutlineRequest {
                     attributes: request.attributes.map(Into::into),
-                    action: rooted_pdf_action::<G>(request.action),
+                    action: rooted_pdf_action(request.action),
                     count: request.count,
                     title: request.title.into(),
                 })
@@ -419,7 +415,7 @@ impl<G> From<tex_command::PdfNavigationRequest>
             tex_command::PdfNavigationRequest::Destination(request) => {
                 Self::Destination(RootedPdfDestinationRequest {
                     structure: request.structure,
-                    identifier: rooted_pdf_identifier::<G>(request.identifier),
+                    identifier: rooted_pdf_identifier(request.identifier),
                     kind: request.kind,
                 })
             }
@@ -427,7 +423,7 @@ impl<G> From<tex_command::PdfNavigationRequest>
                 Self::Thread(RootedPdfThreadRequest {
                     dimensions: request.dimensions,
                     attributes: request.attributes.map(Into::into),
-                    identifier: rooted_pdf_identifier::<G>(request.identifier),
+                    identifier: rooted_pdf_identifier(request.identifier),
                     running: request.running,
                 })
             }
@@ -436,9 +432,7 @@ impl<G> From<tex_command::PdfNavigationRequest>
     }
 }
 
-impl<G> From<tex_command::InputStreamRequest>
-    for RootedInputStreamRequest<OperationDefinitionRoot<G>>
-{
+impl From<tex_command::InputStreamRequest> for RootedInputStreamRequest<OperationDefinitionRoot> {
     fn from(request: tex_command::InputStreamRequest) -> Self {
         match request {
             tex_command::InputStreamRequest::Open {
@@ -476,7 +470,7 @@ impl<G> From<tex_command::InputStreamRequest>
     }
 }
 
-impl<G> From<tex_command::ImmediateExtension> for RootedImmediateExtension<OperationTokenRoot<G>> {
+impl From<tex_command::ImmediateExtension> for RootedImmediateExtension<OperationTokenRoot> {
     fn from(request: tex_command::ImmediateExtension) -> Self {
         match request {
             tex_command::ImmediateExtension::Continue => Self::Continue,
@@ -505,12 +499,12 @@ impl<G> From<tex_command::ImmediateExtension> for RootedImmediateExtension<Opera
 /// replaces only this small field with the durable owner; the surrounding
 /// [`ColdOperation`] remains at its caller-owned address.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::main_control) enum OperationTokenRoot<G> {
+pub(in crate::main_control) enum OperationTokenRoot {
     Attempt(tex_command::AttemptTokenListId),
-    Prepared(Option<tex_state::TokenListId<G>>),
+    Prepared(Option<tex_state::TokenListId>),
 }
 
-impl<G> OperationTokenRoot<G> {
+impl OperationTokenRoot {
     pub(in crate::main_control) const fn attempt(id: tex_command::AttemptTokenListId) -> Self {
         Self::Attempt(id)
     }
@@ -524,7 +518,7 @@ impl<G> OperationTokenRoot<G> {
         }
     }
 
-    fn prepare(&mut self, id: tex_state::TokenListId<G>) -> Result<(), ColdPreparationError> {
+    fn prepare(&mut self, id: tex_state::TokenListId) -> Result<(), ColdPreparationError> {
         if !matches!(self, Self::Attempt(_)) {
             return Err(ColdPreparationError::ReceiptRemainder);
         }
@@ -532,7 +526,7 @@ impl<G> OperationTokenRoot<G> {
         Ok(())
     }
 
-    pub(in crate::main_control) fn prepared(&self) -> &tex_state::TokenListId<G> {
+    pub(in crate::main_control) fn prepared(&self) -> &tex_state::TokenListId {
         match self {
             Self::Prepared(Some(id)) => id,
             Self::Attempt(_) | Self::Prepared(None) => {
@@ -541,7 +535,7 @@ impl<G> OperationTokenRoot<G> {
         }
     }
 
-    pub(in crate::main_control) fn take_prepared(&mut self) -> tex_state::TokenListId<G> {
+    pub(in crate::main_control) fn take_prepared(&mut self) -> tex_state::TokenListId {
         match self {
             Self::Prepared(id) => id
                 .take()
@@ -551,7 +545,7 @@ impl<G> OperationTokenRoot<G> {
     }
 }
 
-impl<G> From<tex_command::AttemptTokenListId> for OperationTokenRoot<G> {
+impl From<tex_command::AttemptTokenListId> for OperationTokenRoot {
     fn from(value: tex_command::AttemptTokenListId) -> Self {
         Self::attempt(value)
     }
@@ -559,12 +553,12 @@ impl<G> From<tex_command::AttemptTokenListId> for OperationTokenRoot<G> {
 
 /// One definition root promoted in place with its enclosing operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::main_control) enum OperationDefinitionRoot<G> {
+pub(in crate::main_control) enum OperationDefinitionRoot {
     Attempt(tex_command::AttemptDefinitionId),
-    Prepared(Option<tex_state::DefinitionRef<G>>),
+    Prepared(Option<tex_state::DefinitionRef>),
 }
 
-impl<G> OperationDefinitionRoot<G> {
+impl OperationDefinitionRoot {
     pub(in crate::main_control) const fn attempt(id: tex_command::AttemptDefinitionId) -> Self {
         Self::Attempt(id)
     }
@@ -576,7 +570,7 @@ impl<G> OperationDefinitionRoot<G> {
         }
     }
 
-    pub(in crate::main_control) fn prepared(&self) -> &tex_state::DefinitionRef<G> {
+    pub(in crate::main_control) fn prepared(&self) -> &tex_state::DefinitionRef {
         match self {
             Self::Prepared(Some(id)) => id,
             Self::Attempt(_) | Self::Prepared(None) => {
@@ -585,7 +579,7 @@ impl<G> OperationDefinitionRoot<G> {
         }
     }
 
-    pub(in crate::main_control) fn take_prepared(&mut self) -> tex_state::DefinitionRef<G> {
+    pub(in crate::main_control) fn take_prepared(&mut self) -> tex_state::DefinitionRef {
         match self {
             Self::Prepared(id) => id
                 .take()
@@ -594,7 +588,7 @@ impl<G> OperationDefinitionRoot<G> {
         }
     }
 
-    fn prepare(&mut self, id: tex_state::DefinitionRef<G>) -> Result<(), ColdPreparationError> {
+    fn prepare(&mut self, id: tex_state::DefinitionRef) -> Result<(), ColdPreparationError> {
         if !matches!(self, Self::Attempt(_)) {
             return Err(ColdPreparationError::ReceiptRemainder);
         }
@@ -603,18 +597,15 @@ impl<G> OperationDefinitionRoot<G> {
     }
 }
 
-impl<G> From<tex_command::AttemptDefinitionId> for OperationDefinitionRoot<G> {
+impl From<tex_command::AttemptDefinitionId> for OperationDefinitionRoot {
     fn from(value: tex_command::AttemptDefinitionId) -> Self {
         Self::attempt(value)
     }
 }
 
 #[derive(Clone)]
-pub(in crate::main_control) enum ColdOperation<
-    G,
-    T = OperationTokenRoot<G>,
-    D = OperationDefinitionRoot<G>,
-> {
+pub(in crate::main_control) enum ColdOperation<T = OperationTokenRoot, D = OperationDefinitionRoot>
+{
     Continue,
     Relax,
     /// e-TeX 2.6 `etex.ch` [17.3822--3880]'s `hmode+valign` extension:
@@ -724,7 +715,7 @@ pub(in crate::main_control) enum ColdOperation<
     Skip {
         index: u16,
         value: GlueSpec,
-        source_identity: Option<tex_state::GlueId<G>>,
+        source_identity: Option<tex_state::GlueId>,
         source_register: Option<(bool, u16)>,
         redundant: bool,
         reassigning: bool,
@@ -733,7 +724,7 @@ pub(in crate::main_control) enum ColdOperation<
     Muskip {
         index: u16,
         value: GlueSpec,
-        source_identity: Option<tex_state::GlueId<G>>,
+        source_identity: Option<tex_state::GlueId>,
         source_register: Option<(bool, u16)>,
         redundant: bool,
         reassigning: bool,
@@ -904,7 +895,7 @@ pub(in crate::main_control) enum ColdOperation<
     Toks {
         index: u16,
         tokens: Option<T>,
-        source: Option<tex_state::TokenListId<G>>,
+        source: Option<tex_state::TokenListId>,
         global: bool,
     },
     IntParam {
@@ -920,7 +911,7 @@ pub(in crate::main_control) enum ColdOperation<
     TokParam {
         index: u16,
         tokens: Option<T>,
-        source: Option<tex_state::TokenListId<G>>,
+        source: Option<tex_state::TokenListId>,
         global: bool,
     },
     GlueParam {
@@ -1078,13 +1069,13 @@ pub(in crate::main_control) enum ColdOperation<
     /// operand is scanned and no value is changed.
     InvalidArithmeticTarget {
         primitive: UnexpandablePrimitive,
-        target: tex_command::PrintCommand<G>,
+        target: tex_command::PrintCommand,
     },
     CharacterDefinition {
         primitive: UnexpandablePrimitive,
         target: Symbol,
         /// Meaning replaced by §1224's already-applied provisional `\relax`.
-        provisional_old: tex_state::meaning::ResolvedMeaning<G>,
+        provisional_old: tex_state::meaning::ResolvedMeaning,
         /// `cur_val` after §434/§436's recover-to-zero.
         value: i32,
         global: bool,
@@ -1116,7 +1107,7 @@ pub(in crate::main_control) enum ColdOperation<
         primitive: UnexpandablePrimitive,
         target: Symbol,
         /// Meaning replaced by §1224's already-applied provisional `\relax`.
-        provisional_old: tex_state::meaning::ResolvedMeaning<G>,
+        provisional_old: tex_state::meaning::ResolvedMeaning,
         index: u16,
         global: bool,
     },
@@ -1387,7 +1378,7 @@ pub(in crate::main_control) enum MathShiftPairing {
     ProbeDisplayEnd,
 }
 
-impl<G> ColdOperation<G> {
+impl ColdOperation {
     /// Whether this rootless command can be applied before releasing the
     /// command context which delivered it. These are the ordinary main-loop
     /// leaves: they neither retain scanner state nor cross a host boundary.
@@ -1427,7 +1418,7 @@ impl<G> ColdOperation<G> {
 
 /// A cold operation after its complete attempt-root set has crossed the one
 /// outer promotion boundary. The type contains no attempt-local coordinate.
-pub(in crate::main_control) type PreparedColdCommand<G> = ColdOperation<G>;
+pub(in crate::main_control) type PreparedColdCommand = ColdOperation;
 
 #[derive(Debug)]
 pub(in crate::main_control) enum ColdPreparationError {
@@ -1446,11 +1437,11 @@ impl From<tex_command::AttemptError> for ColdPreparationError {
 /// The root walk is deterministic and validated in full before the first
 /// field changes. Each successful replacement is pointer-sized; the enclosing
 /// enum remains in the caller's singular operation payload throughout.
-pub(in crate::main_control) fn prepare_cold_operation<G>(
-    operation: &mut PreparedColdCommand<G>,
-    command: &mut tex_command::CommandState<G>,
-    stores: &mut Universe<G>,
-    additional_token_roots: &mut [OperationTokenRoot<G>],
+pub(in crate::main_control) fn prepare_cold_operation(
+    operation: &mut PreparedColdCommand,
+    command: &mut tex_command::CommandState,
+    stores: &mut Universe,
+    additional_token_roots: &mut [OperationTokenRoot],
 ) -> Result<(), ColdPreparationError> {
     operation.adopt_durable_token_sources();
     let mut destination = ColdOperationPromotion {
@@ -1465,20 +1456,20 @@ pub(in crate::main_control) fn prepare_cold_operation<G>(
 /// cold operation. Additional roots belong to the caller's already-resident
 /// alignment preparation buffer; they use the same transition and never form
 /// a second promotion receipt.
-struct ColdOperationPromotion<'a, G> {
-    operation: &'a mut PreparedColdCommand<G>,
-    additional_token_roots: &'a mut [OperationTokenRoot<G>],
+struct ColdOperationPromotion<'a> {
+    operation: &'a mut PreparedColdCommand,
+    additional_token_roots: &'a mut [OperationTokenRoot],
 }
 
-impl<G> ColdOperationPromotion<'_, G> {
-    fn visit_token_roots(&self, visit: &mut impl FnMut(&OperationTokenRoot<G>)) {
+impl ColdOperationPromotion<'_> {
+    fn visit_token_roots(&self, visit: &mut impl FnMut(&OperationTokenRoot)) {
         self.operation.visit_token_roots(visit);
         for root in &*self.additional_token_roots {
             visit(root);
         }
     }
 
-    fn visit_token_roots_mut(&mut self, visit: &mut impl FnMut(&mut OperationTokenRoot<G>)) {
+    fn visit_token_roots_mut(&mut self, visit: &mut impl FnMut(&mut OperationTokenRoot)) {
         self.operation.visit_token_roots_mut(visit);
         for root in &mut *self.additional_token_roots {
             visit(root);
@@ -1486,7 +1477,7 @@ impl<G> ColdOperationPromotion<'_, G> {
     }
 }
 
-impl<G> tex_command::AttemptPromotionDestination<G> for ColdOperationPromotion<'_, G> {
+impl tex_command::AttemptPromotionDestination for ColdOperationPromotion<'_> {
     fn token_root_count(&self) -> usize {
         let mut count = 0;
         self.visit_token_roots(&mut |root| count += usize::from(root.attempt_id().is_ok()));
@@ -1521,7 +1512,7 @@ impl<G> tex_command::AttemptPromotionDestination<G> for ColdOperationPromotion<'
     fn settle_token_root(
         &mut self,
         source: tex_command::AttemptTokenListId,
-        tokens: tex_state::TokenListId<G>,
+        tokens: tex_state::TokenListId,
     ) {
         let mut remaining = 0;
         self.visit_token_roots(&mut |root| {
@@ -1591,7 +1582,7 @@ impl<G> tex_command::AttemptPromotionDestination<G> for ColdOperationPromotion<'
     fn settle_definition_root(
         &mut self,
         source: tex_command::AttemptDefinitionId,
-        definition: tex_state::DefinitionRef<G>,
+        definition: tex_state::DefinitionRef,
     ) {
         let mut definition = Some(definition);
         self.operation.visit_definition_roots_mut(&mut |root| {
@@ -1608,7 +1599,7 @@ impl<G> tex_command::AttemptPromotionDestination<G> for ColdOperationPromotion<'
     }
 }
 
-impl<G> ColdOperation<G> {
+impl ColdOperation {
     /// Whether applying this resident operation enters ordinary main control
     /// again before the enclosing command can finish.
     ///
@@ -1634,7 +1625,7 @@ impl<G> ColdOperation<G> {
         }
     }
 
-    fn visit_token_roots(&self, visit: &mut impl FnMut(&OperationTokenRoot<G>)) {
+    fn visit_token_roots(&self, visit: &mut impl FnMut(&OperationTokenRoot)) {
         match self {
             Self::Toks {
                 tokens: Some(tokens),
@@ -1679,7 +1670,7 @@ impl<G> ColdOperation<G> {
         }
     }
 
-    fn visit_token_roots_mut(&mut self, visit: &mut impl FnMut(&mut OperationTokenRoot<G>)) {
+    fn visit_token_roots_mut(&mut self, visit: &mut impl FnMut(&mut OperationTokenRoot)) {
         match self {
             Self::Toks {
                 tokens: Some(tokens),
@@ -1726,10 +1717,7 @@ impl<G> ColdOperation<G> {
         }
     }
 
-    fn visit_definition_roots_mut(
-        &mut self,
-        visit: &mut impl FnMut(&mut OperationDefinitionRoot<G>),
-    ) {
+    fn visit_definition_roots_mut(&mut self, visit: &mut impl FnMut(&mut OperationDefinitionRoot)) {
         if let Self::InputStream {
             request: RootedInputStreamRequest::Read { definition, .. },
             ..

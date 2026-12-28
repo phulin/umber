@@ -452,8 +452,8 @@ fn run_case(
     })
 }
 
-fn deliver_one<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
+fn deliver_one(
+    processor: &mut CommandProcessor<'_, '_>,
     delivery: Delivery,
 ) -> DeliveryEvidence {
     let mut destination = None;
@@ -481,7 +481,7 @@ fn deliver_one<G>(
     }
 }
 
-fn observed_checksum<G>(command: &tex_command::CurrentCommand<G>) -> u64 {
+fn observed_checksum(command: &tex_command::CurrentCommand) -> u64 {
     match command.spelling().semantic_token() {
         Token::Char { ch, .. } => ch as u64,
         Token::Cs(_) if command.control_sequence().is_some() => {
@@ -491,7 +491,7 @@ fn observed_checksum<G>(command: &tex_command::CurrentCommand<G>) -> u64 {
     }
 }
 
-fn observed_semantic<G>(command: &tex_command::CurrentCommand<G>) -> u64 {
+fn observed_semantic(command: &tex_command::CurrentCommand) -> u64 {
     match command.spelling().semantic_token() {
         Token::Char { ch, cat } => 0x1000_0000 ^ (ch as u64) ^ u64::from(cat as u8),
         Token::Cs(_) => 0x2000_0000 ^ u64::from(command.control_sequence().is_some()),
@@ -500,8 +500,8 @@ fn observed_semantic<G>(command: &tex_command::CurrentCommand<G>) -> u64 {
     }
 }
 
-fn validate_fixture<G>(
-    universe: &mut Universe<G>,
+fn validate_fixture(
+    universe: &mut Universe,
     storage: Storage,
     delivery: Delivery,
     workload: Workload,
@@ -543,10 +543,10 @@ fn validate_fixture<G>(
     assert_end(&mut processor, delivery);
 }
 
-fn fetch_required<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
+fn fetch_required(
+    processor: &mut CommandProcessor<'_, '_>,
     delivery: Delivery,
-) -> tex_command::CurrentCommand<G> {
+) -> tex_command::CurrentCommand {
     let mut destination = None;
     let status = match delivery {
         Delivery::RawNext => processor.get_next_into(&mut destination),
@@ -562,7 +562,7 @@ fn fetch_required<G>(
     destination.expect("matrix validation command destination")
 }
 
-fn assert_end<G>(processor: &mut CommandProcessor<'_, '_, G>, delivery: Delivery) {
+fn assert_end(processor: &mut CommandProcessor<'_, '_>, delivery: Delivery) {
     let mut destination = None;
     let status = match delivery {
         Delivery::RawNext => processor.get_next_into(&mut destination),
@@ -578,8 +578,8 @@ fn assert_end<G>(processor: &mut CommandProcessor<'_, '_, G>, delivery: Delivery
     assert!(destination.is_none(), "matrix sentinel returned a command");
 }
 
-fn validate_semantics<G>(
-    command: &tex_command::CurrentCommand<G>,
+fn validate_semantics(
+    command: &tex_command::CurrentCommand,
     output: OutputToken,
     macro_symbol: Option<Symbol>,
 ) {

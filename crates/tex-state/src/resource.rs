@@ -151,7 +151,7 @@ pub trait InputOpenState {
     fn input_open_context(&mut self) -> Self::Input<'_>;
 }
 
-impl<G> InputOpenState for Universe<G> {
+impl InputOpenState for Universe {
     type Input<'a>
         = InputOpenContext<'a>
     where
@@ -164,7 +164,7 @@ impl<G> InputOpenState for Universe<G> {
     }
 }
 
-impl<G> Universe<G> {
+impl Universe {
     pub fn input_open_context(&mut self) -> InputOpenContext<'_> {
         InputOpenState::input_open_context(self)
     }

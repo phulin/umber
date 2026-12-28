@@ -6,7 +6,7 @@ use tex_state::page_node_arena::PageListId;
 use tex_state::scaled::{GlueSetRatio, Scaled};
 use tex_state::{Universe, with_universe};
 
-fn boxed_penalty<G>(universe: &mut Universe<G>, penalty: i32) -> PageListId {
+fn boxed_penalty(universe: &mut Universe, penalty: i32) -> PageListId {
     let children = universe.publish_page_nodes_owned(vec![Node::Penalty(penalty)]);
     universe.publish_page_nodes_owned(vec![Node::HList(BoxNode::new(BoxNodeFields {
         width: Scaled::from_raw(0),
@@ -21,7 +21,7 @@ fn boxed_penalty<G>(universe: &mut Universe<G>, penalty: i32) -> PageListId {
     }))])
 }
 
-fn boxed_penalty_value<G>(universe: &Universe<G>, root: &PageListId) -> i32 {
+fn boxed_penalty_value(universe: &Universe, root: &PageListId) -> i32 {
     let root = universe
         .page_node_list(root)
         .expect("page root remains readable");
@@ -37,7 +37,7 @@ fn boxed_penalty_value<G>(universe: &Universe<G>, root: &PageListId) -> i32 {
     value
 }
 
-fn box_register_penalty<G>(universe: &mut Universe<G>) -> i32 {
+fn box_register_penalty(universe: &mut Universe) -> i32 {
     let root = universe
         .copy_box_to_page(0)
         .expect("box register 0 remains populated");

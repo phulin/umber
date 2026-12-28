@@ -428,9 +428,9 @@ impl From<tex_state::WorldError> for SessionError {
 /// file-resolver dependency. Its only mutable engine input is the shared
 /// aggregate `Universe`; all source and resource bytes enter through retained
 /// typed registrations.
-pub struct EngineSession<'a, G> {
-    stores: &'a mut Universe<G>,
-    control: MainControl<G>,
+pub struct EngineSession<'a> {
+    stores: &'a mut Universe,
+    control: MainControl,
     initex: bool,
     loaded_job_framing: bool,
     root_registered: bool,
@@ -463,7 +463,7 @@ pub struct EngineSession<'a, G> {
     pending_resource: Option<PendingResource>,
 }
 
-impl<'a, G> EngineSession<'a, G> {
+impl<'a> EngineSession<'a> {
     /// Advances the retained command machine in analysis mode without
     /// invoking ordinary typesetting main control. Fulfilled and unavailable
     /// resources stay within the admitted cold operation. A declined resource
@@ -486,7 +486,7 @@ impl<'a, G> EngineSession<'a, G> {
         }
     }
     #[must_use]
-    pub fn new(stores: &'a mut Universe<G>, profile: CommandProfile) -> Self {
+    pub fn new(stores: &'a mut Universe, profile: CommandProfile) -> Self {
         let mut control = MainControl::with_profile(profile);
         control.bind_primitive_handles(stores);
         Self {
@@ -523,7 +523,7 @@ impl<'a, G> EngineSession<'a, G> {
     /// Unlike [`Self::new`], this enables init-only commands such as
     /// `\patterns` and installs the TeX82 primitive meanings in `stores`.
     #[must_use]
-    pub fn tex82_initex(stores: &'a mut Universe<G>) -> Self {
+    pub fn tex82_initex(stores: &'a mut Universe) -> Self {
         Self {
             artifact_cursor: stores.world().committed_artifacts().len(),
             effect_cursor: stores.world().effect_records().len(),
@@ -555,7 +555,7 @@ impl<'a, G> EngineSession<'a, G> {
     /// Creates an INITEX session after the composed engine mode has installed
     /// its fresh primitive profile into `stores`.
     #[must_use]
-    pub fn prepared_initex(stores: &'a mut Universe<G>, profile: CommandProfile) -> Self {
+    pub fn prepared_initex(stores: &'a mut Universe, profile: CommandProfile) -> Self {
         let mut control = MainControl::prepared_initex(profile);
         control.bind_primitive_handles(stores);
         Self {
@@ -625,7 +625,7 @@ impl<'a, G> EngineSession<'a, G> {
     }
 
     #[must_use]
-    pub fn stores(&self) -> &Universe<G> {
+    pub fn stores(&self) -> &Universe {
         self.stores
     }
 
@@ -871,7 +871,7 @@ impl<'a, G> EngineSession<'a, G> {
     /// suspension. Checkpoints are published solely from committed receipts.
     pub fn advance_until_waiting(
         &mut self,
-        checkpoints: &mut dyn CheckpointSink<G>,
+        checkpoints: &mut dyn CheckpointSink,
     ) -> Result<SessionState, SessionError> {
         self.ensure_started(checkpoints)?;
         if let Some(pending) = self.pending_resource.as_ref() {
@@ -885,10 +885,7 @@ impl<'a, G> EngineSession<'a, G> {
         self.advance_inner(checkpoints, &mut observer, &mut resource_provider)
     }
 
-    fn ensure_started(
-        &mut self,
-        checkpoints: &mut dyn CheckpointSink<G>,
-    ) -> Result<(), SessionError> {
+    fn ensure_started(&mut self, checkpoints: &mut dyn CheckpointSink) -> Result<(), SessionError> {
         if !self.root_registered {
             return Err(SessionError::RootNotRegistered);
         }
@@ -994,7 +991,7 @@ impl<'a, G> EngineSession<'a, G> {
     /// observations until their retry commits.
     pub fn advance_until_waiting_with_observer(
         &mut self,
-        checkpoints: &mut dyn CheckpointSink<G>,
+        checkpoints: &mut dyn CheckpointSink,
         observer: &mut dyn tex_command::CommandObserver,
     ) -> Result<SessionState, SessionError> {
         self.ensure_started(checkpoints)?;
@@ -1018,9 +1015,9 @@ impl<'a, G> EngineSession<'a, G> {
 
     fn advance_inner(
         &mut self,
-        checkpoints: &mut dyn CheckpointSink<G>,
+        checkpoints: &mut dyn CheckpointSink,
         observer: &mut Option<&mut TransactionalObserver<'_>>,
-        resource_provider: &mut Option<&mut dyn ResourceProvider<G>>,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<SessionState, SessionError> {
         if self.terminated {
             return self.finish();
@@ -1167,7 +1164,7 @@ impl<'a, G> EngineSession<'a, G> {
     pub fn run(
         &mut self,
         host: &mut dyn ResourceHost,
-        checkpoints: &mut dyn CheckpointSink<G>,
+        checkpoints: &mut dyn CheckpointSink,
     ) -> Result<RunResult, SessionError> {
         self.run_inner(host, checkpoints, None)
     }
@@ -1177,7 +1174,7 @@ impl<'a, G> EngineSession<'a, G> {
     pub fn run_with_expansion_stats(
         &mut self,
         host: &mut dyn ResourceHost,
-        checkpoints: &mut dyn CheckpointSink<G>,
+        checkpoints: &mut dyn CheckpointSink,
     ) -> Result<(RunResult, ExpansionStats), SessionError> {
         let mut observer = ExpansionObserver::default();
         let result = self.run_with_observer(host, checkpoints, &mut observer)?;
@@ -1188,7 +1185,7 @@ impl<'a, G> EngineSession<'a, G> {
     pub fn run_with_observer(
         &mut self,
         host: &mut dyn ResourceHost,
-        checkpoints: &mut dyn CheckpointSink<G>,
+        checkpoints: &mut dyn CheckpointSink,
         observer: &mut dyn tex_command::CommandObserver,
     ) -> Result<RunResult, SessionError> {
         let mut transactional_observer = TransactionalObserver::new(observer);
@@ -1202,7 +1199,7 @@ impl<'a, G> EngineSession<'a, G> {
     fn run_inner(
         &mut self,
         host: &mut dyn ResourceHost,
-        checkpoints: &mut dyn CheckpointSink<G>,
+        checkpoints: &mut dyn CheckpointSink,
         mut observer: Option<&mut TransactionalObserver<'_>>,
     ) -> Result<RunResult, SessionError> {
         let mut declined: u8 = 0;
@@ -1230,7 +1227,7 @@ impl<'a, G> EngineSession<'a, G> {
         loop {
             let state = {
                 let mut resource_provider = ResourceHostProvider::new(host);
-                let mut resource_provider: Option<&mut dyn ResourceProvider<G>> =
+                let mut resource_provider: Option<&mut dyn ResourceProvider> =
                     Some(&mut resource_provider);
                 self.advance_inner(checkpoints, &mut observer, &mut resource_provider)?
             };
@@ -1269,7 +1266,7 @@ impl<'a, G> EngineSession<'a, G> {
     fn answer_need(
         &mut self,
         host: &mut dyn ResourceHost,
-        checkpoints: &mut dyn CheckpointSink<G>,
+        checkpoints: &mut dyn CheckpointSink,
         need: &ResourceNeed,
     ) -> Result<bool, SessionError> {
         let (outcome, effects) = {
@@ -1336,7 +1333,7 @@ impl<'a, G> EngineSession<'a, G> {
     /// state can be entered again.
     fn restore_pending_resource(
         &mut self,
-        checkpoints: &mut dyn CheckpointSink<G>,
+        checkpoints: &mut dyn CheckpointSink,
     ) -> Result<bool, SessionError> {
         let pending = self
             .pending_resource
@@ -1805,15 +1802,13 @@ mod tests {
         });
     }
 
-    fn with_fresh_stores<R>(
-        use_stores: impl for<'id> FnOnce(&mut Universe<tex_state::GenerationBrand<'id>>) -> R,
-    ) -> R {
+    fn with_fresh_stores<R>(use_stores: impl FnOnce(&mut Universe) -> R) -> R {
         crate::with_engine_universe(use_stores).expect("fresh engine-session test universe")
     }
 
     fn with_startup_session<R>(
         interaction: tex_state::InteractionMode,
-        use_stores: impl for<'id> FnOnce(&mut Universe<tex_state::GenerationBrand<'id>>) -> R,
+        use_stores: impl FnOnce(&mut Universe) -> R,
     ) -> R {
         with_fresh_stores(|stores| {
             stores.set_interaction_mode(interaction);
@@ -2109,10 +2104,7 @@ mod tests {
 
     fn with_prepared_session<R>(
         source: &'static [u8],
-        use_session: impl for<'id> FnOnce(
-            &mut Universe<tex_state::GenerationBrand<'id>>,
-            Arc<[u8]>,
-        ) -> R,
+        use_session: impl FnOnce(&mut Universe, Arc<[u8]>) -> R,
     ) -> R {
         with_fresh_stores(|stores| {
             crate::prepare_run_stores(stores);
@@ -2139,7 +2131,7 @@ mod tests {
     fn with_fresh_or_loaded<R>(
         loaded: bool,
         format: &tex_state::DetachedFormatImage,
-        use_stores: impl for<'id> FnOnce(&mut Universe<tex_state::GenerationBrand<'id>>) -> R,
+        use_stores: impl FnOnce(&mut Universe) -> R,
     ) -> R {
         let mut use_stores = Some(use_stores);
         if loaded {
@@ -2160,7 +2152,7 @@ mod tests {
         }
     }
 
-    fn transcript_channels<G>(stores: &Universe<G>) -> (String, String) {
+    fn transcript_channels(stores: &Universe) -> (String, String) {
         let mut terminal = String::new();
         let mut log = String::new();
         for effect in stores.world().effect_records() {
@@ -2180,7 +2172,7 @@ mod tests {
         (terminal, log)
     }
 
-    fn hyphen_positions<G>(stores: &mut Universe<G>, word: &str) -> Vec<usize> {
+    fn hyphen_positions(stores: &mut Universe, word: &str) -> Vec<usize> {
         stores
             .command_context()
             .expect("admit hyphenation test context")

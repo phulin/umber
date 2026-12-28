@@ -7,7 +7,7 @@
 use super::*;
 
 /// Drives production-sized episodes, whose operation limit admits the lane.
-fn run_episodes_to_end<G>(control: &mut MainControl<G>, stores: &mut Universe<G>) {
+fn run_episodes_to_end(control: &mut MainControl, stores: &mut Universe) {
     for _ in 0..TEST_STEP_LIMIT {
         match control
             .advance_episode(stores)

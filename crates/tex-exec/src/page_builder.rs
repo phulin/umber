@@ -17,8 +17,8 @@ use tex_typeset::{INF_BAD, VerticalBreakError, badness, vert_break};
 use crate::{ExecError, diagnostics};
 
 #[cfg(test)]
-pub(crate) fn build_page_without_error_context<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn build_page_without_error_context(
+    stores: &mut CommandContext<'_>,
 ) -> Result<(), ExecError> {
     let mut diagnostic_effects = DiagnosticEffects::new();
     build_page_impl(
@@ -31,10 +31,10 @@ pub(crate) fn build_page_without_error_context<G>(
 /// Runs TeX82's page builder with borrowed access to the command whose
 /// contribution triggered it. The live §82 input display is rendered only if
 /// page building actually publishes a diagnostic.
-pub(crate) fn build_page<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn build_page(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-    command: &CommandState<G>,
+    command: &CommandState,
 ) -> Result<(), ExecError> {
     build_page_impl(
         stores,
@@ -45,8 +45,8 @@ pub(crate) fn build_page<G>(
 
 /// Runs page building with context already detached by a real command,
 /// suspension, or publication boundary.
-pub(crate) fn build_page_with_error_context<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn build_page_with_error_context(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     error_context: &str,
 ) -> Result<(), ExecError> {
@@ -57,10 +57,10 @@ pub(crate) fn build_page_with_error_context<G>(
     )
 }
 
-pub(crate) fn build_page_with_diagnostic_context<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn build_page_with_diagnostic_context(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-    diagnostic_context: &diagnostics::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &diagnostics::ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
     build_page_impl(
         stores,
@@ -69,23 +69,21 @@ pub(crate) fn build_page_with_diagnostic_context<G>(
     )
 }
 
-enum PageDiagnosticContext<'a, G> {
-    Live(&'a CommandState<G>),
+enum PageDiagnosticContext<'a> {
+    Live(&'a CommandState),
     Rendered(&'a str),
 }
 
-impl<G> Clone for PageDiagnosticContext<'_, G> {
+impl Clone for PageDiagnosticContext<'_> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for PageDiagnosticContext<'_, G> {}
+impl Copy for PageDiagnosticContext<'_> {}
 
-impl<'a, G> From<&'a diagnostics::ExecutionDiagnosticContext<'_, G>>
-    for PageDiagnosticContext<'a, G>
-{
-    fn from(context: &'a diagnostics::ExecutionDiagnosticContext<'_, G>) -> Self {
+impl<'a> From<&'a diagnostics::ExecutionDiagnosticContext<'_>> for PageDiagnosticContext<'a> {
+    fn from(context: &'a diagnostics::ExecutionDiagnosticContext<'_>) -> Self {
         match context.output_context() {
             diagnostics::DiagnosticOutputContext::Rendered(text) => Self::Rendered(text),
             diagnostics::DiagnosticOutputContext::Live(command) => Self::Live(command),
@@ -93,8 +91,8 @@ impl<'a, G> From<&'a diagnostics::ExecutionDiagnosticContext<'_, G>>
     }
 }
 
-impl<G> PageDiagnosticContext<'_, G> {
-    fn render(self, stores: &CommandContext<'_, G>) -> String {
+impl PageDiagnosticContext<'_> {
+    fn render(self, stores: &CommandContext<'_>) -> String {
         let rendered = match self {
             Self::Live(command) => command.output_open_context(stores),
             Self::Rendered(context) => context.to_owned(),
@@ -141,18 +139,18 @@ pub(crate) fn page_context_render_measurement() -> PageContextRenderMeasurement 
     PAGE_CONTEXT_RENDER_MEASUREMENT.get()
 }
 
-fn build_page_impl<G>(
-    stores: &mut CommandContext<'_, G>,
+fn build_page_impl(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-    diagnostic_context: PageDiagnosticContext<'_, G>,
+    diagnostic_context: PageDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
     build_page_cold(stores, diagnostic_effects, diagnostic_context)
 }
 
-fn build_page_cold<G>(
-    stores: &mut CommandContext<'_, G>,
+fn build_page_cold(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-    diagnostic_context: PageDiagnosticContext<'_, G>,
+    diagnostic_context: PageDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
     if stores.page_fire_up().is_some() {
         return Ok(());
@@ -262,11 +260,11 @@ fn build_page_cold<G>(
     Ok(())
 }
 
-fn prepare_insertion_with_context<G>(
-    stores: &mut CommandContext<'_, G>,
+fn prepare_insertion_with_context(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     node: &Node,
-    diagnostic_context: PageDiagnosticContext<'_, G>,
+    diagnostic_context: PageDiagnosticContext<'_>,
 ) -> Result<Option<Node>, ExecError> {
     let Node::Ins {
         class,
@@ -325,11 +323,11 @@ fn prepare_insertion_with_context<G>(
     Ok(replacement)
 }
 
-fn create_page_insertion<G>(
-    stores: &mut CommandContext<'_, G>,
+fn create_page_insertion(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     class: u16,
-    diagnostic_context: PageDiagnosticContext<'_, G>,
+    diagnostic_context: PageDiagnosticContext<'_>,
 ) -> Result<PageInsertion, ExecError> {
     let existing_height =
         insertion_box_size_with_context(stores, diagnostic_effects, class, diagnostic_context)?;
@@ -363,11 +361,11 @@ fn create_page_insertion<G>(
     Ok(insertion)
 }
 
-fn insertion_box_size_with_context<G>(
-    stores: &mut CommandContext<'_, G>,
+fn insertion_box_size_with_context(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     class: u16,
-    diagnostic_context: PageDiagnosticContext<'_, G>,
+    diagnostic_context: PageDiagnosticContext<'_>,
 ) -> Result<Scaled, ExecError> {
     let Some(list) =
         ensure_insertion_vbox_with_context(stores, diagnostic_effects, class, diagnostic_context)?
@@ -390,11 +388,11 @@ fn insertion_box_size_with_context<G>(
 
 /// TeX82 §993's `ensure_vbox`, used both when a class first reaches the page
 /// and when §1018 prepares insertion queues during `fire_up`.
-fn ensure_insertion_vbox_with_context<G>(
-    stores: &mut CommandContext<'_, G>,
+fn ensure_insertion_vbox_with_context(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     class: u16,
-    diagnostic_context: PageDiagnosticContext<'_, G>,
+    diagnostic_context: PageDiagnosticContext<'_>,
 ) -> Result<Option<tex_state::page_node_arena::PageListId>, ExecError> {
     let Some(list) = stores.copy_box_to_page(class) else {
         return Ok(None);
@@ -448,11 +446,11 @@ fn ensure_insertion_vbox_with_context<G>(
     Ok(None)
 }
 
-pub(crate) fn ensure_insertion_vbox<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn ensure_insertion_vbox(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     class: u16,
-    diagnostic_context: &diagnostics::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &diagnostics::ExecutionDiagnosticContext<'_>,
 ) -> Result<Option<tex_state::page_node_arena::PageListId>, ExecError> {
     ensure_insertion_vbox_with_context(
         stores,
@@ -463,11 +461,11 @@ pub(crate) fn ensure_insertion_vbox<G>(
 }
 
 #[cfg(test)]
-fn insertion_box_size<G>(
-    stores: &mut CommandContext<'_, G>,
+fn insertion_box_size(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     class: u16,
-    diagnostic_context: &diagnostics::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &diagnostics::ExecutionDiagnosticContext<'_>,
 ) -> Result<Scaled, ExecError> {
     insertion_box_size_with_context(
         stores,
@@ -478,11 +476,11 @@ fn insertion_box_size<G>(
 }
 
 #[cfg(test)]
-fn prepare_insertion<G>(
-    stores: &mut CommandContext<'_, G>,
+fn prepare_insertion(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     node: &Node,
-    diagnostic_context: &diagnostics::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &diagnostics::ExecutionDiagnosticContext<'_>,
 ) -> Result<Option<Node>, ExecError> {
     prepare_insertion_with_context(
         stores,
@@ -492,7 +490,7 @@ fn prepare_insertion<G>(
     )
 }
 
-fn insertion_delta<G>(stores: &CommandContext<'_, G>) -> Result<Scaled, ExecError> {
+fn insertion_delta(stores: &CommandContext<'_>) -> Result<Scaled, ExecError> {
     let delta = sub(
         stores.page_dimension(PageDimension::Goal),
         stores.page_dimension(PageDimension::Total),
@@ -502,15 +500,15 @@ fn insertion_delta<G>(stores: &CommandContext<'_, G>) -> Result<Scaled, ExecErro
 }
 
 #[allow(clippy::too_many_arguments)] // Insertion splitting mirrors TeX's live insertion and split parameters.
-fn split_page_insertion<G>(
-    stores: &mut CommandContext<'_, G>,
+fn split_page_insertion(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     insertion: &mut PageInsertion,
     current_index: usize,
     node: &Node,
     content: tex_state::page_node_arena::PageListId,
     split_max_depth: Scaled,
-    diagnostic_context: PageDiagnosticContext<'_, G>,
+    diagnostic_context: PageDiagnosticContext<'_>,
 ) -> Result<Option<Node>, ExecError> {
     let class = insertion.class();
     let count = stores
@@ -589,8 +587,8 @@ fn split_page_insertion<G>(
 }
 
 /// TeX82 §1012's insertion `vert_break` trace.
-fn trace_insertion_split<G>(
-    stores: &mut CommandContext<'_, G>,
+fn trace_insertion_split(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     class: u16,
     capacity: Scaled,
@@ -607,7 +605,7 @@ fn trace_insertion_split<G>(
     diagnostic.end(false);
 }
 
-fn add_insert_penalty<G>(stores: &mut CommandContext<'_, G>, penalty: i32) {
+fn add_insert_penalty(stores: &mut CommandContext<'_>, penalty: i32) {
     let value = stores
         .insert_penalties()
         .checked_add(penalty)
@@ -635,8 +633,8 @@ fn inverse_scaled_insertion_capacity(size: Scaled, count: i32) -> Result<Scaled,
     nx_plus_y(1000, quotient, Scaled::from_raw(0)).map_err(|_| ExecError::ArithmeticOverflow)
 }
 
-fn initialize_page_with_topskip<G>(
-    stores: &mut CommandContext<'_, G>,
+fn initialize_page_with_topskip(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     node: &Node,
 ) -> Result<(), ExecError> {
@@ -669,10 +667,7 @@ fn initialize_page_with_topskip<G>(
     Ok(())
 }
 
-fn prepare_box_or_rule<G>(
-    stores: &mut CommandContext<'_, G>,
-    node: &Node,
-) -> Result<(), ExecError> {
+fn prepare_box_or_rule(stores: &mut CommandContext<'_>, node: &Node) -> Result<(), ExecError> {
     let total = add(
         stores.page_dimension(PageDimension::Total),
         stores.page_dimension(PageDimension::Depth),
@@ -683,11 +678,11 @@ fn prepare_box_or_rule<G>(
     Ok(())
 }
 
-fn update_glue_or_kern<G>(
-    stores: &mut CommandContext<'_, G>,
+fn update_glue_or_kern(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     node: &Node,
-    diagnostic_context: PageDiagnosticContext<'_, G>,
+    diagnostic_context: PageDiagnosticContext<'_>,
 ) -> Result<Node, ExecError> {
     let mut replacement = None;
     let width = match node {
@@ -728,11 +723,11 @@ fn update_glue_or_kern<G>(
     Ok(replacement.unwrap_or_else(|| node.clone()))
 }
 
-fn finite_page_shrink<G>(
-    stores: &mut CommandContext<'_, G>,
+fn finite_page_shrink(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     mut spec: GlueSpec,
-    diagnostic_context: PageDiagnosticContext<'_, G>,
+    diagnostic_context: PageDiagnosticContext<'_>,
 ) -> Result<GlueSpec, ExecError> {
     if spec.shrink_order != Order::Normal && spec.shrink.raw() != 0 {
         let diagnostic_context =
@@ -747,13 +742,13 @@ fn finite_page_shrink<G>(
     Ok(spec)
 }
 
-fn normalize_insert_content_shrink<G>(
-    stores: &mut CommandContext<'_, G>,
+fn normalize_insert_content_shrink(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     insert_node: &Node,
     content: tex_state::page_node_arena::PageListId,
     indices: &[usize],
-    diagnostic_context: PageDiagnosticContext<'_, G>,
+    diagnostic_context: PageDiagnosticContext<'_>,
 ) -> Result<Option<Node>, ExecError> {
     if indices.is_empty() {
         return Ok(None);
@@ -826,10 +821,7 @@ fn normalize_insert_content_shrink<G>(
     }))
 }
 
-fn add_glue_stretch<G>(
-    stores: &mut CommandContext<'_, G>,
-    spec: GlueSpec,
-) -> Result<(), ExecError> {
+fn add_glue_stretch(stores: &mut CommandContext<'_>, spec: GlueSpec) -> Result<(), ExecError> {
     let dimension = match spec.stretch_order {
         Order::Normal => PageDimension::Stretch,
         Order::Fil => PageDimension::FilStretch,
@@ -843,8 +835,8 @@ fn add_glue_stretch<G>(
 
 /// tex.web §987's `freeze_page_specs`, including the `\tracingpages` report
 /// its `stat` block prints.
-fn freeze_page_specs<G>(
-    stores: &mut CommandContext<'_, G>,
+fn freeze_page_specs(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     contents: PageContents,
 ) {
@@ -867,8 +859,8 @@ fn freeze_page_specs<G>(
 /// badness `b`, penalty `pi`, and cost `c` of a candidate breakpoint are known
 /// and before `least_page_cost` is updated, so the trailing `#` marks the
 /// champion the breakpoint is about to become.
-fn trace_page_break_cost<G>(
-    stores: &mut CommandContext<'_, G>,
+fn trace_page_break_cost(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     badness: i32,
     penalty: i32,
@@ -936,8 +928,8 @@ fn print_cost(diagnostic: &mut Diagnostic<'_>, value: i32) {
 /// TeX82 §§1005--1007's candidate-cost and champion transition: a
 /// candidate replaces the recorded break when its cost is equal to or below
 /// `least_page_cost`, while only awful cost or an eject penalty fires the page.
-fn check_break<G>(
-    stores: &mut CommandContext<'_, G>,
+fn check_break(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     penalty: i32,
 ) -> Result<(), ExecError> {
@@ -980,7 +972,7 @@ fn check_break<G>(
     Ok(())
 }
 
-fn page_badness<G>(stores: &CommandContext<'_, G>) -> Result<i32, ExecError> {
+fn page_badness(stores: &CommandContext<'_>) -> Result<i32, ExecError> {
     let total = stores.page_dimension(PageDimension::Total);
     let goal = stores.page_dimension(PageDimension::Goal);
     if total < goal {
@@ -1008,7 +1000,7 @@ fn page_badness<G>(stores: &CommandContext<'_, G>) -> Result<i32, ExecError> {
     }
 }
 
-fn contribute_front<G>(stores: &mut CommandContext<'_, G>) -> Result<(), ExecError> {
+fn contribute_front(stores: &mut CommandContext<'_>) -> Result<(), ExecError> {
     ensure_max_depth(stores)?;
     if let Some(carrier) = stores.pop_page_contribution_front() {
         stores.push_current_page_carrier(carrier);
@@ -1016,7 +1008,7 @@ fn contribute_front<G>(stores: &mut CommandContext<'_, G>) -> Result<(), ExecErr
     Ok(())
 }
 
-fn contribute_front_as<G>(stores: &mut CommandContext<'_, G>, node: Node) -> Result<(), ExecError> {
+fn contribute_front_as(stores: &mut CommandContext<'_>, node: Node) -> Result<(), ExecError> {
     ensure_max_depth(stores)?;
     if let Some(carrier) = stores.pop_page_contribution_front() {
         stores.update_page_last_from_node(&node);
@@ -1025,7 +1017,7 @@ fn contribute_front_as<G>(stores: &mut CommandContext<'_, G>, node: Node) -> Res
     Ok(())
 }
 
-fn discard_front<G>(stores: &mut CommandContext<'_, G>) {
+fn discard_front(stores: &mut CommandContext<'_>) {
     if let Some(carrier) = stores.pop_page_contribution_front() {
         if stores.int_param(tex_state::env::banks::IntParam::SAVING_V_DISCARDS) > 0 {
             stores.push_page_discard_carrier(carrier);
@@ -1035,7 +1027,7 @@ fn discard_front<G>(stores: &mut CommandContext<'_, G>) {
     }
 }
 
-fn ensure_max_depth<G>(stores: &mut CommandContext<'_, G>) -> Result<(), ExecError> {
+fn ensure_max_depth(stores: &mut CommandContext<'_>) -> Result<(), ExecError> {
     let depth = stores.page_dimension(PageDimension::Depth);
     let max_depth = stores.page_max_depth();
     if depth > max_depth {

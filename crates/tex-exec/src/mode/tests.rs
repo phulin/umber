@@ -23,22 +23,20 @@ fn kern(value: i32) -> Node {
     }
 }
 
-fn with_context<R>(
-    test: impl for<'id> FnOnce(&mut tex_state::CommandContext<'_, tex_state::GenerationBrand<'id>>) -> R,
-) -> R {
+fn with_context<R>(test: impl FnOnce(&mut tex_state::CommandContext<'_>) -> R) -> R {
     crate::test_harness::with_nonstop_universe(|universe| {
         crate::test_harness::with_admitted(universe, test)
     })
 }
 
-fn list_nodes<G>(list: &super::ModeList, context: &tex_state::CommandContext<'_, G>) -> Vec<Node> {
+fn list_nodes(list: &super::ModeList, context: &tex_state::CommandContext<'_>) -> Vec<Node> {
     list.nodes(context)
         .iter()
         .map(|node| node.to_owned())
         .collect()
 }
 
-fn nest_nodes<G>(nest: &ModeNest, context: &tex_state::CommandContext<'_, G>) -> Vec<Node> {
+fn nest_nodes(nest: &ModeNest, context: &tex_state::CommandContext<'_>) -> Vec<Node> {
     let list = nest.current_list();
     list_nodes(list, context)
 }
@@ -1255,9 +1253,9 @@ fn accepted_candidate_keeps_its_published_mark_seedable() {
     });
 }
 
-fn populate_nested_candidate<G>(
+fn populate_nested_candidate(
     candidate: &mut ModeNest,
-    context: &mut tex_state::CommandContext<'_, G>,
+    context: &mut tex_state::CommandContext<'_>,
 ) {
     candidate
         .push_at_line(Mode::Horizontal, 17)

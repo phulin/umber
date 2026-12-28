@@ -36,8 +36,8 @@ pub fn run_production(workload: &Workload) -> Result<BatchResult, ProductionErro
         .map_err(|error| ProductionError::State(format!("{error:?}")))?
 }
 
-fn run_generation<G>(
-    stores: &mut Universe<G>,
+fn run_generation(
+    stores: &mut Universe,
     workload: &Workload,
 ) -> Result<BatchResult, ProductionError> {
     prepare_plain_catcodes(stores);

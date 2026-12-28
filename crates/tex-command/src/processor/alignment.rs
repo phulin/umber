@@ -24,7 +24,7 @@ use crate::input::InputLevelId;
 /// 760's command-code tests, while the separate spelling match in
 /// [`AlignmentDeliveryState::classify_delivery`] keeps literal-brace
 /// `align_state` accounting physical.
-pub(crate) fn is_character_command<G>(command: &CurrentCommand<G>, cat: Catcode) -> bool {
+pub(crate) fn is_character_command(command: &CurrentCommand, cat: Catcode) -> bool {
     matches!(
         command.meaning(),
         tex_state::ResolvedMeaning::Static(Meaning::CharToken { cat: actual, .. }) if actual == cat
@@ -76,12 +76,12 @@ pub struct AlignmentCellTemplates {
 /// constructing this value; active delivery therefore retains no attempt
 /// coordinate.
 #[derive(Debug)]
-pub struct PreparedAlignmentCellTemplates<G> {
-    pub u_template: Option<TokenListId<G>>,
-    pub v_template: TokenListId<G>,
+pub struct PreparedAlignmentCellTemplates {
+    pub u_template: Option<TokenListId>,
+    pub v_template: TokenListId,
 }
 
-impl<G> Clone for PreparedAlignmentCellTemplates<G> {
+impl Clone for PreparedAlignmentCellTemplates {
     fn clone(&self) -> Self {
         Self {
             u_template: self.u_template.clone(),
@@ -90,13 +90,13 @@ impl<G> Clone for PreparedAlignmentCellTemplates<G> {
     }
 }
 
-impl<G> PartialEq for PreparedAlignmentCellTemplates<G> {
+impl PartialEq for PreparedAlignmentCellTemplates {
     fn eq(&self, other: &Self) -> bool {
         self.u_template == other.u_template && self.v_template == other.v_template
     }
 }
 
-impl<G> Eq for PreparedAlignmentCellTemplates<G> {}
+impl Eq for PreparedAlignmentCellTemplates {}
 
 /// The delimiter saved when `get_next` enters a cell's v-template.
 ///
@@ -188,14 +188,14 @@ pub enum AlignmentRequestResult {
 /// to [`crate::CommandProcessor::begin_alignment_v_template`], which backs up
 /// the exact delivery before installing the v-template.
 #[derive(Debug, Eq, PartialEq)]
-pub enum AlignmentDeliveryEvent<G> {
+pub enum AlignmentDeliveryEvent {
     /// `get_next` intercepted an active-cell delimiter and delivered frozen
     /// `end_template` instead.
-    EndTemplate(crate::CurrentCommand<G>),
+    EndTemplate(crate::CurrentCommand),
     /// A right brace reached the active entry `align_group` at depth `-1`.
     /// The executor selects the structural branch; command recovery owns the
     /// exact backup correction and frozen-row-terminator insertion.
-    ClosingBrace(crate::CurrentCommand<G>),
+    ClosingBrace(crate::CurrentCommand),
 }
 
 /// A lifecycle request did not match the currently active alignment.
@@ -246,7 +246,7 @@ impl std::error::Error for AlignmentLifecycleError {}
 
 /// Persistent ownership for alignment-sensitive raw delivery.
 #[derive(Debug)]
-pub(crate) struct AlignmentDeliveryState<G> {
+pub(crate) struct AlignmentDeliveryState {
     pub(crate) align_state: i32,
     /// TeX82 §772's `align_stack`, restricted to the one field this layer
     /// owns: the `align_state` that `push_alignment` saves and
@@ -255,8 +255,8 @@ pub(crate) struct AlignmentDeliveryState<G> {
     /// count that was live when `\\halign`/`\\valign` was read.
     pub(crate) align_stack: crate::timeline::LogicalStack<i32>,
     pub(crate) active_alignment: Option<AlignmentIdentity>,
-    pub(crate) suspended: crate::timeline::LogicalStack<SuspendedAlignment<G>>,
-    pub(crate) active_cell: Option<ActiveCellDelivery<G>>,
+    pub(crate) suspended: crate::timeline::LogicalStack<SuspendedAlignment>,
+    pub(crate) active_cell: Option<ActiveCellDelivery>,
     pub(crate) completed_preamble: Option<AlignmentPreamble>,
     /// The delimiter just returned from `do_endv`, retained until `fin_col`
     /// either starts its next cell or changes an exhausted tab/span to `\\cr`.
@@ -268,7 +268,7 @@ pub(crate) struct AlignmentDeliveryState<G> {
     pub(crate) pending_outer_recovery_cr: Option<TracedTokenWord>,
 }
 
-impl<G> PartialEq for AlignmentDeliveryState<G> {
+impl PartialEq for AlignmentDeliveryState {
     fn eq(&self, other: &Self) -> bool {
         self.align_state == other.align_state
             && self.align_stack == other.align_stack
@@ -282,7 +282,7 @@ impl<G> PartialEq for AlignmentDeliveryState<G> {
     }
 }
 
-impl<G> Default for AlignmentDeliveryState<G> {
+impl Default for AlignmentDeliveryState {
     fn default() -> Self {
         Self {
             align_state: TOP_LEVEL_ALIGN_STATE,
@@ -299,12 +299,12 @@ impl<G> Default for AlignmentDeliveryState<G> {
 }
 
 #[derive(Debug)]
-pub(crate) struct SuspendedAlignment<G> {
+pub(crate) struct SuspendedAlignment {
     pub(crate) alignment: AlignmentIdentity,
-    pub(crate) active_cell: Option<ActiveCellDelivery<G>>,
+    pub(crate) active_cell: Option<ActiveCellDelivery>,
 }
 
-impl<G> Clone for SuspendedAlignment<G> {
+impl Clone for SuspendedAlignment {
     fn clone(&self) -> Self {
         Self {
             alignment: self.alignment,
@@ -313,7 +313,7 @@ impl<G> Clone for SuspendedAlignment<G> {
     }
 }
 
-impl<G> crate::timeline::LogicalStackElement for SuspendedAlignment<G> {
+impl crate::timeline::LogicalStackElement for SuspendedAlignment {
     type State = ();
 
     fn capture_state(&self) -> Self::State {}
@@ -321,16 +321,16 @@ impl<G> crate::timeline::LogicalStackElement for SuspendedAlignment<G> {
     fn swap_state(&mut self, (): &mut Self::State) {}
 }
 
-impl<G> PartialEq for SuspendedAlignment<G> {
+impl PartialEq for SuspendedAlignment {
     fn eq(&self, other: &Self) -> bool {
         self.alignment == other.alignment && self.active_cell == other.active_cell
     }
 }
 
 #[derive(Debug)]
-pub(crate) struct ActiveCellDelivery<G> {
+pub(crate) struct ActiveCellDelivery {
     pub(crate) alignment: AlignmentIdentity,
-    pub(crate) templates: PreparedAlignmentCellTemplates<G>,
+    pub(crate) templates: PreparedAlignmentCellTemplates,
     pub(crate) u_template_installed: bool,
     pub(crate) u_level: Option<InputLevelId>,
     pub(crate) v_level: Option<InputLevelId>,
@@ -342,7 +342,7 @@ pub(crate) struct ActiveCellDelivery<G> {
     pub(crate) omit_previous_align_state: Option<i32>,
 }
 
-impl<G> Clone for ActiveCellDelivery<G> {
+impl Clone for ActiveCellDelivery {
     fn clone(&self) -> Self {
         Self {
             alignment: self.alignment,
@@ -358,7 +358,7 @@ impl<G> Clone for ActiveCellDelivery<G> {
     }
 }
 
-impl<G> PartialEq for ActiveCellDelivery<G> {
+impl PartialEq for ActiveCellDelivery {
     fn eq(&self, other: &Self) -> bool {
         self.alignment == other.alignment
             && self.templates == other.templates
@@ -374,7 +374,7 @@ impl<G> PartialEq for ActiveCellDelivery<G> {
 
 /// The one semantic alignment adjustment made by a raw delivery.
 ///
-/// It is stored on `CurrentCommand<G>`, so `back_input` can reverse exactly that
+/// It is stored on `CurrentCommand`, so `back_input` can reverse exactly that
 /// transition without inspecting the replayed spelling.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) enum AlignmentDeliveryAdjustment {
@@ -417,10 +417,10 @@ impl AlignmentDelimiter {
 }
 
 #[cfg(all(test, feature = "profiling"))]
-impl<G> crate::CommandState<G> {
+impl crate::CommandState {
     pub(crate) fn classify_alignment_delivery(
         &mut self,
-        command: &mut CurrentCommand<G>,
+        command: &mut CurrentCommand,
         literal_catcode: Option<Catcode>,
     ) {
         let mut hot = crate::command::HotCommand::from_current_ref(command);
@@ -435,7 +435,7 @@ impl<G> crate::CommandState<G> {
     }
 }
 
-impl<G> AlignmentDeliveryState<G> {
+impl AlignmentDeliveryState {
     /// Literal braces are the only ordinary deliveries which mutate
     /// `align_state`, so they alone first-touch its rollback scalar. Delimiter
     /// interception is intentionally separate and cold. `align_state` is
@@ -444,8 +444,8 @@ impl<G> AlignmentDeliveryState<G> {
     #[inline(always)]
     pub(crate) fn account_literal_brace(
         &mut self,
-        timeline: &mut crate::snapshot::CommandTimeline<G>,
-        command: &mut crate::command::HotCommand<G>,
+        timeline: &mut crate::snapshot::CommandTimeline,
+        command: &mut crate::command::HotCommand,
         literal_catcode: Option<Catcode>,
     ) -> bool {
         let adjustment = self.account_literal_catcode(timeline, literal_catcode);
@@ -459,7 +459,7 @@ impl<G> AlignmentDeliveryState<G> {
     #[inline(always)]
     pub(crate) fn account_literal_catcode(
         &mut self,
-        timeline: &mut crate::snapshot::CommandTimeline<G>,
+        timeline: &mut crate::snapshot::CommandTimeline,
         literal_catcode: Option<Catcode>,
     ) -> AlignmentDeliveryAdjustment {
         match literal_catcode {
@@ -478,7 +478,7 @@ impl<G> AlignmentDeliveryState<G> {
     }
 
     /// Performs active-alignment delimiter interception in slow settlement.
-    pub(crate) fn classify_delimiter(&mut self, command: &mut crate::command::HotCommand<G>) {
+    pub(crate) fn classify_delimiter(&mut self, command: &mut crate::command::HotCommand) {
         let adjustment = match () {
             _ if self.active_cell.is_some()
                 && self.align_state == CELL_ALIGN_STATE
@@ -558,7 +558,7 @@ impl<G> AlignmentDeliveryState<G> {
 
     pub(crate) fn needs_hot_closing_brace_recovery(
         &self,
-        command: &crate::command::HotCommand<G>,
+        command: &crate::command::HotCommand,
     ) -> bool {
         self.active_cell.is_some()
             && self.align_state == -1
@@ -615,7 +615,7 @@ impl<G> AlignmentDeliveryState<G> {
     pub(crate) fn begin_cell(
         &mut self,
         alignment: AlignmentIdentity,
-        templates: PreparedAlignmentCellTemplates<G>,
+        templates: PreparedAlignmentCellTemplates,
     ) -> Result<(), AlignmentLifecycleError> {
         self.require_alignment(alignment)?;
         if self.active_cell.is_some() {
@@ -658,7 +658,7 @@ impl<G> AlignmentDeliveryState<G> {
     pub(crate) fn active_cell_template(
         &self,
         alignment: AlignmentIdentity,
-    ) -> Result<Option<TokenListId<G>>, AlignmentLifecycleError> {
+    ) -> Result<Option<TokenListId>, AlignmentLifecycleError> {
         let cell = self.active_cell_ref(alignment)?;
         if cell.u_template_installed {
             return Err(AlignmentLifecycleError::UTemplateAlreadyInstalled);
@@ -714,7 +714,7 @@ impl<G> AlignmentDeliveryState<G> {
     pub(crate) fn v_template(
         &self,
         alignment: AlignmentIdentity,
-    ) -> Result<Option<TokenListId<G>>, AlignmentLifecycleError> {
+    ) -> Result<Option<TokenListId>, AlignmentLifecycleError> {
         let cell = self.active_cell_ref(alignment)?;
         if cell.u_level.is_some() {
             return Err(AlignmentLifecycleError::UTemplateStillActive);
@@ -832,7 +832,7 @@ impl<G> AlignmentDeliveryState<G> {
     }
 }
 
-impl<G> AlignmentDeliveryState<G> {
+impl AlignmentDeliveryState {
     /// TeX82 §325's own brace rule, stated over `cur_tok` alone:
     /// `if cur_tok<right_brace_limit then if cur_tok<left_brace_limit then
     /// decr(align_state) else incr(align_state)`.
@@ -841,7 +841,7 @@ impl<G> AlignmentDeliveryState<G> {
     /// reads the token's own category. §326 (`cur_tok:=p; back_input`) is
     /// exactly why that matters -- its token was saved long before, or, as
     /// with §372's `\\csname`, was never delivered at all -- so a caller
-    /// without a live [`CurrentCommand<G>`] classifies here instead of recalling
+    /// without a live [`CurrentCommand`] classifies here instead of recalling
     /// an adjustment. Control-sequence and active tokens carry
     /// `cs_token_flag`, so they exceed `right_brace_limit` and never adjust.
     ///
@@ -892,7 +892,7 @@ impl<G> AlignmentDeliveryState<G> {
     fn active_cell_ref(
         &self,
         alignment: AlignmentIdentity,
-    ) -> Result<&ActiveCellDelivery<G>, AlignmentLifecycleError> {
+    ) -> Result<&ActiveCellDelivery, AlignmentLifecycleError> {
         self.require_alignment(alignment)?;
         let cell = self
             .active_cell
@@ -907,7 +907,7 @@ impl<G> AlignmentDeliveryState<G> {
     pub(crate) fn active_cell_mut(
         &mut self,
         alignment: AlignmentIdentity,
-    ) -> Result<&mut ActiveCellDelivery<G>, AlignmentLifecycleError> {
+    ) -> Result<&mut ActiveCellDelivery, AlignmentLifecycleError> {
         self.require_alignment(alignment)?;
         let cell = self
             .active_cell

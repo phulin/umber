@@ -17,14 +17,14 @@ use crate::observation::{
 use super::CommandProcessor;
 use super::alignment::AlignmentDeliveryState;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Restores the immediately preceding raw delivery to TeX's input.
     ///
     /// This is TeX.web's `back_input`: token equality is insufficient because
     /// equal spellings can be delivered by distinct input transitions. The
     /// consumed command proves the exact live transition and ensures literal
     /// brace accounting is undone at most once.
-    pub fn back_input(&mut self, command: CurrentCommand<G>) -> Result<(), CommandError> {
+    pub fn back_input(&mut self, command: CurrentCommand) -> Result<(), CommandError> {
         self.back_input_with_treatment(command, BackupTreatment::Ordinary)
     }
 
@@ -34,7 +34,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// classified it. Recovery must reverse that command's exact alignment
     /// adjustment and provenance without manufacturing a rich command just
     /// to put one rejected token back on input.
-    pub(crate) fn back_input_hot(&mut self, command: HotCommand<G>) -> Result<(), CommandError> {
+    pub(crate) fn back_input_hot(&mut self, command: HotCommand) -> Result<(), CommandError> {
         if !self.delivery_stamp_is_fresh(command.delivery_stamp()) {
             return Err(CommandError::StaleDelivery);
         }
@@ -43,14 +43,11 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     /// [`Self::back_input_saved`] for a compact delivery: TeX82 §326's
     /// restoration of a token saved before a later delivery superseded it.
-    pub(crate) fn back_input_saved_hot(
-        &mut self,
-        command: HotCommand<G>,
-    ) -> Result<(), CommandError> {
+    pub(crate) fn back_input_saved_hot(&mut self, command: HotCommand) -> Result<(), CommandError> {
         self.back_input_hot_unchecked(command)
     }
 
-    fn back_input_hot_unchecked(&mut self, command: HotCommand<G>) -> Result<(), CommandError> {
+    fn back_input_hot_unchecked(&mut self, command: HotCommand) -> Result<(), CommandError> {
         self.invalidate_delivery_freshness();
         self.conserve_input_stack_for_descendant()?;
         let previous_align_state = self.command.alignment.align_state;
@@ -219,7 +216,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     ///   cleared off, long after that token was scanned.
     ///
     /// [`Self::back_input_saved`] is the sibling for a caller that still holds
-    /// the `CurrentCommand<G>`: §342's alignment interception records transitions
+    /// the `CurrentCommand`: §342's alignment interception records transitions
     /// that set `align_state` outright rather than stepping it, so a delivery
     /// that is available must have its own adjustment reversed, not one
     /// recomputed from the token.
@@ -233,13 +230,13 @@ impl<G> CommandProcessor<'_, '_, G> {
     fn push_backed_up_token(
         &mut self,
         spelling: TracedTokenWord,
-        storage: impl crate::input::PackedTokenSpanSource<G>,
+        storage: impl crate::input::PackedTokenSpanSource,
     ) -> Result<(), CommandError> {
         self.invalidate_delivery_freshness();
         self.conserve_input_stack_for_descendant()?;
         self.command
             .alignment
-            .undo_delivery(AlignmentDeliveryState::<G>::back_input_adjustment(
+            .undo_delivery(AlignmentDeliveryState::back_input_adjustment(
                 spelling.semantic_token(),
             ));
         let level = self.command.push_token_level(
@@ -290,7 +287,7 @@ impl<G> CommandProcessor<'_, '_, G> {
             for spelling in tokens.iter().rev() {
                 self.command.record_alignment_phase();
                 self.command.alignment.undo_delivery(
-                    AlignmentDeliveryState::<G>::back_input_adjustment(spelling.semantic_token()),
+                    AlignmentDeliveryState::back_input_adjustment(spelling.semantic_token()),
                 );
             }
             let Some(InputLevel::Resident(crate::input::ResidentTokenRow {
@@ -349,7 +346,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// or the returned command.
     pub(crate) fn back_input_with_treatment(
         &mut self,
-        command: CurrentCommand<G>,
+        command: CurrentCommand,
         treatment: BackupTreatment,
     ) -> Result<(), CommandError> {
         if !self.delivery_is_fresh(&command) {
@@ -380,12 +377,12 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// escape from ordinary stale-delivery validation. Main-control PDF
     /// preflight uses it for the outer `\immediate` after its looked-ahead PDF
     /// primitive has been backed up.
-    pub fn back_input_saved(&mut self, command: CurrentCommand<G>) -> Result<(), CommandError> {
+    pub fn back_input_saved(&mut self, command: CurrentCommand) -> Result<(), CommandError> {
         self.back_input_unchecked(command, BackupTreatment::Ordinary)
     }
     fn back_input_unchecked(
         &mut self,
-        command: CurrentCommand<G>,
+        command: CurrentCommand,
         treatment: BackupTreatment,
     ) -> Result<(), CommandError> {
         self.invalidate_delivery_freshness();
@@ -439,7 +436,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         }
         Ok(())
     }
-    pub(crate) fn undo_alignment_delivery(&mut self, command: &CurrentCommand<G>) {
+    pub(crate) fn undo_alignment_delivery(&mut self, command: &CurrentCommand) {
         self.command.record_alignment_phase();
         self.command
             .alignment
@@ -457,7 +454,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 /// Whether a delivered command is TeX82's `math_shift` command code -- the
 /// single test both §1138's opener and §1197's closer apply to their peeked
 /// token, and the reason neither may grow a private notion of "a `$`".
-fn is_math_shift<G>(command: &CurrentCommand<G>) -> bool {
+fn is_math_shift(command: &CurrentCommand) -> bool {
     matches!(
         command.meaning(),
         tex_state::ResolvedMeaning::Static(Meaning::CharToken {

@@ -172,7 +172,7 @@ fn sample(operation: Operation, before: usize, after: usize) -> Measurement {
     .expect("core checkpoint gate universe")
 }
 
-fn populate_before_checkpoint<G>(universe: &mut Universe<G>, units: usize) {
+fn populate_before_checkpoint(universe: &mut Universe, units: usize) {
     universe
         .assign_count(60_000, 11, AssignmentScope::Global)
         .expect("baseline sentinel");
@@ -197,7 +197,7 @@ fn populate_before_checkpoint<G>(universe: &mut Universe<G>, units: usize) {
     }
 }
 
-fn populate_after_checkpoint<G>(universe: &mut Universe<G>, units: usize) {
+fn populate_after_checkpoint(universe: &mut Universe, units: usize) {
     universe
         .assign_count(60_000, 22, AssignmentScope::Global)
         .expect("accepted sentinel suffix");
@@ -217,7 +217,7 @@ fn populate_after_checkpoint<G>(universe: &mut Universe<G>, units: usize) {
     }
 }
 
-fn mutate_candidate<G>(universe: &mut Universe<G>, value: i32) {
+fn mutate_candidate(universe: &mut Universe, value: i32) {
     universe
         .assign_count(60_000, value, AssignmentScope::Global)
         .expect("candidate dense mutation");
@@ -231,7 +231,7 @@ fn mutate_candidate<G>(universe: &mut Universe<G>, value: i32) {
     universe.assign_page_box_global(60_000, nodes);
 }
 
-fn semantic_checksum<G>(universe: &Universe<G>, expected: i32) -> u64 {
+fn semantic_checksum(universe: &Universe, expected: i32) -> u64 {
     let value = universe.count(60_000).expect("profile count");
     assert_eq!(value, expected);
     value as u64 ^ (universe.primitive_registry_len() as u64).rotate_left(17)

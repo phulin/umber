@@ -18,11 +18,11 @@ enum PrototypeBoundary {
 /// a nonempty paragraph. Only the two skip boundaries and the finalized last
 /// line's box setting survive until `app_display`; the paragraph material
 /// itself remains owned by the vertical list.
-pub(crate) fn display_line_prototype<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(crate) fn display_line_prototype(
+    stores: &mut CommandContext<'_>,
     last_line: BoxNode,
 ) -> BoxNode {
-    let boundary = |stores: &CommandContext<'_, G>, parameter, kind| {
+    let boundary = |stores: &CommandContext<'_>, parameter, kind| {
         let spec = stores
             .glue_param(parameter)
             .map_or(GlueSpec::ZERO, |id| stores.glue(id));
@@ -70,11 +70,11 @@ pub(crate) fn display_line_prototype<G>(
 /// to the vertical list is a normal hbox whose math-direction boundaries make
 /// the display transparent to the surrounding TeXXeT paragraph direction.
 #[allow(clippy::too_many_arguments)] // Display packaging preserves the independent §1200 geometry inputs.
-pub(super) fn package_directed_display_line<G>(
-    stores: &mut CommandContext<'_, G>,
+pub(super) fn package_directed_display_line(
+    stores: &mut CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
-    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     display_line: BoxNode,
     prototype: Option<BoxNode>,
     mut displacement: Scaled,
@@ -209,8 +209,8 @@ pub(super) fn package_directed_display_line<G>(
     boxed
 }
 
-fn cancel_display_skip<G>(
-    _stores: &mut CommandContext<'_, G>,
+fn cancel_display_skip(
+    _stores: &mut CommandContext<'_>,
     original: &tex_state::glue::GlueSpec,
     kind: GlueKind,
     displacement: Scaled,

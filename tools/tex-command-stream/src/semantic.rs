@@ -1735,8 +1735,8 @@ fn execute_loaded_format(
 }
 
 /// Detaches only the box registers selected by the fixture projection.
-fn capture_box_outlines<G>(
-    universe: &mut tex_state::Universe<G>,
+fn capture_box_outlines(
+    universe: &mut tex_state::Universe,
     projection: &Projection,
 ) -> Result<BTreeMap<u16, Option<Vec<umber::DetachedNodeOutlineEntry>>>, String> {
     let mut outlines = BTreeMap::new();
@@ -1760,8 +1760,8 @@ fn capture_box_outlines<G>(
     Ok(outlines)
 }
 
-fn push_live_node_outline<G>(
-    universe: &tex_state::Universe<G>,
+fn push_live_node_outline(
+    universe: &tex_state::Universe,
     root: tex_state::page_node_arena::PageListId,
     path: &mut Vec<usize>,
     depth: u8,
@@ -1773,8 +1773,8 @@ fn push_live_node_outline<G>(
     push_live_node_children(universe, list.nodes(), path, depth, output)
 }
 
-fn push_live_node_children<G>(
-    universe: &tex_state::Universe<G>,
+fn push_live_node_children(
+    universe: &tex_state::Universe,
     nodes: tex_state::node_view::NodeCursor<'_>,
     path: &mut Vec<usize>,
     depth: u8,
@@ -1799,8 +1799,8 @@ fn push_live_node_children<G>(
     Ok(())
 }
 
-fn capture_runtime_channels<G>(
-    universe: &tex_state::Universe<G>,
+fn capture_runtime_channels(
+    universe: &tex_state::Universe,
 ) -> (
     Vec<u8>,
     Vec<u8>,

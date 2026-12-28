@@ -94,7 +94,7 @@ fn test_world() -> World {
 
 fn inspect_loaded<R>(
     loaded: LoadedFormatFixture,
-    inspect: impl for<'id> FnOnce(&mut tex_state::Universe<tex_state::GenerationBrand<'id>>) -> R,
+    inspect: impl FnOnce(&mut tex_state::Universe) -> R,
 ) -> R {
     let LoadedFormatFixture {
         recipe,

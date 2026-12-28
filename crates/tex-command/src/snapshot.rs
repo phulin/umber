@@ -7,7 +7,6 @@
 //! current command borrower resumes execution.
 
 use core::fmt;
-use core::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tex_state::{GenerationOwner, Universe};
@@ -22,7 +21,7 @@ mod boundary;
 
 static NEXT_COMMAND_TIMELINE_OWNER: AtomicU64 = AtomicU64::new(1);
 
-fn bounded_command_identity<G>(roots: &CommandStateRoots<G>) -> u64 {
+fn bounded_command_identity(roots: &CommandStateRoots) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
 
     let mut hash = 0xcbf2_9ce4_8422_2325_u64 ^ 0x636f_6d6d_616e_6431;
@@ -67,7 +66,7 @@ fn bounded_command_identity<G>(roots: &CommandStateRoots<G>) -> u64 {
 /// undo lives separately in descriptor-free fixed chunks. Retained snapshots
 /// carry only scalar marks and a one-cell frame coordinate; no snapshot aliases
 /// either mutable owner.
-pub(crate) struct CommandTimeline<G> {
+pub(crate) struct CommandTimeline {
     owner: u64,
     next_serial: u32,
     frame_pages: Vec<CommandFramePage>,
@@ -77,7 +76,7 @@ pub(crate) struct CommandTimeline<G> {
     frame_head: Option<CommandFrameKey>,
     frame_tail: Option<CommandFrameKey>,
     occupied_frames: usize,
-    scalars: PackedJournal<CommandRootUndo<G>, 128>,
+    scalars: PackedJournal<CommandRootUndo, 128>,
     pending_input: PackedJournal<PendingInputUndo, 8>,
     touched_scalars: u16,
     pending_input_touched: bool,
@@ -155,9 +154,9 @@ struct CommandTimelineFork {
     candidate: Option<CommandFrameChain>,
 }
 
-enum CommandRootUndo<G> {
+enum CommandRootUndo {
     NameInProgress(bool),
-    Afterassignment(Option<crate::state::CommandPayload<G>>),
+    Afterassignment(Option<crate::state::CommandPayload>),
     AlignState(i32),
     NextInputLevelIdentity(u64),
     NextSourceIdentity(u64),
@@ -166,7 +165,7 @@ enum CommandRootUndo<G> {
     ForceEof(bool),
 }
 
-const _: () = assert!(std::mem::size_of::<CommandRootUndo<()>>() <= 32);
+const _: () = assert!(std::mem::size_of::<CommandRootUndo>() <= 32);
 
 struct PendingInputUndo(Option<crate::ScannedFileName>);
 
@@ -188,8 +187,8 @@ impl CommandScalarSlot {
     }
 }
 
-impl<G> CommandRootUndo<G> {
-    fn swap(&mut self, roots: &mut CommandStateRoots<G>) {
+impl CommandRootUndo {
+    fn swap(&mut self, roots: &mut CommandStateRoots) {
         match self {
             Self::NameInProgress(value) => std::mem::swap(value, &mut roots.name_in_progress),
             Self::Afterassignment(value) => std::mem::swap(value, &mut roots.afterassignment),
@@ -211,7 +210,7 @@ impl<G> CommandRootUndo<G> {
     }
 }
 
-impl<G> Default for CommandTimeline<G> {
+impl Default for CommandTimeline {
     fn default() -> Self {
         Self {
             next_serial: 0,
@@ -239,19 +238,19 @@ impl<G> Default for CommandTimeline<G> {
     }
 }
 
-impl<G> CommandTimeline<G> {
+impl CommandTimeline {
     pub(crate) const fn owner_id(&self) -> u64 {
         self.owner
     }
 }
 
-impl<G> fmt::Debug for CommandTimeline<G> {
+impl fmt::Debug for CommandTimeline {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("CommandTimeline(..)")
     }
 }
 
-impl<G> CommandTimeline<G> {
+impl CommandTimeline {
     fn add_frame_page(&mut self) -> Result<(), CommandSummaryError> {
         let start = self
             .frame_pages
@@ -616,7 +615,7 @@ impl<G> CommandTimeline<G> {
         self.frame_head.is_some()
     }
 
-    fn record_scalar(&mut self, slot: CommandScalarSlot, undo: CommandRootUndo<G>) {
+    fn record_scalar(&mut self, slot: CommandScalarSlot, undo: CommandRootUndo) {
         if !self.has_live_frame() {
             return;
         }
@@ -635,7 +634,7 @@ impl<G> CommandTimeline<G> {
         );
     }
 
-    pub(crate) fn record_afterassignment(&mut self, old: Option<crate::state::CommandPayload<G>>) {
+    pub(crate) fn record_afterassignment(&mut self, old: Option<crate::state::CommandPayload>) {
         self.record_scalar(
             CommandScalarSlot::Afterassignment,
             CommandRootUndo::Afterassignment(old),
@@ -704,11 +703,7 @@ impl<G> CommandTimeline<G> {
         self.pending_input.append(PendingInputUndo(old));
     }
 
-    fn restore_roots(
-        &mut self,
-        mark: CommandTimelineMark,
-        roots: &mut CommandStateRoots<G>,
-    ) -> bool {
+    fn restore_roots(&mut self, mark: CommandTimelineMark, roots: &mut CommandStateRoots) -> bool {
         if self.frame(mark.frame).is_none() {
             return false;
         }
@@ -743,7 +738,7 @@ impl<G> CommandTimeline<G> {
     fn restore_current_roots(
         &mut self,
         mark: CommandTimelineMark,
-        roots: &mut CommandStateRoots<G>,
+        roots: &mut CommandStateRoots,
     ) -> bool {
         let Some(fork) = self.fork.as_ref() else {
             return false;
@@ -839,7 +834,7 @@ impl<G> CommandTimeline<G> {
     fn begin_checkpoint_candidate(
         &mut self,
         mark: CommandTimelineMark,
-        roots: &mut CommandStateRoots<G>,
+        roots: &mut CommandStateRoots,
     ) {
         assert!(
             self.can_begin_checkpoint_candidate(mark),
@@ -871,7 +866,7 @@ impl<G> CommandTimeline<G> {
         self.pending_input_touched = false;
     }
 
-    fn reject_checkpoint_candidate(&mut self, roots: &mut CommandStateRoots<G>) {
+    fn reject_checkpoint_candidate(&mut self, roots: &mut CommandStateRoots) {
         let fork = self
             .fork
             .take()
@@ -996,14 +991,14 @@ impl CommandCheckpointReleaseReceipt {
 /// The timeline itself remains solely owned by the live command state. Marks
 /// carry only its scalar identity; no checkpoint aliases mutable command
 /// storage.
-pub struct CommandGenerationOwner<G> {
-    generation: GenerationOwner<G>,
+pub struct CommandGenerationOwner {
+    generation: GenerationOwner,
     timeline_owner: u64,
     attempt: AttemptMark,
     timeline: CommandTimelineMark,
 }
 
-impl<G> Clone for CommandGenerationOwner<G> {
+impl Clone for CommandGenerationOwner {
     fn clone(&self) -> Self {
         Self {
             generation: self.generation.clone(),
@@ -1014,15 +1009,15 @@ impl<G> Clone for CommandGenerationOwner<G> {
     }
 }
 
-impl<G> fmt::Debug for CommandGenerationOwner<G> {
+impl fmt::Debug for CommandGenerationOwner {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("CommandGenerationOwner(..)")
     }
 }
 
-impl<G> CommandGenerationOwner<G> {
+impl CommandGenerationOwner {
     fn new(
-        generation: GenerationOwner<G>,
+        generation: GenerationOwner,
         timeline_owner: u64,
         attempt: AttemptMark,
         timeline: CommandTimelineMark,
@@ -1035,7 +1030,7 @@ impl<G> CommandGenerationOwner<G> {
         }
     }
 
-    pub(crate) fn addresses(&self, generation: &GenerationOwner<G>, timeline_owner: u64) -> bool {
+    pub(crate) fn addresses(&self, generation: &GenerationOwner, timeline_owner: u64) -> bool {
         self.generation.same_generation(generation) && self.timeline_owner == timeline_owner
     }
 
@@ -1076,26 +1071,24 @@ impl CommandSnapshotCursor {
 
 /// Exact in-session command snapshot for one admitted generation.
 ///
-/// The default owner is [`CommandGenerationOwner<G>`]. The owner parameter
+/// The default owner is [`CommandGenerationOwner`]. The owner parameter
 /// exists so the fixed-cursor contract can be tested without constructing a
 /// live TeX session; production construction remains crate-private.
-pub struct CommandStateSnapshot<G, Owner = CommandGenerationOwner<G>> {
+pub struct CommandStateSnapshot<Owner = CommandGenerationOwner> {
     generation: Owner,
     cursor: CommandSnapshotCursor,
-    brand: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G, Owner: Clone> Clone for CommandStateSnapshot<G, Owner> {
+impl<Owner: Clone> Clone for CommandStateSnapshot<Owner> {
     fn clone(&self) -> Self {
         Self {
             generation: self.generation.clone(),
             cursor: self.cursor,
-            brand: PhantomData,
         }
     }
 }
 
-impl<G, Owner: fmt::Debug> fmt::Debug for CommandStateSnapshot<G, Owner> {
+impl<Owner: fmt::Debug> fmt::Debug for CommandStateSnapshot<Owner> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("CommandStateSnapshot")
@@ -1105,14 +1098,10 @@ impl<G, Owner: fmt::Debug> fmt::Debug for CommandStateSnapshot<G, Owner> {
     }
 }
 
-impl<G, Owner> CommandStateSnapshot<G, Owner> {
+impl<Owner> CommandStateSnapshot<Owner> {
     #[must_use]
     pub(crate) const fn new(generation: Owner, cursor: CommandSnapshotCursor) -> Self {
-        Self {
-            generation,
-            cursor,
-            brand: PhantomData,
-        }
+        Self { generation, cursor }
     }
 
     #[must_use]
@@ -1126,11 +1115,11 @@ impl<G, Owner> CommandStateSnapshot<G, Owner> {
     }
 }
 
-impl<G> CommandStateSnapshot<G> {
+impl CommandStateSnapshot {
     /// Whether this snapshot addresses the admitted generation retained by
     /// `generation`.
     #[must_use]
-    pub(crate) fn addresses(&self, generation: &GenerationOwner<G>, timeline_owner: u64) -> bool {
+    pub(crate) fn addresses(&self, generation: &GenerationOwner, timeline_owner: u64) -> bool {
         self.generation.addresses(generation, timeline_owner)
     }
 }
@@ -1142,15 +1131,14 @@ impl<G> CommandStateSnapshot<G> {
 /// serialized, or detached, and rollback consumes it once. The caller must
 /// therefore finish the nested episode before the enclosing operation can
 /// commit or close its scope.
-pub struct TransientCommandSnapshot<G> {
-    generation: CommandGenerationOwner<G>,
+pub struct TransientCommandSnapshot {
+    generation: CommandGenerationOwner,
     cursor: CommandSnapshotCursor,
     replay: crate::input::ReplayTransientMark,
     scratch: crate::execution_scratch::ExecutionScratchTransientMark,
-    brand: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> fmt::Debug for TransientCommandSnapshot<G> {
+impl fmt::Debug for TransientCommandSnapshot {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("TransientCommandSnapshot")
@@ -1160,9 +1148,9 @@ impl<G> fmt::Debug for TransientCommandSnapshot<G> {
     }
 }
 
-impl<G> TransientCommandSnapshot<G> {
+impl TransientCommandSnapshot {
     fn new(
-        generation: CommandGenerationOwner<G>,
+        generation: CommandGenerationOwner,
         cursor: CommandSnapshotCursor,
         replay: crate::input::ReplayTransientMark,
         scratch: crate::execution_scratch::ExecutionScratchTransientMark,
@@ -1172,11 +1160,10 @@ impl<G> TransientCommandSnapshot<G> {
             cursor,
             replay,
             scratch,
-            brand: PhantomData,
         }
     }
 
-    fn addresses(&self, generation: &GenerationOwner<G>, timeline_owner: u64) -> bool {
+    fn addresses(&self, generation: &GenerationOwner, timeline_owner: u64) -> bool {
         self.generation.addresses(generation, timeline_owner)
     }
 }
@@ -1187,17 +1174,16 @@ impl<G> TransientCommandSnapshot<G> {
 /// proof: construction requires quiescent command state and records the
 /// portable profile fingerprint. The live form still contains no copied
 /// command graph; cold detachment turns its selected roots into recipes.
-pub struct CommandSummary<G, Owner = CommandGenerationOwner<G>> {
+pub struct CommandSummary<Owner = CommandGenerationOwner> {
     generation: Owner,
     cursor: CommandSnapshotCursor,
     profile_fingerprint: u64,
     root_source_anchor: Option<u64>,
     reachable_state_identity_root: Option<u64>,
     retained_owner_bytes: usize,
-    brand: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G, Owner: Clone> Clone for CommandSummary<G, Owner> {
+impl<Owner: Clone> Clone for CommandSummary<Owner> {
     fn clone(&self) -> Self {
         Self {
             generation: self.generation.clone(),
@@ -1206,12 +1192,11 @@ impl<G, Owner: Clone> Clone for CommandSummary<G, Owner> {
             root_source_anchor: self.root_source_anchor,
             reachable_state_identity_root: self.reachable_state_identity_root,
             retained_owner_bytes: self.retained_owner_bytes,
-            brand: PhantomData,
         }
     }
 }
 
-impl<G, Owner: fmt::Debug> fmt::Debug for CommandSummary<G, Owner> {
+impl<Owner: fmt::Debug> fmt::Debug for CommandSummary<Owner> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("CommandSummary")
@@ -1223,7 +1208,7 @@ impl<G, Owner: fmt::Debug> fmt::Debug for CommandSummary<G, Owner> {
     }
 }
 
-impl<G, Owner> CommandSummary<G, Owner> {
+impl<Owner> CommandSummary<Owner> {
     #[must_use]
     pub(crate) const fn new(
         generation: Owner,
@@ -1240,7 +1225,6 @@ impl<G, Owner> CommandSummary<G, Owner> {
             root_source_anchor,
             reachable_state_identity_root,
             retained_owner_bytes,
-            brand: PhantomData,
         }
     }
 
@@ -1301,7 +1285,7 @@ impl<G, Owner> CommandSummary<G, Owner> {
     }
 }
 
-impl<G> CommandSummary<G> {
+impl CommandSummary {
     /// Returns the coarse generation id used only to deduplicate accounting.
     #[must_use]
     pub fn checkpoint_owner_id(&self) -> tex_state::CheckpointOwnerId {
@@ -1384,12 +1368,11 @@ impl fmt::Display for CommandRestoreError {
 impl std::error::Error for CommandRestoreError {}
 
 /// Fully validated command-root switch. Applying it cannot fail.
-pub struct PreparedCommandRestore<G> {
+pub struct PreparedCommandRestore {
     timeline_owner: u64,
     timeline: CommandTimelineMark,
     rollback: CommandRollbackCoordinates,
     attempt: AttemptMark,
-    brand: PhantomData<fn(&G) -> &G>,
 }
 
 /// Fully validated command-root switch within the current checkpoint fork.
@@ -1397,8 +1380,8 @@ pub struct PreparedCommandRestore<G> {
 /// This is deliberately distinct from [`PreparedCommandRestore`]: an ordinary
 /// restore rejects an active fork, while replay must rewind only the current
 /// candidate lineage and leave the accepted sibling suffix attached.
-pub struct PreparedCommandReplayRestore<G> {
-    restore: PreparedCommandRestore<G>,
+pub struct PreparedCommandReplayRestore {
+    restore: PreparedCommandRestore,
 }
 
 #[cfg(test)]

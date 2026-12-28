@@ -3,14 +3,12 @@ use crate::env::AssignmentScope;
 use crate::env::banks::IntParam;
 use crate::interner::InternerBudget;
 
-fn with_test_universe<R>(
-    use_universe: impl for<'id> FnOnce(&mut crate::Universe<crate::GenerationBrand<'id>>) -> R,
-) -> R {
+fn with_test_universe<R>(use_universe: impl FnOnce(&mut crate::Universe) -> R) -> R {
     let budget = InternerBudget::new(16, 16, 256).expect("budget");
     crate::with_universe(budget, use_universe).expect("fresh universe")
 }
 
-fn output<G>(universe: &mut crate::Universe<G>) -> (String, String) {
+fn output(universe: &mut crate::Universe) -> (String, String) {
     let world = universe.world_mut();
     let end = world.effect_pos();
     world.commit_effects(end).expect("commit printed prompt");

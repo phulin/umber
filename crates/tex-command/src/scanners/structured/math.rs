@@ -1,6 +1,6 @@
 use super::*;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Completes one TeX82 §1151 `scan_math` field.
     ///
     /// §1151 is a classification, not an absorption:
@@ -511,7 +511,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// excluded `math_given` from the whole mmode table.
     pub fn scan_math_request(
         &mut self,
-        command: &crate::CurrentCommand<G>,
+        command: &crate::CurrentCommand,
     ) -> Result<Option<MathRequest>, CommandError> {
         use MathRequest as Request;
         use MathTextFieldKind as Field;

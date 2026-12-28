@@ -14,9 +14,7 @@ use crate::meaning::{Meaning, MeaningFlags, MeaningWord, ResolvedMeaning};
 use crate::scaled::Scaled;
 use crate::token::{Token, TokenWord};
 
-enum TestGeneration {}
-
-fn state() -> DenseState<TestGeneration> {
+fn state() -> DenseState {
     DenseState::new().expect("state allocation")
 }
 
@@ -24,7 +22,7 @@ fn interner() -> Interner {
     Interner::new(InternerBudget::new(64, 64, 1024).expect("budget"))
 }
 
-fn state_with_font(parameters: &[Scaled]) -> DenseState<TestGeneration> {
+fn state_with_font(parameters: &[Scaled]) -> DenseState {
     let mut state = state();
     let prepared = state
         .prepare_font_runtime(parameters, 45, 7)

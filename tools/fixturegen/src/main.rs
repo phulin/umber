@@ -25,7 +25,7 @@ use tex_command::{
 use tex_state::env::banks::IntParam;
 use tex_state::token::Catcode;
 use tex_state::{
-    AssignmentScope, CodeTableKind, EngineCapacityProfile, GenerationBrand, Universe, World,
+    AssignmentScope, CodeTableKind, EngineCapacityProfile, Universe, World,
 };
 
 const TEXT_AREAS: &[&str] = &[
@@ -514,9 +514,9 @@ fn lex_invalid_character_fixture() -> String {
 
 fn with_lexer_fixture(
     case: &str,
-    use_fixture: impl for<'id> FnOnce(
-        &mut CommandState<GenerationBrand<'id>>,
-        &mut Universe<GenerationBrand<'id>>,
+    use_fixture: impl FnOnce(
+        &mut CommandState,
+        &mut Universe,
     ) -> String,
 ) -> String {
     tex_state::with_universe_for_profile(EngineCapacityProfile::Texlive2026, |stores| {
@@ -527,7 +527,7 @@ fn with_lexer_fixture(
     .expect("dynamic lexer fixture universe should initialize")
 }
 
-fn lexer_fixture<G>(case: &str, stores: &mut Universe<G>) -> CommandState<G> {
+fn lexer_fixture(case: &str, stores: &mut Universe) -> CommandState {
     let path = source_path("lexer_dynamic", case);
     let content = stores
         .world_mut()
@@ -544,7 +544,7 @@ fn lexer_fixture<G>(case: &str, stores: &mut Universe<G>) -> CommandState<G> {
     state
 }
 
-fn set_catcode<G>(stores: &mut Universe<G>, character: char, catcode: Catcode) {
+fn set_catcode(stores: &mut Universe, character: char, catcode: Catcode) {
     stores
         .assign_code(
             CodeTableKind::Catcode,
@@ -555,16 +555,16 @@ fn set_catcode<G>(stores: &mut Universe<G>, character: char, catcode: Catcode) {
         .expect("dynamic lexer fixture catcode assignment");
 }
 
-fn set_int_param<G>(stores: &mut Universe<G>, parameter: IntParam, value: i32) {
+fn set_int_param(stores: &mut Universe, parameter: IntParam, value: i32) {
     stores
         .assign_int_param(parameter, value, AssignmentScope::Global)
         .expect("dynamic lexer fixture integer assignment");
 }
 
-fn push_remaining_tokens<G>(
+fn push_remaining_tokens(
     actual: &mut String,
-    state: &mut CommandState<G>,
-    stores: &mut Universe<G>,
+    state: &mut CommandState,
+    stores: &mut Universe,
 ) {
     loop {
         match next_source_step(state, stores) {
@@ -577,7 +577,7 @@ fn push_remaining_tokens<G>(
     }
 }
 
-fn push_next_token<G>(actual: &mut String, state: &mut CommandState<G>, stores: &mut Universe<G>) {
+fn push_next_token(actual: &mut String, state: &mut CommandState, stores: &mut Universe) {
     match next_source_step(state, stores) {
         SourceTokenizationStep::Token(token) => push_token(actual, token),
         SourceTokenizationStep::InvalidCharacter(invalid) => {
@@ -587,9 +587,9 @@ fn push_next_token<G>(actual: &mut String, state: &mut CommandState<G>, stores: 
     }
 }
 
-fn next_source_step<G>(
-    state: &mut CommandState<G>,
-    stores: &Universe<G>,
+fn next_source_step(
+    state: &mut CommandState,
+    stores: &Universe,
 ) -> SourceTokenizationStep {
     state.next_exact_source_step(
         stores.int_param(IntParam::END_LINE_CHAR),

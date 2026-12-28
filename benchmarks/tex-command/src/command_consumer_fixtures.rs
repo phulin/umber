@@ -206,7 +206,7 @@ pub(super) struct DefinitionSymbols {
     pub(super) body_control: Symbol,
 }
 
-pub(super) fn install_definition_symbol<G>(universe: &mut Universe<G>) -> DefinitionSymbols {
+pub(super) fn install_definition_symbol(universe: &mut Universe) -> DefinitionSymbols {
     DefinitionSymbols {
         target: universe
             .intern("consumerdefinition")
@@ -219,7 +219,7 @@ pub(super) fn install_definition_symbol<G>(universe: &mut Universe<G>) -> Defini
     }
 }
 
-pub(super) fn install_chain<G>(universe: &mut Universe<G>) -> ChainSymbols {
+pub(super) fn install_chain(universe: &mut Universe) -> ChainSymbols {
     let symbols = ChainSymbols {
         first: universe.intern("consumerchaina").expect("chain A").symbol(),
         second: universe.intern("consumerchainb").expect("chain B").symbol(),
@@ -320,7 +320,7 @@ pub(super) fn install_chain<G>(universe: &mut Universe<G>) -> ChainSymbols {
     symbols
 }
 
-pub(super) fn install_benchmark_catcodes<G>(universe: &mut Universe<G>) {
+pub(super) fn install_benchmark_catcodes(universe: &mut Universe) {
     let mut context = universe
         .command_context()
         .expect("consumer command context for catcodes");
@@ -367,8 +367,8 @@ pub(super) fn build_source_text(
     unit.repeat(operations)
 }
 
-pub(super) fn build_stored_words<G>(
-    universe: &mut Universe<G>,
+pub(super) fn build_stored_words(
+    universe: &mut Universe,
     kind: WorkloadKind,
     operations: usize,
     text_chars: usize,
@@ -422,7 +422,7 @@ pub(super) fn build_stored_words<G>(
     unit.repeat(operations)
 }
 
-pub(super) fn open_source<G>(command: &mut CommandState<G>, source: &str) {
+pub(super) fn open_source(command: &mut CommandState, source: &str) {
     let registered = command
         .register_source(SourceRegistration::new(
             RegisteredSourceKind::Generated,
@@ -434,9 +434,9 @@ pub(super) fn open_source<G>(command: &mut CommandState<G>, source: &str) {
         .expect("consumer source opening");
 }
 
-pub(super) fn push_stored<G>(
-    universe: &mut Universe<G>,
-    command: &mut CommandState<G>,
+pub(super) fn push_stored(
+    universe: &mut Universe,
+    command: &mut CommandState,
     words: &[TokenWord],
 ) {
     let token_list = universe
@@ -446,9 +446,9 @@ pub(super) fn push_stored<G>(
     command.push_everyjob(&context, token_list);
 }
 
-pub(super) fn assert_definition_words<G>(
-    context: &tex_state::CommandContext<'_, G>,
-    definition: tex_state::DefinitionRef<G>,
+pub(super) fn assert_definition_words(
+    context: &tex_state::CommandContext<'_>,
+    definition: tex_state::DefinitionRef,
     parameters: &[Token],
     replacement: &[Token],
 ) {
@@ -467,9 +467,9 @@ pub(super) fn assert_definition_words<G>(
     assert_eq!(actual_replacement, replacement);
 }
 
-pub(super) fn validate_body<G>(
-    context: &tex_state::CommandContext<'_, G>,
-    definition: tex_state::DefinitionRef<G>,
+pub(super) fn validate_body(
+    context: &tex_state::CommandContext<'_>,
+    definition: tex_state::DefinitionRef,
     body_control: Symbol,
     words: usize,
 ) -> u64 {
@@ -494,7 +494,7 @@ pub(super) fn validate_body<G>(
 }
 
 pub(super) fn with_universe<R>(
-    run: impl for<'id> FnOnce(&mut Universe<tex_state::GenerationBrand<'id>>) -> R,
+    run: impl FnOnce(&mut Universe) -> R,
 ) -> R {
     let budget = tex_state::interner::InternerBudget::new(65_536, 65_536, 8 << 20)
         .expect("consumer interner budget");

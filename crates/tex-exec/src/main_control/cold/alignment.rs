@@ -4,14 +4,14 @@ use super::super::*;
 use super::apply::enter_group;
 use super::support::*;
 
-pub(in crate::main_control) fn begin_next_replay_alignment_cell<G>(
+pub(in crate::main_control) fn begin_next_replay_alignment_cell(
     alignment: AlignmentIdentity,
     delimiter: AlignmentCellDelimiter,
     delimiter_line: u32,
-    command: &mut CommandMachine<'_, '_, G>,
-    active_alignment: &mut Option<ActiveReplayAlignment<G>>,
+    command: &mut CommandMachine<'_, '_>,
+    active_alignment: &mut Option<ActiveReplayAlignment>,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
 ) -> Result<(), ExecError> {
     let active = active_alignment
         .as_mut()
@@ -185,10 +185,10 @@ pub(in crate::main_control) fn begin_next_replay_alignment_cell<G>(
 }
 
 /// TeX82 §792's exhausted-preamble diagnostic for a saved tab or span.
-pub(in crate::main_control) fn report_extra_alignment_tab<G>(
-    command: &CommandState<G>,
+pub(in crate::main_control) fn report_extra_alignment_tab(
+    command: &CommandState,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
 ) -> Result<(), ExecError> {
     let context = command.output_open_context(stores);
     crate::error_report::report_error(
@@ -211,9 +211,9 @@ pub(in crate::main_control) fn report_extra_alignment_tab<G>(
 /// -- must not survive the `&` or `\cr` that ends it. §1063's `unsave` also
 /// releases the level's `\aftergroup` tokens, so they are backed up here just
 /// as every other canonical group exit does.
-pub(in crate::main_control) fn replace_alignment_entry_save_level<G>(
-    command: &mut CommandMachine<'_, '_, G>,
-    stores: &mut tex_state::CommandContext<'_, G>,
+pub(in crate::main_control) fn replace_alignment_entry_save_level(
+    command: &mut CommandMachine<'_, '_>,
+    stores: &mut tex_state::CommandContext<'_>,
 ) -> Result<(), ExecError> {
     let aftergroup = leave_alignment_save_level(
         command.state,
@@ -231,10 +231,10 @@ pub(in crate::main_control) fn replace_alignment_entry_save_level<G>(
 }
 
 /// One of TeX82 §800 `fin_align`'s `unsave`s, or §791's.
-pub(in crate::main_control) fn leave_alignment_save_level<G>(
-    command: &mut CommandState<G>,
+pub(in crate::main_control) fn leave_alignment_save_level(
+    command: &mut CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
     context: &'static str,
 ) -> Result<Vec<tex_state::token::TracedTokenWord>, ExecError> {
     leave_group_payloads(stores, command, diagnostic_effects, GroupKind::Align)
@@ -247,10 +247,10 @@ pub(in crate::main_control) fn leave_alignment_save_level<G>(
 /// the expected `align_group` means the engine's own alignment state is
 /// inconsistent. TeX therefore calls `confusion`, with a distinct site for
 /// the entry level and the whole-alignment level.
-pub(in crate::main_control) fn leave_fin_align_save_level<G>(
-    command: &mut CommandState<G>,
+pub(in crate::main_control) fn leave_fin_align_save_level(
+    command: &mut CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
     confusion_site: &'static str,
 ) -> Result<Vec<tex_state::token::TracedTokenWord>, ExecError> {
     leave_group_payloads(stores, command, diagnostic_effects, GroupKind::Align)
@@ -285,10 +285,10 @@ pub(in crate::main_control) fn replay_alignment_cell_mode(kind: AlignmentKind) -
     }
 }
 
-pub(in crate::main_control) fn begin_replay_alignment_cell<G>(
-    active: &mut ActiveReplayAlignment<G>,
+pub(in crate::main_control) fn begin_replay_alignment_cell(
+    active: &mut ActiveReplayAlignment,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
 ) -> Result<(), ExecError> {
     if !active.row_open {
@@ -336,10 +336,10 @@ pub(in crate::main_control) fn begin_replay_alignment_cell<G>(
     Ok(())
 }
 
-pub(in crate::main_control) fn capture_replay_alignment_cell<G>(
-    active: &mut ActiveReplayAlignment<G>,
+pub(in crate::main_control) fn capture_replay_alignment_cell(
+    active: &mut ActiveReplayAlignment,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
@@ -427,10 +427,10 @@ pub(in crate::main_control) fn capture_replay_alignment_cell<G>(
     Ok(())
 }
 
-pub(in crate::main_control) fn finish_replay_alignment_row<G>(
-    active: &mut ActiveReplayAlignment<G>,
+pub(in crate::main_control) fn finish_replay_alignment_row(
+    active: &mut ActiveReplayAlignment,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
@@ -518,10 +518,10 @@ impl<'a> AlignmentFinishSite<'a> {
     }
 }
 
-pub(in crate::main_control) fn finish_replay_alignment<G>(
-    active: &mut ActiveReplayAlignment<G>,
+pub(in crate::main_control) fn finish_replay_alignment(
+    active: &mut ActiveReplayAlignment,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
@@ -551,14 +551,14 @@ pub(in crate::main_control) fn finish_replay_alignment<G>(
     )
 }
 
-pub(in crate::main_control) fn finish_replay_alignment_with_origin<G>(
-    active: &mut ActiveReplayAlignment<G>,
+pub(in crate::main_control) fn finish_replay_alignment_with_origin(
+    active: &mut ActiveReplayAlignment,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_, G>,
+    stores: &mut tex_state::CommandContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     alignment: &mut crate::mode::ModeLevelSummary,
-    diagnostic_context: &crate::diagnostics::ExecutionDiagnosticContext<'_, G>,
+    diagnostic_context: &crate::diagnostics::ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
     let rows = alignment.list_mutation().take_nodes();
     let columns = std::mem::take(&mut active.columns)
@@ -633,10 +633,10 @@ pub(in crate::main_control) fn finish_replay_alignment_with_origin<G>(
 /// Resolves e-TeX 2.6 [49.1292]'s save-stack traversal and its retained live
 /// construction contexts into an immutable diagnostic value without changing
 /// any engine stack.
-pub(in crate::main_control) fn detached_showgroups<G>(
-    stores: &tex_state::CommandContext<'_, G>,
-    active_alignment: &Option<ActiveReplayAlignment<G>>,
-    boxes: &ReplayBoxes<G>,
+pub(in crate::main_control) fn detached_showgroups(
+    stores: &tex_state::CommandContext<'_>,
+    active_alignment: &Option<ActiveReplayAlignment>,
+    boxes: &ReplayBoxes,
     active_discretionaries: &[ActiveDiscretionary],
     active_math_choices: &[usize],
     active_math_left_boundaries: &[bool],
@@ -741,10 +741,10 @@ pub(in crate::main_control) fn detached_showgroups<G>(
 
 /// Replays e-TeX [49.1292]'s inward-to-outward alignment state (`a`) while
 /// retaining the outermost-first frame order used by the detached diagnostic.
-pub(in crate::main_control) fn alignment_group_contexts<G>(
+pub(in crate::main_control) fn alignment_group_contexts(
     frames: &[tex_state::GroupFrame],
-    active_alignment: &Option<ActiveReplayAlignment<G>>,
-    boxes: &ReplayBoxes<G>,
+    active_alignment: &Option<ActiveReplayAlignment>,
+    boxes: &ReplayBoxes,
 ) -> Vec<Option<String>> {
     let mut kinds = boxes
         .suspended_alignments

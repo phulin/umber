@@ -42,7 +42,7 @@ enum ResidentStorageKind {
     Source,
     Synthetic,
 }
-enum InputFrameTransition<G> {
+enum InputFrameTransition {
     Boundary(ResidentBoundary),
     ResidentExhausted {
         resident_index: usize,
@@ -50,7 +50,7 @@ enum InputFrameTransition<G> {
     },
     Parameter {
         slot: u8,
-        arguments: Option<ArgumentSetId<G>>,
+        arguments: Option<ArgumentSetId>,
         active_source: Option<tex_state::packed_input::SourceContext>,
     },
 }
@@ -59,14 +59,14 @@ enum InputFrameTransition<G> {
 /// the row's already-admitted coordinates beside the word so the delivery
 /// loops can either resolve it into the hot command or consume an ordinary
 /// character directly in the main-control run.
-enum ResidentWordRead<G> {
+enum ResidentWordRead {
     NoResident,
     Source {
         resident_index: usize,
     },
     Parameter {
         slot: u8,
-        arguments: Option<ArgumentSetId<G>>,
+        arguments: Option<ArgumentSetId>,
         active_source: Option<tex_state::packed_input::SourceContext>,
     },
     Exhausted {
@@ -130,7 +130,7 @@ fn expanded_classifications() -> u64 {
 }
 
 #[inline(always)]
-fn classify_hot_command<G>(command: &HotCommand<G>) -> ExpandedCommandAction {
+fn classify_hot_command(command: &HotCommand) -> ExpandedCommandAction {
     #[cfg(test)]
     EXPANDED_CLASSIFICATIONS.with(|counter| counter.set(counter.get().saturating_add(1)));
 
@@ -153,7 +153,7 @@ fn classify_hot_command<G>(command: &HotCommand<G>) -> ExpandedCommandAction {
 }
 
 #[inline(always)]
-fn hot_decimal_digit<G>(command: &HotCommand<G>) -> Option<u8> {
+fn hot_decimal_digit(command: &HotCommand) -> Option<u8> {
     match command.command_word().static_meaning() {
         Some(Meaning::CharToken {
             ch: ch @ '0'..='9',
@@ -164,7 +164,7 @@ fn hot_decimal_digit<G>(command: &HotCommand<G>) -> Option<u8> {
 }
 
 #[inline(always)]
-fn hot_is_space<G>(command: &HotCommand<G>) -> bool {
+fn hot_is_space(command: &HotCommand) -> bool {
     matches!(
         command.command_word().static_meaning(),
         Some(Meaning::CharToken {
@@ -174,12 +174,12 @@ fn hot_is_space<G>(command: &HotCommand<G>) -> bool {
     )
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     #[inline(always)]
     fn write_resident_word(
         &mut self,
         selected: ResidentWord,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Option<Catcode> {
         let ResidentWord {
             word,
@@ -276,7 +276,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(always)]
     fn settle_hot_delivery(
         &mut self,
-        command: &mut HotCommand<G>,
+        command: &mut HotCommand,
         literal_catcode: Option<Catcode>,
     ) -> Result<(), CommandError> {
         if self.is_observed() {
@@ -289,7 +289,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(always)]
     fn settle_hot_delivery_in<const OBSERVED: bool>(
         &mut self,
-        command: &mut HotCommand<G>,
+        command: &mut HotCommand,
         literal_catcode: Option<Catcode>,
     ) -> Result<(), CommandError> {
         // These are token-local facts from the already-decoded compact
@@ -344,7 +344,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(always)]
     fn transition_resident_word(
         &mut self,
-        selected: ResidentWordRead<G>,
+        selected: ResidentWordRead,
         create_control_sequences: bool,
     ) -> Result<ResidentColdOutcome, CommandError> {
         let transition = match selected {
@@ -385,7 +385,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(always)]
     pub(super) fn raw_next(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         let mut hot_destination = None;
         let result = self.raw_next_hot(&mut hot_destination);
@@ -395,7 +395,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(always)]
     pub(crate) fn raw_next_hot(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         let result = if self.is_observed() {
             self.fetch_hot::<true>(destination)
@@ -418,7 +418,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(always)]
     fn fetch_hot<const OBSERVED: bool>(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         let selected = match self.read_raw_word(self.create_source_control_sequences)? {
             ResidentColdOutcome::Word(word) => word,
@@ -439,7 +439,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     fn finish_selected_hot_word<const OBSERVED: bool>(
         &mut self,
         selected: ResidentWord,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         let literal_catcode = self.write_resident_word(selected, destination);
         self.settle_hot_delivery_in::<OBSERVED>(
@@ -469,7 +469,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(always)]
     fn finish_charged_raw_read(
         &mut self,
-        mut selected: ResidentWordRead<G>,
+        mut selected: ResidentWordRead,
         create_control_sequences: bool,
     ) -> Result<ResidentColdOutcome, CommandError> {
         loop {
@@ -489,14 +489,14 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// crosses this boundary merely to be classified.
     pub(super) fn expanded_next(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         self.expanded_next_with_action(destination, None)
     }
 
     fn expanded_next_with_action(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
         initial_action: Option<ExpandedCommandAction>,
     ) -> Result<DeliveryStatus, CommandError> {
         let mut hot_destination = destination.take().map(HotCommand::from_current);
@@ -506,7 +506,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn expanded_next_with_preserved_undefined(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         let mut hot_destination = destination.take().map(HotCommand::from_current);
         let result = self.expanded_next_hot_preserving_undefined(&mut hot_destination);
@@ -515,8 +515,8 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn finish_hot_delivery(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
-        hot_destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
+        hot_destination: &mut Option<HotCommand>,
         result: Result<DeliveryStatus, CommandError>,
     ) -> Result<DeliveryStatus, CommandError> {
         match result {
@@ -546,7 +546,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// wrapper owns depth and failure cleanup outside the expansion back edge.
     fn expanded_next_hot(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
         initial_action: Option<ExpandedCommandAction>,
     ) -> Result<DeliveryStatus, CommandError> {
         self.expanded_next_hot_with_mode::<false, false>(destination, initial_action)
@@ -556,7 +556,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn expanded_next_hot_preserving_undefined(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         self.expanded_next_hot_with_mode::<true, false>(destination, None)
     }
@@ -569,7 +569,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn expanded_next_protected(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         let mut hot_destination = destination.take().map(HotCommand::from_current);
         let result = self.expanded_next_hot_with_mode::<false, true>(&mut hot_destination, None);
@@ -578,7 +578,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 
     fn expanded_next_hot_with_mode<const PRESERVE_UNDEFINED: bool, const STOP_PROTECTED: bool>(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
         initial_action: Option<ExpandedCommandAction>,
     ) -> Result<DeliveryStatus, CommandError> {
         let depth = self.command.transient.active_expansion_depth;
@@ -614,7 +614,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn execute_expansion_action(
         &mut self,
-        command: &mut HotCommand<G>,
+        command: &mut HotCommand,
         action: ExpansionDispatch,
     ) -> Result<(), CommandError> {
         match action {
@@ -642,7 +642,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn expand_hot_definition_action(
         &mut self,
-        hot_command: &mut HotCommand<G>,
+        hot_command: &mut HotCommand,
         action: ExpansionDispatch,
     ) -> Result<(), CommandError> {
         match action {
@@ -685,9 +685,9 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn finish_main_loop_synthetic(
         &mut self,
-        command: &mut Option<HotCommand<G>>,
+        command: &mut Option<HotCommand>,
         literal_catcode: Option<Catcode>,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         if let Err(failure) = self.fuel.charge() {
             self.invalidate_delivery_freshness();
@@ -707,8 +707,8 @@ impl<G> CommandProcessor<'_, '_, G> {
     fn finish_main_cold_transition(
         &mut self,
         cold: ResidentColdOutcome,
-        command: &mut Option<HotCommand<G>>,
-        destination: &mut Option<CurrentCommand<G>>,
+        command: &mut Option<HotCommand>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<Option<DeliveryStatus>, CommandError> {
         match cold {
             ResidentColdOutcome::Retry => Ok(None),
@@ -726,8 +726,8 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(always)]
     pub(super) fn main_character_run(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
-        consume: &mut impl MainCharacterConsumer<G>,
+        destination: &mut Option<CurrentCommand>,
+        consume: &mut impl MainCharacterConsumer,
     ) -> Result<DeliveryStatus, CommandError> {
         debug_assert!(destination.is_none());
         self.invalidate_delivery_freshness();
@@ -916,7 +916,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     pub(super) fn raw_next_with_replay_completion(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         self.raw_next(destination)
     }
@@ -927,7 +927,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     pub(super) fn expanded_next_with_replay_completion(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         self.expanded_next(destination)
     }
@@ -938,7 +938,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     pub(super) fn protected_expanded_next_with_replay_completion(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         self.expanded_next_protected(destination)
     }
@@ -947,7 +947,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn expanded_until_undefined(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         loop {
             let status = if destination.is_some() {
@@ -1012,14 +1012,14 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     pub(super) fn expanded_next_preserving_undefined(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         self.expanded_until_undefined(destination)
     }
 
     fn x_token_next_with_action(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
         initial_action: Option<ExpandedCommandAction>,
     ) -> Result<DeliveryStatus, CommandError> {
         let mut initial_action = initial_action;
@@ -1053,7 +1053,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     pub(super) fn main_loop_next(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         self.main_action_lookahead(destination, false)
     }
@@ -1062,7 +1062,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn main_action_lookahead(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
         preflight: bool,
     ) -> Result<DeliveryStatus, CommandError> {
         let existing = destination.is_some();
@@ -1155,7 +1155,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     pub(super) fn preflight_next(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         loop {
             match self.main_action_lookahead(destination, true)? {
@@ -1177,7 +1177,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     pub(super) fn alignment_expanded_next(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         match self.expanded_next(destination)? {
             DeliveryStatus::PendingExpanded => Ok(DeliveryStatus::Command),
@@ -1189,7 +1189,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     pub(super) fn alignment_main_loop_next(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         match self.main_loop_next(destination)? {
             DeliveryStatus::PendingExpanded => Ok(DeliveryStatus::Command),
@@ -1201,7 +1201,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     pub(super) fn tex_alignment_lookahead_next(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         loop {
             match self.expanded_next(destination)? {
@@ -1222,7 +1222,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     pub(super) fn etex_alignment_lookahead_next(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         loop {
             match self.protected_expanded_next_with_replay_completion(destination)? {
@@ -1242,7 +1242,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// Delivers one expanded command directly into caller-provided storage.
     pub fn get_x_token_into(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         debug_assert!(destination.is_none());
         loop {
@@ -1272,7 +1272,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// delivery implementation by name.
     pub(crate) fn request_expanded_token(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         // Scanner calls are ordinary synchronous Rust calls.  A resource
         // error returns through this boundary and the processor drop hook
@@ -1288,7 +1288,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// the established rich handoff.
     pub(crate) fn request_expanded_hot_token(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         loop {
             match self.expanded_next_hot(destination, None)? {
@@ -1316,7 +1316,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn finish_alignment_end_template_hot(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Result<(), CommandError> {
         let command = destination
             .take()
@@ -1331,7 +1331,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// `Result` status returned here.
     pub(crate) fn request_expansion_into(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
         report_trace: bool,
     ) -> Result<(), CommandError> {
         let mut command = destination
@@ -1383,7 +1383,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// owner available to the caller's existing recovery/unwind path.
     pub(crate) fn request_expansion_hot(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
         report_trace: bool,
     ) -> Result<(), CommandError> {
         let mut command = destination
@@ -1426,7 +1426,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// Delivers protected replay-aware expansion into caller-provided storage.
     pub(crate) fn get_x_or_protected_with_replay_completion_into(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         let preserve = self.command.profile().capabilities().supports_etex();
         let result = if preserve {
@@ -1445,7 +1445,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// TeX82 §370's undefined command instead of consuming it after recovery.
     pub fn get_x_token_preserving_undefined_into(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         self.expanded_next_preserving_undefined(destination)
     }
@@ -1459,16 +1459,16 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// expanded without ever having been delivered raw.
     fn x_token_from_into(
         &mut self,
-        pending: Option<CurrentCommand<G>>,
-        destination: &mut Option<CurrentCommand<G>>,
+        pending: Option<CurrentCommand>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         self.x_token_from_into_with_action(pending, destination, None)
     }
 
     fn x_token_from_into_with_action(
         &mut self,
-        pending: Option<CurrentCommand<G>>,
-        destination: &mut Option<CurrentCommand<G>>,
+        pending: Option<CurrentCommand>,
+        destination: &mut Option<CurrentCommand>,
         initial_action: Option<ExpandedCommandAction>,
     ) -> Result<DeliveryStatus, CommandError> {
         debug_assert!(destination.is_none());
@@ -1501,8 +1501,8 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn active_x_token_into(
         &mut self,
-        pending: CurrentCommand<G>,
-        destination: &mut Option<CurrentCommand<G>>,
+        pending: CurrentCommand,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         let mut pending = Some(pending);
         loop {
@@ -1571,7 +1571,7 @@ impl<G> CommandProcessor<'_, '_, G> {
         );
         let stamp = DeliveryStamp::new(0, 0);
         self.advance_delivery_sequence();
-        let command = CurrentCommand::<G>::resolve(spelling, stamp, None, false, None, self.state);
+        let command = CurrentCommand::resolve(spelling, stamp, None, false, None, self.state);
         let mut destination = None;
         let status = self.active_x_token_into(command, &mut destination)?;
         let settled = match status {
@@ -1595,7 +1595,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// one delimiter operand from expansion to `scan_delimiter`.
     pub(crate) fn next_non_blank_non_relax_x_token_hot(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         debug_assert!(destination.is_none());
         loop {
@@ -1649,9 +1649,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// `\noalign`, `\crcr`, `\omit`, or closing brace has an expanded
     /// delivery. A protected macro is likewise terminal and is backed up as
     /// the first command of the next cell.
-    pub fn next_alignment_lookahead(
-        &mut self,
-    ) -> Result<Option<AlignmentLookahead<G>>, CommandError> {
+    pub fn next_alignment_lookahead(&mut self) -> Result<Option<AlignmentLookahead>, CommandError> {
         loop {
             let etex_protected_fetch = self.command.profile().capabilities().supports_etex();
             let mut destination = None;
@@ -1688,8 +1686,8 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// consumes instead of passing to an ordinary `back_input` branch.
     pub fn commit_alignment_lookahead_delivery(
         &mut self,
-        lookahead: AlignmentLookahead<G>,
-    ) -> CurrentCommand<G> {
+        lookahead: AlignmentLookahead,
+    ) -> CurrentCommand {
         match lookahead {
             AlignmentLookahead::Committed(command) => command,
             AlignmentLookahead::PendingExpanded(command) => {
@@ -1707,7 +1705,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// the later replay above the u-template is a distinct delivery.
     pub fn back_alignment_lookahead(
         &mut self,
-        lookahead: AlignmentLookahead<G>,
+        lookahead: AlignmentLookahead,
     ) -> Result<(), CommandError> {
         let command = self.commit_alignment_lookahead_delivery(lookahead);
         self.back_input(command)
@@ -1716,7 +1714,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// Delivers replay-aware expanded input into caller-provided storage.
     pub fn get_x_token_with_replay_completion_into(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         loop {
             let result = self.expanded_next_with_replay_completion(destination)?;
@@ -1747,7 +1745,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// in place through the canonical expanded loop.
     pub fn preflight_command_into(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         let result = self.preflight_next(destination)?;
         debug_assert!(matches!(
@@ -1773,7 +1771,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// Delivers main-loop lookahead into caller-provided command storage.
     pub fn main_loop_lookahead_into(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         loop {
             let result = self.main_loop_next(destination)?;
@@ -1803,9 +1801,9 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// settles scalar input through the same owner when the borrowed prefix is
     /// unavailable.  The source row is selected once by `main_character_run`;
     /// this entry never probes it and re-enters a second delivery loop.
-    pub fn main_loop_source_step_into<C: MainCharacterConsumer<G>>(
+    pub fn main_loop_source_step_into<C: MainCharacterConsumer>(
         &mut self,
-        destination: &mut Option<CurrentCommand<G>>,
+        destination: &mut Option<CurrentCommand>,
         consume: &mut C,
     ) -> Result<DeliveryStatus, CommandError> {
         debug_assert!(destination.is_none());
@@ -1817,7 +1815,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn fail_hot_expanded_delivery(
         &mut self,
-        destination: &mut Option<HotCommand<G>>,
+        destination: &mut Option<HotCommand>,
         depth: u32,
         failure: CommandError,
     ) -> Result<DeliveryStatus, CommandError> {
@@ -1828,7 +1826,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// Settles the persistent semantic conditions and token-local facts
     /// represented by one delivered command without widening the ordinary hot
     /// loops.
@@ -1836,7 +1834,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn settle_exceptional_delivery<const OBSERVED: bool>(
         &mut self,
-        command: &mut HotCommand<G>,
+        command: &mut HotCommand,
         suppresses_expandable_control_sequence: bool,
         outer: bool,
     ) -> Result<(), CommandError> {
@@ -1863,11 +1861,11 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 }
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     #[inline(always)]
     fn finish_expanded_command<const OBSERVED: bool>(
         &mut self,
-        command: &HotCommand<G>,
+        command: &HotCommand,
         delivery_expanded: bool,
     ) -> DeliveryStatus {
         #[cfg(feature = "profiling")]
@@ -1889,7 +1887,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     }
 
     #[doc(hidden)]
-    pub fn observe_expanded_delivery(&mut self, command: &CurrentCommand<G>) {
+    pub fn observe_expanded_delivery(&mut self, command: &CurrentCommand) {
         observe!(self, {
             #[cfg(test)]
             {}
@@ -1923,7 +1921,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// delivery.  The terminal command remains in the hot slot while its
     /// canonical identity, spelling, and provenance are projected into the
     /// observer record.
-    pub(crate) fn observe_expanded_hot_delivery(&mut self, command: &HotCommand<G>) {
+    pub(crate) fn observe_expanded_hot_delivery(&mut self, command: &HotCommand) {
         observe!(self, {
             #[cfg(test)]
             {}
@@ -1983,7 +1981,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// observer-only path outside ordinary scanner recursion.
     #[cold]
     #[inline(never)]
-    fn trace_hot_conditional(&mut self, command: &HotCommand<G>) {
+    fn trace_hot_conditional(&mut self, command: &HotCommand) {
         if self.command.delivery_mode.tracing() {
             self.print_hot_command_trace(command);
         }
@@ -2027,7 +2025,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn expand_compact_occupied(
         &mut self,
-        command: &mut HotCommand<G>,
+        command: &mut HotCommand,
         primitive: ExpandablePrimitive,
         report_trace: bool,
     ) -> Result<(), CommandError> {
@@ -2039,7 +2037,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn expand_compact_occupied_in(
         &mut self,
-        command: &mut HotCommand<G>,
+        command: &mut HotCommand,
         primitive: ExpandablePrimitive,
         report_trace: bool,
     ) -> Result<(), CommandError> {
@@ -2100,7 +2098,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn expand_compact_occupied_nonconditional(
         &mut self,
-        command: &mut HotCommand<G>,
+        command: &mut HotCommand,
         primitive: ExpandablePrimitive,
         origin: OriginId,
     ) -> Result<(), CommandError> {
@@ -2245,7 +2243,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(always)]
     fn expand_undefined_hot(
         &mut self,
-        command: &HotCommand<G>,
+        command: &HotCommand,
         report_trace: bool,
     ) -> Result<(), CommandError> {
         self.with_expansion_depth(|processor| {
@@ -2256,7 +2254,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     #[inline(never)]
     fn expand_undefined_hot_in(
         &mut self,
-        command: &HotCommand<G>,
+        command: &HotCommand,
         report_trace: bool,
     ) -> Result<(), CommandError> {
         if report_trace && self.command.delivery_mode.tracing() {
@@ -2370,9 +2368,9 @@ impl<G> CommandProcessor<'_, '_, G> {
     pub(crate) fn push_macro_activation(
         &mut self,
         name: tex_state::interner::Symbol,
-        body: tex_state::ResidentMacroBody<G>,
+        body: tex_state::ResidentMacroBody,
         call_site: OriginId,
-        arguments: Option<ArgumentSetId<G>>,
+        arguments: Option<ArgumentSetId>,
     ) -> InputLevelId {
         let invocation = call_site;
         self.invalidate_delivery_freshness();
@@ -2393,7 +2391,7 @@ impl<G> CommandProcessor<'_, '_, G> {
 /// out-parameter token also carries that meaning as its invalid-slot recovery,
 /// but its command remains `out_param<max_command`; its token spelling keeps
 /// the two command identities distinct here.
-pub(crate) fn is_expandable_command<G>(command: &CurrentCommand<G>) -> bool {
+pub(crate) fn is_expandable_command(command: &CurrentCommand) -> bool {
     let meaning = command.meaning_ref();
     matches!(meaning, ResolvedMeaning::Macro { .. })
         || matches!(meaning, ResolvedMeaning::Static(Meaning::ExpandablePrimitive(primitive)) if *primitive != ExpandablePrimitive::EndCsName)

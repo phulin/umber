@@ -744,7 +744,7 @@ fn font_definition_size_boundaries_use_exact_replacements() {
     );
         run_to_end(&mut control, stores);
 
-        let size = |stores: &mut Universe<_>, name: &str| {
+        let size = |stores: &mut Universe, name: &str| {
             let font = font_by_name(stores, name);
             admitted!(stores, |context| context.font_size(font).raw())
         };

@@ -10,13 +10,13 @@ use super::*;
 
 /// Scans and applies one scalar lane command. Returns `None` when it settled
 /// and the lane continues.
-pub(super) fn run<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-    owners: &mut LaneOwners<'_, G>,
-    meaning: ResolvedMeaning<G>,
+pub(super) fn run(
+    processor: &mut CommandProcessor<'_, '_>,
+    owners: &mut LaneOwners<'_>,
+    meaning: ResolvedMeaning,
     origin: tex_state::token::OriginId,
     global: bool,
-) -> Option<LaneExit<G>> {
+) -> Option<LaneExit> {
     if let Err(error) = scan(owners.cold, processor, meaning, origin, global) {
         return Some(LaneExit::ScanFailed(error.capture_command_origin(origin)));
     }
@@ -46,10 +46,10 @@ pub(super) fn run<G>(
 }
 
 /// The admitted dispatcher's scan arms for the scalar lane family.
-fn scan<G>(
-    cold: &mut ColdOperationSlot<G>,
-    processor: &mut CommandProcessor<'_, '_, G>,
-    meaning: ResolvedMeaning<G>,
+fn scan(
+    cold: &mut ColdOperationSlot,
+    processor: &mut CommandProcessor<'_, '_>,
+    meaning: ResolvedMeaning,
     origin: tex_state::token::OriginId,
     global: bool,
 ) -> Result<(), ExecError> {
@@ -81,9 +81,9 @@ fn scan<G>(
 /// Commits a scanned scalar assignment and schedules §1269's
 /// `\afterassignment` token. Declines an arithmetic overflow, which §1236
 /// reports before `word_define`, so the target is never written.
-fn commit<G>(
-    processor: &mut CommandProcessor<'_, '_, G>,
-    operation: &ColdOperation<G>,
+fn commit(
+    processor: &mut CommandProcessor<'_, '_>,
+    operation: &ColdOperation,
 ) -> Option<Result<ReplayStep, ExecError>> {
     let profile = processor.profile();
     let (stores, _, diagnostic_effects) = processor.lane_parts();

@@ -8,7 +8,7 @@ pub(super) enum AlignmentPreamblePhase {
 
 /// Live in-process state while scanning one alignment preamble.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct AlignmentPreambleState<G> {
+pub(crate) struct AlignmentPreambleState {
     pub(super) alignment: AlignmentIdentity,
     pub(super) builder: TokenBuilderId,
     pub(super) scanner_episode: ScannerEpisode,
@@ -19,7 +19,6 @@ pub(crate) struct AlignmentPreambleState<G> {
     pub(super) u_template: AttemptTokenBufferId,
     pub(super) v_template: AttemptTokenBufferId,
     pub(super) phase: AlignmentPreamblePhase,
-    pub(super) _generation: PhantomData<fn(&G) -> &G>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,7 +42,7 @@ pub(super) const MISSING_DELIMITER_HELP: &[&str] = &[
     "nonnegative, or you can use `\\delimiter <delimiter code>'.",
 ];
 
-pub(super) fn static_meaning<G>(meaning: ResolvedMeaning<G>) -> Option<Meaning> {
+pub(super) fn static_meaning(meaning: ResolvedMeaning) -> Option<Meaning> {
     match meaning {
         ResolvedMeaning::Static(meaning) => Some(meaning),
         ResolvedMeaning::Macro { .. } => None,

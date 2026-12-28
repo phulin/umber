@@ -140,13 +140,13 @@ pub(crate) enum InputRetirementError {
     NotRetainedVTemplate,
 }
 
-impl<G> CommandState<G> {
+impl CommandState {
     /// Acquires, firms, registers, and accounts for one physical line on the
     /// current source. This is the only production transition that computes
     /// lower-buffer occupancy or changes TeX's retained `line` scalar.
     pub(crate) fn acquire_input_top_line(
         &mut self,
-        state: &mut tex_state::CommandContext<'_, G>,
+        state: &mut tex_state::CommandContext<'_>,
         create_control_sequences: bool,
         endlinechar: i32,
         firm: bool,
@@ -259,7 +259,7 @@ impl<G> CommandState<G> {
     /// source is still live.
     pub(crate) fn register_exhausted_source_backings(
         &mut self,
-        state: &mut tex_state::CommandContext<'_, G>,
+        state: &mut tex_state::CommandContext<'_>,
         identity: InputLevelId,
     ) -> Result<(), ()> {
         self.input
@@ -416,8 +416,8 @@ impl<G> CommandState<G> {
     pub(crate) fn push_macro_activation(
         &mut self,
         name: tex_state::interner::Symbol,
-        body: tex_state::ResidentMacroBody<G>,
-        arguments: Option<ArgumentSetId<G>>,
+        body: tex_state::ResidentMacroBody,
+        arguments: Option<ArgumentSetId>,
         invocation: OriginId,
     ) -> InputLevelId {
         let parameter_count = arguments.map_or(0, |arguments| {
@@ -477,7 +477,7 @@ impl<G> CommandState<G> {
         self.stack_usage.record_parameter_push(parameter_ptr);
     }
 
-    pub(crate) fn push_token_level<P: super::PackedTokenSpanSource<G>>(
+    pub(crate) fn push_token_level<P: super::PackedTokenSpanSource>(
         &mut self,
         source: P,
         behavior: TokenBehavior,
@@ -829,7 +829,7 @@ impl<G> CommandState<G> {
     }
 
     /// Commits the one canonical input-frame push transition.
-    pub(crate) fn push_input_level(&mut self, level: InputLevel<G>) {
+    pub(crate) fn push_input_level(&mut self, level: InputLevel) {
         // TeX82 §321 checks `input_ptr` before `push_input` increments it.
         self.stack_usage.input_stack = self.stack_usage.input_stack.max(self.input.levels.len());
         self.input.levels.push(level);
@@ -900,7 +900,7 @@ fn input_retirement_reason(behavior: &TokenBehavior, trace: &ReplayTrace) -> Inp
     }
 }
 
-fn source_level_is_framed<G>(slot: &super::SourceSlot<G>) -> bool {
+fn source_level_is_framed(slot: &super::SourceSlot) -> bool {
     match slot.name_class {
         SourceNameClass::File => {
             slot.cursor.backing.name.is_some()
@@ -919,8 +919,8 @@ fn source_level_is_framed<G>(slot: &super::SourceSlot<G>) -> bool {
 /// not change TeX delivery. The cursor bit records the aggregate commit rather
 /// than the attempt: a failed registration remains retryable, while the warm
 /// path neither clones a descriptor nor allocates.
-fn register_pending_source_backings<G>(
-    state: &mut tex_state::CommandContext<'_, G>,
+fn register_pending_source_backings(
+    state: &mut tex_state::CommandContext<'_>,
     cursor: &mut super::SourceCursor,
 ) {
     #[cfg(test)]
@@ -952,12 +952,12 @@ fn register_pending_source_backings<G>(
 }
 
 /// Live engine queries used while the one admitted source row is borrowed.
-pub(super) struct LiveSourceQueries<'a, 'b, G> {
-    pub(super) state: &'a mut tex_state::CommandContext<'b, G>,
+pub(super) struct LiveSourceQueries<'a, 'b> {
+    pub(super) state: &'a mut tex_state::CommandContext<'b>,
     pub(super) create_control_sequences: bool,
 }
 
-impl<G> crate::SourceStepQueries for LiveSourceQueries<'_, '_, G> {
+impl crate::SourceStepQueries for LiveSourceQueries<'_, '_> {
     fn catcode(&mut self, code: crate::CharacterCode) -> Catcode {
         self.state.catcode(crate::profile::token_character(code))
     }
@@ -982,7 +982,7 @@ impl<G> crate::SourceStepQueries for LiveSourceQueries<'_, '_, G> {
     }
 }
 
-impl<G> CompactSourceStepQueries for LiveSourceQueries<'_, '_, G> {
+impl CompactSourceStepQueries for LiveSourceQueries<'_, '_> {
     fn compact_control_word(&mut self, name: &str) -> TokenWord {
         let token = if self.create_control_sequences {
             Token::Cs(self.state.intern_hash_control_sequence(name))
@@ -1035,7 +1035,7 @@ impl<G> CompactSourceStepQueries for LiveSourceQueries<'_, '_, G> {
     }
 }
 
-pub(crate) fn input_level_identity<G>(level: &InputLevel<G>) -> InputLevelId {
+pub(crate) fn input_level_identity(level: &InputLevel) -> InputLevelId {
     match level {
         InputLevel::Source(level) => level.identity(),
         InputLevel::Resident(level) => level.header.identity(),

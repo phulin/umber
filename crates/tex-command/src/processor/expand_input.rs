@@ -15,7 +15,7 @@ use crate::{CommandError, RegisteredSourceKind, SourceNameClass, SourceRegistrat
 
 use super::CommandProcessor;
 
-impl<G> CommandProcessor<'_, '_, G> {
+impl CommandProcessor<'_, '_> {
     /// e-TeX 2.6 etex.ch §53a `pseudo_start`.
     pub(super) fn expand_scantokens(&mut self) -> Result<(), CommandError> {
         let scanned = self.scan_toks(crate::scan_toks::ScanToksMode::GeneralText {
@@ -93,10 +93,7 @@ impl<G> CommandProcessor<'_, '_, G> {
     /// source transition is installed.  Name-in-progress recovery is the
     /// genuine backup boundary and therefore uses the stamped hot backup
     /// path instead of constructing a rich command first.
-    pub(super) fn expand_input_hot(
-        &mut self,
-        opener: &mut HotCommand<G>,
-    ) -> Result<(), CommandError> {
+    pub(super) fn expand_input_hot(&mut self, opener: &mut HotCommand) -> Result<(), CommandError> {
         let opener_origin = opener.origin();
         if self.command.name_in_progress() {
             self.back_input_hot(*opener)?;

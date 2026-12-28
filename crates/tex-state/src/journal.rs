@@ -6,8 +6,6 @@
 //! save index directly to a chunk and slot. Checkpoints are copy-on-write
 //! snapshots of the dense state banks rather than journal deltas.
 
-use core::marker::PhantomData;
-
 #[cfg(test)]
 use std::cell::Cell;
 
@@ -30,46 +28,44 @@ mod tests;
 const SAVE_CHUNK_SLOTS: usize = 64;
 
 /// A lightweight version token for one generation's dense-state mutations.
-pub struct JournalCursor<G> {
+pub struct JournalCursor {
     owner: u64,
     mutation_version: u64,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> Clone for JournalCursor<G> {
+impl Clone for JournalCursor {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<G> Copy for JournalCursor<G> {}
+impl Copy for JournalCursor {}
 
-impl<G> core::fmt::Debug for JournalCursor<G> {
+impl core::fmt::Debug for JournalCursor {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("JournalCursor(..)")
     }
 }
 
-impl<G> PartialEq for JournalCursor<G> {
+impl PartialEq for JournalCursor {
     fn eq(&self, other: &Self) -> bool {
         self.owner == other.owner && self.mutation_version == other.mutation_version
     }
 }
 
-impl<G> Eq for JournalCursor<G> {}
+impl Eq for JournalCursor {}
 
-impl<G> JournalCursor<G> {
+impl JournalCursor {
     pub(crate) const fn new(owner: u64, mutation_version: u64) -> Self {
         Self {
             owner,
             mutation_version,
-            _brand: PhantomData,
         }
     }
 }
 
 /// Aggregate operation token for transactional state and durable-box undo.
-pub struct StateOperation<G> {
+pub struct StateOperation {
     transaction_position: usize,
     group_depth: usize,
     save_stack: SaveStackProjection,
@@ -78,16 +74,15 @@ pub struct StateOperation<G> {
     group_sparse_start: Option<usize>,
     mutation_version: u64,
     durable_box: Option<crate::env::DurableBoxOperation>,
-    _brand: PhantomData<fn(&G) -> &G>,
 }
 
-impl<G> core::fmt::Debug for StateOperation<G> {
+impl core::fmt::Debug for StateOperation {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("StateOperation(..)")
     }
 }
 
-impl<G> StateOperation<G> {
+impl StateOperation {
     pub(crate) const fn transaction(
         position: usize,
         group_depth: usize,
@@ -106,7 +101,6 @@ impl<G> StateOperation<G> {
             group_sparse_start,
             mutation_version,
             durable_box: None,
-            _brand: PhantomData,
         }
     }
 
@@ -187,19 +181,19 @@ impl<G> StateOperation<G> {
 }
 
 /// One exact prior cell value for group or operation rollback.
-pub(crate) struct Mutation<G> {
+pub(crate) struct Mutation {
     cell: JournalCell,
-    pub(crate) before: StateWord<G>,
+    pub(crate) before: StateWord,
     pub(crate) before_level: u32,
     /// The TeX group level whose save record this assignment represents.
     /// `None` means TeX would not push a restore record for this write.
     saved_at: u32,
 }
 
-impl<G> Mutation<G> {
+impl Mutation {
     pub(crate) fn new(
         cell: StateCell,
-        before: StateWord<G>,
+        before: StateWord,
         before_level: u32,
         saved_at: Option<u32>,
     ) -> Self {
@@ -221,7 +215,7 @@ impl<G> Mutation<G> {
     }
 }
 
-impl<G> Clone for Mutation<G> {
+impl Clone for Mutation {
     fn clone(&self) -> Self {
         Self {
             cell: self.cell,
@@ -232,7 +226,7 @@ impl<G> Clone for Mutation<G> {
     }
 }
 
-impl<G> core::fmt::Debug for Mutation<G> {
+impl core::fmt::Debug for Mutation {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_struct("Mutation")
@@ -244,14 +238,14 @@ impl<G> core::fmt::Debug for Mutation<G> {
 }
 
 /// One entry in the exact ordered group-save timeline.
-pub(crate) enum JournalEntry<G> {
-    Mutation(Mutation<G>),
+pub(crate) enum JournalEntry {
+    Mutation(Mutation),
     GroupEnter(GroupFrame),
     #[allow(dead_code)]
     GroupExit(GroupFrame),
 }
 
-impl<G> Clone for JournalEntry<G> {
+impl Clone for JournalEntry {
     fn clone(&self) -> Self {
         match self {
             Self::Mutation(mutation) => Self::Mutation(mutation.clone()),
@@ -261,7 +255,7 @@ impl<G> Clone for JournalEntry<G> {
     }
 }
 
-impl<G> core::fmt::Debug for JournalEntry<G> {
+impl core::fmt::Debug for JournalEntry {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Mutation(mutation) => mutation.fmt(formatter),
@@ -285,18 +279,18 @@ struct GroupMark {
     sparse_start: Option<usize>,
 }
 
-struct SaveChunk<G> {
-    entries: Vec<JournalEntry<G>>,
+struct SaveChunk {
+    entries: Vec<JournalEntry>,
 }
 
 /// Reusable fixed-chunk storage for one append/truncate sequence.
-struct SaveSequence<G> {
-    chunks: Vec<SaveChunk<G>>,
+struct SaveSequence {
+    chunks: Vec<SaveChunk>,
     len: usize,
     capacity_bytes: usize,
 }
 
-impl<G> Default for SaveSequence<G> {
+impl Default for SaveSequence {
     fn default() -> Self {
         Self {
             chunks: Vec::new(),
@@ -306,9 +300,9 @@ impl<G> Default for SaveSequence<G> {
     }
 }
 
-impl<G> SaveSequence<G> {
+impl SaveSequence {
     #[inline]
-    fn entry(&self, index: usize) -> Option<&JournalEntry<G>> {
+    fn entry(&self, index: usize) -> Option<&JournalEntry> {
         let chunk = index / SAVE_CHUNK_SLOTS;
         let slot = index % SAVE_CHUNK_SLOTS;
         self.chunks
@@ -322,7 +316,7 @@ impl<G> SaveSequence<G> {
         self.chunks.capacity().saturating_mul(SAVE_CHUNK_SLOTS)
     }
 
-    fn append(&mut self, entry: JournalEntry<G>) -> bool {
+    fn append(&mut self, entry: JournalEntry) -> bool {
         let mut grew = false;
         let chunk_index = self.len / SAVE_CHUNK_SLOTS;
         if chunk_index == self.chunks.len() {
@@ -337,10 +331,10 @@ impl<G> SaveSequence<G> {
                 .saturating_add(
                     after
                         .saturating_sub(before)
-                        .saturating_mul(core::mem::size_of::<SaveChunk<G>>()),
+                        .saturating_mul(core::mem::size_of::<SaveChunk>()),
                 )
                 .saturating_add(
-                    SAVE_CHUNK_SLOTS.saturating_mul(core::mem::size_of::<JournalEntry<G>>()),
+                    SAVE_CHUNK_SLOTS.saturating_mul(core::mem::size_of::<JournalEntry>()),
                 );
             grew = true;
         }
@@ -388,7 +382,7 @@ pub(crate) struct SaveStackProjection {
 }
 
 impl SaveStackProjection {
-    fn push<G>(&mut self, entry: &JournalEntry<G>, position: u32) {
+    fn push(&mut self, entry: &JournalEntry, position: u32) {
         match entry {
             JournalEntry::Mutation(mutation) => {
                 let Some(words) = canonical_restore_words(mutation) else {
@@ -412,16 +406,16 @@ impl SaveStackProjection {
 }
 
 /// Group-save and operation-undo journal for one live revision generation.
-pub(crate) struct SaveJournal<G> {
-    active_sequence: SaveSequence<G>,
+pub(crate) struct SaveJournal {
+    active_sequence: SaveSequence,
     active_groups: Vec<GroupMark>,
-    transaction_entries: Vec<Mutation<G>>,
+    transaction_entries: Vec<Mutation>,
     transaction_depth: usize,
     save_stack: SaveStackProjection,
     save_position: u32,
     /// Reusable scratch for sparse-array records deferred to the restore
     /// marker during one group unwind.
-    sparse_scratch: Vec<(usize, Mutation<G>)>,
+    sparse_scratch: Vec<(usize, Mutation)>,
     group_capacity_bytes: usize,
     #[cfg(test)]
     group_entry_visits: Cell<usize>,
@@ -445,7 +439,7 @@ struct SaveJournalProfile {
     entries_at_maximum_group_depth: usize,
 }
 
-impl<G> SaveJournal<G> {
+impl SaveJournal {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self {
@@ -485,7 +479,7 @@ impl<G> SaveJournal<G> {
         self.refresh_group_capacity_bytes();
     }
 
-    pub(crate) fn record_mutation(&mut self, mutation: Mutation<G>) {
+    pub(crate) fn record_mutation(&mut self, mutation: Mutation) {
         #[cfg(feature = "profiling")]
         self.record_profile_mutation(&mutation);
         let cell = mutation.cell();
@@ -515,7 +509,7 @@ impl<G> SaveJournal<G> {
                     self.active_sequence
                         .capacity_slots()
                         .saturating_sub(SAVE_CHUNK_SLOTS),
-                    core::mem::size_of::<JournalEntry<G>>(),
+                    core::mem::size_of::<JournalEntry>(),
                 );
             }
             #[cfg(not(feature = "profiling"))]
@@ -564,11 +558,11 @@ impl<G> SaveJournal<G> {
             .map_or((0, None), |group| (group.entries, group.sparse_start))
     }
 
-    pub(crate) fn take_sparse_scratch(&mut self) -> Vec<(usize, Mutation<G>)> {
+    pub(crate) fn take_sparse_scratch(&mut self) -> Vec<(usize, Mutation)> {
         std::mem::take(&mut self.sparse_scratch)
     }
 
-    pub(crate) fn return_sparse_scratch(&mut self, mut scratch: Vec<(usize, Mutation<G>)>) {
+    pub(crate) fn return_sparse_scratch(&mut self, mut scratch: Vec<(usize, Mutation)>) {
         scratch.clear();
         self.sparse_scratch = scratch;
         self.refresh_group_capacity_bytes();
@@ -594,7 +588,7 @@ impl<G> SaveJournal<G> {
         }
     }
 
-    pub(crate) fn transaction_entry(&self, index: usize) -> Option<Mutation<G>> {
+    pub(crate) fn transaction_entry(&self, index: usize) -> Option<Mutation> {
         self.transaction_entries.get(index).cloned()
     }
 
@@ -651,7 +645,7 @@ impl<G> SaveJournal<G> {
             self.record_profile_growth(
                 self.active_sequence.len,
                 self.active_sequence.capacity_slots(),
-                core::mem::size_of::<JournalEntry<G>>(),
+                core::mem::size_of::<JournalEntry>(),
             );
         }
         self.active_sequence.append(JournalEntry::GroupEnter(frame));
@@ -662,7 +656,7 @@ impl<G> SaveJournal<G> {
             sparse_start: None,
         });
         self.save_stack.push(
-            &JournalEntry::<G>::GroupEnter(frame),
+            &JournalEntry::GroupEnter(frame),
             u32::try_from(marker.saturating_add(1)).expect("group save stack exceeds u32 entries"),
         );
         self.save_position =
@@ -717,11 +711,11 @@ impl<G> SaveJournal<G> {
         self.group_capacity_bytes.saturating_add(
             self.transaction_entries
                 .capacity()
-                .saturating_mul(core::mem::size_of::<Mutation<G>>()),
+                .saturating_mul(core::mem::size_of::<Mutation>()),
         )
     }
 
-    pub(crate) fn entry(&self, index: usize) -> JournalEntry<G> {
+    pub(crate) fn entry(&self, index: usize) -> JournalEntry {
         #[cfg(test)]
         self.group_entry_visits
             .set(self.group_entry_visits.get().saturating_add(1));
@@ -771,7 +765,7 @@ impl<G> SaveJournal<G> {
         self.group_capacity_bytes_census().saturating_add(
             self.transaction_entries
                 .capacity()
-                .saturating_mul(core::mem::size_of::<Mutation<G>>()),
+                .saturating_mul(core::mem::size_of::<Mutation>()),
         )
     }
 
@@ -787,7 +781,7 @@ impl<G> SaveJournal<G> {
             .saturating_add(
                 self.sparse_scratch
                     .capacity()
-                    .saturating_mul(core::mem::size_of::<(usize, Mutation<G>)>()),
+                    .saturating_mul(core::mem::size_of::<(usize, Mutation)>()),
             )
     }
 
@@ -803,12 +797,12 @@ impl<G> SaveJournal<G> {
             .saturating_add(
                 self.sparse_scratch
                     .capacity()
-                    .saturating_mul(core::mem::size_of::<(usize, Mutation<G>)>()),
+                    .saturating_mul(core::mem::size_of::<(usize, Mutation)>()),
             );
     }
 
     #[cfg(feature = "profiling")]
-    fn record_profile_mutation(&mut self, mutation: &Mutation<G>) {
+    fn record_profile_mutation(&mut self, mutation: &Mutation) {
         self.profile.append_calls = self.profile.append_calls.saturating_add(1);
         self.profile.mutations = self.profile.mutations.saturating_add(1);
         let word = match &mutation.before {
@@ -864,7 +858,7 @@ impl<G> SaveJournal<G> {
 }
 
 #[cfg(feature = "profiling")]
-impl<G> Drop for SaveJournal<G> {
+impl Drop for SaveJournal {
     fn drop(&mut self) {
         crate::measurement::record_save_journal_census(crate::measurement::SaveJournalCensus {
             entries: u64::try_from(self.retained_len()).unwrap_or(u64::MAX),
@@ -874,20 +868,19 @@ impl<G> Drop for SaveJournal<G> {
             )
             .unwrap_or(u64::MAX),
             peak_entries: u64::try_from(self.profile.peak_entries).unwrap_or(u64::MAX),
-            entry_size: u64::try_from(core::mem::size_of::<JournalEntry<G>>()).unwrap_or(u64::MAX),
-            mutation_size: u64::try_from(core::mem::size_of::<Mutation<G>>()).unwrap_or(u64::MAX),
+            entry_size: u64::try_from(core::mem::size_of::<JournalEntry>()).unwrap_or(u64::MAX),
+            mutation_size: u64::try_from(core::mem::size_of::<Mutation>()).unwrap_or(u64::MAX),
             group_frame_size: u64::try_from(core::mem::size_of::<GroupFrame>()).unwrap_or(u64::MAX),
             group_entries: u64::try_from(self.group_mutation_len()).unwrap_or(u64::MAX),
             group_capacity: u64::try_from(self.group_mutation_capacity()).unwrap_or(u64::MAX),
-            group_entry_size: u64::try_from(core::mem::size_of::<Mutation<G>>())
-                .unwrap_or(u64::MAX),
+            group_entry_size: u64::try_from(core::mem::size_of::<Mutation>()).unwrap_or(u64::MAX),
             checkpoint_entries: 0,
             checkpoint_capacity: 0,
             checkpoint_entry_size: 0,
             operation_entries: u64::try_from(self.transaction_entries.len()).unwrap_or(u64::MAX),
             operation_capacity: u64::try_from(self.transaction_entries.capacity())
                 .unwrap_or(u64::MAX),
-            operation_entry_size: u64::try_from(core::mem::size_of::<Mutation<G>>())
+            operation_entry_size: u64::try_from(core::mem::size_of::<Mutation>())
                 .unwrap_or(u64::MAX),
             stamp_entries: 0,
             stamp_capacity: 0,
@@ -908,7 +901,7 @@ impl<G> Drop for SaveJournal<G> {
     }
 }
 
-fn canonical_restore_words<G>(mutation: &Mutation<G>) -> Option<usize> {
+fn canonical_restore_words(mutation: &Mutation) -> Option<usize> {
     mutation.saved_at()?;
     Some(
         if mutation.before_level == crate::env::banks::LEVEL_ZERO
@@ -939,7 +932,7 @@ fn is_extended_register_cell(cell: StateCell) -> bool {
     }
 }
 
-impl<G> Default for SaveJournal<G> {
+impl Default for SaveJournal {
     fn default() -> Self {
         Self::new()
     }

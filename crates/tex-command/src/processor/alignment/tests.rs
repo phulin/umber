@@ -4,7 +4,7 @@ use super::{
 
 #[test]
 fn alignment_stack_globals_initialize_to_null() {
-    let state = AlignmentDeliveryState::<()>::default();
+    let state = AlignmentDeliveryState::default();
 
     assert_eq!(state.align_state, TOP_LEVEL_ALIGN_STATE);
     assert!(state.align_stack.is_empty());
@@ -19,7 +19,7 @@ fn alignment_stack_globals_initialize_to_null() {
 
 #[test]
 fn alignment_lifecycle_restores_the_running_outer_brace_state() {
-    let mut state = AlignmentDeliveryState::<()> {
+    let mut state = AlignmentDeliveryState {
         align_state: TOP_LEVEL_ALIGN_STATE + 7,
         ..AlignmentDeliveryState::default()
     };
@@ -32,7 +32,7 @@ fn alignment_lifecycle_restores_the_running_outer_brace_state() {
 
 #[test]
 fn nested_alignment_suspension_restores_the_exact_outer_identity() {
-    let mut state = AlignmentDeliveryState::<()>::default();
+    let mut state = AlignmentDeliveryState::default();
     let outer = AlignmentIdentity::new(1);
     let inner = AlignmentIdentity::new(2);
     state.begin_alignment(outer);

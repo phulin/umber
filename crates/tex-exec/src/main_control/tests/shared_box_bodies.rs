@@ -4,8 +4,6 @@
 //! reader sees value semantics and that the frozen body retires once the last
 //! box naming it is gone.
 
-use tex_state::GenerationBrand;
-
 use super::*;
 
 /// A flat vbox body of distinct kerns and penalties, large enough to freeze.
@@ -30,7 +28,7 @@ fn summary(nodes: &[Node]) -> Vec<String> {
         .collect()
 }
 
-fn run_shared(source: &str, test: impl for<'id> FnOnce(&mut Universe<GenerationBrand<'id>>)) {
+fn run_shared(source: &str, test: impl FnOnce(&mut Universe)) {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = MainControl::tex82_initex(stores);
         register_source(&mut control, source.as_bytes());
