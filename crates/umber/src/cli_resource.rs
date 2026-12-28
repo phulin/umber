@@ -495,8 +495,8 @@ pub fn run_for_finalization(
 
 /// Retained native resource and incremental compile state used by `run` and
 /// long-lived watch sessions.
-pub struct NativeCompileSession<'owner> {
-    session: VirtualCompileSession<'owner>,
+pub struct NativeCompileSession {
+    session: VirtualCompileSession,
     #[cfg(test)]
     guards: NativeEngineGuards,
     distribution: DistributionResolver,
@@ -510,14 +510,14 @@ pub struct NativeCompileSession<'owner> {
     resource_restart_batch_drops: u64,
 }
 
-impl<'owner> NativeCompileSession<'owner> {
+impl NativeCompileSession {
     /// Starts a fresh engine session while reusing the owner's verified
     /// immutable distribution root and compact selected-shard evidence.
     pub fn new_with_owners(
         options: &NativeRunOptions,
         cancellation: &FetchCancellation,
         owner: &NativeDistributionOwner,
-        reachability_store: &'owner tex_state::ReachabilityStore,
+        reachability_store: &tex_incr::ReachabilityStore,
         collect_input_admissions: bool,
     ) -> Result<Self, NativeRunError> {
         Self::new_with_resolver(
@@ -534,9 +534,9 @@ impl<'owner> NativeCompileSession<'owner> {
         options: &NativeRunOptions,
         cancellation: &FetchCancellation,
         owner: &NativeDistributionOwner,
-    ) -> Result<NativeCompileSession<'static>, NativeRunError> {
-        let store = Box::leak(Box::new(tex_incr::new_reachability_store()));
-        NativeCompileSession::new_with_owners(options, cancellation, owner, store, false)
+    ) -> Result<NativeCompileSession, NativeRunError> {
+        let store = tex_incr::new_reachability_store();
+        NativeCompileSession::new_with_owners(options, cancellation, owner, &store, false)
     }
 
     #[cfg(test)]
@@ -546,10 +546,8 @@ impl<'owner> NativeCompileSession<'owner> {
         cancellation: &FetchCancellation,
         cache: BlobStore,
     ) -> Result<Self, NativeRunError> {
-        let owner = Box::leak(Box::new(NativeDistributionOwner::with_cache(
-            options, cache,
-        )));
-        Self::new_with_distribution_owner(options, cancellation, owner)
+        let owner = NativeDistributionOwner::with_cache(options, cache);
+        Self::new_with_distribution_owner(options, cancellation, &owner)
     }
 
     #[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
@@ -557,7 +555,7 @@ impl<'owner> NativeCompileSession<'owner> {
         options: &NativeRunOptions,
         cancellation: &FetchCancellation,
         mut distribution: DistributionResolver,
-        reachability_store: &'owner tex_state::ReachabilityStore,
+        reachability_store: &tex_incr::ReachabilityStore,
         collect_input_admissions: bool,
     ) -> Result<Self, NativeRunError> {
         let setup_started = std::time::Instant::now();

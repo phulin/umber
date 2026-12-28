@@ -616,7 +616,7 @@ struct ActiveReplayAlignment {
     cell_open: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct ReplayBoxes {
     pending_setbox: Option<PendingSetBox>,
     pending_shipout: bool,
@@ -627,22 +627,6 @@ struct ReplayBoxes {
     recovery_simple_group_open: bool,
     output_routine_active: bool,
     output_routine_opening_pending: bool,
-}
-
-impl Default for ReplayBoxes {
-    fn default() -> Self {
-        Self {
-            pending_setbox: None,
-            pending_shipout: false,
-            pending_leader: None,
-            active_boxes: Vec::new(),
-            suspended_alignments: Vec::new(),
-            recovery_simple_group_pending: false,
-            recovery_simple_group_open: false,
-            output_routine_active: false,
-            output_routine_opening_pending: false,
-        }
-    }
 }
 
 impl ReplayBoxes {

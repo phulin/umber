@@ -21,14 +21,14 @@ long-lived editor-session strategy over executor-named checkpoints.
   slot and its repeated claim/release high-water control.
 - `src/history.rs`: handle-free named-boundary observations, convergence
   comparison, and prune-first durable-root selection policy.
-- `src/lib.rs`: caller-owned reachability-store constructor and lifetime-bound
-  session/revision APIs, revision/edit model, atomic admitted-input batch
-  registration, host-supplied resolver execution,
+- `src/lib.rs`: reachability-store constructor (`tex_exec::ReachabilityStore`)
+  and owned session/revision APIs, revision/edit model, atomic admitted-input
+  batch registration, host-supplied resolver execution,
   immutable resource retry overlays, rendered-source demand selection and lazy
   budgeted/evictable artifact-root/recipe queries, terminal recognition of
   complete-job and explicit-fragment outcomes, candidate acceptance, and
   detached accepted output views, and opaque coarse generation/checkpoint
-  ownership whose runtime coordinates remain inside generic admission,
+  ownership with closure-based admission,
   publication-time history-budget release propagated synchronously to every
   private checkpoint owner, plus the independently charged frozen JobStart
   image and its explicit profile/compatibility/job-clock binding. Command fuel
@@ -38,10 +38,9 @@ long-lived editor-session strategy over executor-named checkpoints.
   candidate view also exposes a serde-safe retained replay-region key and
   monotonic discarded-work telemetry for host scheduling, never a checkpoint
   handle. One
-  external session reachability store owns the fixed prior/current physical
-  slots across rejection, acceptance, and suspension; the admitted generation
-  sidecar, not the revision runtime or retained checkpoint, owns the singular
-  output chunk pool.
+  session reachability store owns the fixed prior/current physical slots across
+  rejection, acceptance, and suspension; the admitted generation owns the
+  singular output chunk pool directly.
 - Candidate driving holds the current generation in an owned aggregate guard;
   an attached-control guard restores temporarily detached runtime/control
   owners before unwind rejection, and prepared settlement rejects mode,

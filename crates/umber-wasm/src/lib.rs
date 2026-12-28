@@ -73,17 +73,17 @@ extern "C" {
 
 #[wasm_bindgen]
 pub struct CompilerSession {
-    session: Option<VirtualCompileSession<'static>>,
+    session: Option<VirtualCompileSession>,
 }
 
 #[wasm_bindgen]
 pub struct ProjectSession {
-    session: Option<LatexProjectSession<'static>>,
+    session: Option<LatexProjectSession>,
 }
 
 #[wasm_bindgen]
 pub struct EditorSession {
-    session: Option<EditorCompileSession<'static>>,
+    session: Option<EditorCompileSession>,
 }
 
 fn prefetch_files(responses: &[ResourceResponse]) -> Vec<FileRequest> {
@@ -1142,13 +1142,13 @@ impl ProjectSession {
 }
 
 impl EditorSession {
-    fn session_ref(&self) -> Result<&EditorCompileSession<'static>, JsValue> {
+    fn session_ref(&self) -> Result<&EditorCompileSession, JsValue> {
         self.session
             .as_ref()
             .ok_or_else(|| js_error("EditorSession has been disposed"))
     }
 
-    fn session_mut(&mut self) -> Result<&mut EditorCompileSession<'static>, JsValue> {
+    fn session_mut(&mut self) -> Result<&mut EditorCompileSession, JsValue> {
         self.session
             .as_mut()
             .ok_or_else(|| js_error("EditorSession has been disposed"))
@@ -1156,13 +1156,13 @@ impl EditorSession {
 }
 
 impl ProjectSession {
-    fn session_ref(&self) -> Result<&LatexProjectSession<'static>, JsValue> {
+    fn session_ref(&self) -> Result<&LatexProjectSession, JsValue> {
         self.session
             .as_ref()
             .ok_or_else(|| js_error("ProjectSession has been disposed"))
     }
 
-    fn session_mut(&mut self) -> Result<&mut LatexProjectSession<'static>, JsValue> {
+    fn session_mut(&mut self) -> Result<&mut LatexProjectSession, JsValue> {
         self.session
             .as_mut()
             .ok_or_else(|| js_error("ProjectSession has been disposed"))
@@ -1170,13 +1170,13 @@ impl ProjectSession {
 }
 
 impl CompilerSession {
-    fn session_ref(&self) -> Result<&VirtualCompileSession<'static>, JsValue> {
+    fn session_ref(&self) -> Result<&VirtualCompileSession, JsValue> {
         self.session
             .as_ref()
             .ok_or_else(|| js_error("CompilerSession has been disposed"))
     }
 
-    fn session_mut(&mut self) -> Result<&mut VirtualCompileSession<'static>, JsValue> {
+    fn session_mut(&mut self) -> Result<&mut VirtualCompileSession, JsValue> {
         self.session
             .as_mut()
             .ok_or_else(|| js_error("CompilerSession has been disposed"))

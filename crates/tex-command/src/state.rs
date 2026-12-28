@@ -49,7 +49,7 @@ pub(crate) fn retirement_top_source_checks() -> u64 {
 /// and rollback-coupled provenance state only: host capabilities, aggregate
 /// engine state, call-local accumulators, and discardable accelerations are
 /// deliberately absent.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 #[doc(hidden)]
 pub struct CommandStateRoots {
     /// Demand latch for fixed-size semantic root publication. The root itself
@@ -125,7 +125,7 @@ pub struct CommandStateRoots {
 /// live root stays exclusively owned, so ordinary mutation is a direct borrow
 /// with no ownership admission or copy-on-write branch. Checkpoint owners use
 /// private non-atomic sharing because they remain thread-confined.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct CommandState {
     pub(crate) roots: CommandStateRoots,
     pub(crate) timeline: crate::snapshot::CommandTimeline,
@@ -277,55 +277,6 @@ impl Deref for CommandState {
 impl DerefMut for CommandState {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.roots
-    }
-}
-
-impl Default for CommandStateRoots {
-    fn default() -> Self {
-        Self {
-            reachable_state_identity_enabled: false,
-            engine_semantics: CommandEngineSemantics::default(),
-            input: InputState::default(),
-            scanner: ScannerState::default(),
-            conditions: ConditionStack::default(),
-            alignment: AlignmentDeliveryState::default(),
-            profile: CommandProfile::default(),
-            transient: TransientState::default(),
-            replay_completions: Vec::new(),
-            semantic_diagnostics: Vec::new(),
-            last_diagnostic_location: None,
-            group_payloads: crate::timeline::LogicalStack::default(),
-            aftergroup_payloads: crate::timeline::LogicalStack::default(),
-            afterassignment: None,
-            name_in_progress: false,
-            pending_input_open: None,
-            named_token_list_pushes: Vec::new(),
-        }
-    }
-}
-
-impl Default for CommandState {
-    fn default() -> Self {
-        Self {
-            roots: CommandStateRoots::default(),
-            timeline: crate::snapshot::CommandTimeline::default(),
-            stack_usage: CommandStackUsage::default(),
-            terminal_buffer_slots: 0,
-            diagnostic_terminal_context_owner: 0,
-            attempt: crate::CommandAttempt::default(),
-            scratch: crate::execution_scratch::ExecutionScratch::default(),
-            active_attempt_operation: None,
-            delivery_mode: DeliveryMode::default(),
-            csname_scratch: String::new(),
-            #[cfg(test)]
-            raw_delivery_path_counters: RawDeliveryPathCounters::default(),
-            #[cfg(test)]
-            token_collector_path_counters: TokenCollectorPathCounters::default(),
-            #[cfg(test)]
-            macro_kernel_counters: MacroKernelCounters::default(),
-            #[cfg(test)]
-            stored_token_advance_counters: StoredTokenAdvanceCounters::default(),
-        }
     }
 }
 

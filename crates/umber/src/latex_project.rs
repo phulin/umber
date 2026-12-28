@@ -213,7 +213,7 @@ struct ProjectResourceAdmission {
 }
 
 impl ProjectResourceAdmission {
-    fn from_session(session: &LatexProjectSession<'_>) -> Self {
+    fn from_session(session: &LatexProjectSession) -> Self {
         Self {
             workspace: session.workspace.clone(),
             non_file_resources: session.non_file_resources.clone(),
@@ -282,7 +282,7 @@ impl ProjectResourceAdmission {
         Ok(())
     }
 
-    fn publish(self, session: &mut LatexProjectSession<'_>) {
+    fn publish(self, session: &mut LatexProjectSession) {
         session.workspace = self.workspace;
         session.non_file_resources = self.non_file_resources;
     }
@@ -290,9 +290,8 @@ impl ProjectResourceAdmission {
 
 /// Transactional TeX--bibliography--TeX project session with explicit or
 /// automatic backend selection.
-pub struct LatexProjectSession<'store> {
-    reachability_store: tex_state::ReachabilityStore,
-    reachability_owner: core::marker::PhantomData<&'store tex_state::ReachabilityStore>,
+pub struct LatexProjectSession {
+    reachability_store: tex_incr::ReachabilityStore,
     options: LatexProjectOptions,
     bibliography_enabled: bool,
     workspace: ProjectWorkspace,
@@ -306,50 +305,49 @@ pub struct LatexProjectSession<'store> {
     accepted_revision: Option<tex_incr::RevisionId>,
     accepted_root: Option<Vec<u8>>,
     pending_root: Option<(tex_incr::RevisionId, Vec<u8>)>,
-    candidate: Option<ProjectCandidate<'store>>,
-    accepted_tex: Option<Box<VirtualCompileSession<'store>>>,
+    candidate: Option<ProjectCandidate>,
+    accepted_tex: Option<Box<VirtualCompileSession>>,
     accepted_output: Option<LatexProjectOutput>,
     accepted_observations: Option<crate::AcceptedInputObservationLedger>,
     initial_revision: tex_incr::RevisionId,
 }
 
 #[cfg(test)]
-impl LatexProjectSession<'static> {
+impl LatexProjectSession {
     fn new(options: LatexProjectOptions) -> Result<Self, LatexProjectError> {
-        let store = Box::leak(Box::new(tex_incr::new_reachability_store()));
-        Self::new_with_store(store, options)
+        Self::new_standalone(options)
     }
 }
 
-impl LatexProjectSession<'static> {
+impl LatexProjectSession {
     #[doc(hidden)]
     pub fn new_standalone(options: LatexProjectOptions) -> Result<Self, LatexProjectError> {
         Self::new_inner(tex_incr::new_reachability_store(), options, true)
     }
 }
 
-struct ProjectCandidate<'store> {
+struct ProjectCandidate {
     revision: tex_incr::RevisionId,
     root: Vec<u8>,
     generated: BTreeMap<VirtualPath, Vec<u8>>,
     fixed_point: FixedPointCandidate<ProjectConvergenceKey>,
-    tex: Option<Box<VirtualCompileSession<'store>>>,
+    tex: Option<Box<VirtualCompileSession>>,
     tex_awaiting: bool,
     observations: Vec<crate::AcceptedInputObservation>,
     tex_observed: bool,
     detection_observed: bool,
 }
 
-impl<'store> LatexProjectSession<'store> {
+impl LatexProjectSession {
     pub fn new_with_store(
-        reachability_store: &'store tex_state::ReachabilityStore,
+        reachability_store: &tex_incr::ReachabilityStore,
         options: LatexProjectOptions,
     ) -> Result<Self, LatexProjectError> {
         Self::new_inner(reachability_store.clone(), options, true)
     }
 
     pub(crate) fn new_tex_only(
-        reachability_store: &'store tex_state::ReachabilityStore,
+        reachability_store: &tex_incr::ReachabilityStore,
         tex: SessionOptions,
         limits: crate::FixedPointLimits,
     ) -> Result<Self, LatexProjectError> {
@@ -367,7 +365,7 @@ impl<'store> LatexProjectSession<'store> {
     }
 
     fn new_inner(
-        reachability_store: tex_state::ReachabilityStore,
+        reachability_store: tex_incr::ReachabilityStore,
         options: LatexProjectOptions,
         bibliography_enabled: bool,
     ) -> Result<Self, LatexProjectError> {
@@ -375,7 +373,6 @@ impl<'store> LatexProjectSession<'store> {
             FixedPointCoordinator::new(options.limits).map_err(project_fixed_point_error)?;
         Ok(Self {
             reachability_store,
-            reachability_owner: core::marker::PhantomData,
             workspace: ProjectWorkspace::new(project_vfs_limits(&options.tex))
                 .map_err(|error| LatexProjectError::Transaction(error.to_string()))?,
             detector: BibliographyDetector::new(options.bibliography.detector),
@@ -399,7 +396,7 @@ impl<'store> LatexProjectSession<'store> {
     }
 
     pub(crate) fn new_tex_only_from_provisional(
-        provisional: &VirtualCompileSession<'store>,
+        provisional: &VirtualCompileSession,
         limits: crate::FixedPointLimits,
     ) -> Result<Self, LatexProjectError> {
         let revision = provisional.revision().ok_or_else(|| {
@@ -626,7 +623,7 @@ impl<'store> LatexProjectSession<'store> {
         })
     }
 
-    pub(crate) fn take_accepted_tex(&mut self) -> Option<Box<VirtualCompileSession<'store>>> {
+    pub(crate) fn take_accepted_tex(&mut self) -> Option<Box<VirtualCompileSession>> {
         self.accepted_tex.take()
     }
 
@@ -907,7 +904,7 @@ impl<'store> LatexProjectSession<'store> {
         revision: tex_incr::RevisionId,
         root: &[u8],
         generated: &BTreeMap<VirtualPath, Vec<u8>>,
-    ) -> Result<Box<VirtualCompileSession<'store>>, CandidateStop> {
+    ) -> Result<Box<VirtualCompileSession>, CandidateStop> {
         let mut session = Box::new(
             VirtualCompileSession::new_at_revision_owned(
                 self.reachability_store.clone(),
@@ -937,7 +934,7 @@ impl<'store> LatexProjectSession<'store> {
 
     fn advance_tex_pass(
         &self,
-        session: &mut VirtualCompileSession<'store>,
+        session: &mut VirtualCompileSession,
     ) -> Result<Result<MemoryRunOutput, NeedResources>, CandidateStop> {
         loop {
             match session.compile_attempt() {
@@ -1042,7 +1039,7 @@ impl<'store> LatexProjectSession<'store> {
         tex: MemoryRunOutput,
         bibliography: Option<BibliographyResult>,
         generated: BTreeMap<VirtualPath, Vec<u8>>,
-        tex_session: Box<VirtualCompileSession<'store>>,
+        tex_session: Box<VirtualCompileSession>,
         observations: Vec<crate::AcceptedInputObservation>,
     ) -> Result<LatexProjectOutput, CandidateStop> {
         let mut pending = self.workspace.clone();

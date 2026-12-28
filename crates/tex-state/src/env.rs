@@ -14,7 +14,7 @@ mod font_runtime;
 #[path = "env/group.rs"]
 pub(crate) mod group;
 
-use std::sync::Arc;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use banks::{
@@ -513,14 +513,14 @@ struct DenseStateSnapshot {
 #[doc(hidden)]
 pub struct DenseStateCheckpoint {
     owner: u64,
-    snapshot: Arc<DenseStateSnapshot>,
+    snapshot: Rc<DenseStateSnapshot>,
 }
 
 impl Clone for DenseStateCheckpoint {
     fn clone(&self) -> Self {
         Self {
             owner: self.owner,
-            snapshot: Arc::clone(&self.snapshot),
+            snapshot: Rc::clone(&self.snapshot),
         }
     }
 }
@@ -1708,7 +1708,7 @@ impl DenseState {
         }
         Ok(DenseStateCheckpoint {
             owner: self.owner,
-            snapshot: Arc::new(self.capture_snapshot()),
+            snapshot: Rc::new(self.capture_snapshot()),
         })
     }
 

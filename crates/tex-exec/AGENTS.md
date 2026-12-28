@@ -240,15 +240,17 @@ Command operands are scanned by `tex-command` into typed request and result valu
   `PackDiagnosticContext` line numbers and output-routine state; they do not
   capture or render an input-stack error context.
 - `src/retained_resource.rs` and `src/session_api.rs`: host resource contracts, retained fulfillment, execution budgets, cancellation, and interrupts. PDF image requests are defined by `tex-command` and passed through this host boundary directly.
-- `src/retained_generation.rs`: Non-generic move-only external-store slot
-  lease, universally generic admitted engine episodes, host-owned
-  full-checkpoint replay for resource needs, the canonical packed reusable-row
-  boundary lane whose cells pair detached evidence with an optional move-only
-  checkpoint root, stale-safe private owner-relative keys, typed cross-owner
-  release transactions, and exact transfer of the sole output pool between
-  accepted/current sidecars. An attached checkpoint-control guard restores
-  runtime and MainControl sidecars without allocation or panic during unwind;
-  it is an ownership guard, not a packaged scanner or executor continuation.
+- `src/retained_generation.rs`: `ReachabilityStore` (two-slot same-thread
+  session-epoch store), `RetainedEngineGeneration` (move-only slot lease with
+  direct closure-based `AdmittedEngineGeneration` episodes and no `Box<dyn Any>`
+  or phantom lifetime), host-owned full-checkpoint replay for resource needs,
+  the canonical packed reusable-row boundary lane whose cells pair detached
+  evidence with an optional move-only checkpoint root, stale-safe private
+  owner-relative keys, typed cross-owner release transactions, and exact
+  transfer of the sole output pool between accepted/current sidecars. An
+  attached checkpoint-control guard restores `MainControl` without allocation or
+  panic during unwind; it is an ownership guard, not a packaged scanner or
+  executor continuation.
 - `src/typeset_context.rs`: crate-private pure-kernel trait adapter over one
   already-admitted `CommandContext`; it owns no state, owner, or arena root.
 - `src/**/tests.rs` and crate-local `#[cfg(test)]` modules: active semantic,

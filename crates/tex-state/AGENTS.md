@@ -264,17 +264,6 @@ All production mutation of live TeX state should pass through `Universe` or simi
   hosts to read or register state-owned immutable content.
 - `src/read_observation.rs`: State-owned read-recorder contract, detached
   transactional batches, and deterministic dependency-set recorder.
-- `src/reachability_store.rs`: One caller-owned session-epoch reachability
-  store with same-thread non-atomic ownership, fixed inline prior/current
-  physical-generation slots, and
-  allocation-free slot reuse across accepted, rejected, and suspended
-  candidates, including one typed exclusive pair-admission seam for aggregate
-  sidecar settlement before either slot becomes independently live.
-- `src/retained_generation.rs`: Opaque move-only physical-revision slot lease,
-  lifetime binding to its external store, universally generic admission
-  operations, typed accepted/current sidecar settlement, and owner-relative
-  engine-sidecar keys that prevent runtime coordinates from escaping the
-  external session store.
 - `src/pure_memo/tests.rs`: Collision, eviction, retention-release, and disabled-cache tests.
 - `src/scaled.rs`: Compatibility re-export for shared TeX scaled-point arithmetic.
 - `src/source_map.rs`: Rollback-coupled logical source regions, validated positions/spans, immutable World/generated backing identities, and an O(1) live registered-span byte charge independent of logical coordinate gaps.
@@ -354,9 +343,6 @@ All production mutation of live TeX state should pass through `Universe` or simi
 - `tests/ui/*-boundary-forbidden.rs`: Independent compile-fail fixtures
   attempting to bypass private live-state stores or the `Universe` facade.
 - `tests/ui/handle_serialization_forbidden.rs`: Compile-fail fixture attempting to serialize, deserialize, or construct live handles downstream.
-- `tests/ui/reachability-store-boundary-forbidden.rs`: Compile-fail fixture
-  proving downstream code cannot open the store epoch, access physical slots,
-  or name a raw slot key.
 
 ## Runtime-storage Test Contract
 

@@ -2319,8 +2319,8 @@ fn incompatible_format_schema_is_rejected_before_cache_lookup_or_acquisition() {
     );
 }
 
-fn required_batch_after_declining_startup_hint<'store>(
-    session: &mut VirtualCompileSession<'store>,
+fn required_batch_after_declining_startup_hint(
+    session: &mut VirtualCompileSession,
 ) -> NeedResources {
     let CompileAttemptResult::NeedResources(startup) = session.compile_attempt() else {
         panic!("startup hint round must precede the demanded input");

@@ -111,9 +111,11 @@ impl ResourceReplayRegionKey {
 
 /// Creates the caller-owned reachability domain for one incremental session.
 #[must_use]
-pub fn new_reachability_store() -> tex_state::ReachabilityStore {
-    tex_state::ReachabilityStore::new_for_profile(tex_state::EngineCapacityProfile::Texlive2026)
+pub fn new_reachability_store() -> ReachabilityStore {
+    ReachabilityStore::new_for_profile(tex_state::EngineCapacityProfile::Texlive2026)
 }
+
+pub use tex_exec::ReachabilityStore;
 
 /// Monotonic identity of an immutable editor buffer.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -489,7 +491,7 @@ impl<'a> CompletionResourceDiscovery<'a> {
 }
 
 /// One fully executed revision awaiting an atomic session publication.
-pub struct RevisionTransaction<'store> {
+pub struct RevisionTransaction {
     session_output_id: RenderedOutputId,
     base_revision: RevisionId,
     base_content_hash: ContentHash,
@@ -507,8 +509,7 @@ pub struct RevisionTransaction<'store> {
     reuse: ReuseMetrics,
     format_dump: Option<DetachedFormatDump>,
     expansion_stats: ExpansionStats,
-    generation: tex_exec::RetainedEngineGeneration<'store>,
-    runtime_key: Option<tex_exec::RetainedEngineAttachmentKey>,
+    generation: tex_exec::RetainedEngineGeneration,
     checkpoint_retained_bytes: usize,
     checkpoint_shared_owner_bytes: usize,
     checkpoint_metadata_bytes: usize,
@@ -518,7 +519,7 @@ pub struct RevisionTransaction<'store> {
     _candidate_lease: CandidateLease,
 }
 
-impl RevisionTransaction<'_> {
+impl RevisionTransaction {
     #[must_use]
     pub const fn revision(&self) -> RevisionId {
         self.revision
@@ -536,8 +537,8 @@ impl RevisionTransaction<'_> {
 
     /// Rejects this completed candidate, dropping its current generation and
     /// returning the session's candidate slot for immediate reuse.
-    pub fn reject(mut self) {
-        let prepared = prepare_candidate_runtime(self.generation, self.runtime_key.take())
+    pub fn reject(self) {
+        let prepared = prepare_candidate_runtime(self.generation)
             .expect("a completed candidate retains its terminal command/mode owner");
         prepared.reject();
     }
@@ -567,7 +568,7 @@ impl RevisionTransaction<'_> {
         &mut self,
     ) -> Result<tex_command::CommandTimelineCounters, SessionError> {
         self.generation
-            .with_admitted(ReadCommandTimelineCounters)
+            .with_admitted(|admitted| admitted.command_timeline_counters())
             .map_err(SessionError::RetainedEngine)?
             .map_err(SessionError::RetainedEngine)
     }
@@ -625,10 +626,9 @@ pub enum CommandCompatibility {
 /// Outer plan and private retained generation for one revision execution.
 ///
 /// No runtime id or owner is exposed through the candidate API.
-pub struct RevisionCandidate<'store> {
+pub struct RevisionCandidate {
     session_output_id: RenderedOutputId,
-    reachability_store: tex_state::ReachabilityStore,
-    reachability_owner: core::marker::PhantomData<&'store tex_state::ReachabilityStore>,
+    reachability_store: ReachabilityStore,
     job_name: String,
     source_path: String,
     plan: CandidatePlan,
@@ -657,10 +657,9 @@ pub struct RevisionCandidate<'store> {
     replayed_dispatches: u64,
     discarded_fuel: u64,
     resource_replay_region: Option<ResourceReplayRegionKey>,
-    generation: Option<tex_exec::RetainedEngineGeneration<'store>>,
+    generation: Option<tex_exec::RetainedEngineGeneration>,
     inherited_boundary: Option<InheritedBoundary>,
-    checkpoint_control_key: Option<tex_exec::RetainedEngineAttachmentKey>,
-    runtime_key: Option<tex_exec::RetainedEngineAttachmentKey>,
+    runtime: Option<CandidateRuntime>,
     candidate_lease: Option<CandidateLease>,
     job_start_anchor: Option<FrozenJobStartAnchor>,
     materialized_job_start: bool,
@@ -676,7 +675,7 @@ pub enum RevisionCandidateResult {
     Complete,
 }
 
-impl<'store> RevisionCandidate<'store> {
+impl RevisionCandidate {
     fn job_start_session_metadata(&self) -> JobStartSessionMetadata {
         JobStartSessionMetadata {
             profile: self.profile,
@@ -687,7 +686,7 @@ impl<'store> RevisionCandidate<'store> {
 
     fn new_retained_generation(
         &mut self,
-    ) -> Result<tex_exec::RetainedEngineGeneration<'store>, SessionError> {
+    ) -> Result<tex_exec::RetainedEngineGeneration, SessionError> {
         let metadata = self.job_start_session_metadata();
         if let Some(anchor) = self.job_start_anchor.as_mut() {
             let image = anchor.materialize_image(metadata)?;
@@ -720,25 +719,154 @@ impl<'store> RevisionCandidate<'store> {
             Some(generation) => generation,
             None => self.new_retained_generation()?,
         };
-        let checkpoint_control_key = self.checkpoint_control_key.take();
-        let runtime_key = self.runtime_key.take();
+        let mut runtime = self.runtime.take();
         let mut generation = OwnedCandidateGeneration::new(generation);
-        let result = generation
+        let (execution, discarded_fuel) = generation
             .generation_mut()
-            .with_admitted(CandidateRun {
-                candidate: self,
-                host,
-                cancellation,
-                failed_attempt_fuel: &mut failed_attempt_fuel,
-                checkpoint_control_key,
-                runtime_key,
+            .with_admitted(|mut admitted| {
+                let mut attached = if runtime.is_some() {
+                    match admitted.open_checkpoint_control() {
+                        Ok(attached) => attached,
+                        Err(error) => return (Err(SessionError::RetainedEngine(error)), 0),
+                    }
+                } else {
+                    let mut attached = if admitted.has_checkpoint_control() {
+                        match admitted.open_checkpoint_control() {
+                            Ok(attached) => attached,
+                            Err(error) => return (Err(SessionError::RetainedEngine(error)), 0),
+                        }
+                    } else {
+                        match admitted.begin_checkpoint_control() {
+                            Ok(attached) => attached,
+                            Err(error) => return (Err(SessionError::RetainedEngine(error)), 0),
+                        }
+                    };
+                    let initialized = {
+                        let (universe, ledger, checkpoints, control) =
+                            attached.initialization_parts();
+                        initialize_candidate_runtime(universe, ledger, checkpoints, self, control)
+                    };
+                    match initialized {
+                        Ok(initialized) => runtime = Some(initialized),
+                        Err(error) => return (Err(error), 0),
+                    }
+                    attached
+                };
+                let runtime = runtime
+                    .as_mut()
+                    .expect("candidate runtime is initialized before execution");
+                #[cfg(test)]
+                PANIC_AFTER_CANDIDATE_OWNERS_DETACH.with(|armed| {
+                    if armed.replace(false) {
+                        panic!("candidate owner unwind test hook");
+                    }
+                });
+                let delivered_before = runtime.delivered_commands;
+                let fuel_before = {
+                    let (_, _, _, control) = attached.parts();
+                    control.fuel_burned()
+                };
+                let execution = {
+                    let (universe, ledger, checkpoints, control) = attached.parts();
+                    execute_plan(
+                        universe,
+                        ledger,
+                        checkpoints,
+                        control,
+                        runtime,
+                        self,
+                        host,
+                        cancellation,
+                        &mut failed_attempt_fuel,
+                    )
+                };
+                let should_rewind = matches!(&execution, Ok(PlanExecution::Suspended(_)));
+                let mut discarded_fuel = 0;
+                if should_rewind {
+                    let delivered_after = runtime.delivered_commands;
+                    self.replayed_delivered_tokens = self
+                        .replayed_delivered_tokens
+                        .saturating_add(delivered_after.saturating_sub(delivered_before) as u64);
+                    let (anchor, attempt_fuel, replay_region) = {
+                        let (_, _, _, control) = attached.parts();
+                        let anchor = runtime.take_latest_replay_anchor();
+                        let replay_region = anchor
+                            .as_ref()
+                            .map(|anchor| anchor.region_key(runtime, self));
+                        (
+                            anchor,
+                            control.fuel_burned().saturating_sub(fuel_before),
+                            replay_region,
+                        )
+                    };
+                    let Some(anchor) = anchor else {
+                        return (Err(SessionError::ResourceReplayAnchorMissing), attempt_fuel);
+                    };
+                    self.resource_replay_region = replay_region;
+                    let replayed_from_job_start = matches!(anchor.slot, ReplayAnchorSlot::JobStart);
+                    let releases = {
+                        let (_, _, mut checkpoints, _) = attached.parts();
+                        runtime
+                            .history
+                            .rewind_after_anchor(&anchor, &mut checkpoints)
+                    };
+                    if let Err(error) = attached.rewind_to_checkpoint(&anchor.key) {
+                        return (Err(SessionError::RetainedEngine(error)), attempt_fuel);
+                    }
+                    for release in releases {
+                        let (universe, _, _, control) = attached.parts();
+                        release.apply(control, universe);
+                    }
+                    if !replayed_from_job_start && let Some(boundary) = self.plan.restart_boundary {
+                        let root_anchor = boundary.position;
+                        let bytes = Arc::from(source_file_bytes(
+                            &self.plan.source,
+                            self.root_source_is_byte_projection,
+                        ));
+                        let (_, _, _, control) = attached.parts();
+                        if let Err(error) =
+                            control.rebind_root_source_for_editor(bytes, root_anchor)
+                        {
+                            return (Err(error.into()), attempt_fuel);
+                        }
+                    }
+                    runtime.restore_replay_anchor(anchor);
+                    if replayed_from_job_start {
+                        let options = CandidateControlOptions {
+                            job_name: &self.job_name,
+                            source_path: &self.source_path,
+                            bytes: Arc::from(source_file_bytes(
+                                &self.plan.source,
+                                self.root_source_is_byte_projection,
+                            )),
+                            profile: self.profile,
+                            compatibility: self.compatibility,
+                            initex: self.initex,
+                            emit_dvi: self.dvi_output,
+                            root_framing: self.root_framing,
+                            root_framing_name: self.root_framing_name.as_deref(),
+                        };
+                        let (universe, _, _, control) = attached.parts();
+                        control
+                            .capabilities_mut()
+                            .set_startup_job_name(&self.job_name);
+                        if let Err(error) = start_candidate_job(universe, control, options) {
+                            return (Err(error), attempt_fuel);
+                        }
+                    }
+                    discarded_fuel = attempt_fuel;
+                }
+                // Terminal command and mode owners remain attached until the
+                // aggregate accept/reject barrier explicitly settles them. Drop is
+                // reserved for unwinding before an attachment can be published.
+                attached.park();
+                (execution, discarded_fuel)
             })
             .map_err(SessionError::RetainedEngine)?;
-        self.runtime_key = result.runtime_key;
-        let discarded_fuel = result.discarded_fuel;
+        self.runtime = runtime;
         self.cumulative_fuel = self.cumulative_fuel.saturating_add(discarded_fuel);
         self.discarded_fuel = self.discarded_fuel.saturating_add(discarded_fuel);
-        let result = match result.execution {
+        let result = match execution {
             Ok(result) => result,
             Err(error) => {
                 self.cumulative_fuel = self.cumulative_fuel.saturating_add(failed_attempt_fuel);
@@ -889,7 +1017,7 @@ impl<'store> RevisionCandidate<'store> {
     /// the session's candidate slot for immediate reuse.
     pub fn reject(mut self) {
         if let Some(generation) = self.generation.take() {
-            let prepared = prepare_candidate_runtime(generation, self.runtime_key.take())
+            let prepared = prepare_candidate_runtime(generation)
                 .expect("a live candidate retains its command/mode owner");
             prepared.reject();
         }
@@ -899,15 +1027,6 @@ impl<'store> RevisionCandidate<'store> {
 enum PlanExecution {
     Suspended(ResourceNeed),
     Complete(Box<CandidateCompletion>, u64),
-}
-
-struct CandidateRun<'a, 'store> {
-    candidate: &'a mut RevisionCandidate<'store>,
-    host: &'a mut dyn ResourceHost,
-    cancellation: &'a Cancellation,
-    failed_attempt_fuel: &'a mut u64,
-    checkpoint_control_key: Option<tex_exec::RetainedEngineAttachmentKey>,
-    runtime_key: Option<tex_exec::RetainedEngineAttachmentKey>,
 }
 
 #[cfg(test)]
@@ -922,288 +1041,24 @@ fn arm_candidate_owner_unwind_for_test() {
     PANIC_AFTER_CANDIDATE_OWNERS_DETACH.with(|armed| armed.set(true));
 }
 
-impl tex_exec::RetainedEngineOperation for CandidateRun<'_, '_> {
-    type Output = CandidateRunResult;
-
-    fn run(self, mut admitted: tex_exec::AdmittedEngineGeneration<'_>) -> Self::Output {
-        let mut attached = match self.runtime_key {
-            Some(key) => {
-                match admitted.prepare_attached_checkpoint_control::<CandidateRuntime>(key) {
-                    Ok(attached) => attached,
-                    Err(error) => {
-                        return CandidateRunResult {
-                            execution: Err(SessionError::RetainedEngine(error)),
-                            runtime_key: None,
-                            discarded_fuel: 0,
-                        };
-                    }
-                }
-            }
-            None => match self.checkpoint_control_key {
-                Some(key) => {
-                    let mut attached = match admitted
-                        .prepare_attached_checkpoint_control::<tex_exec::RestoredCheckpointRuntime>(
-                            key,
-                        ) {
-                        Ok(attached) => attached,
-                        Err(error) => {
-                            return CandidateRunResult {
-                                execution: Err(SessionError::RetainedEngine(error)),
-                                runtime_key: None,
-                                discarded_fuel: 0,
-                            };
-                        }
-                    };
-                    let initialized = {
-                        let (universe, ledger, checkpoints, control) =
-                            attached.initialization_parts();
-                        initialize_candidate_runtime(
-                            universe,
-                            ledger,
-                            checkpoints,
-                            self.candidate,
-                            control,
-                        )
-                    };
-                    let runtime = match initialized {
-                        Ok(runtime) => runtime,
-                        Err(error) => {
-                            return CandidateRunResult {
-                                execution: Err(error),
-                                runtime_key: None,
-                                discarded_fuel: 0,
-                            };
-                        }
-                    };
-                    attached.replace_attachment(runtime);
-                    attached
-                }
-                None => {
-                    let mut control = None;
-                    let initialized = {
-                        let (universe, ledger, checkpoints) = admitted.parts();
-                        initialize_candidate_runtime(
-                            universe,
-                            ledger,
-                            checkpoints,
-                            self.candidate,
-                            &mut control,
-                        )
-                    };
-                    let runtime = match initialized {
-                        Ok(runtime) => runtime,
-                        Err(error) => {
-                            return CandidateRunResult {
-                                execution: Err(error),
-                                runtime_key: None,
-                                discarded_fuel: 0,
-                            };
-                        }
-                    };
-                    let control = control.expect("candidate initialization constructs control");
-                    let key = match admitted.attach_with_checkpoint_control(runtime, control) {
-                        Ok(key) => key,
-                        Err(error) => {
-                            return CandidateRunResult {
-                                execution: Err(SessionError::RetainedEngine(error)),
-                                runtime_key: None,
-                                discarded_fuel: 0,
-                            };
-                        }
-                    };
-                    match admitted.prepare_attached_checkpoint_control::<CandidateRuntime>(key) {
-                        Ok(attached) => attached,
-                        Err(error) => {
-                            return CandidateRunResult {
-                                execution: Err(SessionError::RetainedEngine(error)),
-                                runtime_key: None,
-                                discarded_fuel: 0,
-                            };
-                        }
-                    }
-                }
-            },
-        };
-        #[cfg(test)]
-        PANIC_AFTER_CANDIDATE_OWNERS_DETACH.with(|armed| {
-            if armed.replace(false) {
-                panic!("candidate owner unwind test hook");
-            }
-        });
-        let delivered_before = {
-            let (_, _, _, _, runtime) = attached.parts::<CandidateRuntime>();
-            runtime.delivered_commands
-        };
-        let fuel_before = {
-            let (_, _, _, control, _) = attached.parts::<CandidateRuntime>();
-            control.fuel_burned()
-        };
-        let execution = {
-            let (universe, ledger, checkpoints, control, runtime) =
-                attached.parts::<CandidateRuntime>();
-            execute_plan(
-                universe,
-                ledger,
-                checkpoints,
-                control,
-                runtime,
-                self.candidate,
-                self.host,
-                self.cancellation,
-                self.failed_attempt_fuel,
-            )
-        };
-        let should_rewind = matches!(&execution, Ok(PlanExecution::Suspended(_)));
-        let mut discarded_fuel = 0;
-        if should_rewind {
-            let delivered_after = {
-                let (_, _, _, _, runtime) = attached.parts::<CandidateRuntime>();
-                runtime.delivered_commands
-            };
-            self.candidate.replayed_delivered_tokens = self
-                .candidate
-                .replayed_delivered_tokens
-                .saturating_add(delivered_after.saturating_sub(delivered_before) as u64);
-            let (anchor, attempt_fuel, replay_region) = {
-                let (_, _, _, control, runtime) = attached.parts::<CandidateRuntime>();
-                let anchor = runtime.take_latest_replay_anchor();
-                let replay_region = anchor
-                    .as_ref()
-                    .map(|anchor| anchor.region_key(runtime, self.candidate));
-                (
-                    anchor,
-                    control.fuel_burned().saturating_sub(fuel_before),
-                    replay_region,
-                )
-            };
-            let Some(anchor) = anchor else {
-                return CandidateRunResult {
-                    execution: Err(SessionError::ResourceReplayAnchorMissing),
-                    runtime_key: None,
-                    discarded_fuel: attempt_fuel,
-                };
-            };
-            self.candidate.resource_replay_region = replay_region;
-            let replayed_from_job_start = matches!(anchor.slot, ReplayAnchorSlot::JobStart);
-            let releases = {
-                let (_, _, mut checkpoints, _, runtime) = attached.parts::<CandidateRuntime>();
-                runtime
-                    .history
-                    .rewind_after_anchor(&anchor, &mut checkpoints)
-            };
-            if let Err(error) = attached.rewind_to_checkpoint(&anchor.key) {
-                return CandidateRunResult {
-                    execution: Err(SessionError::RetainedEngine(error)),
-                    runtime_key: None,
-                    discarded_fuel: attempt_fuel,
-                };
-            }
-            for release in releases {
-                let (universe, _, _, control, _) = attached.parts::<CandidateRuntime>();
-                release.apply(control, universe);
-            }
-            if !replayed_from_job_start && let Some(boundary) = self.candidate.plan.restart_boundary
-            {
-                let root_anchor = boundary.position;
-                let bytes = Arc::from(source_file_bytes(
-                    &self.candidate.plan.source,
-                    self.candidate.root_source_is_byte_projection,
-                ));
-                let (_, _, _, control, _) = attached.parts::<CandidateRuntime>();
-                if let Err(error) = control.rebind_root_source_for_editor(bytes, root_anchor) {
-                    return CandidateRunResult {
-                        execution: Err(error.into()),
-                        runtime_key: None,
-                        discarded_fuel: attempt_fuel,
-                    };
-                }
-            }
-            let (_, _, _, _, runtime) = attached.parts::<CandidateRuntime>();
-            runtime.restore_replay_anchor(anchor);
-            if replayed_from_job_start {
-                let options = CandidateControlOptions {
-                    job_name: &self.candidate.job_name,
-                    source_path: &self.candidate.source_path,
-                    bytes: Arc::from(source_file_bytes(
-                        &self.candidate.plan.source,
-                        self.candidate.root_source_is_byte_projection,
-                    )),
-                    profile: self.candidate.profile,
-                    compatibility: self.candidate.compatibility,
-                    initex: self.candidate.initex,
-                    emit_dvi: self.candidate.dvi_output,
-                    root_framing: self.candidate.root_framing,
-                    root_framing_name: self.candidate.root_framing_name.as_deref(),
-                };
-                let (universe, _, _, control, _) = attached.parts::<CandidateRuntime>();
-                control
-                    .capabilities_mut()
-                    .set_startup_job_name(&self.candidate.job_name);
-                if let Err(error) = start_candidate_job(universe, control, options) {
-                    return CandidateRunResult {
-                        execution: Err(error),
-                        runtime_key: None,
-                        discarded_fuel: attempt_fuel,
-                    };
-                }
-            }
-            discarded_fuel = attempt_fuel;
-        }
-        // Terminal command and mode owners remain attached until the
-        // aggregate accept/reject barrier explicitly settles them. Drop is
-        // reserved for unwinding before an attachment can be published.
-        let runtime_key = Some(attached.park());
-        CandidateRunResult {
-            execution,
-            runtime_key,
-            discarded_fuel,
-        }
-    }
+struct OwnedCandidateGeneration {
+    generation: Option<tex_exec::RetainedEngineGeneration>,
 }
 
-struct CandidateRunResult {
-    execution: Result<PlanExecution, SessionError>,
-    runtime_key: Option<tex_exec::RetainedEngineAttachmentKey>,
-    discarded_fuel: u64,
-}
-
-struct SettleCandidateRuntime {
-    key: tex_exec::RetainedEngineAttachmentKey,
-    independent_job_start: bool,
-}
-
-struct ReadCommandTimelineCounters;
-
-impl tex_exec::RetainedEngineOperation for ReadCommandTimelineCounters {
-    type Output = Result<tex_command::CommandTimelineCounters, tex_exec::RetainedEngineAccessError>;
-
-    fn run(self, admitted: tex_exec::AdmittedEngineGeneration<'_>) -> Self::Output {
-        admitted.command_timeline_counters()
-    }
-}
-
-struct PreparedCandidateControl {
-    control: Option<tex_exec::PreparedCheckpointControl>,
-}
-
-struct OwnedCandidateGeneration<'store> {
-    generation: Option<tex_exec::RetainedEngineGeneration<'store>>,
-}
-
-impl<'store> OwnedCandidateGeneration<'store> {
-    fn new(generation: tex_exec::RetainedEngineGeneration<'store>) -> Self {
+impl OwnedCandidateGeneration {
+    fn new(generation: tex_exec::RetainedEngineGeneration) -> Self {
         Self {
             generation: Some(generation),
         }
     }
 
-    fn generation_mut(&mut self) -> &mut tex_exec::RetainedEngineGeneration<'store> {
+    fn generation_mut(&mut self) -> &mut tex_exec::RetainedEngineGeneration {
         self.generation
             .as_mut()
             .expect("the aggregate candidate guard owns its generation")
     }
 
-    fn into_generation(mut self) -> tex_exec::RetainedEngineGeneration<'store> {
+    fn into_generation(mut self) -> tex_exec::RetainedEngineGeneration {
         self.generation
             .take()
             .expect("the aggregate candidate guard owns its generation")
@@ -1218,29 +1073,29 @@ impl<'store> OwnedCandidateGeneration<'store> {
     }
 }
 
-impl Drop for OwnedCandidateGeneration<'_> {
+impl Drop for OwnedCandidateGeneration {
     fn drop(&mut self) {
         self.reject();
     }
 }
 
-struct PreparedCandidateRuntime<'store> {
-    generation: OwnedCandidateGeneration<'store>,
+struct PreparedCandidateRuntime {
+    generation: OwnedCandidateGeneration,
     control: Option<tex_exec::PreparedCheckpointControl>,
 }
 
-impl<'store> PreparedCandidateRuntime<'store> {
+impl PreparedCandidateRuntime {
     fn accept_control(&mut self) {
         if let Some(control) = self.control.take() {
             control.accept();
         }
     }
 
-    fn generation_mut(&mut self) -> &mut tex_exec::RetainedEngineGeneration<'store> {
+    fn generation_mut(&mut self) -> &mut tex_exec::RetainedEngineGeneration {
         self.generation.generation_mut()
     }
 
-    fn into_generation(mut self) -> tex_exec::RetainedEngineGeneration<'store> {
+    fn into_generation(mut self) -> tex_exec::RetainedEngineGeneration {
         assert!(
             self.control.is_none(),
             "mode disposition precedes aggregate candidate publication"
@@ -1254,7 +1109,7 @@ impl<'store> PreparedCandidateRuntime<'store> {
     fn reject(self) {}
 }
 
-impl Drop for PreparedCandidateRuntime<'_> {
+impl Drop for PreparedCandidateRuntime {
     fn drop(&mut self) {
         if let Some(control) = self.control.take() {
             control.reject();
@@ -1264,45 +1119,34 @@ impl Drop for PreparedCandidateRuntime<'_> {
     }
 }
 
-impl tex_exec::RetainedEngineOperation for SettleCandidateRuntime {
-    type Output = Result<PreparedCandidateControl, tex_exec::RetainedEngineAccessError>;
-
-    fn run(self, mut admitted: tex_exec::AdmittedEngineGeneration<'_>) -> Self::Output {
-        let attached =
-            admitted.prepare_attached_checkpoint_control::<CandidateRuntime>(self.key)?;
-        if self.independent_job_start {
-            attached.park_independent_settlement()?;
-            return Ok(PreparedCandidateControl { control: None });
-        }
-        Ok(PreparedCandidateControl {
-            control: Some(attached.prepare_live_settlement()?),
-        })
-    }
-}
-
-fn prepare_candidate_runtime<'store>(
-    generation: tex_exec::RetainedEngineGeneration<'store>,
-    key: Option<tex_exec::RetainedEngineAttachmentKey>,
-) -> Result<PreparedCandidateRuntime<'store>, tex_exec::RetainedEngineAccessError> {
+fn prepare_candidate_runtime(
+    generation: tex_exec::RetainedEngineGeneration,
+) -> Result<PreparedCandidateRuntime, tex_exec::RetainedEngineAccessError> {
     let mut generation = OwnedCandidateGeneration::new(generation);
-    let Some(key) = key else {
+    let has_control = generation
+        .generation_mut()
+        .with_admitted(|admitted| admitted.has_checkpoint_control())?;
+    if !has_control {
         return Ok(PreparedCandidateRuntime {
             generation,
             control: None,
         });
-    };
+    }
     let independent_job_start = generation
         .generation_mut()
         .is_independent_job_start_candidate();
-    let prepared = generation
-        .generation_mut()
-        .with_admitted(SettleCandidateRuntime {
-            key,
-            independent_job_start,
-        })??;
+    let control = generation.generation_mut().with_admitted(|mut admitted| {
+        let attached = admitted.open_checkpoint_control()?;
+        if independent_job_start {
+            attached.park_independent_settlement()?;
+            Ok(None)
+        } else {
+            Ok(Some(attached.prepare_live_settlement()?))
+        }
+    })??;
     Ok(PreparedCandidateRuntime {
         generation,
-        control: prepared.control,
+        control,
     })
 }
 
@@ -1327,7 +1171,7 @@ impl ReplayAnchorLease {
     fn region_key(
         &self,
         runtime: &CandidateRuntime,
-        candidate: &RevisionCandidate<'_>,
+        candidate: &RevisionCandidate,
     ) -> ResourceReplayRegionKey {
         let boundary = match self.slot {
             ReplayAnchorSlot::JobStart => {
@@ -1866,7 +1710,7 @@ fn initialize_candidate_runtime(
     universe: &mut Universe,
     ledger: &mut OutputLedger,
     mut checkpoints: tex_exec::RetainedCheckpointStore<'_>,
-    candidate: &mut RevisionCandidate<'_>,
+    candidate: &mut RevisionCandidate,
     control: &mut Option<MainControl>,
 ) -> Result<CandidateRuntime, SessionError> {
     let rooted_restart = control.is_some()
@@ -2020,7 +1864,7 @@ fn execute_plan(
     checkpoints: tex_exec::RetainedCheckpointStore<'_>,
     control: &mut MainControl,
     runtime: &mut CandidateRuntime,
-    candidate: &RevisionCandidate<'_>,
+    candidate: &RevisionCandidate,
     host: &mut dyn ResourceHost,
     cancellation: &Cancellation,
     failed_attempt_fuel: &mut u64,
@@ -2049,7 +1893,7 @@ fn execute_plan_inner(
     checkpoints: tex_exec::RetainedCheckpointStore<'_>,
     control: &mut MainControl,
     runtime: &mut CandidateRuntime,
-    candidate: &RevisionCandidate<'_>,
+    candidate: &RevisionCandidate,
     host: &mut dyn ResourceHost,
     cancellation: &Cancellation,
 ) -> Result<PlanExecution, SessionError> {
@@ -2502,9 +2346,9 @@ struct RenderMapCache {
     max_retained_bytes: usize,
 }
 
-struct RetainedRevisionGeneration<'store> {
+struct RetainedRevisionGeneration {
     revision: RevisionId,
-    generation: tex_exec::RetainedEngineGeneration<'store>,
+    generation: tex_exec::RetainedEngineGeneration,
     checkpoint_count: usize,
 }
 
@@ -2565,12 +2409,11 @@ impl RenderMapCache {
     }
 }
 
-/// Long-lived incremental session borrowing one caller-owned reachability
-/// store and retaining only an opaque coarse generation lease.
-pub struct Session<'store> {
+/// Long-lived incremental session backed by one reachability store and
+/// retaining only an opaque coarse generation lease.
+pub struct Session {
     job_name: String,
-    reachability_store: tex_state::ReachabilityStore,
-    reachability_owner: core::marker::PhantomData<&'store tex_state::ReachabilityStore>,
+    reachability_store: ReachabilityStore,
     revision: RevisionId,
     output_id: RenderedOutputId,
     source: String,
@@ -2601,7 +2444,7 @@ pub struct Session<'store> {
     /// The sole accepted runtime generation. A candidate owns the only other
     /// generation while it is being driven; detached history never enters
     /// this slot.
-    prior_generation: Option<RetainedRevisionGeneration<'store>>,
+    prior_generation: Option<RetainedRevisionGeneration>,
     accepted_completion: Option<Arc<DetachedEngineCompletion>>,
     retired_generations: usize,
     converged_candidate_generations: usize,
@@ -2611,7 +2454,7 @@ pub struct Session<'store> {
     job_start_anchor: Option<FrozenJobStartAnchor>,
 }
 
-impl<'store> Session<'store> {
+impl Session {
     fn job_start_session_metadata(&self) -> JobStartSessionMetadata {
         JobStartSessionMetadata {
             profile: self.effective_command_profile(),
@@ -2625,7 +2468,7 @@ impl<'store> Session<'store> {
     /// The caller supplies the reachability store and source directly; no
     /// mutable runtime template is retained or cloned.
     pub fn start(
-        reachability_store: &'store tex_state::ReachabilityStore,
+        reachability_store: &ReachabilityStore,
         job_name: impl Into<String>,
         revision: RevisionId,
         source: impl Into<String>,
@@ -2642,7 +2485,7 @@ impl<'store> Session<'store> {
     }
 
     pub fn start_with_source_path(
-        reachability_store: &'store tex_state::ReachabilityStore,
+        reachability_store: &ReachabilityStore,
         job_name: impl Into<String>,
         source_path: impl Into<String>,
         revision: RevisionId,
@@ -2661,7 +2504,7 @@ impl<'store> Session<'store> {
     }
 
     pub fn start_with_source_bytes(
-        reachability_store: &'store tex_state::ReachabilityStore,
+        reachability_store: &ReachabilityStore,
         job_name: impl Into<String>,
         source_path: impl Into<String>,
         revision: RevisionId,
@@ -2680,7 +2523,7 @@ impl<'store> Session<'store> {
 
     #[doc(hidden)]
     pub fn start_with_source_bytes_owned(
-        reachability_store: tex_state::ReachabilityStore,
+        reachability_store: ReachabilityStore,
         job_name: impl Into<String>,
         source_path: impl Into<String>,
         revision: RevisionId,
@@ -2706,7 +2549,7 @@ impl<'store> Session<'store> {
     }
 
     fn start_with_prepared_source(
-        reachability_store: tex_state::ReachabilityStore,
+        reachability_store: ReachabilityStore,
         job_name: impl Into<String>,
         source_path: impl Into<String>,
         revision: RevisionId,
@@ -2730,7 +2573,6 @@ impl<'store> Session<'store> {
         Ok(Self {
             job_name: job_name.into(),
             reachability_store,
-            reachability_owner: core::marker::PhantomData,
             revision,
             output_id: RenderedOutputId::from_bytes(output_id),
             content_hash: ContentHash::from_bytes(source.as_bytes()),
@@ -2968,7 +2810,7 @@ impl<'store> Session<'store> {
             .map(|generation| {
                 generation
                     .generation
-                    .with_admitted(ReadCommandTimelineCounters)
+                    .with_admitted(|admitted| admitted.command_timeline_counters())
                     .map_err(SessionError::RetainedEngine)?
                     .map_err(SessionError::RetainedEngine)
             })
@@ -3010,7 +2852,7 @@ impl<'store> Session<'store> {
         self.accept_cold_candidate(candidate)
     }
 
-    pub fn start_cold_candidate(&mut self) -> Result<RevisionCandidate<'store>, SessionError> {
+    pub fn start_cold_candidate(&mut self) -> Result<RevisionCandidate, SessionError> {
         self.candidate(CandidatePlan {
             base_revision: self.revision,
             base_content_hash: self.content_hash,
@@ -3029,7 +2871,7 @@ impl<'store> Session<'store> {
 
     pub fn accept_cold_candidate(
         &mut self,
-        candidate: RevisionCandidate<'store>,
+        candidate: RevisionCandidate,
     ) -> Result<AcceptedOutput, SessionError> {
         let transaction = self.prepare_revision_candidate(candidate)?;
         self.accept_revision(transaction)
@@ -3039,7 +2881,7 @@ impl<'store> Session<'store> {
         &mut self,
         next_revision: RevisionId,
         edit: Edit,
-    ) -> Result<RevisionCandidate<'store>, SessionError> {
+    ) -> Result<RevisionCandidate, SessionError> {
         self.start_advance_candidate_with_path(next_revision, edit, RevisionExecutionPath::SlowEdit)
     }
 
@@ -3047,7 +2889,7 @@ impl<'store> Session<'store> {
         &mut self,
         next_revision: RevisionId,
         edit: Edit,
-    ) -> Result<RevisionCandidate<'store>, SessionError> {
+    ) -> Result<RevisionCandidate, SessionError> {
         self.start_advance_candidate_with_path(
             next_revision,
             edit,
@@ -3057,7 +2899,7 @@ impl<'store> Session<'store> {
 
     pub fn start_external_input_delta_candidate(
         &mut self,
-    ) -> Result<RevisionCandidate<'store>, SessionError> {
+    ) -> Result<RevisionCandidate, SessionError> {
         self.candidate(CandidatePlan {
             base_revision: self.revision,
             base_content_hash: self.content_hash,
@@ -3079,7 +2921,7 @@ impl<'store> Session<'store> {
         next_revision: RevisionId,
         edit: Edit,
         execution_path: RevisionExecutionPath,
-    ) -> Result<RevisionCandidate<'store>, SessionError> {
+    ) -> Result<RevisionCandidate, SessionError> {
         let started = Timer::start();
         self.validate_edit(next_revision, &edit)?;
         let mut next = self.source.clone();
@@ -3119,10 +2961,7 @@ impl<'store> Session<'store> {
         })
     }
 
-    fn candidate(
-        &mut self,
-        mut plan: CandidatePlan,
-    ) -> Result<RevisionCandidate<'store>, SessionError> {
+    fn candidate(&mut self, mut plan: CandidatePlan) -> Result<RevisionCandidate, SessionError> {
         let candidate_lease = self.candidate_lease.claim()?;
         let fork_started = Timer::start();
         let mut materialized_job_start = false;
@@ -3136,62 +2975,60 @@ impl<'store> Session<'store> {
         } else {
             None
         };
-        let (generation, checkpoint_control_key, inherited_boundary) =
-            if let Some(tex_exec::RetainedBoundaryFork {
-                generation,
-                runtime,
-                budget_counters: _,
-                selected,
-                selected_key,
+        let (generation, inherited_boundary) = if let Some(tex_exec::RetainedBoundaryFork {
+            generation,
+            budget_counters: _,
+            selected,
+            selected_key,
+            retention,
+        }) = rooted
+        {
+            let selected_boundary = BoundaryKey {
+                position: selected.position(),
+                boundary: selected.boundary(),
+                ordinal: selected.ordinal(),
+            };
+            let publish_record = !self
+                .history
+                .iter()
+                .any(|record| record.key == selected_boundary);
+            let inherited_boundary = Some(InheritedBoundary {
+                key: selected_key,
+                evidence: selected,
                 retention,
-            }) = rooted
-            {
-                let selected_boundary = BoundaryKey {
-                    position: selected.position(),
-                    boundary: selected.boundary(),
-                    ordinal: selected.ordinal(),
-                };
-                let publish_record = !self
+                publish_record,
+            });
+            plan.restart_boundary = Some(selected_boundary);
+            (Some(generation), inherited_boundary)
+        } else {
+            let metadata = self.job_start_session_metadata();
+            if let Some(prior) = self.prior_generation.as_mut() {
+                let anchor = self
+                    .job_start_anchor
+                    .as_mut()
+                    .ok_or(SessionError::MissingJobStartAnchor)?;
+                let image = anchor.materialize_image(metadata)?;
+                let generation = prior
+                    .generation
+                    .materialize_job_start_candidate(
+                        World::memory_with_clock(self.job_clock),
+                        image,
+                        true,
+                    )
+                    .map_err(SessionError::Format)?;
+                plan.restart_boundary = self
                     .history
                     .iter()
-                    .any(|record| record.key == selected_boundary);
-                let inherited_boundary = Some(InheritedBoundary {
-                    key: selected_key,
-                    evidence: selected,
-                    retention,
-                    publish_record,
-                });
-                plan.restart_boundary = Some(selected_boundary);
-                (Some(generation), Some(runtime), inherited_boundary)
+                    .find(|record| record.key.boundary == EngineBoundary::JobStart)
+                    .map(|record| record.key);
+                materialized_job_start = true;
+                (Some(generation), None)
             } else {
-                let metadata = self.job_start_session_metadata();
-                if let Some(prior) = self.prior_generation.as_mut() {
-                    let anchor = self
-                        .job_start_anchor
-                        .as_mut()
-                        .ok_or(SessionError::MissingJobStartAnchor)?;
-                    let image = anchor.materialize_image(metadata)?;
-                    let generation = prior
-                        .generation
-                        .materialize_job_start_candidate(
-                            World::memory_with_clock(self.job_clock),
-                            image,
-                            true,
-                        )
-                        .map_err(SessionError::Format)?;
-                    plan.restart_boundary = self
-                        .history
-                        .iter()
-                        .find(|record| record.key.boundary == EngineBoundary::JobStart)
-                        .map(|record| record.key);
-                    materialized_job_start = true;
-                    (Some(generation), None, None)
-                } else {
-                    (None, None, None)
-                }
-            };
+                (None, None)
+            }
+        };
         let comparison_history: Arc<[BoundaryRecord]> = Arc::from(self.history.clone());
-        let comparison_start = checkpoint_control_key.as_ref().and_then(|_| {
+        let comparison_start = inherited_boundary.as_ref().and_then(|_| {
             plan.restart_boundary.and_then(|selected| {
                 comparison_history
                     .iter()
@@ -3203,7 +3040,6 @@ impl<'store> Session<'store> {
         Ok(RevisionCandidate {
             session_output_id: self.output_id,
             reachability_store: self.reachability_store.clone(),
-            reachability_owner: core::marker::PhantomData,
             job_name: self.job_name.clone(),
             source_path: plan.layout.path().to_owned(),
             plan,
@@ -3234,8 +3070,7 @@ impl<'store> Session<'store> {
             resource_replay_region: None,
             generation,
             inherited_boundary,
-            checkpoint_control_key,
-            runtime_key: None,
+            runtime: None,
             candidate_lease: Some(candidate_lease),
             job_start_anchor: self.job_start_anchor.clone(),
             materialized_job_start,
@@ -3255,8 +3090,8 @@ impl<'store> Session<'store> {
 
     pub fn prepare_revision_candidate(
         &mut self,
-        mut candidate: RevisionCandidate<'store>,
-    ) -> Result<RevisionTransaction<'store>, SessionError> {
+        mut candidate: RevisionCandidate,
+    ) -> Result<RevisionTransaction, SessionError> {
         let mut completion = candidate
             .completed
             .take()
@@ -3355,7 +3190,6 @@ impl<'store> Session<'store> {
             .generation
             .take()
             .ok_or(SessionError::CandidateNotComplete)?;
-        let runtime_key = candidate.runtime_key.take();
         let candidate_lease = candidate
             .candidate_lease
             .take()
@@ -3379,7 +3213,6 @@ impl<'store> Session<'store> {
             format_dump: completion.format_dump,
             expansion_stats: ExpansionStats::default(),
             generation,
-            runtime_key,
             checkpoint_retained_bytes: completion.checkpoint_retained_bytes,
             checkpoint_shared_owner_bytes: completion.checkpoint_shared_owner_bytes,
             checkpoint_metadata_bytes: completion.checkpoint_metadata_bytes,
@@ -3392,7 +3225,7 @@ impl<'store> Session<'store> {
 
     pub fn accept_revision(
         &mut self,
-        transaction: RevisionTransaction<'store>,
+        transaction: RevisionTransaction,
     ) -> Result<AcceptedOutput, SessionError> {
         if transaction.session_output_id != self.output_id {
             return Err(SessionError::CandidateKindMismatch);
@@ -3411,9 +3244,8 @@ impl<'store> Session<'store> {
             .prior_generation
             .as_ref()
             .map_or(0, |generation| generation.checkpoint_count);
-        let mut prepared =
-            prepare_candidate_runtime(transaction.generation, transaction.runtime_key)
-                .map_err(SessionError::RetainedEngine)?;
+        let mut prepared = prepare_candidate_runtime(transaction.generation)
+            .map_err(SessionError::RetainedEngine)?;
         if let Err(error) = prepared.generation_mut().preflight_boundary_lane() {
             return Err(SessionError::RetainedEngine(error));
         }
@@ -3692,7 +3524,7 @@ impl<'store> Session<'store> {
         next_revision: RevisionId,
         edit: Edit,
         host: &mut dyn ResourceHost,
-    ) -> Result<RevisionTransaction<'store>, SessionError> {
+    ) -> Result<RevisionTransaction, SessionError> {
         let mut candidate = self.start_advance_candidate(next_revision, edit)?;
         drive_synchronous_candidate(&mut candidate, host)?;
         self.prepare_revision_candidate(candidate)
@@ -3867,7 +3699,7 @@ fn source_file_bytes(source: &str, byte_projection: bool) -> Vec<u8> {
 }
 
 fn drive_synchronous_candidate(
-    candidate: &mut RevisionCandidate<'_>,
+    candidate: &mut RevisionCandidate,
     host: &mut dyn ResourceHost,
 ) -> Result<(), SessionError> {
     let result = candidate.drive_with_resource_resolvers(host, &Cancellation::new())?;

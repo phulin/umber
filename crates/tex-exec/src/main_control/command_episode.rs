@@ -50,14 +50,9 @@ pub(super) enum LeaderGlueResult {
 /// this adjacent typed slot; preparation and application borrow that same
 /// value in place. The slot moves with the frame only at a genuine typed
 /// suspension boundary.
+#[derive(Default)]
 pub(super) struct ColdOperationSlot {
     pub(super) operation: Option<PreparedColdCommand>,
-}
-
-impl Default for ColdOperationSlot {
-    fn default() -> Self {
-        Self { operation: None }
-    }
 }
 
 impl ColdOperationSlot {
@@ -107,6 +102,7 @@ impl TypedOperationError {
 /// Completed hot operands return directly to their admitted caller and never
 /// enter it. A resource miss unwinds this owner; no caller or scanner frame
 /// survives the host boundary.
+#[derive(Default)]
 pub(super) struct CommandEpisode {
     pub(super) error: Option<ExecError>,
     pub(super) command: Option<tex_command::CurrentCommand>,
@@ -116,18 +112,6 @@ pub(super) struct CommandEpisode {
     /// This is written only when the command slot is about to be retired, then
     /// travels with that operation through resource suspension.
     pub(super) source_role: Option<tex_command::SourceRole>,
-}
-
-impl Default for CommandEpisode {
-    fn default() -> Self {
-        Self {
-            error: None,
-            command: None,
-            phase: None,
-            cursor: None,
-            source_role: None,
-        }
-    }
 }
 
 impl CommandEpisode {

@@ -825,13 +825,13 @@ struct VirtualResourceState {
 
 /// Owns the prior admitted state while the session validates a whole batch.
 /// Dropping before `commit` restores every resource owner together.
-struct VirtualResourceAdmission<'a, 'store> {
-    session: &'a mut VirtualCompileSession<'store>,
+struct VirtualResourceAdmission<'a> {
+    session: &'a mut VirtualCompileSession,
     previous: Option<VirtualResourceState>,
 }
 
-impl<'a, 'store> VirtualResourceAdmission<'a, 'store> {
-    fn begin(session: &'a mut VirtualCompileSession<'store>) -> Self {
+impl<'a> VirtualResourceAdmission<'a> {
+    fn begin(session: &'a mut VirtualCompileSession) -> Self {
         let staged = session.resources.clone();
         let previous = std::mem::replace(&mut session.resources, staged);
         Self {
@@ -845,7 +845,7 @@ impl<'a, 'store> VirtualResourceAdmission<'a, 'store> {
     }
 }
 
-impl Drop for VirtualResourceAdmission<'_, '_> {
+impl Drop for VirtualResourceAdmission<'_> {
     fn drop(&mut self) {
         if let Some(previous) = self.previous.take() {
             self.session.resources = previous;
@@ -853,9 +853,8 @@ impl Drop for VirtualResourceAdmission<'_, '_> {
     }
 }
 
-pub struct VirtualCompileSession<'store> {
-    reachability_store: tex_state::ReachabilityStore,
-    reachability_owner: core::marker::PhantomData<&'store tex_state::ReachabilityStore>,
+pub struct VirtualCompileSession {
+    reachability_store: tex_incr::ReachabilityStore,
     main_path: VirtualPath,
     job_name: String,
     authored_root_name: Option<String>,
@@ -882,7 +881,7 @@ pub struct VirtualCompileSession<'store> {
     font_mapping_fallback: FontMappingFallbackPolicy,
     outputs: OutputCapabilitySet,
     html_asset_mode: tex_out::html::AssetMode,
-    incremental: Option<Box<tex_incr::Session<'store>>>,
+    incremental: Option<Box<tex_incr::Session>>,
     accepted_engine_output: Option<Box<tex_incr::AcceptedOutput>>,
     accepted_output: Option<MemoryRunOutput>,
     accepted_render_document: Option<RenderDocument>,
@@ -890,7 +889,7 @@ pub struct VirtualCompileSession<'store> {
     #[cfg(test)]
     render_patch_limits: tex_out::html::incremental::PatchLimits,
     pending_patch: Option<(tex_incr::RevisionId, tex_incr::Edit)>,
-    candidate: Option<Box<RetainedCandidate<'store>>>,
+    candidate: Option<Box<RetainedCandidate>>,
     response_generation: u64,
     virtual_font_resources: PdfVirtualFontResources,
     pdf_font_closure_requests: BTreeSet<ResourceRequestKey>,
@@ -908,14 +907,13 @@ pub struct VirtualCompileSession<'store> {
 }
 
 #[cfg(test)]
-impl VirtualCompileSession<'static> {
+impl VirtualCompileSession {
     pub(crate) fn new(options: SessionOptions) -> Result<Self, CompileError> {
-        let store = Box::leak(Box::new(tex_incr::new_reachability_store()));
-        Self::new_with_store(store, options)
+        Self::new_standalone(options)
     }
 }
 
-impl VirtualCompileSession<'static> {
+impl VirtualCompileSession {
     /// Creates one self-contained coarse session owner for FFI hosts that
     /// cannot express a Rust owner/session borrow pair.
     #[doc(hidden)]
@@ -948,30 +946,30 @@ impl RenderUpdate {
     }
 }
 
-enum CandidateExecution<'store> {
+enum CandidateExecution {
     Initial {
-        session: Box<tex_incr::Session<'store>>,
+        session: Box<tex_incr::Session>,
         accepted: Result<Box<tex_incr::AcceptedOutput>, tex_incr::SessionError>,
     },
-    Transaction(Result<Box<tex_incr::RevisionTransaction<'store>>, tex_incr::SessionError>),
+    Transaction(Result<Box<tex_incr::RevisionTransaction>, tex_incr::SessionError>),
 }
 
-enum RetainedExecution<'store> {
+enum RetainedExecution {
     Initial {
-        session: Box<tex_incr::Session<'store>>,
-        candidate: tex_incr::RevisionCandidate<'store>,
+        session: Box<tex_incr::Session>,
+        candidate: tex_incr::RevisionCandidate,
     },
-    Pending(tex_incr::RevisionCandidate<'store>),
+    Pending(tex_incr::RevisionCandidate),
 }
 
-struct RetainedCandidate<'store> {
+struct RetainedCandidate {
     workspace: ProjectWorkspace,
-    execution: RetainedExecution<'store>,
+    execution: RetainedExecution,
     response_generation: u64,
     suspension_serial: u64,
 }
 
-impl RetainedCandidate<'_> {
+impl RetainedCandidate {
     fn engine_retention(&self) -> tex_incr::RetentionMetrics {
         match &self.execution {
             RetainedExecution::Initial { candidate, .. }
@@ -980,7 +978,7 @@ impl RetainedCandidate<'_> {
     }
 }
 
-impl RetainedExecution<'_> {
+impl RetainedExecution {
     fn resolve_frozen_diagnostic_primary(
         &self,
         frozen: &tex_exec::FrozenDiagnosticOrigin,
@@ -1005,7 +1003,7 @@ impl RetainedExecution<'_> {
 impl CompileDiagnostic {
     fn from_session_error(
         error: &tex_incr::SessionError,
-        candidate: Option<&RetainedExecution<'_>>,
+        candidate: Option<&RetainedExecution>,
     ) -> Self {
         let first_recoverable = error.first_recoverable_diagnostic().cloned().map(Box::new);
         let location = error
@@ -1027,7 +1025,7 @@ impl CompileDiagnostic {
 
 fn compile_error_from_session(
     error: &tex_incr::SessionError,
-    candidate: Option<&RetainedExecution<'_>>,
+    candidate: Option<&RetainedExecution>,
 ) -> CompileError {
     match error {
         tex_incr::SessionError::FormatFontPolicy { name } => CompileError::Font(format!(
@@ -1037,16 +1035,16 @@ fn compile_error_from_session(
     }
 }
 
-enum PreparedExecution<'store> {
+enum PreparedExecution {
     Initial {
-        session: Box<tex_incr::Session<'store>>,
+        session: Box<tex_incr::Session>,
         accepted: Box<tex_incr::AcceptedOutput>,
     },
-    Transaction(Box<tex_incr::RevisionTransaction<'store>>),
+    Transaction(Box<tex_incr::RevisionTransaction>),
 }
 
-impl<'store> CandidateExecution<'store> {
-    fn into_prepared(self) -> Result<PreparedExecution<'store>, tex_incr::SessionError> {
+impl CandidateExecution {
+    fn into_prepared(self) -> Result<PreparedExecution, tex_incr::SessionError> {
         match self {
             Self::Initial { session, accepted } => Ok(PreparedExecution::Initial {
                 session,
@@ -1057,7 +1055,7 @@ impl<'store> CandidateExecution<'store> {
     }
 }
 
-impl PreparedExecution<'_> {
+impl PreparedExecution {
     fn revision(&self) -> tex_incr::RevisionId {
         match self {
             Self::Initial { accepted, .. } => accepted.revision,
@@ -1091,8 +1089,8 @@ impl PreparedExecution<'_> {
     }
 }
 
-impl<'store> VirtualCompileSession<'store> {
-    pub(crate) fn reachability_store(&self) -> tex_state::ReachabilityStore {
+impl VirtualCompileSession {
+    pub(crate) fn reachability_store(&self) -> tex_incr::ReachabilityStore {
         self.reachability_store.clone()
     }
 
@@ -1106,7 +1104,7 @@ impl<'store> VirtualCompileSession<'store> {
     }
 
     pub fn new_with_store(
-        reachability_store: &'store tex_state::ReachabilityStore,
+        reachability_store: &tex_incr::ReachabilityStore,
         options: SessionOptions,
     ) -> Result<Self, CompileError> {
         Self::new_owned(reachability_store.clone(), options)
@@ -1114,14 +1112,14 @@ impl<'store> VirtualCompileSession<'store> {
 
     #[doc(hidden)]
     pub fn new_owned(
-        reachability_store: tex_state::ReachabilityStore,
+        reachability_store: tex_incr::ReachabilityStore,
         options: SessionOptions,
     ) -> Result<Self, CompileError> {
         Self::new_at_revision_owned(reachability_store, options, tex_incr::RevisionId::new(1))
     }
 
     pub(crate) fn new_at_revision_owned(
-        reachability_store: tex_state::ReachabilityStore,
+        reachability_store: tex_incr::ReachabilityStore,
         options: SessionOptions,
         initial_revision: tex_incr::RevisionId,
     ) -> Result<Self, CompileError> {
@@ -1170,7 +1168,6 @@ impl<'store> VirtualCompileSession<'store> {
         )?;
         Ok(Self {
             reachability_store,
-            reachability_owner: core::marker::PhantomData,
             main_path,
             job_name,
             authored_root_name: options.authored_root_name,
@@ -2717,7 +2714,7 @@ impl<'store> VirtualCompileSession<'store> {
     fn publish_synchronous_admissions(
         &mut self,
         pending_workspace: &mut ProjectWorkspace,
-        retained: &mut RetainedCandidate<'_>,
+        retained: &mut RetainedCandidate,
         synchronous: Option<(ProjectWorkspace, Vec<(FileRequest, ResolvedFile)>)>,
     ) -> Result<(), CompileError> {
         let Some((workspace, admitted)) = synchronous else {
@@ -2953,7 +2950,7 @@ impl<'store> VirtualCompileSession<'store> {
 }
 
 fn register_incremental_inputs(
-    session: &mut tex_incr::Session<'_>,
+    session: &mut tex_incr::Session,
     workspace: &ProjectWorkspace,
     main_path: &VirtualPath,
 ) -> Result<(), CompileError> {

@@ -175,7 +175,7 @@ struct ProfileTemplate {
 }
 
 impl ProfileTemplate {
-    fn register_inputs(&self, session: &mut Session<'_>) -> Result<(), String> {
+    fn register_inputs(&self, session: &mut Session) -> Result<(), String> {
         session.set_job_clock(self.world.job_clock());
         for (path, bytes) in &self.inputs {
             session
@@ -855,7 +855,7 @@ fn run_edit_restart_workload(
 }
 
 fn validate_edit_restart_generations(
-    session: &Session<'_>,
+    session: &Session,
     retained: usize,
     candidate: usize,
     stage: &str,
@@ -877,7 +877,7 @@ fn validate_edit_restart_generations(
 }
 
 fn validate_edit_restart_session(
-    session: &Session<'_>,
+    session: &Session,
     revision: RevisionId,
     stage: &str,
 ) -> Result<(), String> {
@@ -1736,14 +1736,14 @@ fn incremental_fixture(repo_root: &Path) -> Result<IncrementalFixture, String> {
     })
 }
 
-fn incremental_session<'store>(
-    reachability_store: &'store tex_state::ReachabilityStore,
+fn incremental_session(
+    reachability_store: &tex_incr::ReachabilityStore,
     template: &ProfileTemplate,
     source: &str,
     revision: RevisionId,
     _memo: bool,
     _recording: PureMemoRecordingPolicy,
-) -> Result<Session<'store>, String> {
+) -> Result<Session, String> {
     let mut session = Session::start_with_source_path(
         reachability_store,
         "gentle-profile",

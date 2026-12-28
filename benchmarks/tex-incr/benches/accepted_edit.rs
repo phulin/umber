@@ -28,7 +28,7 @@ fn accepted_edit(c: &mut Criterion) {
     group.bench_function("reject_current_and_preserve_prior", |b| {
         b.iter_batched(
             || prepared_session(&reachability_store),
-            |(session, edit)| {
+            |(mut session, edit)| {
                 let candidate = session
                     .start_advance_candidate(RevisionId::new(2), edit)
                     .expect("benchmark candidate starts");
@@ -42,7 +42,7 @@ fn accepted_edit(c: &mut Criterion) {
     group.finish();
 }
 
-fn prepared_session(reachability_store: &tex_state::ReachabilityStore) -> (Session<'_>, Edit) {
+fn prepared_session(reachability_store: &tex_incr::ReachabilityStore) -> (Session, Edit) {
     let source = source();
     let mut session = Session::start(
         reachability_store,

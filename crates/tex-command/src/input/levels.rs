@@ -1534,7 +1534,7 @@ impl ReplayEntry {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct ReplayLane {
     entries: Vec<ReplayEntry>,
     input_builders: Vec<OwnedReplayWords>,
@@ -1542,19 +1542,6 @@ pub(crate) struct ReplayLane {
     input_builder_high_water: usize,
     words: SegmentedReplayLane<TracedTokenWord>,
     transient_depth: u32,
-}
-
-impl Default for ReplayLane {
-    fn default() -> Self {
-        Self {
-            entries: Vec::new(),
-            input_builders: Vec::new(),
-            spare_input_builders: Vec::new(),
-            input_builder_high_water: 0,
-            words: SegmentedReplayLane::default(),
-            transient_depth: 0,
-        }
-    }
 }
 
 impl Clone for ReplayLane {

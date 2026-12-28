@@ -1217,6 +1217,7 @@ where
 /// Individual ids never retain the arena owner. Macro activations use
 /// disjoint generation-owned scratch, and a resource miss unwinds this owner
 /// before the host replays from a full checkpoint.
+#[derive(Default)]
 pub struct CommandAttempt {
     arena: AttemptArena,
     active_operation: Option<OwnedAttemptScope>,
@@ -1297,16 +1298,6 @@ impl CommandAttemptChildScope {
 impl core::fmt::Debug for CommandAttempt {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("CommandAttempt(..)")
-    }
-}
-
-impl Default for CommandAttempt {
-    fn default() -> Self {
-        Self {
-            arena: AttemptArena::default(),
-            active_operation: None,
-            active_operation_origin: None,
-        }
     }
 }
 

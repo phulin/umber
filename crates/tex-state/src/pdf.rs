@@ -1240,11 +1240,11 @@ impl PdfPageRecord {
 
 /// Copy-on-write snapshot of one generation's PDF ledger state.
 #[derive(Debug)]
-pub(crate) struct PdfStateSnapshot(Arc<PdfState>);
+pub(crate) struct PdfStateSnapshot(std::rc::Rc<PdfState>);
 
 impl Clone for PdfStateSnapshot {
     fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
+        Self(std::rc::Rc::clone(&self.0))
     }
 }
 
@@ -2853,7 +2853,7 @@ impl PdfState {
 
     #[must_use]
     pub(crate) fn snapshot(&self) -> PdfStateSnapshot {
-        PdfStateSnapshot(Arc::new(self.clone()))
+        PdfStateSnapshot(std::rc::Rc::new(self.clone()))
     }
 
     pub(crate) fn snapshot_is_retained(&self, _snapshot: &PdfStateSnapshot) -> bool {

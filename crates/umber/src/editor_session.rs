@@ -45,23 +45,22 @@ pub enum EditorStabilizationAttempt {
 
 /// Persistent editor coordinator that keeps one-pass display latency separate
 /// from explicit fixed-point stabilization.
-pub struct EditorCompileSession<'store> {
-    hot: Box<VirtualCompileSession<'store>>,
+pub struct EditorCompileSession {
+    hot: Box<VirtualCompileSession>,
     limits: FixedPointLimits,
     display: Option<TexFixedPointOutput>,
     stable: Option<TexFixedPointOutput>,
-    stabilizing: Option<TexFixedPointSession<'store>>,
+    stabilizing: Option<TexFixedPointSession>,
 }
 
 #[cfg(test)]
-impl EditorCompileSession<'static> {
+impl EditorCompileSession {
     fn new(options: EditorSessionOptions) -> Result<Self, CompileError> {
-        let store = Box::leak(Box::new(tex_incr::new_reachability_store()));
-        Self::new_with_store(store, options)
+        Self::new_standalone(options)
     }
 }
 
-impl EditorCompileSession<'static> {
+impl EditorCompileSession {
     #[doc(hidden)]
     pub fn new_standalone(options: EditorSessionOptions) -> Result<Self, CompileError> {
         let store = tex_incr::new_reachability_store();
@@ -75,9 +74,9 @@ impl EditorCompileSession<'static> {
     }
 }
 
-impl<'store> EditorCompileSession<'store> {
+impl EditorCompileSession {
     pub fn new_with_store(
-        reachability_store: &'store tex_state::ReachabilityStore,
+        reachability_store: &tex_incr::ReachabilityStore,
         options: EditorSessionOptions,
     ) -> Result<Self, CompileError> {
         Ok(Self {

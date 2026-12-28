@@ -81,22 +81,22 @@ impl std::error::Error for TexFixedPointError {}
 
 /// Host-neutral bounded TeX fixed-point session with private generated
 /// generations and atomic acceptance.
-pub struct TexFixedPointSession<'store> {
-    inner: LatexProjectSession<'store>,
+pub struct TexFixedPointSession {
+    inner: LatexProjectSession,
     accepted_output: Option<TexFixedPointOutput>,
 }
 
 #[cfg(test)]
-impl TexFixedPointSession<'static> {
+impl TexFixedPointSession {
     fn new(options: TexFixedPointOptions) -> Result<Self, TexFixedPointError> {
-        let store = Box::leak(Box::new(tex_incr::new_reachability_store()));
-        Self::new_with_store(store, options)
+        let store = tex_incr::new_reachability_store();
+        Self::new_with_store(&store, options)
     }
 }
 
-impl<'store> TexFixedPointSession<'store> {
+impl TexFixedPointSession {
     pub fn new_with_store(
-        reachability_store: &'store tex_state::ReachabilityStore,
+        reachability_store: &tex_incr::ReachabilityStore,
         options: TexFixedPointOptions,
     ) -> Result<Self, TexFixedPointError> {
         Ok(Self {
@@ -111,7 +111,7 @@ impl<'store> TexFixedPointSession<'store> {
     }
 
     pub(crate) fn from_provisional(
-        provisional: &crate::VirtualCompileSession<'store>,
+        provisional: &crate::VirtualCompileSession,
         limits: FixedPointLimits,
     ) -> Result<Self, TexFixedPointError> {
         Ok(Self {
@@ -203,9 +203,7 @@ impl<'store> TexFixedPointSession<'store> {
         self.inner.completed_passes()
     }
 
-    pub(crate) fn take_accepted_tex(
-        &mut self,
-    ) -> Option<Box<crate::VirtualCompileSession<'store>>> {
+    pub(crate) fn take_accepted_tex(&mut self) -> Option<Box<crate::VirtualCompileSession>> {
         self.inner.take_accepted_tex()
     }
 }

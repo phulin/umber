@@ -11,7 +11,7 @@ use tex_state::page::PageMark;
 use tex_state::page_node_arena::PageListId;
 use tex_state::token::{Token, TokenWord};
 use tex_state::{
-    AssignmentScope, ReachabilityStore, RetainedStateGeneration, World, with_universe,
+    AssignmentScope, SessionInternerEpoch, Universe, World, with_universe,
 };
 use tex_state_benchmarks::{DIRECT_READS, PAGE_QUEUE_LEN, WARM_WRITES, engine_budget};
 
@@ -275,10 +275,9 @@ fn check_zero(name: &str, delta: AllocationDelta, failures: &mut Vec<String>) {
 
 fn generation_lifecycle_gate(failures: &mut Vec<String>) {
     let baseline = retained_generation_census();
-    let store = ReachabilityStore::new(engine_budget());
-    let prior = RetainedStateGeneration::new(&store, World::memory()).expect("prior generation");
-    let rejected =
-        RetainedStateGeneration::new(&store, World::memory()).expect("candidate generation");
+    let epoch = SessionInternerEpoch::new(engine_budget());
+    let prior = Universe::new_in_epoch(&epoch, World::memory()).expect("prior generation");
+    let rejected = Universe::new_in_epoch(&epoch, World::memory()).expect("candidate generation");
     let two_live = retained_generation_census();
     if two_live.live != baseline.live + 2 {
         failures.push(format!(
@@ -294,16 +293,17 @@ fn generation_lifecycle_gate(failures: &mut Vec<String>) {
         failures.push("candidate rejection did not drop exactly current".to_owned());
     }
 
-    let accepted =
-        RetainedStateGeneration::new(&store, World::memory()).expect("replacement candidate");
+    let mut accepted =
+        Universe::new_in_epoch(&epoch, World::memory()).expect("replacement candidate");
     drop(prior);
     let after_acceptance = retained_generation_census();
     if after_acceptance.live != baseline.live + 1 {
         failures.push("acceptance did not drop whole prior generation".to_owned());
     }
     accepted
-        .retire()
+        .retire_in_epoch(&epoch)
         .expect("explicit terminal retirement succeeds");
+    drop(accepted);
     let terminal = retained_generation_census();
     if terminal.live != baseline.live
         || terminal.created.saturating_sub(baseline.created) != 3

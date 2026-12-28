@@ -40,7 +40,7 @@ fn accepted_and_rejected_revisions_remain_cold_equivalent_over_a_long_session() 
 fn long_session_thousands_match_clean_at_equal_work_milestones() {
     let mut source = page_source(1);
     let mut incremental = Session::start(
-        Box::leak(Box::new(new_reachability_store())),
+        &new_reachability_store(),
         "stress",
         RevisionId::new(1),
         &source,

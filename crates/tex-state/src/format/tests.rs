@@ -9,8 +9,7 @@ use crate::node::Node;
 use crate::token::{Catcode, Token, TokenWord};
 use crate::world::{JobClock, World};
 use crate::{
-    AssignmentScope, CodeTableKind, InteractionMode, ReachabilityStore, RetainedStateAdmission,
-    RetainedStateGeneration, RetainedStateOperation, with_universe,
+    AssignmentScope, CodeTableKind, InteractionMode, SessionInternerEpoch, Universe, with_universe,
 };
 use tex_arith::Scaled;
 use tex_fonts::{FontMetrics, LoadedFont};
@@ -99,50 +98,30 @@ fn format_rejects_nonzero_glue_with_shared_zero_origin() {
 
 #[test]
 fn materialized_candidate_can_admit_epoch_only_active_character() {
-    struct InternActive;
-
-    impl RetainedStateOperation for InternActive {
-        type Output = crate::interner::Symbol;
-
-        fn run(self, mut admitted: RetainedStateAdmission<'_>) -> Self::Output {
-            admitted
-                .universe()
-                .command_context()
-                .expect("command context")
-                .intern_active_character('~')
-        }
-    }
-
-    struct CheckCandidateActive;
-
-    impl RetainedStateOperation for CheckCandidateActive {
-        type Output = (crate::interner::Symbol, bool);
-
-        fn run(self, mut admitted: RetainedStateAdmission<'_>) -> Self::Output {
-            let mut context = admitted
-                .universe()
-                .command_context()
-                .expect("command context");
-            let admitted = context.intern_active_character('~');
-            let undefined = matches!(
-                context.meaning(admitted),
-                ResolvedMeaning::Static(Meaning::Undefined)
-            );
-            (admitted, undefined)
-        }
-    }
-
     let image = image();
-    let store = ReachabilityStore::new(budget());
+    let epoch = SessionInternerEpoch::new(budget());
     let mut accepted =
-        RetainedStateGeneration::from_format_owned(store, World::memory(), validated_copy(&image))
+        Universe::from_format_in_epoch(&epoch, World::memory(), validated_copy(&image), false)
             .expect("accepted format materialization");
-    let epoch_symbol = accepted.with_admitted(InternActive);
-    let mut candidate = accepted
-        .materialize_independent_format_candidate(World::memory(), validated_copy(&image), false)
-        .expect("candidate format materialization");
+    let epoch_symbol = accepted.with_session_epoch(&epoch, |universe| {
+        universe
+            .command_context()
+            .expect("command context")
+            .intern_active_character('~')
+    });
+    let mut candidate =
+        Universe::from_format_in_epoch(&epoch, World::memory(), validated_copy(&image), false)
+            .expect("candidate format materialization");
 
-    let (admitted, undefined) = candidate.with_admitted(CheckCandidateActive);
+    let (admitted, undefined) = candidate.with_session_epoch(&epoch, |universe| {
+        let mut context = universe.command_context().expect("command context");
+        let admitted = context.intern_active_character('~');
+        let undefined = matches!(
+            context.meaning(admitted),
+            ResolvedMeaning::Static(Meaning::Undefined)
+        );
+        (admitted, undefined)
+    });
     assert_eq!(
         admitted, epoch_symbol,
         "the session coordinate remains stable"
@@ -1103,58 +1082,47 @@ fn format_materialization_rebuilds_definition_contents_and_state_identity() {
     })
     .expect("source universe");
 
-    struct ReadLoadedIdentity;
+    let read_loaded_identity = |universe: &mut Universe| {
+        let command = universe
+            .intern("identitymacro")
+            .expect("loaded command name");
+        let ResolvedMeaning::Macro { definition, .. } = universe
+            .meaning(command.symbol())
+            .expect("loaded macro meaning")
+        else {
+            panic!("loaded macro meaning");
+        };
+        let core_identity = universe
+            .runtime_checkpoint_with_page_roots_and_identity(false, true)
+            .expect("loaded identity checkpoint")
+            .reachable_state_identity_roots()
+            .core();
+        let context = universe.command_context().expect("loaded context");
+        let view = context.definition(definition);
+        (
+            view.parameter_text().to_vec(),
+            view.replacement_text().to_vec(),
+            core_identity,
+            view.semantic_identity(),
+        )
+    };
 
-    impl RetainedStateOperation for ReadLoadedIdentity {
-        type Output = (Vec<TokenWord>, Vec<TokenWord>, Option<u64>, Option<u64>);
-
-        fn run(self, mut admitted: RetainedStateAdmission<'_>) -> Self::Output {
-            let universe = admitted.universe();
-            let command = universe
-                .intern("identitymacro")
-                .expect("loaded command name");
-            let ResolvedMeaning::Macro { definition, .. } = universe
-                .meaning(command.symbol())
-                .expect("loaded macro meaning")
-            else {
-                panic!("loaded macro meaning");
-            };
-            let core_identity = universe
-                .runtime_checkpoint_with_page_roots_and_identity(false, true)
-                .expect("loaded identity checkpoint")
-                .reachable_state_identity_roots()
-                .core();
-            let context = universe.command_context().expect("loaded context");
-            let view = context.definition(definition);
-            (
-                view.parameter_text().to_vec(),
-                view.replacement_text().to_vec(),
-                core_identity,
-                view.semantic_identity(),
-            )
-        }
-    }
-
-    let store = ReachabilityStore::new(budget());
-    let mut loaded = RetainedStateGeneration::from_format_owned_with_page_node_identity_demand(
-        store,
-        World::memory(),
-        validated_copy(&image),
-        true,
-    )
-    .expect("identity-enabled format materialization");
+    let epoch = SessionInternerEpoch::new(budget());
+    let mut loaded =
+        Universe::from_format_in_epoch(&epoch, World::memory(), validated_copy(&image), true)
+            .expect("identity-enabled format materialization");
     let (loaded_parameters, loaded_replacement, loaded_core_identity, loaded_definition_identity) =
-        loaded.with_admitted(ReadLoadedIdentity);
-    let second_store = ReachabilityStore::new(budget());
-    let mut second = RetainedStateGeneration::from_format_owned_with_page_node_identity_demand(
-        second_store,
+        loaded.with_session_epoch(&epoch, read_loaded_identity);
+    let second_epoch = SessionInternerEpoch::new(budget());
+    let mut second = Universe::from_format_in_epoch(
+        &second_epoch,
         World::memory(),
         validated_copy(&image),
         true,
     )
     .expect("second identity-enabled format materialization");
     let (second_parameters, second_replacement, second_core_identity, second_definition_identity) =
-        second.with_admitted(ReadLoadedIdentity);
+        second.with_session_epoch(&second_epoch, read_loaded_identity);
     assert_eq!(loaded_parameters, [TokenWord::pack(Token::frozen_relax())]);
     assert_eq!(
         loaded_replacement,

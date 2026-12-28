@@ -66,7 +66,7 @@ pub(crate) use tokenizer::{
 /// This state owns only future deliveries and semantic identity allocation.
 /// Conditions, scanner policy, meanings, and host capabilities belong to
 /// other ownership classes.
-#[derive(Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct InputState {
     pub(crate) levels: InputStack,
     /// Stable coarse-segment replay storage. Input levels carry only compact
@@ -131,21 +131,6 @@ pub(crate) fn reset_diagnostic_context_measurement() {
 #[cfg(test)]
 pub(crate) fn diagnostic_context_measurement() -> DiagnosticContextMeasurement {
     DIAGNOSTIC_CONTEXT_MEASUREMENT.get()
-}
-
-impl Default for InputState {
-    fn default() -> Self {
-        Self {
-            levels: InputStack::default(),
-            replay: ReplayLane::default(),
-            retained_file_line_number: 0,
-            terminal_context_line: None,
-            pending_sources: BTreeMap::new(),
-            next_level_identity: 0,
-            next_source_identity: 0,
-            force_eof: false,
-        }
-    }
 }
 
 impl InputState {

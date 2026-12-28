@@ -6,7 +6,7 @@ use tex_state::env::AssignmentScope;
 use tex_state::interner::InternerBudget;
 use tex_state::meaning::{Meaning, ResolvedMeaning};
 use tex_state::token::{Catcode, Token, TokenWord};
-use tex_state::{GroupKind, ReachabilityStore, World};
+use tex_state::{GroupKind, World};
 
 use super::{
     CheckpointEligibility, CheckpointOwnerFamily, CheckpointRestoreError, EngineBoundary,
@@ -14,8 +14,7 @@ use super::{
 };
 use crate::{
     AdmittedEngineGeneration, ExecutionBudgetCounters, Mode, ModeNest, OutputLedger,
-    RestoredCheckpointRuntime, RetainedCheckpointKey, RetainedEngineAttachmentKey,
-    RetainedEngineGeneration, RetainedEngineOperation,
+    ReachabilityStore, RetainedCheckpointKey, RetainedEngineGeneration,
 };
 
 fn retained_store() -> ReachabilityStore {
@@ -34,102 +33,82 @@ impl CommandObserver for ObservationRecorder {
     }
 }
 
-struct CaptureModeCheckpoint {
+fn capture_mode_checkpoint(
+    mut admitted: AdmittedEngineGeneration<'_>,
     accepted_tail_len: usize,
-}
-
-impl RetainedEngineOperation for CaptureModeCheckpoint {
-    type Output = RetainedCheckpointKey;
-
-    fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
-        let mut control = crate::MainControl::tex82_initex(admitted.universe());
-        let checkpoint = control
-            .capture_checkpoint(
-                EngineBoundary::OuterParagraphEnd,
-                admitted.universe(),
-                ExecutionBudgetCounters::default(),
-            )
-            .expect("checkpoint captures");
-        for index in 0..self.accepted_tail_len {
-            let penalty = i32::try_from(index).expect("test penalty fits");
-            let mut context = admitted
-                .universe()
-                .command_context()
-                .expect("accepted context");
-            control
-                .mode_nest_mut_for_test()
-                .push_current_node(&mut context, tex_state::node::Node::Penalty(penalty));
-            context.append_page_contribution(tex_state::node::Node::Penalty(penalty));
-        }
-        admitted
-            .prepare_checkpoint_control(control)
-            .expect("accepted command owner parks")
-            .accept();
-        admitted.retain_checkpoint(checkpoint)
-    }
-}
-
-struct InspectAndRejectModeFork {
-    runtime: RetainedEngineAttachmentKey,
-    append_penalty: Option<i32>,
-}
-
-impl RetainedEngineOperation for InspectAndRejectModeFork {
-    type Output = Vec<i32>;
-
-    fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
-        let _runtime = admitted
-            .take_attachment::<RestoredCheckpointRuntime>(self.runtime)
-            .expect("fork owns restored runtime");
-        let mut control = admitted
-            .take_checkpoint_control()
-            .expect("fork owns typed main control");
-        if let Some(penalty) = self.append_penalty {
-            let mut context = admitted
-                .universe()
-                .command_context()
-                .expect("candidate context");
-            control
-                .mode_nest_mut_for_test()
-                .push_current_node(&mut context, tex_state::node::Node::Penalty(penalty));
-        }
-        let penalties = {
-            let context = admitted
-                .universe()
-                .command_context()
-                .expect("candidate inspection context");
-            control
-                .mode_nest_for_test()
-                .current_list()
-                .nodes(&context)
-                .iter()
-                .filter_map(|node| match node {
-                    tex_state::NodeView::Penalty(penalty) => Some(penalty),
-                    _ => None,
-                })
-                .collect()
-        };
-        admitted
-            .prepare_checkpoint_control(control)
-            .expect("rejected control parks")
-            .reject();
-        penalties
-    }
-}
-
-struct PageContributionCount;
-
-impl RetainedEngineOperation for PageContributionCount {
-    type Output = usize;
-
-    fn run(self, mut admitted: AdmittedEngineGeneration<'_>) -> Self::Output {
-        admitted
+) -> RetainedCheckpointKey {
+    let mut control = crate::MainControl::tex82_initex(admitted.universe());
+    let checkpoint = control
+        .capture_checkpoint(
+            EngineBoundary::OuterParagraphEnd,
+            admitted.universe(),
+            ExecutionBudgetCounters::default(),
+        )
+        .expect("checkpoint captures");
+    for index in 0..accepted_tail_len {
+        let penalty = i32::try_from(index).expect("test penalty fits");
+        let mut context = admitted
             .universe()
             .command_context()
-            .expect("page inspection context")
-            .page_contributions()
-            .len()
+            .expect("accepted context");
+        control
+            .mode_nest_mut_for_test()
+            .push_current_node(&mut context, tex_state::node::Node::Penalty(penalty));
+        context.append_page_contribution(tex_state::node::Node::Penalty(penalty));
     }
+    admitted
+        .prepare_checkpoint_control(control)
+        .expect("accepted command owner parks")
+        .accept();
+    admitted.retain_checkpoint(checkpoint)
+}
+
+fn inspect_and_reject_mode_fork(
+    mut admitted: AdmittedEngineGeneration<'_>,
+    append_penalty: Option<i32>,
+) -> Vec<i32> {
+    let mut control = admitted
+        .take_checkpoint_control()
+        .expect("fork owns typed main control");
+    if let Some(penalty) = append_penalty {
+        let mut context = admitted
+            .universe()
+            .command_context()
+            .expect("candidate context");
+        control
+            .mode_nest_mut_for_test()
+            .push_current_node(&mut context, tex_state::node::Node::Penalty(penalty));
+    }
+    let penalties = {
+        let context = admitted
+            .universe()
+            .command_context()
+            .expect("candidate inspection context");
+        control
+            .mode_nest_for_test()
+            .current_list()
+            .nodes(&context)
+            .iter()
+            .filter_map(|node| match node {
+                tex_state::NodeView::Penalty(penalty) => Some(penalty),
+                _ => None,
+            })
+            .collect()
+    };
+    admitted
+        .prepare_checkpoint_control(control)
+        .expect("rejected control parks")
+        .reject();
+    penalties
+}
+
+fn page_contribution_count(mut admitted: AdmittedEngineGeneration<'_>) -> usize {
+    admitted
+        .universe()
+        .command_context()
+        .expect("page inspection context")
+        .page_contributions()
+        .len()
 }
 
 #[test]
@@ -605,35 +584,27 @@ fn rejected_mode_fork_returns_the_coarse_timeline_without_branch_nodes() {
     let mut accepted =
         RetainedEngineGeneration::new(&store, World::default()).expect("accepted generation");
     let checkpoint = accepted
-        .with_admitted(CaptureModeCheckpoint {
-            accepted_tail_len: 0,
-        })
+        .with_admitted(|admitted| capture_mode_checkpoint(admitted, 0))
         .expect("checkpoint admission");
 
-    let (mut rejected, runtime, _) = accepted
+    let (mut rejected, _) = accepted
         .fork_checkpoint(&checkpoint)
         .expect("mode timeline forks");
     assert_eq!(
         rejected
-            .with_admitted(InspectAndRejectModeFork {
-                runtime,
-                append_penalty: Some(22),
-            })
+            .with_admitted(|admitted| inspect_and_reject_mode_fork(admitted, Some(22)))
             .expect("candidate admission"),
         [22],
         "the candidate sees only its detached branch from the eligible empty root"
     );
     drop(rejected);
 
-    let (mut retried, runtime, _) = accepted
+    let (mut retried, _) = accepted
         .fork_checkpoint(&checkpoint)
         .expect("returned mode timeline forks again");
     assert_eq!(
         retried
-            .with_admitted(InspectAndRejectModeFork {
-                runtime,
-                append_penalty: None,
-            })
+            .with_admitted(|admitted| inspect_and_reject_mode_fork(admitted, None))
             .expect("retry admission"),
         Vec::<i32>::new(),
         "candidate-only nodes must not escape the rejected coarse owner"
@@ -647,20 +618,15 @@ fn early_rootless_fork_rejects_without_losing_the_large_accepted_head() {
     let mut accepted =
         RetainedEngineGeneration::new(&store, World::default()).expect("accepted generation");
     let checkpoint = accepted
-        .with_admitted(CaptureModeCheckpoint {
-            accepted_tail_len: 512,
-        })
+        .with_admitted(|admitted| capture_mode_checkpoint(admitted, 512))
         .expect("early checkpoint admission");
 
-    let (mut rejected, runtime, _) = accepted
+    let (mut rejected, _) = accepted
         .fork_checkpoint(&checkpoint)
         .expect("early checkpoint forks");
     assert_eq!(
         rejected
-            .with_admitted(InspectAndRejectModeFork {
-                runtime,
-                append_penalty: Some(900),
-            })
+            .with_admitted(|admitted| inspect_and_reject_mode_fork(admitted, Some(900)))
             .expect("candidate admission"),
         [900],
         "the early checkpoint begins with a rootless current mode list"
@@ -669,20 +635,17 @@ fn early_rootless_fork_rejects_without_losing_the_large_accepted_head() {
 
     assert_eq!(
         accepted
-            .with_admitted(PageContributionCount)
+            .with_admitted(page_contribution_count)
             .expect("restored source admission"),
         512,
         "rejection returns the untouched accepted page payload",
     );
-    let (mut retried, runtime, _) = accepted
+    let (mut retried, _) = accepted
         .fork_checkpoint(&checkpoint)
         .expect("returned early checkpoint forks again");
     assert!(
         retried
-            .with_admitted(InspectAndRejectModeFork {
-                runtime,
-                append_penalty: None,
-            })
+            .with_admitted(|admitted| inspect_and_reject_mode_fork(admitted, None))
             .expect("retry admission")
             .is_empty()
     );

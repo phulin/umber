@@ -284,20 +284,11 @@ struct SaveChunk {
 }
 
 /// Reusable fixed-chunk storage for one append/truncate sequence.
+#[derive(Default)]
 struct SaveSequence {
     chunks: Vec<SaveChunk>,
     len: usize,
     capacity_bytes: usize,
-}
-
-impl Default for SaveSequence {
-    fn default() -> Self {
-        Self {
-            chunks: Vec::new(),
-            len: 0,
-            capacity_bytes: 0,
-        }
-    }
 }
 
 impl SaveSequence {

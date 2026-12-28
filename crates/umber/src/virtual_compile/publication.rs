@@ -18,10 +18,10 @@ pub(super) struct PreparedPublication {
     render_update: Option<RenderUpdate>,
 }
 
-impl<'store> VirtualCompileSession<'store> {
+impl VirtualCompileSession {
     pub(super) fn prepare_publication(
         &self,
-        execution: &PreparedExecution<'store>,
+        execution: &PreparedExecution,
         generated_transaction: &mut GeneratedTransaction<'_>,
     ) -> Result<PreparedPublication, CompileError> {
         let mut accepted_world = tex_state::World::memory();
@@ -194,7 +194,7 @@ impl<'store> VirtualCompileSession<'store> {
 
     pub(super) fn accept_publication(
         &mut self,
-        execution: PreparedExecution<'store>,
+        execution: PreparedExecution,
         pending_workspace: ProjectWorkspace,
         publication: PreparedPublication,
     ) -> Result<CompileAttemptResult, CompileError> {

@@ -8,9 +8,10 @@ fn page_source(width: usize) -> String {
     format!("\\shipout\\vbox{{\\hrule height1pt width{width}pt}}\\end")
 }
 
-fn session(revision: RevisionId, source: &str) -> Session<'static> {
-    let store = Box::leak(Box::new(new_reachability_store()));
-    Session::start(store, "incremental-test", revision, source, usize::MAX).expect("session starts")
+fn session(revision: RevisionId, source: &str) -> Session {
+    let store = new_reachability_store();
+    Session::start(&store, "incremental-test", revision, source, usize::MAX)
+        .expect("session starts")
 }
 
 fn edit(session: &Session, range: std::ops::Range<usize>, text: &str) -> Edit {
@@ -217,7 +218,7 @@ fn exhausted_fuel_is_not_reported_as_terminal_completion() {
 #[test]
 fn root_framing_alias_is_used_for_startup_while_provenance_keeps_the_source_path() {
     let mut session = Session::start_with_source_path(
-        Box::leak(Box::new(new_reachability_store())),
+        &new_reachability_store(),
         "job",
         "/job/main.tex",
         RevisionId::new(1),
@@ -1012,7 +1013,7 @@ fn resource_suspension_replays_from_detached_plan_and_accepts_once() {
         RevisionCandidateResult::AwaitingResources(ResourceNeed::Input { .. })
     ));
     assert!(candidate.generation.is_some());
-    assert!(candidate.runtime_key.is_some());
+    assert!(candidate.runtime.is_some());
     assert!(candidate.completion_resource_discovery().is_none());
     assert!(matches!(
         candidate
@@ -1022,7 +1023,7 @@ fn resource_suspension_replays_from_detached_plan_and_accepts_once() {
     ));
     assert!(candidate.generation.is_some());
     assert!(
-        candidate.runtime_key.is_some(),
+        candidate.runtime.is_some(),
         "terminal command/mode owners remain attached until aggregate settlement"
     );
     let discovery = candidate
@@ -1447,7 +1448,7 @@ fn history_budget_keeps_job_start_and_newest_observation() {
     source.push_str("\\end");
     let unbounded_source = source.clone();
     let mut session = Session::start(
-        Box::leak(Box::new(new_reachability_store())),
+        &new_reachability_store(),
         "budget",
         RevisionId::new(1),
         source,
@@ -1476,7 +1477,7 @@ fn history_budget_keeps_job_start_and_newest_observation() {
     );
 
     let mut unbounded = Session::start(
-        Box::leak(Box::new(new_reachability_store())),
+        &new_reachability_store(),
         "unbounded-owner-reference",
         RevisionId::new(1),
         unbounded_source,
@@ -1502,7 +1503,7 @@ fn retention_charges_one_shared_owner_and_distinguishes_detached_evidence() {
     }
     source.push_str("\\end");
     let mut session = Session::start(
-        Box::leak(Box::new(new_reachability_store())),
+        &new_reachability_store(),
         "retention-dedup",
         RevisionId::new(1),
         source,
@@ -1691,7 +1692,7 @@ fn fully_pruned_live_roots_select_explicit_job_start() {
     let source = "A\\par\nB\\par\nC\\par\\end";
     let edit_position = source.find('C').expect("third paragraph exists");
     let mut incremental = Session::start(
-        Box::leak(Box::new(new_reachability_store())),
+        &new_reachability_store(),
         "pruned-restart",
         RevisionId::new(1),
         source,
@@ -2170,7 +2171,7 @@ fn caught_candidate_run_panic_returns_every_owner_and_keeps_prior_reusable() {
 fn zero_history_budget_retires_only_complete_old_generations() {
     let mut source = page_source(1);
     let mut incremental = Session::start(
-        Box::leak(Box::new(new_reachability_store())),
+        &new_reachability_store(),
         "retirement",
         RevisionId::new(1),
         &source,
@@ -2362,7 +2363,7 @@ fn thousand_edit_scripted_fuzz_matches_cold_every_revision() {
 fn byte_projection_round_trips_invalid_utf8_source() {
     let bytes = vec![b'\\', b'e', b'n', b'd', 0xff];
     let session = Session::start_with_source_bytes(
-        Box::leak(Box::new(new_reachability_store())),
+        &new_reachability_store(),
         "bytes",
         "bytes.tex",
         RevisionId::new(1),

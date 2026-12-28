@@ -102,7 +102,6 @@ pub mod print;
 pub mod provenance;
 mod provenance_resolver;
 mod pure_memo;
-mod reachability_store;
 mod read_observation;
 mod resource;
 pub mod scaled;
@@ -137,7 +136,6 @@ pub use pdf::{
     PdfRasterFormat, PdfRasterImageMetadata, PdfRawObjectData, PdfRawObjectId,
     PdfRawObjectInitializeError, PdfRawObjectRecord, PdfThreadBeadRecord, PdfThreadRecord,
 };
-mod retained_generation;
 mod session_epoch;
 pub mod world;
 
@@ -153,15 +151,8 @@ pub use format::{
     with_materialized_format_in_epoch,
 };
 pub use generation::{CheckpointOwnerId, GenerationOwner};
-pub use reachability_store::ReachabilityStore;
 pub use read_observation::{ReadRecorder, ReadRecorderBatch, ReadSetRecorder};
 pub use resource::{InputOpenContext, InputOpenState, InputReadState};
-pub use retained_generation::{
-    RetainedAttachmentKey, RetainedStateAccessError, RetainedStateAdmission,
-    RetainedStateCandidateOperation, RetainedStateForkBuild, RetainedStateForkError,
-    RetainedStateForkOperation, RetainedStateGeneration, RetainedStateOperation,
-    RetainedStateRetirement,
-};
 pub use session_epoch::{SessionEpochError, SessionInternerEpoch};
 
 pub use capacity::{EngineCapacityConfiguration, EngineCapacityProfile, PdfEngineCapacities};
@@ -243,10 +234,10 @@ pub use source_fragments::{
 pub use universe::{
     DefinitionPromotion, EngineBoundaryHasher, InteractionMode, NodePromotionError,
     PreparedRuntimeCheckpointReplay, PromotionError, PromotionReceipt, ResidentPromotionBatch,
-    RuntimeCheckpoint, RuntimeCheckpointFontScanCounters, RuntimeCheckpointIdentityRoots,
-    RuntimeCheckpointRetention, ShipoutTransaction, StateCheckpoint, StateCheckpointMark,
-    TokenListPromotion, Universe, UniverseError, UniverseRetirement, with_universe,
-    with_universe_for_profile, with_universe_in_epoch,
+    RetainedStateRetirement, RuntimeCheckpoint, RuntimeCheckpointFontScanCounters,
+    RuntimeCheckpointIdentityRoots, RuntimeCheckpointRetention, ShipoutTransaction,
+    StateCheckpoint, StateCheckpointMark, TokenListPromotion, Universe, UniverseError,
+    UniverseRetirement, with_universe, with_universe_for_profile, with_universe_in_epoch,
 };
 #[cfg(feature = "profiling")]
 pub use universe::{SourceFontCheckpointHarness, SourceFontCheckpointMark};

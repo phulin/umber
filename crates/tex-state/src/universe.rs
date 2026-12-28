@@ -204,18 +204,10 @@ struct ShipoutRollback {
     engine_usage: crate::command_context::EngineUsageOperationMark,
 }
 
+#[derive(Default)]
 pub(super) struct PrimitiveRegistry {
     pub(super) names: Vec<String>,
     pub(super) meanings: Vec<MeaningWord>,
-}
-
-impl Default for PrimitiveRegistry {
-    fn default() -> Self {
-        Self {
-            names: Vec::new(),
-            meanings: Vec::new(),
-        }
-    }
 }
 
 /// Coarse generation owner plus every runtime root needed by an aggregate
@@ -575,6 +567,18 @@ impl Drop for ShipoutTransaction<'_> {
 #[path = "universe/tests.rs"]
 mod tests;
 
+/// Once-only scalar evidence from retiring one complete physical generation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RetainedStateRetirement {
+    pub definitions: usize,
+    pub token_lists: usize,
+    pub glue_values: usize,
+    pub provenance_records: usize,
+    pub durable_node_lists: usize,
+    pub journal_entries: usize,
+    pub allocated_overflow_pages: usize,
+}
+
 /// Failure to construct, use, or retire the aggregate lifetime owners.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UniverseError {
@@ -850,6 +854,8 @@ pub struct Universe {
     pure_memo_capability: std::sync::Weak<std::sync::Mutex<crate::PureMemoRuntime>>,
     restore_owner: Option<GenerationOwner>,
     checkpoint_font_scan_counters: RuntimeCheckpointFontScanCounters,
+    #[cfg(feature = "profiling")]
+    _retained_lifetime: Option<crate::measurement::RetainedGenerationLifetime>,
 }
 
 impl Universe {
@@ -1075,6 +1081,8 @@ impl Universe {
             pure_memo_capability: self.pure_memo_capability.clone(),
             restore_owner: None,
             checkpoint_font_scan_counters: self.checkpoint_font_scan_counters,
+            #[cfg(feature = "profiling")]
+            _retained_lifetime: Some(crate::measurement::RetainedGenerationLifetime::begin()),
         };
         Ok(fork)
     }
@@ -1087,7 +1095,108 @@ impl Universe {
         candidate.command_generation_owner = None;
     }
 
-    pub(crate) fn release_superseded_core(&mut self) {
+    #[doc(hidden)]
+    pub fn new_in_epoch(
+        epoch: &SessionInternerEpoch,
+        world: World,
+    ) -> Result<Self, SessionEpochError> {
+        #[cfg(feature = "profiling")]
+        let _allocation_scope = crate::measurement::hot_core_allocation_scope(
+            crate::measurement::HotCoreAllocationOwner::GenerationBoundary,
+        );
+        let interner = epoch.lease()?;
+        let meaning_capacity = usize::try_from(interner.physical_slot_capacity())
+            .expect("interner Symbol capacity fits native usize");
+        let generation = crate::generation::Generation::new();
+        let core = StateCore::new_with_meaning_capacity(generation, meaning_capacity)
+            .map_err(|_| SessionEpochError::Retired)?;
+        let mut universe = Self::new(interner, core);
+        *universe.world_mut() = world;
+        #[cfg(feature = "profiling")]
+        {
+            universe._retained_lifetime =
+                Some(crate::measurement::RetainedGenerationLifetime::begin());
+        }
+        drop(universe.release_session_epoch());
+        Ok(universe)
+    }
+
+    #[doc(hidden)]
+    pub fn from_format_in_epoch(
+        epoch: &SessionInternerEpoch,
+        world: World,
+        image: crate::DetachedFormatImage,
+        wants_page_node_semantic_identity: bool,
+    ) -> Result<Self, crate::FormatError> {
+        #[cfg(feature = "profiling")]
+        let _allocation_scope = crate::measurement::hot_core_allocation_scope(
+            crate::measurement::HotCoreAllocationOwner::ColdMaterialization,
+        );
+        let interner = epoch.lease().map_err(|error| {
+            crate::FormatError::InvalidState(format!("session epoch is not available: {error:?}"))
+        })?;
+        let generation = crate::generation::Generation::new();
+        let mut universe = crate::format::materialize_retained_format(
+            interner,
+            generation,
+            world,
+            image,
+            wants_page_node_semantic_identity,
+        )?;
+        #[cfg(feature = "profiling")]
+        {
+            universe._retained_lifetime =
+                Some(crate::measurement::RetainedGenerationLifetime::begin());
+        }
+        drop(universe.release_session_epoch());
+        Ok(universe)
+    }
+
+    #[doc(hidden)]
+    pub fn with_session_epoch<R>(
+        &mut self,
+        epoch: &SessionInternerEpoch,
+        operation: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let interner = epoch
+            .lease()
+            .expect("one retained generation is admitted at a time");
+        self.admit_session_epoch(interner);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(self)));
+        drop(self.release_session_epoch());
+        match result {
+            Ok(output) => output,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn retire_in_epoch(
+        &mut self,
+        epoch: &SessionInternerEpoch,
+    ) -> Result<RetainedStateRetirement, UniverseError> {
+        let interner = epoch
+            .lease()
+            .expect("retirement exclusively admits its session epoch");
+        self.admit_session_epoch(interner);
+        let retired = self.retire_generation();
+        drop(self.release_session_epoch());
+        let retired = retired?;
+        #[cfg(feature = "profiling")]
+        crate::measurement::record_retained_generation_retirement();
+        Ok(RetainedStateRetirement {
+            definitions: retired.generation.definitions,
+            token_lists: retired.generation.token_lists,
+            glue_values: retired.generation.glue_values,
+            provenance_records: retired.generation.provenance_records,
+            durable_node_lists: retired.durable_node_lists,
+            journal_entries: retired.journal_entries,
+            allocated_overflow_pages: retired.allocated_overflow_pages,
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn release_superseded_core(&mut self) {
         self.core = None;
     }
 
@@ -1274,6 +1383,8 @@ impl Universe {
             pure_memo_capability: std::sync::Weak::new(),
             restore_owner: None,
             checkpoint_font_scan_counters: RuntimeCheckpointFontScanCounters::default(),
+            #[cfg(feature = "profiling")]
+            _retained_lifetime: None,
         }
     }
 

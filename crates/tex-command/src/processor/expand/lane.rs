@@ -12,15 +12,9 @@ use super::*;
 /// The command stays compact while the lane classifies and settles it.
 /// [`Self::take_current`] materializes the ordinary command the admitted
 /// run's own delivery would have produced.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct LaneCommandSlot {
     command: Option<HotCommand>,
-}
-
-impl Default for LaneCommandSlot {
-    fn default() -> Self {
-        Self { command: None }
-    }
 }
 
 impl LaneCommandSlot {
