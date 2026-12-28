@@ -1,4 +1,4 @@
-use tex_command::{CharacterRunAdmission, MainCharacterConsumer, MainCharacterInput};
+use tex_state::meaning::{Meaning, ResolvedMeaning};
 use tex_state::token::Catcode;
 
 #[path = "command_consumer_chain_mixed.rs"]
@@ -308,42 +308,15 @@ impl TextConsumer {
         self.evidence.absorb(ch);
         self.remaining = self.remaining.saturating_sub(1);
     }
-}
-
-impl MainCharacterConsumer for TextConsumer {
-    #[inline(always)]
-    fn admit<'state, 'admission, 'fuel, 'effects, 'run>(
-        &mut self,
-        state: &'state mut tex_state::CommandContext<'admission>,
-        _fuel: &'fuel mut tex_command::CommandFuel,
-        _diagnostic_effects: &'effects mut tex_state::diagnostic::DiagnosticEffects,
-        input: MainCharacterInput<'run>,
-    ) -> CharacterRunAdmission {
-        match input {
-            MainCharacterInput::Borrowed(run) => {
-                if self.remaining == 0 {
-                    return CharacterRunAdmission::tokenizer_fallback();
-                }
-                let take = run.bytes().len().min(self.remaining);
-                for &byte in &run.bytes()[..take] {
-                    let ch = char::from(byte);
-                    if !matches!(state.catcode(ch), Catcode::Letter | Catcode::Other) {
-                        return CharacterRunAdmission::new(0, false);
-                    }
-                    self.absorb(ch);
-                }
-                CharacterRunAdmission::new(
-                    u32::try_from(take).expect("text fixture run fits u32"),
-                    take == run.bytes().len() && self.remaining != 0,
-                )
-            }
-            MainCharacterInput::Scalar { ch, .. } => {
-                if !matches!(state.catcode(ch), Catcode::Letter | Catcode::Other) {
-                    return CharacterRunAdmission::new(0, false);
-                }
-                self.absorb(ch);
-                CharacterRunAdmission::new(1, self.remaining != 0)
-            }
-        }
+    pub(super) fn absorb_command(&mut self, command: &tex_command::CurrentCommand) -> bool {
+        let ResolvedMeaning::Static(Meaning::CharToken {
+            ch,
+            cat: Catcode::Letter | Catcode::Other,
+        }) = command.meaning()
+        else {
+            return false;
+        };
+        self.absorb(ch);
+        true
     }
 }

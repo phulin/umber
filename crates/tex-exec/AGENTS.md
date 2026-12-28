@@ -86,12 +86,6 @@ Command operands are scanned by `tex-command` into typed request and result valu
   reclassifying or entering `dispatch_typed_operation`. Only a retained cold branch constructs
   a borrow-typed `ColdExecutionEpisode`; there is no generic prepare/apply
   readiness mailbox.
-  While TeX82 §1038's unobserved horizontal character loop is active, the same
-  admitted context accepts a command-owned borrowed letter/other run directly
-  into the pending character builder. The executor owns no token cursor or run
-  cache: command delivery journals and advances input, and the builder consumes
-  each `(char, origin)` before the borrow returns. Every semantic or
-  instrumentation boundary remains on scalar dispatch.
   A resource need unwinds this episode and the host later restores a full
   checkpoint before calling ordinary delivery again. Do not recreate a nested
   preflight command, scanner caller phase, generic operation payload,
@@ -102,13 +96,6 @@ Command operands are scanned by `tex-command` into typed request and result valu
   continuations never cross a resource-need unwind. Delivery fields remain in
   the same caller slot and no fact cache, compatibility preparation path, or
   per-token payload exists.
-- `src/main_control/lane.rs`: the command lane (`docs/command_lane.md`), the
-  admitted run's minimal inner loop. It samples lane eligibility once per
-  admitted iteration and settles lane-owned commands in place, handing every
-  other command to the admitted run in its unchanged command slot.
-- `src/main_control/lane/scalar.rs`: the lane's scalar family. Register and
-  parameter assignments and register arithmetic scan through the admitted
-  run's cold scanners and commit through the cold arms' scalar committer.
 - `src/main_control/hot_apply.rs`: fused family-sized scan operands and direct
   in-place semantic handlers for the measured definition, let, catcode, and
   ordinary-group families. These commands bypass `ColdOperation`; dispatch

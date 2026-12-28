@@ -106,12 +106,12 @@ pub use host::{
     RetainedFontResource, canonical_font_resource_path, dependencies_for_actual_content,
 };
 pub use input::{
-    BorrowedSourceCharacterRun, CONTROL_SEQUENCE_NAME_INLINE_CAPACITY, CatcodeQueries,
-    ControlSequenceName, DiagnosticLocation, InvalidSourceCharacter, LexerState, LineTerminator,
-    MalformedUnicodeRange, PhysicalLine, RegisteredSourceKind, SourceCharacter,
-    SourceControlSequenceKind, SourceFramingPolicy, SourceLocation, SourceNameClass,
-    SourceProvenance, SourceRange, SourceRegistration, SourceRegistrationError, SourceRole,
-    SourceScalarRange, SourceStepQueries, SourceToken, SourceTokenizationStep,
+    CONTROL_SEQUENCE_NAME_INLINE_CAPACITY, CatcodeQueries, ControlSequenceName, DiagnosticLocation,
+    InvalidSourceCharacter, LexerState, LineTerminator, MalformedUnicodeRange, PhysicalLine,
+    RegisteredSourceKind, SourceCharacter, SourceControlSequenceKind, SourceFramingPolicy,
+    SourceLocation, SourceNameClass, SourceProvenance, SourceRange, SourceRegistration,
+    SourceRegistrationError, SourceRole, SourceScalarRange, SourceStepQueries, SourceToken,
+    SourceTokenizationStep,
 };
 #[cfg(feature = "profiling")]
 pub use input::{
@@ -134,9 +134,8 @@ pub use observation::{
 pub use processor::{
     AlignmentCellDelimiter, AlignmentCellTemplates, AlignmentDeliveryEvent, AlignmentIdentity,
     AlignmentLifecycleError, AlignmentLookahead, AlignmentPreamble, AlignmentRequest,
-    AlignmentRequestResult, CharacterRunAdmission, CharacterRunFallback, CommandDeliveryCursor,
-    CommandProcessor, DeliveryStatus, FinishedAlignmentCell, LaneCommandSlot,
-    MainCharacterConsumer, MainCharacterInput, PreparedAlignmentCellTemplates, PrintCommand,
+    AlignmentRequestResult, CommandDeliveryCursor, CommandProcessor, DeliveryStatus,
+    FinishedAlignmentCell, PreparedAlignmentCellTemplates, PrintCommand,
     append_character_command_text, append_command_token_text, append_print_cmd_chr_text,
     append_print_esc_text, character_command_text, command_token_text, print_cmd_chr_text,
     print_esc_text,

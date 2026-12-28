@@ -10,114 +10,6 @@ pub(super) struct PreparedAlignmentPreamble {
     pub(super) repeat_start: Option<usize>,
 }
 
-/// The one main-loop admission owner for ordinary source text and its scalar
-/// boundaries. The command processor invokes `admit` once for a borrowed
-/// prefix and again only for exceptional scalar events; this concrete owner
-/// keeps hmode state, diagnostics, and the compact outcome together.
-struct MainSourceAdmission<'a> {
-    modes: &'a mut ModeNest,
-    etex_extended: bool,
-    run_error: &'a mut Option<ExecError>,
-    run_has_diagnostics: &'a mut bool,
-    borrowed_applied: &'a mut bool,
-    count: &'a mut usize,
-    continues: &'a mut bool,
-}
-
-impl tex_command::MainCharacterConsumer for MainSourceAdmission<'_> {
-    #[inline(always)]
-    fn admit<'state, 'admission, 'fuel, 'effects, 'run>(
-        &mut self,
-        context: &'state mut CommandContext<'admission>,
-        fuel: &'fuel mut tex_command::CommandFuel,
-        diagnostic_effects: &'effects mut DiagnosticEffects,
-        input: tex_command::MainCharacterInput<'run>,
-    ) -> tex_command::CharacterRunAdmission {
-        match input {
-            tex_command::MainCharacterInput::Borrowed(run) => {
-                let result = crate::box_runtime::append_character_run_with_fuel(
-                    self.modes,
-                    context,
-                    &mut *diagnostic_effects,
-                    run,
-                    self.etex_extended,
-                    fuel,
-                );
-                *self.run_has_diagnostics = !diagnostic_effects.is_empty();
-                match result {
-                    Ok(admitted) => {
-                        *self.borrowed_applied |= admitted.count != 0;
-                        // A lexical tail still belongs to §1038's main-loop
-                        // label: the next scalar delivery may be a
-                        // `char_given`/`char_num` command that must not gain a
-                        // trace merely because the borrowed prefix stopped.
-                        // Missing metrics, in contrast, leave the loop for
-                        // the existing scalar fallback.
-                        *self.continues = admitted.continue_run
-                            || (admitted.count != 0
-                                && matches!(
-                                    admitted.fallback,
-                                    Some(tex_command::CharacterRunFallback::LexicalBoundary)
-                                ));
-                        if admitted.count == 0 {
-                            match admitted.fallback {
-                                Some(tex_command::CharacterRunFallback::LexicalBoundary) => {
-                                    tex_command::CharacterRunAdmission::tokenizer_fallback()
-                                }
-                                Some(tex_command::CharacterRunFallback::MissingMetric) => {
-                                    tex_command::CharacterRunAdmission::scalar_fallback()
-                                }
-                                None => tex_command::CharacterRunAdmission::new(0, false),
-                            }
-                        } else {
-                            match admitted.fallback {
-                                Some(fallback) => {
-                                    tex_command::CharacterRunAdmission::with_fallback(
-                                        admitted.count,
-                                        admitted.continue_run,
-                                        fallback,
-                                    )
-                                }
-                                None => tex_command::CharacterRunAdmission::new(
-                                    admitted.count,
-                                    admitted.continue_run,
-                                ),
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        *self.run_error = Some(error);
-                        tex_command::CharacterRunAdmission::new(0, false)
-                    }
-                }
-            }
-            tex_command::MainCharacterInput::Scalar { ch, origin } => {
-                *self.count = (*self.count).saturating_add(1);
-                if let Err(error) = crate::box_runtime::append_character_with_fuel(
-                    self.modes,
-                    context,
-                    &mut *diagnostic_effects,
-                    ch,
-                    origin,
-                    self.etex_extended,
-                    fuel,
-                ) {
-                    *self.run_error = Some(error);
-                    *self.continues = false;
-                    return tex_command::CharacterRunAdmission::new(0, false);
-                }
-                *self.run_has_diagnostics |= !diagnostic_effects.is_empty();
-                *self.continues = u8::try_from(u32::from(ch)).ok().is_some_and(|code| {
-                    context
-                        .font_char_metrics(context.current_font(), code)
-                        .is_some()
-                });
-                tex_command::CharacterRunAdmission::new(1, *self.continues)
-            }
-        }
-    }
-}
-
 /// The uncommon barrier selected by direct semantic dispatch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CommandBarrier {
@@ -278,11 +170,6 @@ pub(super) fn command_requires_transaction_from_facts(
     {
         return true;
     }
-    // A resident command whose prefix the lane consumed continues §1211
-    // exactly as a resident prefix would.
-    if matches!(frame.phase, Some(PreflightCommandPhase::Prefixed { .. })) {
-        return true;
-    }
     frame.current_option().is_some_and(|command| {
         matches!(
             command.meaning(),
@@ -328,7 +215,6 @@ impl MainControl {
                 hot_admission = None;
                 hot_operation = None;
                 direct_cold_operation = false;
-                let mut lane_applied = None;
                 let mode = self.modes.current_mode();
                 if self.active_alignment.is_some()
                     || (mode == Mode::DisplayMath
@@ -346,96 +232,10 @@ impl MainControl {
                         &mut self.operation_observations,
                     );
                 }
-                let mut innermost_group = context.innermost_group_kind();
+                let innermost_group = context.innermost_group_kind();
                 let tracked_region_is_active = context.tracked_region_is_active();
                 let job_is_all_over = crate::page_output::job_is_all_over(context);
                 let display_eq_no = self.modes.current_list().display_eq_no().is_some();
-                let mut retained_main_loop_command = false;
-                if raw_main_loop_delivery
-                    && self.main_loop_active
-                    && matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal)
-                    && self.active_alignment.is_none()
-                    && self.operation_observations.is_none()
-                    && !tracked_region_is_active
-                {
-                    let etex_extended = self.command_profile() == CommandProfile::ETEX26;
-                    let mut forbidden_host_facts = CommandMachineHostFacts::Forbidden;
-                    let mut processor = main_source_processor(
-                        &mut self.command,
-                        self.fuel.fuel_mut(),
-                        &mut self.capabilities,
-                        &mut forbidden_host_facts,
-                        &mut self.operation_observations,
-                        diagnostic_effects,
-                        context,
-                    );
-                    let mut run_error = None;
-                    let mut run_has_diagnostics = false;
-                    let mut borrowed_applied = false;
-                    let mut count = 0_usize;
-                    let mut continues = true;
-                    let status = {
-                        let mut source_admission = MainSourceAdmission {
-                            modes: &mut self.modes,
-                            etex_extended,
-                            run_error: &mut run_error,
-                            run_has_diagnostics: &mut run_has_diagnostics,
-                            borrowed_applied: &mut borrowed_applied,
-                            count: &mut count,
-                            continues: &mut continues,
-                        };
-                        processor
-                            .main_loop_source_step_into(&mut frame.command, &mut source_admission)
-                    };
-                    drop(processor);
-                    if let Some(error) = run_error {
-                        frame.error = Some(error);
-                        return PreflightReadiness::Failed;
-                    }
-                    match status {
-                        Ok(tex_command::DeliveryStatus::CharacterRun)
-                            if borrowed_applied || count != 0 =>
-                        {
-                            self.main_loop_active = continues;
-                            if borrowed_applied
-                                && *operations + 1 < max_operations
-                                && !run_has_diagnostics
-                                && !diagnostic_effects.has_first_recoverable()
-                            {
-                                // The source prefix was admitted and settled
-                                // by this processor. Reuse the already-live
-                                // context only when the normal operation
-                                // continuation contract still holds.
-                                frame.clear_operation_origin();
-                                frame.assert_empty();
-                                *operations += 1;
-                                let completed_mark = operation_mark
-                                    .take()
-                                    .expect("source run owns its operation mark");
-                                self.commit_admitted_direct_operation(context, completed_mark);
-                                *operation_mark =
-                                    Some(self.begin_admitted_direct_operation(context));
-                                *host_preparation = OperationPreparation::new();
-                                continue 'admitted;
-                            }
-                            host_preparation.fill_applied_direct();
-                            return PreflightReadiness::Ready;
-                        }
-                        Ok(tex_command::DeliveryStatus::CharacterRunBoundary) => {
-                            // The resolved raw tail remains in `frame.command`; the
-                            // ordinary processor below performs §1038's x_token.
-                            retained_main_loop_command = true;
-                        }
-                        Ok(tex_command::DeliveryStatus::CharacterRun) => {}
-                        Ok(_) => unreachable!(
-                            "borrowed character-run delivery returns a run or raw boundary"
-                        ),
-                        Err(error) => {
-                            frame.error = Some(command_error(error));
-                            return PreflightReadiness::Failed;
-                        }
-                    }
-                }
                 // Unobserved scalar assignments settle in this admission;
                 // observed ones need the typed episode's mutation receipts.
                 let observing = self.operation_observations.is_some();
@@ -469,66 +269,14 @@ impl MainControl {
                         )
                     };
                     processor.set_output_routine_active(self.boxes.output_routine_active);
-                    if retained_main_loop_command {
-                        // TeX82 §1038 keeps this raw `cur_cmd` live while
-                        // leaving the character loop. The source-run and
-                        // ordinary processor borrows are separate here, so
-                        // readmit that same delivery before x_token or
-                        // §1095's `head_for_vmode` can back it up.
-                        processor.resume_current_command(frame.current());
-                    }
                     prepare_command_trace(&mut processor, mode, self.shown_mode);
                     // TeX82 has one raw-fetch/classification loop. Enter it once with
                     // §1038's first-command policy when the character loop is active;
                     // otherwise ordinary preflight publishes the unexpandable
                     // command's expanded observation directly and continues in place
                     // only when expansion is actually required.
-                    let lane = super::lane::LaneContext {
-                        mode,
-                        raw_main_loop_delivery,
-                        observing,
-                        tracked_region_is_active,
-                        host_boundary_pending: self.paragraph_checkpoint_cut,
-                        leader_pending: self.boxes.pending_leader.is_some(),
-                        characters_pending: self.modes.current_list().pending_hchars().is_some(),
-                    };
-                    let mut lane_exit = None;
-                    // A prefix the lane consumed before a command it does
-                    // not own; that command's dispatch continues §1211.
-                    let mut lane_prefix = None;
                     let delivery = if raw_main_loop_delivery {
                         processor.main_loop_lookahead_into(&mut frame.command)
-                    } else if lane.is_eligible() && diagnostics.is_empty() {
-                        let mut owners = super::lane::LaneOwners {
-                            boxes: &self.boxes,
-                            cold: &mut *cold,
-                            max_save_stack: &mut self.max_save_stack,
-                            operation_mark: operation_mark
-                                .as_mut()
-                                .expect("admitted run owns its current operation mark"),
-                        };
-                        let exit = super::lane::run(
-                            &mut processor,
-                            &mut frame.command,
-                            operations,
-                            max_operations,
-                            &mut owners,
-                        );
-                        // Lane group transitions move the innermost group,
-                        // which the hand-off command's dispatch selects on.
-                        innermost_group = processor.lane_parts().0.innermost_group_kind();
-                        match exit {
-                            Ok(super::lane::LaneExit::Delivered(status)) => Ok(status),
-                            Ok(super::lane::LaneExit::Prefixed { global }) => {
-                                lane_prefix = Some(global);
-                                Ok(tex_command::DeliveryStatus::Command)
-                            }
-                            Ok(exit) => {
-                                lane_exit = Some(exit);
-                                Ok(tex_command::DeliveryStatus::Command)
-                            }
-                            Err(error) => Err(error),
-                        }
                     } else {
                         processor.preflight_command_into(&mut frame.command)
                     };
@@ -559,47 +307,7 @@ impl MainControl {
                         self.shown_mode = Some(mode);
                     }
                     let mut reported = false;
-                    // A lane exit has already scanned, and possibly applied,
-                    // the slot's command; only its settlement remains.
-                    if let Some(exit) = lane_exit {
-                        match exit {
-                            super::lane::LaneExit::Delivered(_)
-                            | super::lane::LaneExit::Prefixed { .. } => {
-                                unreachable!("delivered lane exits return their status")
-                            }
-                            super::lane::LaneExit::Scanned(operation) => {
-                                frame.retain_source_role();
-                                frame.clear_preflight();
-                                hot_operation = Some(operation);
-                            }
-                            super::lane::LaneExit::ScannedCold => {
-                                frame.retain_source_role();
-                                frame.clear_preflight();
-                                // Scalar lane operations are admitted scalar
-                                // assignments or §1236's invalid target, and
-                                // the lane runs only unobserved.
-                                let operation = frame.unavailable(cold);
-                                if operation.executes_directly()
-                                    || operation.is_admitted_scalar_assignment()
-                                {
-                                    direct_cold_operation = true;
-                                } else {
-                                    host_preparation.fill_delivery(OperationDelivery::ResidentCold);
-                                }
-                            }
-                            super::lane::LaneExit::ScanFailed(error) => {
-                                frame.discard_resident_command();
-                                frame.error = Some(error);
-                            }
-                            super::lane::LaneExit::Applied(applied) => {
-                                frame.retain_source_role();
-                                frame.clear_preflight();
-                                lane_applied = Some(applied);
-                            }
-                        }
-                    } else if diagnostics.is_empty()
-                        && status == tex_command::DeliveryStatus::Command
-                    {
+                    if diagnostics.is_empty() && status == tex_command::DeliveryStatus::Command {
                         let continues_main_loop = self.main_loop_active
                             && matches!(
                                 frame.current().meaning(),
@@ -627,14 +335,7 @@ impl MainControl {
                         let barrier = canonical_command_barrier(frame.current().meaning());
                         let pdf_output = command_uses_pdf_output(frame.current().meaning())
                             .then(|| processor.int_param(IntParam::PDF_OUTPUT));
-                        // §1212's prefix error is reported by the resident
-                        // path, as it is for a resident prefix.
-                        let prefix_error = lane_prefix.is_some()
-                            && !tex_command::exceeds_max_non_prefixed_command(static_meaning(
-                                frame.current().meaning(),
-                            ));
                         let needs_barrier = tracked_region_is_active
-                            || prefix_error
                             || barrier.is_some()
                             || command_requires_transaction_from_facts(
                                 mode,
@@ -666,7 +367,6 @@ impl MainControl {
                                 &mut diagnostics,
                                 None,
                                 true,
-                                lane_prefix.map(|global| (global, MeaningFlags::EMPTY)),
                             );
                             diagnostics.extend(
                                 processor
@@ -722,9 +422,7 @@ impl MainControl {
                                         )
                                 )
                             );
-                        if let Some(global) = lane_prefix {
-                            frame.mark_resident_prefixed(global, Some(cursor));
-                        } else if raw_main_loop_delivery && continues_main_loop {
+                        if raw_main_loop_delivery && continues_main_loop {
                             frame.mark_resident_raw(Some(cursor));
                         } else {
                             frame.mark_resident_settled(Some(cursor));
@@ -750,29 +448,6 @@ impl MainControl {
                         &mut operation,
                     );
                     hot_admission = Some((admission, output_start));
-                }
-                if let Some(applied) = lane_applied.take() {
-                    let output_start = OperationOutputStart {
-                        outer_paragraph_was_active,
-                        source_role: frame.operation_source_role(),
-                        artifact_count: applied.artifact_count,
-                        effect_count: applied.effect_count,
-                        prepared_page_count: self.prepared_dvi_pages.len(),
-                        tracked_region_is_active: false,
-                    };
-                    host_preparation.record_checked_save_stack_words(applied.save_stack_words);
-                    let settled_in_admission = applied.result.is_ok();
-                    hot_admission = Some((
-                        HotApplyAdmission {
-                            result: applied.result,
-                            main_loop_active: None,
-                            settled_in_admission,
-                            fires_afterassignment: applied.fires_afterassignment,
-                            pending_page_output: PendingPageOutputFacts::capture(context),
-                            assignment_receipts: None,
-                        },
-                        output_start,
-                    ));
                 }
                 if !diagnostics.is_empty() && direct_cold_operation {
                     // Scanning the operand raised a recoverable diagnostic
@@ -1355,7 +1030,6 @@ pub(super) fn scan_noalign_body(
                 diagnostics,
                 None,
                 true,
-                None,
             )
         }
     }
@@ -1513,7 +1187,6 @@ pub(super) fn scan_alignment_delivery_step(
                 diagnostics,
                 Some(alignment),
                 true,
-                None,
             )
         }
         tex_command::DeliveryStatus::AlignmentEndTemplate => {
@@ -1534,10 +1207,6 @@ pub(super) fn scan_alignment_delivery_step(
         }
         tex_command::DeliveryStatus::PendingExpanded => {
             unreachable!("alignment delivery commits terminal observations")
-        }
-        tex_command::DeliveryStatus::CharacterRun
-        | tex_command::DeliveryStatus::CharacterRunBoundary => {
-            unreachable!("alignment delivery does not admit main-loop character runs")
         }
     }
 }
@@ -1598,14 +1267,8 @@ pub(super) fn scan_preflight_command(
         .phase
         .expect("operation frame owns its delivery phase")
     {
-        phase @ (PreflightCommandPhase::Settled
-        | PreflightCommandPhase::Raw
-        | PreflightCommandPhase::Prefixed { .. }) => {
+        PreflightCommandPhase::Settled | PreflightCommandPhase::Raw => {
             processor.resume_current_command(command.current());
-            let prefix = match phase {
-                PreflightCommandPhase::Prefixed { global } => Some((global, MeaningFlags::EMPTY)),
-                _ => None,
-            };
             dispatch_main_control_command(
                 processor,
                 command,
@@ -1619,7 +1282,6 @@ pub(super) fn scan_preflight_command(
                 diagnostics,
                 None,
                 true,
-                prefix,
             )
         }
         PreflightCommandPhase::ImmediatePdfRetry(primitive) => {
@@ -1747,7 +1409,6 @@ pub(super) fn scan_step(
         diagnostics,
         None,
         true,
-        None,
     )
 }
 
@@ -2285,7 +1946,6 @@ pub(super) fn dispatch_main_control_command(
     diagnostics: &mut Vec<PendingDiagnostic>,
     alignment: Option<AlignmentIdentity>,
     set_box_allowed: bool,
-    initial_prefix: Option<(bool, MeaningFlags)>,
 ) -> Result<ScannedOperation, ExecError> {
     // TeX82 §1078 uses §404's non-blank, non-relax fetch after every leader
     // payload. Constructed boxes close in a separate replay step, so the first
@@ -2331,7 +1991,6 @@ pub(super) fn dispatch_main_control_command(
         diagnostics,
         alignment,
         set_box_allowed,
-        initial_prefix,
     )
     .map_err(|error| error.capture_command_origin(origin))
 }
@@ -2420,7 +2079,6 @@ pub(super) fn dispatch_main_control_command_inner(
     diagnostics: &mut Vec<PendingDiagnostic>,
     alignment: Option<AlignmentIdentity>,
     set_box_allowed: bool,
-    mut initial_prefix: Option<(bool, MeaningFlags)>,
 ) -> Result<ScannedOperation, ExecError> {
     // TeX82 §1078 fetches the command following a completed leader payload
     // inside `box_end`, before control returns to §1030's `big_switch` or
@@ -2452,13 +2110,8 @@ pub(super) fn dispatch_main_control_command_inner(
     // This loop is that label.
     let mut suppress_left_boundary = false;
     loop {
-        // A prefix the caller's own §1211 loop consumed has already fetched
-        // the current command, which is checked exactly as a command this
-        // loop fetches.
-        let mut prefixed = initial_prefix.is_some();
-        let (mut global, mut flags) = initial_prefix
-            .take()
-            .unwrap_or((false, MeaningFlags::EMPTY));
+        let mut prefixed = false;
+        let (mut global, mut flags) = (false, MeaningFlags::EMPTY);
         loop {
             if prefixed {
                 // §1211's `if cur_cmd<=max_non_prefixed_command then <Discard
@@ -2635,12 +2288,6 @@ pub(super) fn dispatch_main_control_command_inner(
                         }
                         tex_command::DeliveryStatus::PendingExpanded => {
                             unreachable!("alignment delivery commits terminal observations");
-                        }
-                        tex_command::DeliveryStatus::CharacterRun
-                        | tex_command::DeliveryStatus::CharacterRunBoundary => {
-                            unreachable!(
-                                "alignment delivery does not admit main-loop character runs"
-                            );
                         }
                     }
                 }

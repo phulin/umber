@@ -136,7 +136,7 @@ fn validate_long_text(universe: &mut Universe, storage: Storage, text_chars: usi
     assert_eq!(consumer.evidence, expected_text(text_chars, 1));
     let mut destination = None;
     let status = processor
-        .main_loop_source_step_into(&mut destination, &mut consumer)
+        .main_loop_lookahead_into(&mut destination)
         .expect("long text validation EOF");
     assert_eq!(status, DeliveryStatus::End);
     assert!(destination.is_none());

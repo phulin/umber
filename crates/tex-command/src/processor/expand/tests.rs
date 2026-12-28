@@ -12,8 +12,6 @@ mod expressions;
 mod font_and_names;
 #[path = "tests/macro_delivery.rs"]
 mod macro_delivery;
-#[path = "tests/main_loop.rs"]
-mod main_loop;
 #[path = "tests/number_condition.rs"]
 mod number_condition;
 #[path = "tests/pdf_queries.rs"]
@@ -27,11 +25,11 @@ use tex_state::env::AssignmentScope;
 use tex_state::env::banks::IntParam;
 use tex_state::meaning::{ExpandablePrimitive, Meaning, MeaningFlags, MeaningWord};
 use tex_state::scaled::Scaled;
-use tex_state::token::{Catcode, OriginId, Token, TokenWord, TracedTokenWord};
+use tex_state::token::{Catcode, OriginId, Token, TokenWord};
 
 use crate::{
-    CommandDeliveryBoundary, CommandDialect, CommandHostCapabilities, CommandObservation,
-    CommandObserver, CommandProfile, CommandState, InputTransition, RecoveryKind,
+    CommandDeliveryBoundary, CommandHostCapabilities, CommandObservation, CommandObserver,
+    CommandProfile, CommandState, InputTransition, RecoveryKind,
 };
 
 #[derive(Default)]
@@ -40,57 +38,6 @@ struct RecordingObserver(Vec<CommandObservation>);
 impl CommandObserver for RecordingObserver {
     fn committed(&mut self, observation: CommandObservation) {
         self.0.push(observation);
-    }
-}
-
-#[derive(Default)]
-struct RecordingCharacterConsumer {
-    characters: String,
-    origins: Vec<OriginId>,
-    fallback_borrowed: bool,
-    stop_after: Option<usize>,
-}
-
-impl crate::MainCharacterConsumer for RecordingCharacterConsumer {
-    fn admit<'state, 'admission, 'fuel, 'effects, 'run>(
-        &mut self,
-        state: &'state mut tex_state::CommandContext<'admission>,
-        _fuel: &'fuel mut crate::CommandFuel,
-        _diagnostic_effects: &'effects mut tex_state::diagnostic::DiagnosticEffects,
-        input: crate::MainCharacterInput<'run>,
-    ) -> crate::CharacterRunAdmission {
-        match input {
-            crate::MainCharacterInput::Borrowed(run) => {
-                if self.fallback_borrowed {
-                    return crate::CharacterRunAdmission::scalar_fallback();
-                }
-                for (index, &byte) in run.bytes().iter().enumerate() {
-                    if !byte.is_ascii()
-                        || !matches!(
-                            state.catcode(char::from(byte)),
-                            Catcode::Letter | Catcode::Other
-                        )
-                    {
-                        return crate::CharacterRunAdmission::with_fallback(
-                            u32::try_from(index).expect("test source run fits u32"),
-                            false,
-                            crate::CharacterRunFallback::LexicalBoundary,
-                        );
-                    }
-                    self.characters.push(char::from(byte));
-                    self.origins.push(run.origin(index));
-                }
-                crate::CharacterRunAdmission::new(
-                    u32::try_from(run.bytes().len()).expect("test source run fits u32"),
-                    true,
-                )
-            }
-            crate::MainCharacterInput::Scalar { ch, origin } => {
-                self.characters.push(ch);
-                self.origins.push(origin);
-                crate::CharacterRunAdmission::new(1, self.stop_after != Some(self.characters.len()))
-            }
-        }
     }
 }
 

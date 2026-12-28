@@ -394,42 +394,6 @@ impl MainControl {
         }
     }
 
-    /// Opens the next ordinary operation while the surrounding command run
-    /// still owns its single admitted state/page context.
-    pub(super) fn begin_admitted_direct_operation(
-        &mut self,
-        stores: &mut CommandContext<'_>,
-    ) -> DirectOperationMark {
-        DirectOperationMark {
-            state: stores.begin_state_operation(),
-            mode: self.modes.begin_journal(),
-            attempt: self.command.begin_attempt_operation(),
-            active_box_len: self.boxes.active_boxes.len(),
-        }
-    }
-
-    /// Settles an ordinary operation without releasing and reconstructing the
-    /// command context.
-    pub(super) fn commit_admitted_direct_operation(
-        &mut self,
-        stores: &mut CommandContext<'_>,
-        mark: DirectOperationMark,
-    ) {
-        let DirectOperationMark {
-            state,
-            mode,
-            attempt,
-            ..
-        } = mark;
-        stores.commit_state_operation(state);
-        self.modes
-            .commit_journal(mode)
-            .expect("direct operation owns the top mode journal frame");
-        self.command
-            .commit_attempt_operation(attempt)
-            .expect("committed operation owns a valid command-attempt scope");
-    }
-
     /// Settles an ordinary admitted operation and opens the next one in
     /// place. Each journal keeps its current frame when the settled operation
     /// left nothing to discard, so a run of commands that only read input or

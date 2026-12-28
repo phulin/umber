@@ -3,10 +3,7 @@
 mod collect;
 mod consume;
 mod input;
-mod lane;
 mod resident;
-
-pub use lane::LaneCommandSlot;
 
 use consume::ExpansionCandidate;
 
@@ -19,9 +16,7 @@ use crate::input::{InputLevelId, ResidentBoundary};
 use crate::{CommandError, CurrentCommand};
 
 use super::expand_render::format_pdf_date;
-use super::{
-    AlignmentLookahead, CommandProcessor, DeliveryStatus, MainCharacterConsumer, MainCharacterInput,
-};
+use super::{AlignmentLookahead, CommandProcessor, DeliveryStatus};
 
 use crate::observation::{
     CommandDeliveryBoundary, CommandDeliveryRecord, CommandObservation, CommandProvenance,
@@ -274,19 +269,6 @@ impl CommandProcessor<'_, '_> {
     }
 
     #[inline(always)]
-    fn settle_hot_delivery(
-        &mut self,
-        command: &mut HotCommand,
-        literal_catcode: Option<Catcode>,
-    ) -> Result<(), CommandError> {
-        if self.is_observed() {
-            self.settle_hot_delivery_in::<true>(command, literal_catcode)
-        } else {
-            self.settle_hot_delivery_in::<false>(command, literal_catcode)
-        }
-    }
-
-    #[inline(always)]
     fn settle_hot_delivery_in<const OBSERVED: bool>(
         &mut self,
         command: &mut HotCommand,
@@ -523,9 +505,7 @@ impl CommandProcessor<'_, '_> {
             Ok(status) => {
                 if matches!(
                     status,
-                    DeliveryStatus::End
-                        | DeliveryStatus::ReplayCompleted(_)
-                        | DeliveryStatus::CharacterRun
+                    DeliveryStatus::End | DeliveryStatus::ReplayCompleted(_)
                 ) {
                     hot_destination.take();
                 } else {
@@ -677,238 +657,6 @@ impl CommandProcessor<'_, '_> {
         }
     }
 
-    /// Completes a source or synthetic `endv` command after the main-loop
-    /// reader has crossed a cold input boundary. Such a command still needs
-    /// the ordinary delivery settlement, but it never belongs to the warm
-    /// character-run body.
-    #[cold]
-    #[inline(never)]
-    fn finish_main_loop_synthetic(
-        &mut self,
-        command: &mut Option<HotCommand>,
-        literal_catcode: Option<Catcode>,
-        destination: &mut Option<CurrentCommand>,
-    ) -> Result<DeliveryStatus, CommandError> {
-        if let Err(failure) = self.fuel.charge() {
-            self.invalidate_delivery_freshness();
-            return Err(failure);
-        }
-        let mut command = command.take().ok_or_else(CommandError::input_invariant)?;
-        if let Err(failure) = self.settle_hot_delivery(&mut command, literal_catcode) {
-            self.invalidate_delivery_freshness();
-            return Err(failure);
-        }
-        *destination = Some(command.materialize());
-        Ok(DeliveryStatus::CharacterRunBoundary)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn finish_main_cold_transition(
-        &mut self,
-        cold: ResidentColdOutcome,
-        command: &mut Option<HotCommand>,
-        destination: &mut Option<CurrentCommand>,
-    ) -> Result<Option<DeliveryStatus>, CommandError> {
-        match cold {
-            ResidentColdOutcome::Retry => Ok(None),
-            ResidentColdOutcome::Finished(status) => Ok(Some(status)),
-            ResidentColdOutcome::Word(word) => {
-                let literal_catcode = self.write_resident_word(word, command);
-                self.finish_main_loop_synthetic(command, literal_catcode, destination)
-                    .map(Some)
-            }
-        }
-    }
-
-    /// Consumes the direct ordinary-character prefix owned by main control.
-    /// The consumer is mandatory here; no other delivery loop carries it.
-    #[inline(always)]
-    pub(super) fn main_character_run(
-        &mut self,
-        destination: &mut Option<CurrentCommand>,
-        consume: &mut impl MainCharacterConsumer,
-    ) -> Result<DeliveryStatus, CommandError> {
-        debug_assert!(destination.is_none());
-        self.invalidate_delivery_freshness();
-        let mut command = None;
-
-        let mut consumed_characters = false;
-        #[cfg(feature = "profiling")]
-        let mut character_run_count = 0_u32;
-        #[cfg(feature = "profiling")]
-        let mut character_run_kind = None;
-
-        loop {
-            let allows_characters = self.command.delivery_mode.allows_character_run();
-            #[cfg(feature = "profiling")]
-            let raw_kind = match self
-                .command
-                .roots
-                .input
-                .levels
-                .rows
-                .get(self.command.roots.input.levels.top.wrapping_sub(1))
-            {
-                Some(crate::input::InputLevel::Resident(row))
-                    if matches!(
-                        row.storage,
-                        crate::input::ResidentTokenStorage::MacroArgument(_)
-                    ) =>
-                {
-                    crate::fuel::RawDeliveryKind::MacroArgument
-                }
-                _ => crate::fuel::RawDeliveryKind::StoredToken,
-            };
-            let selected = Self::read_resident_run(self.command, |word, origin| {
-                use resident::ResidentAdmission;
-                let Token::Char {
-                    ch,
-                    cat: Catcode::Letter | Catcode::Other,
-                } = word.semantic_token()
-                else {
-                    return ResidentAdmission::Boundary;
-                };
-                if !allows_characters {
-                    return ResidentAdmission::Boundary;
-                }
-                if !self.fuel.try_charge() {
-                    // The boundary's own delivery charge reports exhaustion.
-                    return ResidentAdmission::Boundary;
-                }
-                consumed_characters = true;
-                #[cfg(feature = "profiling")]
-                {
-                    character_run_kind = Some(raw_kind);
-                    character_run_count = character_run_count.saturating_add(1);
-                }
-                let admission = consume.admit(
-                    self.state,
-                    self.fuel,
-                    self.diagnostic_effects,
-                    MainCharacterInput::Scalar { ch, origin },
-                );
-                if admission.continue_run() {
-                    ResidentAdmission::Continue
-                } else {
-                    ResidentAdmission::Stop
-                }
-            });
-            let selected = match selected {
-                std::ops::ControlFlow::Continue(selected) => selected,
-                std::ops::ControlFlow::Break(()) => {
-                    self.invalidate_delivery_freshness();
-                    #[cfg(feature = "profiling")]
-                    if let Some(kind) = character_run_kind.take() {
-                        self.fuel.record_raw_run(false, kind, character_run_count);
-                    }
-                    return Ok(DeliveryStatus::CharacterRun);
-                }
-            };
-            if matches!(selected, ResidentWordRead::NoResident) {
-                if consumed_characters {
-                    self.invalidate_delivery_freshness();
-                    #[cfg(feature = "profiling")]
-                    if let Some(kind) = character_run_kind.take() {
-                        self.fuel.record_raw_run(false, kind, character_run_count);
-                    }
-                    return Ok(DeliveryStatus::CharacterRun);
-                }
-                let cold = self.transition_resident_word(
-                    ResidentWordRead::NoResident,
-                    self.create_source_control_sequences,
-                )?;
-                if let Some(status) =
-                    self.finish_main_cold_transition(cold, &mut command, destination)?
-                {
-                    return Ok(status);
-                }
-
-                continue;
-            }
-
-            if let ResidentWordRead::Source { resident_index } = selected {
-                #[cfg(test)]
-                {
-                    self.command
-                        .roots
-                        .input
-                        .levels
-                        .cursor_mutations
-                        .source_branch_entries = self
-                        .command
-                        .roots
-                        .input
-                        .levels
-                        .cursor_mutations
-                        .source_branch_entries
-                        .saturating_add(1);
-                }
-                if self
-                    .advance_source_character_step(resident_index, consume)?
-                    .is_some()
-                {
-                    // The source cursor and its provenance moved in place;
-                    // no resident command can retain the previous
-                    // freshness proof across this direct admission.
-                    self.invalidate_delivery_freshness();
-                    return Ok(DeliveryStatus::CharacterRun);
-                }
-                let cold = self.transition_resident_word(
-                    ResidentWordRead::Source { resident_index },
-                    self.create_source_control_sequences,
-                )?;
-                if let Some(status) =
-                    self.finish_main_cold_transition(cold, &mut command, destination)?
-                {
-                    return Ok(status);
-                }
-
-                continue;
-            }
-            if !matches!(selected, ResidentWordRead::Word(_)) {
-                if consumed_characters && matches!(selected, ResidentWordRead::Exhausted { .. }) {
-                    self.invalidate_delivery_freshness();
-                    #[cfg(feature = "profiling")]
-                    if let Some(kind) = character_run_kind.take() {
-                        self.fuel.record_raw_run(false, kind, character_run_count);
-                    }
-                    return Ok(DeliveryStatus::CharacterRun);
-                }
-                let cold =
-                    self.transition_resident_word(selected, self.create_source_control_sequences)?;
-                if let Some(status) =
-                    self.finish_main_cold_transition(cold, &mut command, destination)?
-                {
-                    return Ok(status);
-                }
-
-                continue;
-            }
-            let ResidentWordRead::Word(selected) = selected else {
-                unreachable!("input transitions were handled above")
-            };
-            if let Err(failure) = self.fuel.charge() {
-                self.invalidate_delivery_freshness();
-                return Err(failure);
-            }
-            #[cfg(feature = "profiling")]
-            if let Some(kind) = character_run_kind.take() {
-                self.fuel.record_raw_run(false, kind, character_run_count);
-            }
-            let literal_catcode = self.write_resident_word(selected, &mut command);
-            let mut command = command
-                .take()
-                .expect("boundary word initialized its command");
-            if let Err(failure) = self.settle_hot_delivery(&mut command, literal_catcode) {
-                self.invalidate_delivery_freshness();
-                return Err(failure);
-            }
-            *destination = Some(command.materialize());
-            return Ok(DeliveryStatus::CharacterRunBoundary);
-        }
-    }
-
     /// Replay-aware raw delivery is a cold entry for the same raw owner. The
     /// public ordinary wrapper consumes completion statuses; replay callers
     /// keep them visible.
@@ -968,9 +716,6 @@ impl CommandProcessor<'_, '_> {
                 DeliveryStatus::PendingExpanded | DeliveryStatus::AlignmentClosingBrace => {
                     return Ok(DeliveryStatus::Command);
                 }
-                DeliveryStatus::CharacterRun | DeliveryStatus::CharacterRunBoundary => {
-                    unreachable!("protected delivery has no character consumer")
-                }
             }
 
             let command = destination
@@ -997,9 +742,6 @@ impl CommandProcessor<'_, '_> {
                         .take()
                         .ok_or_else(CommandError::input_invariant)?;
                     self.begin_scalar_alignment_v_template(&command)?;
-                }
-                DeliveryStatus::CharacterRun | DeliveryStatus::CharacterRunBoundary => {
-                    unreachable!("protected delivery has no character consumer")
                 }
             }
         }
@@ -1259,9 +1001,6 @@ impl CommandProcessor<'_, '_> {
                     return Ok(DeliveryStatus::Command);
                 }
                 DeliveryStatus::End | DeliveryStatus::Command => return Ok(result),
-                DeliveryStatus::CharacterRun | DeliveryStatus::CharacterRunBoundary => {
-                    unreachable!("expanded delivery does not own a character consumer")
-                }
             }
         }
     }
@@ -1300,9 +1039,6 @@ impl CommandProcessor<'_, '_> {
                     return Ok(DeliveryStatus::Command);
                 }
                 status @ (DeliveryStatus::End | DeliveryStatus::Command) => return Ok(status),
-                DeliveryStatus::CharacterRun | DeliveryStatus::CharacterRunBoundary => {
-                    return Err(CommandError::input_invariant());
-                }
             }
         }
     }
@@ -1527,9 +1263,6 @@ impl CommandProcessor<'_, '_> {
                     // same x-token operation after the continuation retires.
                     pending = None;
                 }
-                DeliveryStatus::CharacterRun | DeliveryStatus::CharacterRunBoundary => {
-                    unreachable!("active-character delivery has no character consumer")
-                }
             }
         }
     }
@@ -1612,9 +1345,6 @@ impl CommandProcessor<'_, '_> {
                         .materialize();
                     self.begin_scalar_alignment_v_template(&command)?;
                     continue;
-                }
-                DeliveryStatus::CharacterRun | DeliveryStatus::CharacterRunBoundary => {
-                    return Err(CommandError::input_invariant());
                 }
             }
             let command = destination
@@ -1731,9 +1461,6 @@ impl CommandProcessor<'_, '_> {
                 DeliveryStatus::End
                 | DeliveryStatus::Command
                 | DeliveryStatus::ReplayCompleted(_) => return Ok(result),
-                DeliveryStatus::CharacterRun | DeliveryStatus::CharacterRunBoundary => {
-                    unreachable!("expanded delivery does not own a character consumer")
-                }
             }
         }
     }
@@ -1790,25 +1517,8 @@ impl CommandProcessor<'_, '_> {
                 | DeliveryStatus::ReplayCompleted(_) => {
                     return Ok(result);
                 }
-                DeliveryStatus::CharacterRun | DeliveryStatus::CharacterRunBoundary => {
-                    unreachable!("main-loop lookahead has no character consumer")
-                }
             }
         }
-    }
-
-    /// Lends one main-control source step to the direct list admission, then
-    /// settles scalar input through the same owner when the borrowed prefix is
-    /// unavailable.  The source row is selected once by `main_character_run`;
-    /// this entry never probes it and re-enters a second delivery loop.
-    pub fn main_loop_source_step_into<C: MainCharacterConsumer>(
-        &mut self,
-        destination: &mut Option<CurrentCommand>,
-        consume: &mut C,
-    ) -> Result<DeliveryStatus, CommandError> {
-        debug_assert!(destination.is_none());
-        debug_assert!(!self.is_observed());
-        self.main_character_run(destination, consume)
     }
 
     #[cold]

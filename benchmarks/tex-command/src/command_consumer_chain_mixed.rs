@@ -14,7 +14,7 @@ use super::fixtures::{
 };
 use super::support::{
     assert_expanded_end, assert_expanded_end_in_processor, assert_main_end_with_processor,
-    combine_hash, prepare_command, record_command, structural_delta, subtract_work,
+    combine_hash, main_step, prepare_command, record_command, structural_delta, subtract_work,
     validate_receipt,
 };
 use super::{ProfileHooks, Receipt, TextConsumer};
@@ -312,18 +312,9 @@ fn mixed_step(
     macro_evidence: &mut Evidence,
     definition_target: tex_state::interner::Symbol,
 ) -> MixedStep {
-    let mut valid = true;
-    let mut destination = None;
-    let status = processor
-        .main_loop_source_step_into(&mut destination, text)
-        .expect("mixed text delivery");
-    valid &= status == DeliveryStatus::CharacterRun && destination.is_none();
+    let mut valid = main_step(processor, text);
 
     let mut destination = None;
-    let status = processor
-        .main_loop_source_step_into(&mut destination, text)
-        .expect("mixed boundary delivery");
-    valid &= status == DeliveryStatus::CharacterRunBoundary && destination.is_some();
     let status = processor
         .preflight_command_into(&mut destination)
         .expect("mixed macro delivery");

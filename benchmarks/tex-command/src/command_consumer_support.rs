@@ -38,11 +38,18 @@ pub(super) fn main_step(
     processor: &mut CommandProcessor<'_, '_>,
     consumer: &mut TextConsumer,
 ) -> bool {
-    let mut destination = None;
-    let status = processor
-        .main_loop_source_step_into(&mut destination, consumer)
-        .expect("main consumer delivery");
-    status == DeliveryStatus::CharacterRun && destination.is_none()
+    let mut valid = true;
+    while consumer.remaining != 0 {
+        let mut destination = None;
+        let status = processor
+            .main_loop_lookahead_into(&mut destination)
+            .expect("main consumer delivery");
+        let Some(command) = destination else {
+            return false;
+        };
+        valid &= status == DeliveryStatus::Command && consumer.absorb_command(&command);
+    }
+    valid
 }
 
 pub(super) fn record_command(
@@ -97,7 +104,7 @@ pub(super) fn assert_main_end(
 pub(super) fn assert_main_end_with_processor(processor: &mut CommandProcessor<'_, '_>) {
     let mut destination = None;
     let status = processor
-        .main_loop_source_step_into(&mut destination, &mut TextConsumer::new(1))
+        .main_loop_lookahead_into(&mut destination)
         .expect("main sentinel delivery");
     assert_eq!(status, DeliveryStatus::End);
     assert!(destination.is_none());

@@ -885,66 +885,6 @@ impl ModeListMutation<'_> {
         true
     }
 
-    /// Admits one borrowed ordinary run directly into the pending vector.
-    ///
-    /// The producer is called once per candidate byte and returns `None` at
-    /// the first semantic boundary. Capacity is reserved immediately before
-    /// the first accepted character, so a rejected prefix leaves the list and
-    /// its journal untouched while a new run avoids the first-character
-    /// growth step.
-    pub(crate) fn append_pending_hchars<F>(
-        &mut self,
-        font: FontId,
-        capacity: usize,
-        mut next: F,
-    ) -> usize
-    where
-        F: FnMut(usize) -> Option<(char, OriginId, Option<tex_fonts::Script>)>,
-    {
-        debug_assert!(capacity != 0);
-        let mut source = None;
-        let mut appended = 0_usize;
-        for index in 0..capacity {
-            let Some((ch, origin, script)) = next(index) else {
-                break;
-            };
-            if appended == 0 {
-                if self.journal_is_active() {
-                    let old = self
-                        .list
-                        .pending_hchars
-                        .as_ref()
-                        .map(journal::PendingHRunProjection::capture);
-                    if let Some(mut journal) = self.list_journal() {
-                        journal.record_pending_projection(old);
-                    }
-                }
-                if let Some(pending) = self.list.pending_hchars.as_mut() {
-                    pending.source.reserve(capacity);
-                } else {
-                    let mut pending_source = self
-                        .scratch
-                        .as_deref_mut()
-                        .expect("pending horizontal runs require the mode scratch owner")
-                        .take_pending_source();
-                    pending_source.reserve(capacity);
-                    source = Some(pending_source);
-                }
-            }
-            if let Some(pending) = self.list.pending_hchars.as_mut() {
-                pending.append_character(font, ch, origin, script);
-            } else {
-                let pending_source = source
-                    .take()
-                    .expect("first pending character owns the reserved source");
-                self.list
-                    .begin_pending_hchars(pending_source, font, ch, origin);
-            }
-            appended += 1;
-        }
-        appended
-    }
-
     pub(crate) fn pending_hchars(&self) -> Option<&PendingHRun> {
         self.list.pending_hchars()
     }

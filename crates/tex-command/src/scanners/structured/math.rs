@@ -223,9 +223,7 @@ impl CommandProcessor<'_, '_> {
             DeliveryStatus::Command
             | DeliveryStatus::PendingExpanded
             | DeliveryStatus::AlignmentClosingBrace => {}
-            DeliveryStatus::AlignmentEndTemplate
-            | DeliveryStatus::CharacterRun
-            | DeliveryStatus::CharacterRunBoundary => {
+            DeliveryStatus::AlignmentEndTemplate => {
                 return Err(CommandError::input_invariant());
             }
             DeliveryStatus::ReplayCompleted(_) => unreachable!(),

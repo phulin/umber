@@ -29,7 +29,7 @@ use tex_state::CommandContext;
 
 use crate::{CommandError, CommandFuel, CommandHostContext, CommandState};
 
-use crate::input::{BorrowedSourceCharacterRun, InputLevel, InputLevelId, input_level_identity};
+use crate::input::{InputLevel, InputLevelId, input_level_identity};
 
 use crate::observation::CommandObserver;
 
@@ -40,7 +40,6 @@ pub use alignment::{
     FinishedAlignmentCell, PreparedAlignmentCellTemplates,
 };
 pub(crate) use alignment::{AlignmentDeliveryAdjustment, AlignmentDeliveryState};
-pub use expand::LaneCommandSlot;
 pub use expand_render::{
     PrintCommand, append_character_command_text, append_command_token_text,
     append_print_cmd_chr_text, append_print_esc_text, character_command_text, command_token_text,
@@ -81,127 +80,10 @@ impl AlignmentLookahead {
 pub enum DeliveryStatus {
     End,
     Command,
-    /// One or more ordinary main-loop characters were consumed directly and
-    /// the input boundary remains for the next delivery episode.
-    CharacterRun,
-    /// A character run was consumed and its first non-character tail is
-    /// resident but has not entered expanded-command classification yet.
-    CharacterRunBoundary,
     PendingExpanded,
     ReplayCompleted(crate::CommandReplayEpisode),
     AlignmentEndTemplate,
     AlignmentClosingBrace,
-}
-
-/// Why a borrowed source suffix stopped before its end.
-///
-/// A lexical boundary belongs to the scalar tokenizer (which handles UTF-8,
-/// superscript reduction, and non-ordinary catcodes). A missing metric is the
-/// existing scalar character fallback after lexical acceptance.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CharacterRunFallback {
-    LexicalBoundary,
-    MissingMetric,
-}
-
-/// Admission result for one borrowed source-character prefix.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CharacterRunAdmission {
-    count: u32,
-    continue_run: bool,
-    fallback: Option<CharacterRunFallback>,
-}
-
-/// One input event presented to main-control character admission.
-///
-/// The source-step owner presents a borrowed physical suffix as one event and
-/// presents exceptional scalar input as individual events. Keeping both in a
-/// single callback means the processor owns one source transaction while the
-/// executor's direct hmode admission remains the only ordinary-run path.
-#[derive(Debug)]
-pub enum MainCharacterInput<'run> {
-    Borrowed(BorrowedSourceCharacterRun<'run>),
-    Scalar {
-        ch: char,
-        origin: tex_state::token::OriginId,
-    },
-}
-
-/// Main-control admission for one source-step event.
-///
-/// Implementations are monomorphized into the command loop. The ordinary
-/// source path invokes [`Self::admit`] once for a borrowed suffix; scalar
-/// fallback invokes it only at the exceptional character boundary.
-pub trait MainCharacterConsumer {
-    fn admit<'state, 'admission, 'fuel, 'effects, 'run>(
-        &mut self,
-        state: &'state mut tex_state::CommandContext<'admission>,
-        fuel: &'fuel mut crate::CommandFuel,
-        diagnostic_effects: &'effects mut tex_state::diagnostic::DiagnosticEffects,
-        input: MainCharacterInput<'run>,
-    ) -> CharacterRunAdmission;
-}
-
-impl CharacterRunAdmission {
-    /// Reports how many borrowed characters were appended and whether the
-    /// next source character may remain on the ordinary run path.
-    #[must_use]
-    pub const fn new(count: u32, continue_run: bool) -> Self {
-        Self {
-            count,
-            continue_run,
-            fallback: None,
-        }
-    }
-
-    /// Builds an admission that stopped at a lexical or metric boundary.
-    #[must_use]
-    pub const fn with_fallback(
-        count: u32,
-        continue_run: bool,
-        fallback: CharacterRunFallback,
-    ) -> Self {
-        Self {
-            count,
-            continue_run,
-            fallback: Some(fallback),
-        }
-    }
-
-    /// Requests the canonical scalar admission for the first character when
-    /// a borrowed prefix cannot admit any character (for example a missing
-    /// metric). This keeps consumer failures distinct from recoverable
-    /// character boundaries.
-    #[must_use]
-    pub const fn scalar_fallback() -> Self {
-        Self::with_fallback(0, false, CharacterRunFallback::MissingMetric)
-    }
-
-    /// Requests the canonical scalar tokenizer for a lexical boundary.
-    #[must_use]
-    pub const fn tokenizer_fallback() -> Self {
-        Self::with_fallback(0, false, CharacterRunFallback::LexicalBoundary)
-    }
-
-    #[must_use]
-    pub const fn count(self) -> u32 {
-        self.count
-    }
-
-    #[must_use]
-    pub const fn continue_run(self) -> bool {
-        self.continue_run
-    }
-
-    #[must_use]
-    pub(crate) const fn needs_scalar_fallback(self) -> bool {
-        matches!(self.fallback, Some(CharacterRunFallback::MissingMetric))
-    }
-
-    #[must_use]
-    pub(crate) const fn needs_tokenizer_fallback(self) -> bool {
-        matches!(self.fallback, Some(CharacterRunFallback::LexicalBoundary))
-    }
 }
 
 pub(crate) use status::{ScannerState, ScannerStatus};
@@ -721,29 +603,6 @@ impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
             || !self.command.semantic_diagnostics.is_empty()
             || !self.diagnostic_effects.is_empty()
             || self.diagnostic_effects.has_first_recoverable()
-    }
-
-    /// Lends the admitted state, the command root, and the diagnostic sink
-    /// to main control's command lane, which applies a settled assignment or
-    /// group transition between two deliveries of this same processor.
-    ///
-    /// Every processor-local fact survives such an application unchanged:
-    /// none caches a meaning, category code, or group level across
-    /// deliveries. The one sampled parameter, `\tracingcommands`, is the
-    /// lane's own eligibility condition, which it re-reads after each
-    /// application.
-    pub fn lane_parts(
-        &mut self,
-    ) -> (
-        &mut CommandContext<'admission>,
-        &mut CommandState,
-        &mut tex_state::diagnostic::DiagnosticEffects,
-    ) {
-        (
-            &mut *self.state,
-            &mut *self.command,
-            &mut *self.diagnostic_effects,
-        )
     }
 
     /// Number of §299 command traces printed during this processor episode.

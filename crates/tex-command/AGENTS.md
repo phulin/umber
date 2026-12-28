@@ -149,27 +149,23 @@ collector (see `src/conditionals.rs`).
   families at exact capacity boundaries and an explicit native-stack scaling tier.
 - `src/processor/expand/tests/resident_runs.rs`: consumer-stop resumption,
   exact fuel-failure prefixes, and one reader selection per resident run.
-- `src/processor/expand/resident.rs`: runs scalar character admission inside one
-  storage selection, returning only boundary words to settlement. Raw delivery
-  uses the same reader with single-word admission. Directly borrows the exposed semantic
-  input frame and advances its existing physical reader. Input frames own
-  reader state across nesting and rollback; delivery has no parallel cached
+- `src/processor/expand/resident.rs`: runs single-word and conditional-skip
+  admission inside one storage selection, directly borrowing the exposed
+  semantic input frame and advancing its existing physical reader. Input frames
+  own reader state across nesting and rollback; delivery has no parallel cached
   storage tag or reader invalidation protocol. Source-token delivery enters
   the normal source reader; only refill, exhaustion, and recovery use cold
   input transitions.
 - `src/processor/expand.rs`: consumer-directed delivery and static primitive
-  dispatch. Raw callers, expansion, collectors, and main-control text share one
-  input/fuel authority; observation specializes at synchronous entry. Final
-  delivery and exceptional settlement materialize commands at their semantic
-  boundary. Macro chains remain iterative; failure unwinds for host replay.
-- `src/processor/expand/lane.rs`: the command lane's expanded delivery,
-  which is main-control preflight that leaves an ordinary command compact in
-  a `LaneCommandSlot` and materializes it only for the admitted run.
-- `src/processor/expand/input.rs`: source reads, borrowed source-character
-  admission, and cold line/retirement/recovery transitions. Reads return token
-  facts without constructing commands or publishing backup authority. Source
-  reads stage a file diagnostic coordinate; settled raw delivery publishes it
-  only when §342 reaches a command exit.
+  dispatch. Raw callers, expansion, and collectors share one input/fuel
+  authority; observation specializes at synchronous entry. Final delivery and
+  exceptional settlement materialize commands at their semantic boundary. Macro
+  chains remain iterative; failure unwinds for host replay.
+- `src/processor/expand/input.rs`: source reads and cold
+  line/retirement/recovery transitions. Reads return token facts without
+  constructing commands or publishing backup authority. Source reads stage a
+  file diagnostic coordinate; settled raw delivery publishes it only when §342
+  reaches a command exit.
 - `src/processor/expand/consume.rs`: one dense meaning resolution, ordinary
   macro activation from invocation facts, and boundary-only materialization.
   One read/interpret loop publishes terminal commands directly. Matching's local

@@ -92,7 +92,6 @@ mod delivery;
 mod discretionary;
 mod executor_facts;
 mod hot_apply;
-mod lane;
 mod resources;
 mod root_source;
 mod settlement;
@@ -1200,30 +1199,6 @@ fn command_processor_with_resource_provider<'episode, 'admission>(
         fuel,
         observer,
         diagnostic_effects,
-    )
-}
-
-/// Borrows the shared interpreter for the unified source-step admission. The
-/// source path uses the same constructor and ownership surface as ordinary
-/// preflight; this name keeps its hot admission call distinct in the source
-/// delivery module without creating an alternate semantic path.
-fn main_source_processor<'episode, 'admission>(
-    command: &'episode mut CommandState,
-    fuel: &'episode mut tex_command::CommandFuel,
-    capabilities: &'episode mut CommandHostCapabilities,
-    host_facts: &'episode mut dyn tex_command::CommandHostFacts,
-    observations: &'episode mut ObservationSlot,
-    diagnostic_effects: &'episode mut DiagnosticEffects,
-    stores: &'episode mut CommandContext<'admission>,
-) -> CommandProcessor<'episode, 'admission> {
-    command_processor(
-        command,
-        fuel,
-        capabilities,
-        host_facts,
-        observations,
-        diagnostic_effects,
-        stores,
     )
 }
 
@@ -6399,7 +6374,6 @@ impl MainControl {
                                             &mut diagnostics,
                                             None,
                                             false,
-                                            None,
                                         )?
                                     }
                                     _ => {

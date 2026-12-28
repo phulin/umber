@@ -79,11 +79,6 @@ impl DeliveryMode {
         self.requires_slow_settlement(false, false)
     }
 
-    #[inline(always)]
-    pub(crate) const fn allows_character_run(self) -> bool {
-        self.0 & (Self::SCANNER | Self::OBSERVING | Self::TRACING) == 0
-    }
-
     pub(crate) const fn scanner_active(self) -> bool {
         self.0 & Self::SCANNER != 0
     }

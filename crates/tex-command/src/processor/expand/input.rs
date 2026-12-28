@@ -4,12 +4,10 @@
 use super::ResidentStorageKind;
 use super::{InputFrameTransition, ReadSite, ResidentColdOutcome, ResidentWord};
 use crate::input::{
-    InputLevel, ResidentBoundary, ResidentSourceAdvance, ResidentSourceCharacterRun,
-    ResidentSourceTop, SourceNameClass,
+    InputLevel, ResidentBoundary, ResidentSourceAdvance, ResidentSourceTop, SourceNameClass,
 };
 use crate::observation::{CommandObservation, InputReason, InputRecord, InputTransition};
 use crate::processor::end_input::{RetirementHandoff, SourceExhaustionStatus};
-use crate::processor::{MainCharacterConsumer, MainCharacterInput};
 use crate::{CommandError, CommandProcessor, DeliveryStatus};
 use tex_state::token::{OriginId, TokenWord};
 
@@ -115,151 +113,6 @@ impl CommandProcessor<'_, '_> {
             ResidentSourceAdvance::Exhausted(identity) => self.transition_input_frame(
                 InputFrameTransition::Boundary(ResidentBoundary::SourceExhausted(identity)),
             ),
-        }
-    }
-
-    /// Performs one source-character step for `main_character_run`.
-    ///
-    /// An eligible physical line lends its retained suffix to `admit` first;
-    /// the executor stops at the first lexical or metric boundary. A lexical
-    /// first byte falls through to the scalar tokenizer without reopening a
-    /// processor or selecting a second top row. Stored source rows and every
-    /// cold/source boundary remain on the scalar transition below.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn advance_source_character_step<C: MainCharacterConsumer>(
-        &mut self,
-        resident_index: usize,
-        consume: &mut C,
-    ) -> Result<Option<u32>, CommandError> {
-        let command_state = &mut *self.command;
-        let state = &mut *self.state;
-        let fuel = &mut *self.fuel;
-        let diagnostic_effects = &mut *self.diagnostic_effects;
-        let InputLevel::Source(source) = &mut command_state.roots.input.levels.rows[resident_index]
-        else {
-            return Err(CommandError::input_invariant());
-        };
-        let slot = command_state
-            .roots
-            .input
-            .levels
-            .source_slots
-            .resident_value_mut(source.slot.0.slot);
-        let mut top = ResidentSourceTop { source, slot };
-        if !command_state.delivery_mode.allows_character_run() {
-            return Ok(None);
-        }
-
-        if let Some(mut run) = top
-            .borrow_character_run()
-            .map_err(|()| CommandError::input_invariant())?
-        {
-            let available = usize::try_from(fuel.remaining()).unwrap_or(usize::MAX);
-            if available == 0 {
-                return Err(fuel.charge().expect_err("zero remaining fuel is exhausted"));
-            }
-            if run.bytes().len() > available {
-                run = run.limit_to(available);
-            }
-            let run_len = run.bytes().len();
-            let admission = consume.admit(
-                state,
-                fuel,
-                diagnostic_effects,
-                MainCharacterInput::Borrowed(run),
-            );
-            let count =
-                usize::try_from(admission.count()).map_err(|_| CommandError::input_invariant())?;
-            if count > run_len {
-                return Err(CommandError::input_invariant());
-            }
-            if count == 0 && admission.needs_scalar_fallback() {
-                // A lexically accepted byte with missing metrics retains the
-                // existing direct scalar fallback. The borrowed path never
-                // reaches this branch for a non-ASCII or non-ordinary byte.
-                let byte = *run
-                    .bytes()
-                    .first()
-                    .ok_or_else(CommandError::input_invariant)?;
-                let ch = char::from(byte);
-                let origin = run.origin(0);
-                fuel.charge()?;
-                let scalar = consume.admit(
-                    state,
-                    fuel,
-                    diagnostic_effects,
-                    MainCharacterInput::Scalar { ch, origin },
-                );
-                if scalar.count() != 1 {
-                    // A scalar admission error is retained by the caller's
-                    // side-channel outcome. Do not move either source cursor
-                    // until the consumer has accepted this byte.
-                    return Ok(Some(0));
-                }
-                top.commit_character_run(1)
-                    .map_err(|()| CommandError::input_invariant())?;
-                if let Some(location) = top.current_diagnostic_location() {
-                    command_state.set_last_diagnostic_location(Some(location));
-                }
-                #[cfg(feature = "profiling")]
-                fuel.record_raw_run(false, crate::fuel::RawDeliveryKind::Source, 1);
-                return Ok(Some(1));
-            }
-            if count == 0 && !admission.needs_tokenizer_fallback() {
-                // A consumer failure is represented by its surrounding
-                // operation error slot. Do not run scalar admission after it:
-                // the source cursor and hmode state must remain owned by this
-                // same source step until that failure settles.
-                return Ok(Some(0));
-            }
-            if count != 0 {
-                let count = u32::try_from(count).map_err(|_| CommandError::input_invariant())?;
-                fuel.charge_run(count)?;
-                top.commit_character_run(usize::try_from(count).expect("u32 fits usize"))
-                    .map_err(|()| CommandError::input_invariant())?;
-                if let Some(location) = top.current_diagnostic_location() {
-                    command_state.set_last_diagnostic_location(Some(location));
-                }
-                #[cfg(feature = "profiling")]
-                fuel.record_raw_run(false, crate::fuel::RawDeliveryKind::Source, count);
-                return Ok(Some(count));
-            }
-        }
-
-        let run = top
-            .advance_character_run(state, |state, ch, origin| {
-                fuel.charge()?;
-                Ok(consume
-                    .admit(
-                        state,
-                        fuel,
-                        diagnostic_effects,
-                        MainCharacterInput::Scalar { ch, origin },
-                    )
-                    .continue_run())
-            })
-            .map_err(|()| CommandError::input_invariant())?;
-        match run {
-            ResidentSourceCharacterRun::Unavailable => Ok(None),
-            ResidentSourceCharacterRun::Consumed { count } => {
-                if let Some(location) = top.current_diagnostic_location() {
-                    command_state.set_last_diagnostic_location(Some(location));
-                }
-                #[cfg(feature = "profiling")]
-                fuel.record_raw_run(false, crate::fuel::RawDeliveryKind::Source, count);
-                Ok(Some(count))
-            }
-            ResidentSourceCharacterRun::Failed { count, error } => {
-                if count != 0 {
-                    if let Some(location) = top.current_diagnostic_location() {
-                        command_state.set_last_diagnostic_location(Some(location));
-                    }
-                    #[cfg(feature = "profiling")]
-                    fuel.record_raw_run(false, crate::fuel::RawDeliveryKind::Source, count);
-                }
-                Err(error)
-            }
         }
     }
 

@@ -308,7 +308,7 @@ fn raw_delivery_handlers_are_private_direct_call_siblings() {
         .split("fn advance_source_token(")
         .nth(1)
         .expect("shared source reader")
-        .split("fn advance_source_character_step")
+        .split("fn finish_resident_eof")
         .next()
         .expect("source reader body");
     assert!(
