@@ -1,7 +1,6 @@
 //! Retained executor generations, session reachability store, and checkpoint keys.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -56,19 +55,11 @@ enum CandidateTransactionOrigin {
     Independent,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum CandidateTransactionPhase {
-    CandidateLive,
-    DestinationAcceptCommitted,
-    DestinationRejectReturned,
-}
-
 #[derive(Clone, Copy)]
 struct CandidateTransactionSlots {
     source: ReachabilityGenerationKey,
     candidate: ReachabilityGenerationKey,
     origin: CandidateTransactionOrigin,
-    phase: CandidateTransactionPhase,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -214,7 +205,6 @@ impl ReachabilityStore {
             source,
             candidate,
             origin,
-            phase: CandidateTransactionPhase::CandidateLive,
         });
         Ok(candidate)
     }
@@ -264,21 +254,18 @@ impl ReachabilityStore {
             .ok_or(ReachabilityStoreError::StaleGeneration)
     }
 
-    fn prepare_candidate_accept(
+    fn accept_candidate(
         &self,
         source_key: ReachabilityGenerationKey,
         candidate_key: ReachabilityGenerationKey,
     ) -> Result<(), ReachabilityStoreError> {
         let mut storage = self.storage.borrow_mut();
-        let mut transaction = storage
+        let transaction = storage
             .candidate_transaction
             .filter(|transaction| {
                 transaction.source == source_key && transaction.candidate == candidate_key
             })
             .ok_or(ReachabilityStoreError::CandidateTransactionMismatch)?;
-        if transaction.phase != CandidateTransactionPhase::CandidateLive {
-            return Err(ReachabilityStoreError::CandidateTransactionMismatch);
-        }
         if transaction.origin == CandidateTransactionOrigin::Forked {
             let [source, candidate] = two_slots_mut(
                 &mut storage.slots,
@@ -295,42 +282,19 @@ impl ReachabilityStore {
                 .ok_or(ReachabilityStoreError::StaleGeneration)?;
             settle_candidate_accept(source, candidate);
         }
-        transaction.phase = CandidateTransactionPhase::DestinationAcceptCommitted;
-        storage.candidate_transaction = Some(transaction);
+        storage.candidate_transaction = None;
         Ok(())
     }
 
-    fn finish_candidate_accept(
+    fn reject_candidate(
         &self,
-        source_key: ReachabilityGenerationKey,
         candidate_key: ReachabilityGenerationKey,
     ) -> Result<(), ReachabilityStoreError> {
         let mut storage = self.storage.borrow_mut();
         let transaction = storage
             .candidate_transaction
-            .filter(|transaction| {
-                transaction.source == source_key && transaction.candidate == candidate_key
-            })
-            .ok_or(ReachabilityStoreError::CandidateTransactionMismatch)?;
-        if transaction.phase != CandidateTransactionPhase::DestinationAcceptCommitted {
-            return Err(ReachabilityStoreError::CandidateTransactionMismatch);
-        }
-        storage.candidate_transaction = None;
-        Ok(())
-    }
-
-    fn prepare_candidate_reject(
-        &self,
-        candidate_key: ReachabilityGenerationKey,
-    ) -> Result<(), ReachabilityStoreError> {
-        let mut storage = self.storage.borrow_mut();
-        let mut transaction = storage
-            .candidate_transaction
             .filter(|transaction| transaction.candidate == candidate_key)
             .ok_or(ReachabilityStoreError::CandidateTransactionMismatch)?;
-        if transaction.phase != CandidateTransactionPhase::CandidateLive {
-            return Err(ReachabilityStoreError::CandidateTransactionMismatch);
-        }
         if transaction.origin == CandidateTransactionOrigin::Forked {
             let [source, candidate] = two_slots_mut(
                 &mut storage.slots,
@@ -347,23 +311,6 @@ impl ReachabilityStore {
                 .ok_or(ReachabilityStoreError::StaleGeneration)?;
             settle_candidate_reject(source, candidate);
         }
-        transaction.phase = CandidateTransactionPhase::DestinationRejectReturned;
-        storage.candidate_transaction = Some(transaction);
-        Ok(())
-    }
-
-    fn finish_candidate_reject(
-        &self,
-        candidate_key: ReachabilityGenerationKey,
-    ) -> Result<(), ReachabilityStoreError> {
-        let mut storage = self.storage.borrow_mut();
-        let transaction = storage
-            .candidate_transaction
-            .filter(|transaction| transaction.candidate == candidate_key)
-            .ok_or(ReachabilityStoreError::CandidateTransactionMismatch)?;
-        if transaction.phase != CandidateTransactionPhase::DestinationRejectReturned {
-            return Err(ReachabilityStoreError::CandidateTransactionMismatch);
-        }
         storage.candidate_transaction = None;
         Ok(())
     }
@@ -371,10 +318,7 @@ impl ReachabilityStore {
     fn drop_generation(&self, key: ReachabilityGenerationKey) {
         let transaction = self.storage.borrow().candidate_transaction;
         if let Some(transaction) = transaction {
-            if transaction.phase == CandidateTransactionPhase::CandidateLive {
-                let _ = self.prepare_candidate_reject(transaction.candidate);
-            }
-            let _ = self.finish_candidate_reject(transaction.candidate);
+            let _ = self.reject_candidate(transaction.candidate);
         }
         let _ = self.take_generation(key);
     }
@@ -395,26 +339,15 @@ fn settle_candidate_accept(
     source: &mut PhysicalEngineGeneration,
     candidate: &mut PhysicalEngineGeneration,
 ) {
-    let deferred_releases = candidate
-        .boundaries
-        .as_mut()
-        .expect("candidate owns its boundary lane")
-        .take_deferred_releases();
     if let Some(mut command) = candidate.command.take() {
         command.accept_checkpoint_candidate();
-        for release in deferred_releases {
-            release.apply_to_command(&mut command, &mut candidate.universe);
-        }
         candidate.command = Some(command);
     } else {
-        let mut control = candidate
+        let control = candidate
             .control
             .take()
             .expect("candidate owns live control or parked command")
             .into_accepted_checkpoint_candidate();
-        for release in deferred_releases {
-            release.apply(&mut control, &mut candidate.universe);
-        }
         candidate.control = Some(control);
     }
     candidate
@@ -434,12 +367,6 @@ fn settle_candidate_reject(
     source: &mut PhysicalEngineGeneration,
     candidate: &mut PhysicalEngineGeneration,
 ) {
-    let deferred_releases = candidate
-        .boundaries
-        .as_mut()
-        .expect("candidate owns its boundary lane")
-        .take_deferred_releases();
-    drop(deferred_releases);
     let command = if let Some(mut command) = candidate.command.take() {
         command.reject_checkpoint_candidate();
         command
@@ -806,16 +733,9 @@ impl RetainedCheckpointStore<'_> {
     ) -> Result<crate::EngineCheckpointRelease, RetainedEngineAccessError> {
         self.boundaries.release_job_start(key)
     }
-
-    #[doc(hidden)]
-    #[must_use]
-    pub fn storage(&self) -> BoundaryLaneStorage {
-        self.boundaries.storage()
-    }
 }
 
-/// Fixed detached evidence stored in the same move-only cell as its optional
-/// restart root.
+/// Fixed detached evidence stored alongside its optional restart root.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RetainedBoundaryEvidence {
     revision: u64,
@@ -892,21 +812,11 @@ impl RetainedBoundaryEvidence {
 }
 
 /// Private owner-relative identity of one named retained checkpoint.
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct RetainedCheckpointKey {
     owner: u64,
-    slot: u32,
-    generation: u32,
     record: u64,
 }
-
-impl PartialEq for RetainedCheckpointKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.owner == other.owner && self.slot == other.slot && self.generation == other.generation
-    }
-}
-
-impl Eq for RetainedCheckpointKey {}
 
 /// Mutation-free retained executor admission failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -941,44 +851,6 @@ impl core::fmt::Display for RetainedEngineForkError {
 }
 
 impl std::error::Error for RetainedEngineForkError {}
-
-/// Scalar evidence that optional named roots were released without touching
-/// immutable rows in their shared generation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CheckpointPruningReceipt {
-    released: usize,
-    retained: usize,
-    slots: usize,
-}
-
-/// Authoritative live/capacity gauges for the reusable retained-boundary row
-/// pool.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct BoundaryLaneStorage {
-    pub live_rows: usize,
-    pub row_capacity: usize,
-    pub live_restart_roots: usize,
-    pub rows_released: u64,
-    pub rows_reused: u64,
-}
-
-impl CheckpointPruningReceipt {
-    #[must_use]
-    pub const fn released(self) -> usize {
-        self.released
-    }
-
-    #[must_use]
-    pub const fn retained(self) -> usize {
-        self.retained
-    }
-
-    /// Physical checkpoint slots retained for exact O(1) reuse.
-    #[must_use]
-    pub const fn slots(self) -> usize {
-        self.slots
-    }
-}
 
 /// Once-only whole-generation retirement receipt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1179,7 +1051,6 @@ impl RetainedEngineGeneration {
                     command,
                     control,
                     ledger,
-                    ..
                 } = physical;
                 universe.with_session_epoch(&epoch, |universe| {
                     operation(AdmittedEngineGeneration {
@@ -1342,8 +1213,7 @@ impl RetainedEngineGeneration {
                     .boundaries
                     .as_ref()
                     .ok_or(RetainedEngineAccessError::StaleAttachment)?;
-                let Some((key, evidence)) = boundaries.latest_restart_at_or_before(position)?
-                else {
+                let Some((key, evidence)) = boundaries.latest_restart_at_or_before(position) else {
                     return Ok(None);
                 };
                 let retention = boundaries.get(&key)?.retention();
@@ -1410,8 +1280,8 @@ impl RetainedEngineGeneration {
                     plan.new_end,
                 )
                 .map_err(|_| RetainedEngineAccessError::StaleCheckpoint)?;
-            let _ = boundaries.rehome_revision_suffix(accepted, &bytes, plan)?;
-            Ok(boundaries.live_roots)
+            boundaries.rehome_revision_suffix(accepted, &bytes, plan)?;
+            Ok(boundaries.live_root_count())
         })?
     }
 
@@ -1427,85 +1297,29 @@ impl RetainedEngineGeneration {
     }
 
     #[doc(hidden)]
-    pub fn prepare_candidate_accept(&mut self, candidate: &mut Self) {
+    pub fn accept_candidate(&mut self, candidate: &mut Self) {
         let source_key = self.key.expect("an accepted generation has a store slot");
         let candidate_key = candidate
             .key
             .expect("a current generation has a store slot");
         assert!(self.store.same_store(&candidate.store));
         self.store
-            .prepare_candidate_accept(source_key, candidate_key)
+            .accept_candidate(source_key, candidate_key)
             .expect("the source and current slots own one candidate transaction");
     }
 
     #[doc(hidden)]
-    pub fn finish_candidate_accept(&mut self, candidate: &mut Self) {
-        let source_key = self.key.expect("an accepted generation has a store slot");
-        let candidate_key = candidate
-            .key
-            .expect("a current generation has a store slot");
-        self.store
-            .finish_candidate_accept(source_key, candidate_key)
-            .expect("destination acceptance waits for source settlement");
-    }
-
-    #[doc(hidden)]
-    pub fn prepare_candidate_reject(&mut self) {
-        let key = self.key.expect("a live candidate has a store slot");
-        if self.store.generation_is_candidate(key) {
-            self.store
-                .prepare_candidate_reject(key)
-                .expect("the current slot owns one candidate transaction");
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn finish_candidate_reject(mut self) {
+    pub fn reject_candidate(mut self) {
         let key = self.key.take().expect("a live candidate rejects once");
         if self.store.generation_is_candidate(key) {
             self.store
-                .finish_candidate_reject(key)
-                .expect("destination rejection waits for source settlement");
+                .reject_candidate(key)
+                .expect("the current slot owns one candidate transaction");
         }
         let _ = self
             .store
             .take_generation(key)
             .expect("the rejected current generation keeps its store slot");
-    }
-
-    /// Mutation-free terminal preflight.
-    pub fn preflight_terminal(
-        &mut self,
-        retained: &[RetainedCheckpointKey],
-    ) -> Result<(), RetainedEngineAccessError> {
-        self.with_admitted(|admitted| {
-            if admitted.control.is_some() {
-                return Err(RetainedEngineAccessError::LiveAttachment);
-            }
-            let boundaries = admitted
-                .boundaries
-                .as_ref()
-                .ok_or(RetainedEngineAccessError::StaleAttachment)?;
-            for key in retained {
-                boundaries.get(key)?;
-            }
-            Ok(())
-        })?
-    }
-
-    /// Drops optional checkpoint roots only after validating the complete
-    /// retained key set.
-    pub fn prune_checkpoints(
-        &mut self,
-        retained: &[RetainedCheckpointKey],
-    ) -> Result<CheckpointPruningReceipt, RetainedEngineAccessError> {
-        self.with_admitted(|admitted| {
-            admitted
-                .boundaries
-                .as_mut()
-                .ok_or(RetainedEngineAccessError::StaleAttachment)?
-                .prune(retained)
-        })?
     }
 
     pub fn preflight_boundary_lane(&mut self) -> Result<(), RetainedEngineAccessError> {
@@ -1516,8 +1330,8 @@ impl RetainedEngineGeneration {
             admitted
                 .boundaries
                 .as_ref()
-                .ok_or(RetainedEngineAccessError::StaleAttachment)?
-                .validate_all()
+                .ok_or(RetainedEngineAccessError::StaleAttachment)?;
+            Ok(())
         })?
     }
 
@@ -1526,7 +1340,7 @@ impl RetainedEngineGeneration {
             admitted
                 .boundaries
                 .as_ref()
-                .map_or(0, |boundaries| boundaries.live_roots)
+                .map_or(0, BoundaryLane::live_root_count)
         })
     }
 
@@ -1554,60 +1368,26 @@ impl Drop for RetainedEngineGeneration {
     }
 }
 
-struct BoundaryCell {
+struct BoundaryEntry {
+    record: u64,
     evidence: RetainedBoundaryEvidence,
     checkpoint: Option<EngineCheckpoint>,
 }
 
-const BOUNDARY_ROWS_PER_PAGE: usize = 16;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct BoundarySlotKey {
-    slot: u32,
-    generation: u32,
-    record: u64,
-}
-
-struct BoundarySlot {
-    generation: u32,
-    cell: Option<BoundaryCell>,
-    free_next: Option<u32>,
-}
-
-impl BoundarySlot {
-    const fn vacant(free_next: Option<u32>) -> Self {
-        Self {
-            generation: 1,
-            cell: None,
-            free_next,
-        }
-    }
-}
-
-struct BoundaryPage {
-    slots: Box<[BoundarySlot]>,
-}
-
 enum BoundaryOwnership {
-    Accepted(VecDeque<BoundarySlotKey>),
+    Accepted(Vec<BoundaryEntry>),
     Forked {
-        prefix: VecDeque<BoundarySlotKey>,
-        detached_prior: VecDeque<BoundarySlotKey>,
-        current: VecDeque<BoundarySlotKey>,
+        prefix: Vec<BoundaryEntry>,
+        detached_prior: Vec<BoundaryEntry>,
+        current: Vec<BoundaryEntry>,
     },
 }
 
 struct BoundaryLane {
     owner: u64,
     next_record: u64,
-    pages: Vec<BoundaryPage>,
-    free_head: Option<u32>,
     ownership: BoundaryOwnership,
-    deferred_releases: Vec<crate::EngineCheckpointRelease>,
     protected_record: Option<u64>,
-    live_roots: usize,
-    rows_released: u64,
-    rows_reused: u64,
 }
 
 impl Default for BoundaryLane {
@@ -1615,19 +1395,29 @@ impl Default for BoundaryLane {
         Self {
             owner: NEXT_BOUNDARY_LANE_OWNER.fetch_add(1, Ordering::Relaxed),
             next_record: 0,
-            pages: Vec::new(),
-            free_head: None,
-            ownership: BoundaryOwnership::Accepted(VecDeque::new()),
-            deferred_releases: Vec::new(),
+            ownership: BoundaryOwnership::Accepted(Vec::new()),
             protected_record: None,
-            live_roots: 0,
-            rows_released: 0,
-            rows_reused: 0,
         }
     }
 }
 
 impl BoundaryLane {
+    fn visible_entries(&self) -> impl Iterator<Item = &BoundaryEntry> {
+        let (first, second): (&[BoundaryEntry], &[BoundaryEntry]) = match &self.ownership {
+            BoundaryOwnership::Accepted(accepted) => (accepted, &[]),
+            BoundaryOwnership::Forked {
+                prefix, current, ..
+            } => (prefix, current),
+        };
+        first.iter().chain(second.iter())
+    }
+
+    fn live_root_count(&self) -> usize {
+        self.visible_entries()
+            .filter(|entry| entry.checkpoint.is_some())
+            .count()
+    }
+
     fn detached_checkpoint_at(
         &self,
         position: usize,
@@ -1637,28 +1427,13 @@ impl BoundaryLane {
         let BoundaryOwnership::Forked { detached_prior, .. } = &self.ownership else {
             return None;
         };
-        detached_prior.iter().find_map(|key| {
-            let row = self.slot_by_index(key.slot);
-            let cell = row
-                .cell
-                .as_ref()
-                .filter(|_| row.generation == key.generation)?;
-            (cell.evidence.position == position
-                && cell.evidence.boundary == boundary
-                && cell.evidence.ordinal == ordinal)
-                .then_some(cell.checkpoint.as_ref())
+        detached_prior.iter().find_map(|entry| {
+            (entry.evidence.position == position
+                && entry.evidence.boundary == boundary
+                && entry.evidence.ordinal == ordinal)
+                .then_some(entry.checkpoint.as_ref())
                 .flatten()
         })
-    }
-
-    fn storage(&self) -> BoundaryLaneStorage {
-        BoundaryLaneStorage {
-            live_rows: self.visible_len(),
-            row_capacity: self.pages.len().saturating_mul(BOUNDARY_ROWS_PER_PAGE),
-            live_restart_roots: self.live_roots,
-            rows_released: self.rows_released,
-            rows_reused: self.rows_reused,
-        }
     }
 
     fn append(
@@ -1666,19 +1441,18 @@ impl BoundaryLane {
         checkpoint: EngineCheckpoint,
         evidence: RetainedBoundaryEvidence,
     ) -> RetainedCheckpointKey {
-        self.append_cell(Some(checkpoint), evidence)
+        self.append_entry(Some(checkpoint), evidence)
     }
 
     fn append_evidence(&mut self, evidence: RetainedBoundaryEvidence) {
-        let _ = self.append_cell(None, evidence);
+        let _ = self.append_entry(None, evidence);
     }
 
-    fn append_cell(
+    fn append_entry(
         &mut self,
         checkpoint: Option<EngineCheckpoint>,
         evidence: RetainedBoundaryEvidence,
     ) -> RetainedCheckpointKey {
-        let has_restart = checkpoint.is_some();
         let protects_job_start = self.protected_record.is_none()
             && checkpoint
                 .as_ref()
@@ -1688,117 +1462,34 @@ impl BoundaryLane {
             .next_record
             .checked_add(1)
             .expect("boundary record identity space exhausted");
-        let key = self.allocate(BoundaryCell {
+        let entry = BoundaryEntry {
+            record,
             evidence,
             checkpoint,
-        });
+        };
         match &mut self.ownership {
-            BoundaryOwnership::Accepted(accepted) => accepted.push_back(key),
-            BoundaryOwnership::Forked { current, .. } => current.push_back(key),
-        }
-        if has_restart {
-            self.live_roots = self.live_roots.saturating_add(1);
+            BoundaryOwnership::Accepted(accepted) => accepted.push(entry),
+            BoundaryOwnership::Forked { current, .. } => current.push(entry),
         }
         if protects_job_start {
             self.protected_record = Some(record);
         }
         RetainedCheckpointKey {
             owner: self.owner,
-            slot: key.slot,
-            generation: key.generation,
             record,
         }
-    }
-
-    fn add_page(&mut self) {
-        let start = self.pages.len().saturating_mul(BOUNDARY_ROWS_PER_PAGE);
-        let mut free = self.free_head;
-        let slots = (0..BOUNDARY_ROWS_PER_PAGE)
-            .map(|offset| {
-                let slot = u32::try_from(start.saturating_add(offset))
-                    .expect("boundary row pool fits u32");
-                let row = BoundarySlot::vacant(free);
-                free = Some(slot);
-                row
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        self.pages.push(BoundaryPage { slots });
-        self.free_head = free;
-    }
-
-    fn allocate(&mut self, cell: BoundaryCell) -> BoundarySlotKey {
-        if self.free_head.is_none() {
-            self.add_page();
-        }
-        let slot = self.free_head.expect("boundary page supplied a free row");
-        let reused = self.slot_by_index(slot).generation != 1;
-        let free_next = self.slot_by_index(slot).free_next;
-        self.free_head = free_next;
-        let generation = {
-            let row = self.slot_by_index_mut(slot);
-            row.free_next = None;
-            row.cell = Some(cell);
-            row.generation
-        };
-        if reused {
-            self.rows_reused = self.rows_reused.saturating_add(1);
-        }
-        BoundarySlotKey {
-            slot,
-            generation,
-            record: self.next_record.saturating_sub(1),
-        }
-    }
-
-    fn slot_by_index(&self, slot: u32) -> &BoundarySlot {
-        let slot = slot as usize;
-        &self.pages[slot / BOUNDARY_ROWS_PER_PAGE].slots[slot % BOUNDARY_ROWS_PER_PAGE]
-    }
-
-    fn slot_by_index_mut(&mut self, slot: u32) -> &mut BoundarySlot {
-        let slot = slot as usize;
-        &mut self.pages[slot / BOUNDARY_ROWS_PER_PAGE].slots[slot % BOUNDARY_ROWS_PER_PAGE]
-    }
-
-    fn raw_key(
-        &self,
-        key: &RetainedCheckpointKey,
-    ) -> Result<BoundarySlotKey, RetainedEngineAccessError> {
-        if key.owner != self.owner {
-            return Err(RetainedEngineAccessError::ForeignGeneration);
-        }
-        Ok(BoundarySlotKey {
-            slot: key.slot,
-            generation: key.generation,
-            record: key.record,
-        })
-    }
-
-    fn cell(
-        &self,
-        key: &RetainedCheckpointKey,
-    ) -> Result<&BoundaryCell, RetainedEngineAccessError> {
-        let raw = self.raw_key(key)?;
-        let row = self
-            .pages
-            .get(raw.slot as usize / BOUNDARY_ROWS_PER_PAGE)
-            .and_then(|page| page.slots.get(raw.slot as usize % BOUNDARY_ROWS_PER_PAGE))
-            .filter(|row| row.generation == raw.generation)
-            .ok_or(RetainedEngineAccessError::StaleCheckpoint)?;
-        row.cell
-            .as_ref()
-            .filter(|_| self.visible_contains(raw))
-            .ok_or(RetainedEngineAccessError::StaleCheckpoint)
     }
 
     fn get(
         &self,
         key: &RetainedCheckpointKey,
     ) -> Result<&EngineCheckpoint, RetainedEngineAccessError> {
-        self.cell(key)?
-            .checkpoint
-            .as_ref()
+        if key.owner != self.owner {
+            return Err(RetainedEngineAccessError::ForeignGeneration);
+        }
+        self.visible_entries()
+            .find(|entry| entry.record == key.record)
+            .and_then(|entry| entry.checkpoint.as_ref())
             .ok_or(RetainedEngineAccessError::StaleCheckpoint)
     }
 
@@ -1810,16 +1501,22 @@ impl BoundaryLane {
         if self.protected_record == Some(key.record) {
             return Err(RetainedEngineAccessError::ProtectedCheckpoint);
         }
-        let raw = self.raw_key(&key)?;
-        if !self.remove_visible(raw) {
-            return Err(RetainedEngineAccessError::StaleCheckpoint);
+        let remove = |lane: &mut Vec<BoundaryEntry>| {
+            lane.iter()
+                .position(|entry| entry.record == key.record)
+                .map(|index| lane.remove(index))
+        };
+        let entry = match &mut self.ownership {
+            BoundaryOwnership::Accepted(accepted) => remove(accepted),
+            BoundaryOwnership::Forked {
+                prefix, current, ..
+            } => remove(prefix).or_else(|| remove(current)),
         }
-        let cell = self.release_slot(raw)?;
-        let removed = cell
+        .ok_or(RetainedEngineAccessError::StaleCheckpoint)?;
+        let removed = entry
             .checkpoint
             .expect("validated boundary row owns its restart root");
-        self.live_roots = self.live_roots.saturating_sub(1);
-        let oldest_retained = self.oldest_live_restart_floor()?;
+        let oldest_retained = self.oldest_live_restart_floor();
         Ok(crate::EngineCheckpointRelease::new(
             removed,
             oldest_retained,
@@ -1834,39 +1531,34 @@ impl BoundaryLane {
         if self.protected_record != Some(key.record) {
             return Err(RetainedEngineAccessError::ProtectedCheckpoint);
         }
-        let raw = self.raw_key(&key)?;
-        let removed = self
-            .slot_by_index_mut(raw.slot)
-            .cell
-            .as_mut()
-            .and_then(|cell| cell.checkpoint.take())
-            .ok_or(RetainedEngineAccessError::StaleCheckpoint)?;
+        let take = |lane: &mut Vec<BoundaryEntry>| {
+            lane.iter_mut()
+                .find(|entry| entry.record == key.record)
+                .and_then(|entry| entry.checkpoint.take())
+        };
+        let removed = match &mut self.ownership {
+            BoundaryOwnership::Accepted(accepted) => take(accepted),
+            BoundaryOwnership::Forked {
+                prefix, current, ..
+            } => take(prefix).or_else(|| take(current)),
+        }
+        .ok_or(RetainedEngineAccessError::StaleCheckpoint)?;
         self.protected_record = None;
-        self.live_roots = self.live_roots.saturating_sub(1);
-        let oldest_retained = self.oldest_live_restart_floor()?;
+        let oldest_retained = self.oldest_live_restart_floor();
         Ok(crate::EngineCheckpointRelease::new(
             removed,
             oldest_retained,
         ))
     }
 
-    fn oldest_live_restart_floor(
-        &self,
-    ) -> Result<Option<crate::checkpoint::CheckpointReleaseFloor>, RetainedEngineAccessError> {
+    fn oldest_live_restart_floor(&self) -> Option<crate::checkpoint::CheckpointReleaseFloor> {
         let protected_job_start = self.protected_record;
-        let mut oldest = None;
-        self.visit_visible(|raw, cell| {
-            if oldest.is_none()
-                && let Some(checkpoint) = cell.checkpoint.as_ref()
-                && (checkpoint.boundary() != crate::EngineBoundary::JobStart
-                    || protected_job_start == Some(raw.record))
-            {
-                oldest = Some(crate::checkpoint::CheckpointReleaseFloor::capture(
-                    checkpoint,
-                ));
-            }
-        })?;
-        Ok(oldest)
+        self.visible_entries().find_map(|entry| {
+            let checkpoint = entry.checkpoint.as_ref()?;
+            (checkpoint.boundary() != crate::EngineBoundary::JobStart
+                || protected_job_start == Some(entry.record))
+            .then(|| crate::checkpoint::CheckpointReleaseFloor::capture(checkpoint))
+        })
     }
 
     fn can_begin(&self, key: &RetainedCheckpointKey) -> bool {
@@ -1877,39 +1569,38 @@ impl BoundaryLane {
         &self,
         selected: Option<(usize, crate::EngineBoundary, u32)>,
     ) -> Result<(RetainedCheckpointKey, RetainedBoundaryEvidence), RetainedEngineAccessError> {
-        let target = selected;
         let mut first_restart = None;
         let mut earlier_restart = None;
         let mut last_restart = None;
         let mut exact_seen = false;
         let mut exact_selection = None;
-        self.visit_visible(|raw, cell| {
-            let Some((position, boundary, ordinal)) = target else {
-                if cell.checkpoint.is_some() {
-                    first_restart.get_or_insert((raw, cell.evidence));
+        for entry in self.visible_entries() {
+            let Some((position, boundary, ordinal)) = selected else {
+                if entry.checkpoint.is_some() {
+                    first_restart.get_or_insert((entry.record, entry.evidence));
                 }
-                return;
+                continue;
             };
-            if cell.evidence.position == position
-                && cell.evidence.boundary == boundary
-                && cell.evidence.ordinal == ordinal
+            if entry.evidence.position == position
+                && entry.evidence.boundary == boundary
+                && entry.evidence.ordinal == ordinal
             {
                 exact_seen = true;
-                exact_selection = cell
+                exact_selection = entry
                     .checkpoint
                     .as_ref()
-                    .map(|_| (raw, cell.evidence))
+                    .map(|_| (entry.record, entry.evidence))
                     .or(last_restart);
             }
-            if cell.checkpoint.is_some() {
-                first_restart.get_or_insert((raw, cell.evidence));
-                if cell.evidence.position < position {
-                    earlier_restart = Some((raw, cell.evidence));
+            if entry.checkpoint.is_some() {
+                first_restart.get_or_insert((entry.record, entry.evidence));
+                if entry.evidence.position < position {
+                    earlier_restart = Some((entry.record, entry.evidence));
                 }
-                last_restart = Some((raw, cell.evidence));
+                last_restart = Some((entry.record, entry.evidence));
             }
-        })?;
-        let (raw, evidence) = if target.is_none() {
+        }
+        let (record, evidence) = if selected.is_none() {
             first_restart
         } else if exact_seen {
             exact_selection
@@ -1917,43 +1608,45 @@ impl BoundaryLane {
             earlier_restart.or(first_restart)
         }
         .ok_or(RetainedEngineAccessError::StaleCheckpoint)?;
-        Ok((self.public_key(raw), evidence))
+        Ok((
+            RetainedCheckpointKey {
+                owner: self.owner,
+                record,
+            },
+            evidence,
+        ))
     }
 
     fn latest_restart_at_or_before(
         &self,
         position: usize,
-    ) -> Result<Option<(RetainedCheckpointKey, RetainedBoundaryEvidence)>, RetainedEngineAccessError>
-    {
+    ) -> Option<(RetainedCheckpointKey, RetainedBoundaryEvidence)> {
         let mut selected = None;
-        self.visit_visible(|raw, cell| {
-            if cell.checkpoint.is_some() && cell.evidence.position <= position {
-                selected = Some((raw, cell.evidence));
+        for entry in self.visible_entries() {
+            if entry.checkpoint.is_some() && entry.evidence.position <= position {
+                selected = Some((entry.record, entry.evidence));
             }
-        })?;
-        Ok(selected.map(|(raw, evidence)| (self.public_key(raw), evidence)))
+        }
+        selected.map(|(record, evidence)| {
+            (
+                RetainedCheckpointKey {
+                    owner: self.owner,
+                    record,
+                },
+                evidence,
+            )
+        })
     }
 
     fn rehome_identical_revision(
         &mut self,
         revision: u64,
     ) -> Result<(), RetainedEngineAccessError> {
-        let keys = match &self.ownership {
-            BoundaryOwnership::Accepted(keys) => keys.iter().copied().collect::<Vec<_>>(),
-            BoundaryOwnership::Forked { .. } => {
-                return Err(RetainedEngineAccessError::LiveAttachment);
-            }
+        let BoundaryOwnership::Accepted(entries) = &mut self.ownership else {
+            return Err(RetainedEngineAccessError::LiveAttachment);
         };
-        for key in keys {
-            let row = self.slot_by_index_mut(key.slot);
-            if row.generation != key.generation {
-                return Err(RetainedEngineAccessError::StaleCheckpoint);
-            }
-            row.cell
-                .as_mut()
-                .ok_or(RetainedEngineAccessError::StaleCheckpoint)?
-                .evidence
-                .revision = revision;
+        for entry in entries {
+            entry.evidence.revision = revision;
         }
         Ok(())
     }
@@ -1970,21 +1663,13 @@ impl BoundaryLane {
             convergence,
             ..
         } = plan;
-        let BoundaryOwnership::Accepted(keys) = &self.ownership else {
+        let BoundaryOwnership::Accepted(entries) = &self.ownership else {
             return Err(RetainedEngineAccessError::LiveAttachment);
         };
         let mut restart_seen = false;
         let mut convergence_seen = false;
-        for key in keys {
-            let row = self.slot_by_index(key.slot);
-            if row.generation != key.generation {
-                return Err(RetainedEngineAccessError::StaleCheckpoint);
-            }
-            let evidence = row
-                .cell
-                .as_ref()
-                .ok_or(RetainedEngineAccessError::StaleCheckpoint)?
-                .evidence;
+        for entry in entries {
+            let evidence = entry.evidence;
             let identity = (evidence.position, evidence.boundary, evidence.ordinal);
             restart_seen |= identity == restart;
             if identity == convergence {
@@ -2011,7 +1696,7 @@ impl BoundaryLane {
         accepted_bytes: &[u8],
         new_bytes: &Arc<[u8]>,
         plan: RetainedEditorRevisionRehomePlan,
-    ) -> Result<bool, RetainedEngineAccessError> {
+    ) -> Result<(), RetainedEngineAccessError> {
         let RetainedEditorRevisionRehomePlan {
             revision,
             old_start,
@@ -2022,282 +1707,115 @@ impl BoundaryLane {
             new_effect_prefix,
             new_artifact_prefix,
         } = plan;
-        let BoundaryOwnership::Accepted(keys) = &mut self.ownership else {
+        let BoundaryOwnership::Accepted(entries) = &mut self.ownership else {
             return Err(RetainedEngineAccessError::LiveAttachment);
         };
-        let mut accepted = std::mem::take(keys);
-        let mut retained = VecDeque::with_capacity(accepted.len());
+        let accepted = std::mem::take(entries);
+        let mut retained = Vec::with_capacity(accepted.len());
         let mut after_restart = false;
         let mut adopting_suffix = false;
         let mut old_effect_prefix = 0;
         let mut old_artifact_prefix = 0;
-        let mut rebound_any = false;
-        while let Some(key) = accepted.pop_front() {
-            let evidence = self
-                .slot_by_index(key.slot)
-                .cell
-                .as_ref()
-                .ok_or(RetainedEngineAccessError::StaleCheckpoint)?
-                .evidence;
-            let identity = (evidence.position, evidence.boundary, evidence.ordinal);
+        for mut entry in accepted {
+            let identity = (
+                entry.evidence.position,
+                entry.evidence.boundary,
+                entry.evidence.ordinal,
+            );
             if identity == convergence {
                 adopting_suffix = true;
-                old_effect_prefix = evidence.effect_prefix;
-                old_artifact_prefix = evidence.artifact_prefix;
+                old_effect_prefix = entry.evidence.effect_prefix;
+                old_artifact_prefix = entry.evidence.artifact_prefix;
             }
             if after_restart && !adopting_suffix {
-                let cell = self.release_slot(key)?;
-                self.live_roots = self
-                    .live_roots
-                    .saturating_sub(usize::from(cell.checkpoint.is_some()));
                 continue;
             }
-            {
-                let row = self.slot_by_index_mut(key.slot);
-                if row.generation != key.generation {
-                    return Err(RetainedEngineAccessError::StaleCheckpoint);
-                }
-                let cell = row
-                    .cell
-                    .as_mut()
-                    .ok_or(RetainedEngineAccessError::StaleCheckpoint)?;
-                cell.evidence.revision = revision;
-                if let Some(checkpoint) = cell.checkpoint.as_mut() {
-                    rebound_any |= checkpoint
-                        .rehome_command_editor_source(
-                            accepted_bytes,
-                            Arc::clone(new_bytes),
-                            old_start,
-                            old_end,
-                            new_end,
-                        )
-                        .map_err(|_| RetainedEngineAccessError::StaleCheckpoint)?;
-                }
-                if adopting_suffix {
-                    cell.evidence.position =
-                        map_revision_offset(cell.evidence.position, old_start, old_end, new_end)
-                            .ok_or(RetainedEngineAccessError::StaleCheckpoint)?;
-                    cell.evidence.effect_prefix = new_effect_prefix.saturating_add(
-                        cell.evidence
-                            .effect_prefix
-                            .saturating_sub(old_effect_prefix),
+            entry.evidence.revision = revision;
+            if let Some(checkpoint) = entry.checkpoint.as_mut() {
+                let _ = checkpoint
+                    .rehome_command_editor_source(
+                        accepted_bytes,
+                        Arc::clone(new_bytes),
+                        old_start,
+                        old_end,
+                        new_end,
+                    )
+                    .map_err(|_| RetainedEngineAccessError::StaleCheckpoint)?;
+            }
+            if adopting_suffix {
+                entry.evidence.position =
+                    map_revision_offset(entry.evidence.position, old_start, old_end, new_end)
+                        .ok_or(RetainedEngineAccessError::StaleCheckpoint)?;
+                entry.evidence.effect_prefix = new_effect_prefix.saturating_add(
+                    entry
+                        .evidence
+                        .effect_prefix
+                        .saturating_sub(old_effect_prefix),
+                );
+                entry.evidence.artifact_prefix = new_artifact_prefix.saturating_add(
+                    entry
+                        .evidence
+                        .artifact_prefix
+                        .saturating_sub(old_artifact_prefix),
+                );
+                if let Some(checkpoint) = entry.checkpoint.as_mut() {
+                    checkpoint.rehome_output_coordinates(
+                        entry.evidence.position,
+                        entry.evidence.effect_prefix,
+                        entry.evidence.artifact_prefix,
                     );
-                    cell.evidence.artifact_prefix = new_artifact_prefix.saturating_add(
-                        cell.evidence
-                            .artifact_prefix
-                            .saturating_sub(old_artifact_prefix),
-                    );
-                    if let Some(checkpoint) = cell.checkpoint.as_mut() {
-                        checkpoint.rehome_output_coordinates(
-                            cell.evidence.position,
-                            cell.evidence.effect_prefix,
-                            cell.evidence.artifact_prefix,
-                        );
-                    }
                 }
             }
-            retained.push_back(key);
+            retained.push(entry);
             after_restart |= identity == restart;
         }
         self.ownership = BoundaryOwnership::Accepted(retained);
-        self.live_roots = self.visible_live_roots();
-        Ok(rebound_any)
-    }
-
-    fn validate_all(&self) -> Result<(), RetainedEngineAccessError> {
-        self.visit_visible(|_, _| {})?;
         Ok(())
     }
 
     fn begin(&mut self, key: &RetainedCheckpointKey) {
-        let raw = self.raw_key(key).expect("prevalidated boundary key owner");
-        let BoundaryOwnership::Accepted(mut accepted) = std::mem::replace(
-            &mut self.ownership,
-            BoundaryOwnership::Accepted(VecDeque::new()),
-        ) else {
+        assert_eq!(key.owner, self.owner, "prevalidated boundary key owner");
+        let BoundaryOwnership::Accepted(mut accepted) =
+            std::mem::replace(&mut self.ownership, BoundaryOwnership::Accepted(Vec::new()))
+        else {
             panic!("boundary lane already owns a candidate fork")
         };
         let selected = accepted
             .iter()
-            .position(|candidate| *candidate == raw)
+            .position(|entry| entry.record == key.record)
             .expect("prevalidated boundary key remains in accepted order");
         let detached_prior = accepted.split_off(selected.saturating_add(1));
         self.ownership = BoundaryOwnership::Forked {
             prefix: accepted,
             detached_prior,
-            current: VecDeque::new(),
+            current: Vec::new(),
         };
-        self.live_roots = self.visible_live_roots();
     }
 
     fn reject(&mut self) {
-        debug_assert!(self.deferred_releases.is_empty());
         let BoundaryOwnership::Forked {
             mut prefix,
             mut detached_prior,
-            current,
-        } = std::mem::replace(
-            &mut self.ownership,
-            BoundaryOwnership::Accepted(VecDeque::new()),
-        )
+            current: _,
+        } = std::mem::replace(&mut self.ownership, BoundaryOwnership::Accepted(Vec::new()))
         else {
             panic!("boundary rejection requires a candidate fork")
         };
-        self.release_slots(current);
         prefix.append(&mut detached_prior);
         self.ownership = BoundaryOwnership::Accepted(prefix);
-        self.live_roots = self.visible_live_roots();
     }
 
     fn accept(&mut self) {
-        debug_assert!(self.deferred_releases.is_empty());
         let BoundaryOwnership::Forked {
             mut prefix,
-            detached_prior,
+            detached_prior: _,
             mut current,
-        } = std::mem::replace(
-            &mut self.ownership,
-            BoundaryOwnership::Accepted(VecDeque::new()),
-        )
+        } = std::mem::replace(&mut self.ownership, BoundaryOwnership::Accepted(Vec::new()))
         else {
             panic!("boundary acceptance requires a candidate fork")
         };
-        self.release_slots(detached_prior);
         prefix.append(&mut current);
         self.ownership = BoundaryOwnership::Accepted(prefix);
-        self.live_roots = self.visible_live_roots();
-    }
-
-    fn prune(
-        &mut self,
-        retained: &[RetainedCheckpointKey],
-    ) -> Result<CheckpointPruningReceipt, RetainedEngineAccessError> {
-        for key in retained {
-            self.get(key)?;
-        }
-        Ok(CheckpointPruningReceipt {
-            released: 0,
-            retained: self.live_roots,
-            slots: self.visible_len(),
-        })
-    }
-
-    fn public_key(&self, raw: BoundarySlotKey) -> RetainedCheckpointKey {
-        RetainedCheckpointKey {
-            owner: self.owner,
-            slot: raw.slot,
-            generation: raw.generation,
-            record: raw.record,
-        }
-    }
-
-    fn visible_contains(&self, key: BoundarySlotKey) -> bool {
-        match &self.ownership {
-            BoundaryOwnership::Accepted(accepted) => accepted.contains(&key),
-            BoundaryOwnership::Forked {
-                prefix, current, ..
-            } => prefix.contains(&key) || current.contains(&key),
-        }
-    }
-
-    fn remove_visible(&mut self, key: BoundarySlotKey) -> bool {
-        let remove = |lane: &mut VecDeque<BoundarySlotKey>| {
-            lane.iter()
-                .position(|candidate| *candidate == key)
-                .and_then(|position| lane.remove(position))
-                .is_some()
-        };
-        match &mut self.ownership {
-            BoundaryOwnership::Accepted(accepted) => remove(accepted),
-            BoundaryOwnership::Forked {
-                prefix, current, ..
-            } => remove(prefix) || remove(current),
-        }
-    }
-
-    fn release_slot(
-        &mut self,
-        key: BoundarySlotKey,
-    ) -> Result<BoundaryCell, RetainedEngineAccessError> {
-        let free_head = self.free_head;
-        let row = self.slot_by_index_mut(key.slot);
-        if row.generation != key.generation {
-            return Err(RetainedEngineAccessError::StaleCheckpoint);
-        }
-        let cell = row
-            .cell
-            .take()
-            .ok_or(RetainedEngineAccessError::StaleCheckpoint)?;
-        row.generation = row.generation.wrapping_add(1).max(1);
-        row.free_next = free_head;
-        self.free_head = Some(key.slot);
-        self.rows_released = self.rows_released.saturating_add(1);
-        Ok(cell)
-    }
-
-    fn release_slots(&mut self, mut keys: VecDeque<BoundarySlotKey>) {
-        while let Some(key) = keys.pop_front() {
-            drop(
-                self.release_slot(key)
-                    .expect("owned boundary suffix contains live rows"),
-            );
-        }
-    }
-
-    fn visit_visible(
-        &self,
-        mut visit: impl FnMut(BoundarySlotKey, &BoundaryCell),
-    ) -> Result<(), RetainedEngineAccessError> {
-        let mut visit_lane = |lane: &VecDeque<BoundarySlotKey>| {
-            for key in lane {
-                let row = self.slot_by_index(key.slot);
-                let cell = row
-                    .cell
-                    .as_ref()
-                    .filter(|_| row.generation == key.generation)
-                    .ok_or(RetainedEngineAccessError::StaleCheckpoint)?;
-                visit(*key, cell);
-            }
-            Ok(())
-        };
-        match &self.ownership {
-            BoundaryOwnership::Accepted(accepted) => visit_lane(accepted),
-            BoundaryOwnership::Forked {
-                prefix, current, ..
-            } => {
-                visit_lane(prefix)?;
-                visit_lane(current)
-            }
-        }
-    }
-
-    fn visit_visible_cells(
-        &self,
-        mut visit: impl FnMut(&BoundaryCell),
-    ) -> Result<(), RetainedEngineAccessError> {
-        self.visit_visible(|_, cell| visit(cell))
-    }
-
-    fn visible_len(&self) -> usize {
-        match &self.ownership {
-            BoundaryOwnership::Accepted(accepted) => accepted.len(),
-            BoundaryOwnership::Forked {
-                prefix, current, ..
-            } => prefix.len().saturating_add(current.len()),
-        }
-    }
-
-    fn visible_live_roots(&self) -> usize {
-        let mut roots = 0_usize;
-        self.visit_visible_cells(|cell| {
-            roots = roots.saturating_add(usize::from(cell.checkpoint.is_some()));
-        })
-        .expect("boundary ownership contains only live rows");
-        roots
-    }
-
-    fn take_deferred_releases(&mut self) -> Vec<crate::EngineCheckpointRelease> {
-        std::mem::take(&mut self.deferred_releases)
     }
 }
 
@@ -2396,7 +1914,7 @@ mod tests {
             .command_context()
             .expect("command context")
             .count(0)
-            .expect("restored count");
+            .expect("count");
         admitted
             .universe()
             .assign_count(0, replacement, AssignmentScope::Global)
@@ -2558,8 +2076,7 @@ mod tests {
             .with_admitted(|admitted| consume_fork(admitted, 52, true))
             .expect("candidate admission");
         assert_eq!(before, 41);
-        accepted.prepare_candidate_accept(&mut accepted_candidate);
-        accepted.finish_candidate_accept(&mut accepted_candidate);
+        accepted.accept_candidate(&mut accepted_candidate);
         accepted.retire().expect("old prior retires");
         assert!(!accepted_witness.is_live());
         assert_eq!(
@@ -2695,8 +2212,7 @@ mod tests {
             crate::StepResult::Progress(crate::MainControlStep::End)
         );
 
-        accepted.prepare_candidate_accept(&mut current);
-        accepted.finish_candidate_accept(&mut current);
+        accepted.accept_candidate(&mut current);
         accepted.retire().expect("accept current generation");
         assert_eq!(
             current.with_admitted(read_count),
@@ -2836,7 +2352,7 @@ mod tests {
     }
 
     #[test]
-    fn boundary_lane_reuses_rows_and_indexes_evidence_only_fallbacks() {
+    fn boundary_lane_indexes_evidence_only_fallbacks_and_settles_forks() {
         crate::test_harness::with_nonstop_universe(|universe| {
             let mut command = CommandState::default();
             let mut modes = crate::ModeNest::new();
@@ -2853,7 +2369,6 @@ mod tests {
                 job,
                 RetainedBoundaryEvidence::new(1, 0, crate::EngineBoundary::JobStart, 0, 0, 0, None),
             );
-            let job_slot = (job.owner, job.slot, job.generation);
 
             for ordinal in 1..=128 {
                 lane.append_evidence(RetainedBoundaryEvidence::new(
@@ -2866,7 +2381,7 @@ mod tests {
                     None,
                 ));
             }
-            assert_eq!(lane.visible_len(), 129);
+            assert_eq!(lane.visible_entries().count(), 129);
             let (fallback, evidence) = lane
                 .select(Some((1, crate::EngineBoundary::OuterParagraphEnd, 128)))
                 .expect("completion evidence falls back to its restart");
@@ -2897,10 +2412,9 @@ mod tests {
                 ),
             );
             lane.accept();
-            assert_eq!((job.owner, job.slot, job.generation), job_slot);
             assert!(lane.get(&job).is_ok());
             assert!(lane.get(&replacement).is_ok());
-            assert_eq!(lane.visible_len(), 2);
+            assert_eq!(lane.visible_entries().count(), 2);
 
             lane.begin(&job);
             lane.append_evidence(RetainedBoundaryEvidence::new(
@@ -2915,69 +2429,7 @@ mod tests {
             lane.reject();
             assert!(lane.get(&job).is_ok());
             assert!(lane.get(&replacement).is_ok());
-            assert_eq!(lane.visible_len(), 2);
-            assert_eq!(lane.rows_released, 129);
-            assert!(lane.pages.len() <= 9, "fixed row pages plateau and recycle");
-        });
-    }
-
-    #[test]
-    fn boundary_release_plateaus_over_thousands_of_named_boundaries() {
-        crate::test_harness::with_nonstop_universe(|universe| {
-            let mut control = crate::MainControl::tex82_initex(universe);
-            let mut lane = BoundaryLane::default();
-            let job = control
-                .capture_job_start_checkpoint(universe, crate::ExecutionBudgetCounters::default())
-                .expect("job-start checkpoint");
-            let _job = lane.append(
-                job,
-                RetainedBoundaryEvidence::new(1, 0, crate::EngineBoundary::JobStart, 0, 0, 0, None),
-            );
-            let mut previous = None;
-            let mut stale = None;
-            for ordinal in 0..4_096_u32 {
-                let checkpoint = control
-                    .capture_checkpoint(
-                        crate::EngineBoundary::OuterParagraphEnd,
-                        universe,
-                        crate::ExecutionBudgetCounters::default(),
-                    )
-                    .expect("quiescent paragraph checkpoint");
-                let current = lane.append(
-                    checkpoint,
-                    RetainedBoundaryEvidence::new(
-                        1,
-                        ordinal as usize + 1,
-                        crate::EngineBoundary::OuterParagraphEnd,
-                        ordinal,
-                        0,
-                        0,
-                        None,
-                    ),
-                );
-                if let Some(previous) = previous.replace(current) {
-                    stale = Some(RetainedCheckpointKey {
-                        owner: previous.owner,
-                        slot: previous.slot,
-                        generation: previous.generation,
-                        record: previous.record,
-                    });
-                    lane.release_key(previous)
-                        .expect("oldest ordinary boundary releases")
-                        .apply(&mut control, universe);
-                }
-            }
-
-            let storage = lane.storage();
-            assert_eq!(storage.live_rows, 2);
-            assert_eq!(storage.live_restart_roots, 2);
-            assert_eq!(storage.row_capacity, BOUNDARY_ROWS_PER_PAGE);
-            assert!(storage.rows_released >= 4_095);
-            assert!(storage.rows_reused >= 4_094);
-            assert!(matches!(
-                lane.get(stale.as_ref().expect("at least one released key")),
-                Err(RetainedEngineAccessError::StaleCheckpoint)
-            ));
+            assert_eq!(lane.visible_entries().count(), 2);
         });
     }
 }

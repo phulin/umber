@@ -91,10 +91,10 @@ pub use mode::{
 };
 pub use paragraph_end::cached_pretolerance_plan;
 pub use retained_generation::{
-    AdmittedEngineGeneration, BoundaryLaneStorage, CheckpointPruningReceipt, ReachabilityStore,
-    RetainedBoundaryEvidence, RetainedBoundaryFork, RetainedCheckpointKey, RetainedCheckpointStore,
-    RetainedEditorRevisionRehome, RetainedEditorRevisionRehomePlan, RetainedEngineAccessError,
-    RetainedEngineForkError, RetainedEngineGeneration, RetainedEngineRetirement,
+    AdmittedEngineGeneration, ReachabilityStore, RetainedBoundaryEvidence, RetainedBoundaryFork,
+    RetainedCheckpointKey, RetainedCheckpointStore, RetainedEditorRevisionRehome,
+    RetainedEditorRevisionRehomePlan, RetainedEngineAccessError, RetainedEngineForkError,
+    RetainedEngineGeneration, RetainedEngineRetirement,
 };
 pub use retained_resource::{ResourceHost, ResourceHostProvider, ResourceWorld};
 pub use session_api::{

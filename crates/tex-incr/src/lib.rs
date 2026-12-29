@@ -1054,11 +1054,10 @@ impl OwnedCandidateGeneration {
     }
 
     fn reject(&mut self) {
-        let Some(mut generation) = self.generation.take() else {
+        let Some(generation) = self.generation.take() else {
             return;
         };
-        generation.prepare_candidate_reject();
-        generation.finish_candidate_reject();
+        generation.reject_candidate();
     }
 }
 
@@ -3288,10 +3287,7 @@ impl Session {
                 prepared.accept_control();
                 previous
                     .generation
-                    .prepare_candidate_accept(prepared.generation_mut());
-                previous
-                    .generation
-                    .finish_candidate_accept(prepared.generation_mut());
+                    .accept_candidate(prepared.generation_mut());
                 let generation = prepared.into_generation();
                 previous
                     .generation
