@@ -528,8 +528,7 @@ pub(in crate::main_control) fn scan(
                 ColdOperation::InputStream {
                     request: processor
                         .scan_input_stream_request(primitive, global)
-                        .map_err(command_error)?
-                        .into(),
+                        .map_err(command_error)?,
                     resource: None,
                 }
             )

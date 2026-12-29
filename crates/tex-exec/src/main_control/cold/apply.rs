@@ -1708,14 +1708,15 @@ pub(in crate::main_control) fn apply(
             resource: _,
         } => {
             match request {
-                RootedInputStreamRequest::Open { .. } | RootedInputStreamRequest::Close { .. } => {
+                tex_command::InputStreamRequest::Open { .. }
+                | tex_command::InputStreamRequest::Close { .. } => {
                     unreachable!("input open/close executes at the MainControl outer barrier")
                 }
                 // TeX82 §482 has already collected the list inside the
                 // command core, which also reported §1225's missing-`to`
                 // recovery at the point tex.web reports it; the definition is
                 // all that is left.
-                RootedInputStreamRequest::Read {
+                tex_command::InputStreamRequest::Read {
                     target,
                     global,
                     definition,
@@ -1726,8 +1727,7 @@ pub(in crate::main_control) fn apply(
                     // [17.687-750] traces the same pre/post eqtb write as a
                     // `\def`, immediately after collection and before the
                     // next command is fetched.
-                    let observed =
-                        ObservationValue::Tokens(observed_read_body(definition.prepared(), stores));
+                    let observed = ObservationValue::Tokens(observed_read_body(definition, stores));
                     let record = MutationRecord {
                         target: MutationTarget::Meaning,
                         key: ObservationValue::Name(stores.resolve(*target).to_owned()),
@@ -1748,7 +1748,7 @@ pub(in crate::main_control) fn apply(
                                             *target,
                                             tex_state::meaning::ResolvedMeaning::Macro {
                                                 flags: MeaningFlags::EMPTY,
-                                                definition: definition.take_prepared(),
+                                                definition: *definition,
                                             },
                                             assignment_scope(*global),
                                         )

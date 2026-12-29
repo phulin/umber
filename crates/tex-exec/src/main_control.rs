@@ -1508,9 +1508,9 @@ impl MainControl {
         result
     }
 
-    fn local_glue_pointer_reassigned<T, D>(
+    fn local_glue_pointer_reassigned<T>(
         context: &CommandContext<'_>,
-        scanned: &ColdOperation<T, D>,
+        scanned: &ColdOperation<T>,
         skip_pointer_sources: &[GluePointerSource],
         muskip_pointer_sources: &[GluePointerSource],
     ) -> bool {
@@ -1573,9 +1573,9 @@ impl MainControl {
         canonical_source == Some(*source_identity)
     }
 
-    fn etex_redundant_local_glue_assignment<T, D>(
+    fn etex_redundant_local_glue_assignment<T>(
         context: &CommandContext<'_>,
-        scanned: &ColdOperation<T, D>,
+        scanned: &ColdOperation<T>,
         skip_pointer_sources: &[GluePointerSource],
         muskip_pointer_sources: &[GluePointerSource],
     ) -> bool {
@@ -2311,9 +2311,9 @@ impl MainControl {
     /// admission closes. The rule is stated here once: three drivers
     /// used to spell it out inline, and a rule spelled three times is a rule
     /// two of them can be missing.
-    fn suspend_main_control_parking<T, D>(
+    fn suspend_main_control_parking<T>(
         &mut self,
-        scanned: &ColdOperation<T, D>,
+        scanned: &ColdOperation<T>,
     ) -> MainControlParking {
         let parking = MainControlParking {
             character: match scanned {
@@ -2595,7 +2595,7 @@ impl MainControl {
                 resource_provider,
             ),
             ColdOperation::InputStream { request, resource } => match request {
-                RootedInputStreamRequest::Open {
+                tex_command::InputStreamRequest::Open {
                     stream, file_name, ..
                 } => {
                     let slot = replay_stream_slot(*stream);
@@ -2627,11 +2627,11 @@ impl MainControl {
                     }
                     Ok(ReplayStep::Continue)
                 }
-                RootedInputStreamRequest::Close { stream, .. } => {
+                tex_command::InputStreamRequest::Close { stream, .. } => {
                     stores.world_mut().close_in(replay_stream_slot(*stream));
                     Ok(ReplayStep::Continue)
                 }
-                RootedInputStreamRequest::Read { .. } => {
+                tex_command::InputStreamRequest::Read { .. } => {
                     return None;
                 }
             },

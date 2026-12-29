@@ -98,10 +98,8 @@ pub enum InputStreamRequest {
         /// Effective TeX82 §1214 scope selected by `prefixed_command`
         /// before §1225 enters `read_toks`.
         global: bool,
-        /// The parameterless macro definition is the sole mutable attempt
-        /// root. Its replacement slice supplies read observation after
-        /// publication; no duplicate durable token list is created.
-        definition: AttemptDefinitionId,
+        /// The parameterless macro definition built directly in `DefinitionArena`.
+        definition: tex_state::DefinitionRef,
     },
 }
 

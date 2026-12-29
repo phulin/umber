@@ -116,7 +116,7 @@ impl MainControl {
         };
         stores.poison_dependency_region(TrackedRegionBarrier::UnsupportedHostCapability);
         let resolved_source = match request {
-            RootedInputStreamRequest::Open { file_name, .. } => {
+            tex_command::InputStreamRequest::Open { file_name, .. } => {
                 // tex.web §1275: `if cur_ext="" then cur_ext:=".tex";
                 // pack_cur_name`. The packed name is what is opened, so it is
                 // written back into the request rather than recomputed.
@@ -179,7 +179,8 @@ impl MainControl {
                     }
                 }
             }
-            RootedInputStreamRequest::Close { .. } | RootedInputStreamRequest::Read { .. } => None,
+            tex_command::InputStreamRequest::Close { .. }
+            | tex_command::InputStreamRequest::Read { .. } => None,
         };
         *resource = resolved_source;
         Ok(())

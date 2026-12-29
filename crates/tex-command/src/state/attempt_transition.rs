@@ -63,16 +63,6 @@ impl CommandState {
         }
     }
 
-    pub(crate) fn validate_attempt_scope_retirement(
-        &self,
-        scope: &crate::attempt::OwnedAttemptScope,
-    ) -> Result<(), crate::AttemptError> {
-        if self.active_attempt_operation.is_none() {
-            return Err(crate::AttemptError::InvalidCoordinate);
-        }
-        self.attempt.validate_child_retirement(scope)
-    }
-
     pub(crate) fn discard_attempt_scope_suffix(
         &mut self,
         scope: crate::attempt::OwnedAttemptScope,

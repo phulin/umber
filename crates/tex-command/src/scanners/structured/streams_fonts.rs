@@ -66,8 +66,12 @@ impl CommandProcessor<'_, '_> {
                 // §482's `read_toks(n,r)` on the spot. The collector needs
                 // live input levels, category codes, `align_state`, and
                 // `scanner_status`, all of which are the command core's.
-                let definition =
-                    self.read_toks(stream, target, primitive == UnexpandablePrimitive::ReadLine)?;
+                let definition = self.read_toks(
+                    stream,
+                    target,
+                    primitive == UnexpandablePrimitive::ReadLine,
+                    read_global,
+                )?;
                 Ok(InputStreamRequest::Read {
                     stream,
                     target,

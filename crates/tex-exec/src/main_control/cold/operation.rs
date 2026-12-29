@@ -199,27 +199,6 @@ pub(in crate::main_control) enum RootedPdfNavigationRequest<T> {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::main_control) enum RootedInputStreamRequest<D = (), S = Symbol> {
-    Open {
-        stream: i32,
-        scanned: i32,
-        recovered: bool,
-        file_name: tex_command::ScannedFileName,
-    },
-    Close {
-        stream: i32,
-        scanned: i32,
-        recovered: bool,
-    },
-    Read {
-        stream: i32,
-        target: S,
-        global: bool,
-        definition: D,
-    },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::main_control) enum RootedImmediateExtension<T> {
     Continue,
     PdfExtensionInDviMode(UnexpandablePrimitive),
@@ -432,44 +411,6 @@ impl From<tex_command::PdfNavigationRequest> for RootedPdfNavigationRequest<Oper
     }
 }
 
-impl From<tex_command::InputStreamRequest> for RootedInputStreamRequest<OperationDefinitionRoot> {
-    fn from(request: tex_command::InputStreamRequest) -> Self {
-        match request {
-            tex_command::InputStreamRequest::Open {
-                stream,
-                scanned,
-                recovered,
-                file_name,
-            } => Self::Open {
-                stream,
-                scanned,
-                recovered,
-                file_name,
-            },
-            tex_command::InputStreamRequest::Close {
-                stream,
-                scanned,
-                recovered,
-            } => Self::Close {
-                stream,
-                scanned,
-                recovered,
-            },
-            tex_command::InputStreamRequest::Read {
-                stream,
-                target,
-                global,
-                definition,
-            } => Self::Read {
-                stream,
-                target,
-                global,
-                definition: definition.into(),
-            },
-        }
-    }
-}
-
 impl From<tex_command::ImmediateExtension> for RootedImmediateExtension<OperationTokenRoot> {
     fn from(request: tex_command::ImmediateExtension) -> Self {
         match request {
@@ -551,61 +492,8 @@ impl From<tex_command::AttemptTokenListId> for OperationTokenRoot {
     }
 }
 
-/// One definition root promoted in place with its enclosing operation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::main_control) enum OperationDefinitionRoot {
-    Attempt(tex_command::AttemptDefinitionId),
-    Prepared(Option<tex_state::DefinitionRef>),
-}
-
-impl OperationDefinitionRoot {
-    pub(in crate::main_control) const fn attempt(id: tex_command::AttemptDefinitionId) -> Self {
-        Self::Attempt(id)
-    }
-
-    fn attempt_id(&self) -> Result<tex_command::AttemptDefinitionId, ColdPreparationError> {
-        match self {
-            Self::Attempt(id) => Ok(*id),
-            Self::Prepared(_) => Err(ColdPreparationError::ReceiptRemainder),
-        }
-    }
-
-    pub(in crate::main_control) fn prepared(&self) -> &tex_state::DefinitionRef {
-        match self {
-            Self::Prepared(Some(id)) => id,
-            Self::Attempt(_) | Self::Prepared(None) => {
-                panic!("cold operation definition root is not prepared")
-            }
-        }
-    }
-
-    pub(in crate::main_control) fn take_prepared(&mut self) -> tex_state::DefinitionRef {
-        match self {
-            Self::Prepared(id) => id
-                .take()
-                .expect("prepared cold operation definition root is consumed once"),
-            Self::Attempt(_) => panic!("cold operation definition root is not prepared"),
-        }
-    }
-
-    fn prepare(&mut self, id: tex_state::DefinitionRef) -> Result<(), ColdPreparationError> {
-        if !matches!(self, Self::Attempt(_)) {
-            return Err(ColdPreparationError::ReceiptRemainder);
-        }
-        *self = Self::Prepared(Some(id));
-        Ok(())
-    }
-}
-
-impl From<tex_command::AttemptDefinitionId> for OperationDefinitionRoot {
-    fn from(value: tex_command::AttemptDefinitionId) -> Self {
-        Self::attempt(value)
-    }
-}
-
 #[derive(Clone)]
-pub(in crate::main_control) enum ColdOperation<T = OperationTokenRoot, D = OperationDefinitionRoot>
-{
+pub(in crate::main_control) enum ColdOperation<T = OperationTokenRoot> {
     Continue,
     Relax,
     MacroDefinition {
@@ -966,7 +854,7 @@ pub(in crate::main_control) enum ColdOperation<T = OperationTokenRoot, D = Opera
         global: bool,
     },
     InputStream {
-        request: RootedInputStreamRequest<D>,
+        request: tex_command::InputStreamRequest,
         resource: Option<SourceRegistration>,
     },
     PdfXImage {
@@ -1562,57 +1450,23 @@ impl tex_command::AttemptPromotionDestination for ColdOperationPromotion<'_> {
     }
 
     fn definition_root_count(&self) -> usize {
-        match &*self.operation {
-            ColdOperation::InputStream {
-                request: RootedInputStreamRequest::Read { definition, .. },
-                ..
-            } => usize::from(definition.attempt_id().is_ok()),
-            _ => 0,
-        }
+        0
     }
 
-    fn definition_root(&self, index: usize) -> tex_command::AttemptDefinitionId {
-        assert_eq!(index, 0, "cold operation owns at most one definition root");
-        match &*self.operation {
-            ColdOperation::InputStream {
-                request: RootedInputStreamRequest::Read { definition, .. },
-                ..
-            } => definition
-                .attempt_id()
-                .expect("promotion definition remains attempt-owned through preflight"),
-            _ => panic!("promotion definition index is inside the resident root count"),
-        }
+    fn definition_root(&self, _index: usize) -> tex_command::AttemptDefinitionId {
+        unreachable!("cold operations no longer carry attempt-owned definitions")
     }
 
     fn next_definition_root(&self) -> tex_command::AttemptDefinitionId {
-        match &*self.operation {
-            ColdOperation::InputStream {
-                request: RootedInputStreamRequest::Read { definition, .. },
-                ..
-            } => definition
-                .attempt_id()
-                .expect("a preflighted definition root remains to settle"),
-            _ => panic!("a preflighted definition root remains to settle"),
-        }
+        unreachable!("cold operations no longer carry attempt-owned definitions")
     }
 
     fn settle_definition_root(
         &mut self,
-        source: tex_command::AttemptDefinitionId,
-        definition: tex_state::DefinitionRef,
+        _source: tex_command::AttemptDefinitionId,
+        _definition: tex_state::DefinitionRef,
     ) {
-        let mut definition = Some(definition);
-        self.operation.visit_definition_roots_mut(&mut |root| {
-            if matches!(root.attempt_id(), Ok(candidate) if candidate == source) {
-                root.prepare(
-                    definition
-                        .take()
-                        .expect("one resident definition field owns the promoted id"),
-                )
-                .expect("preflighted definition root is settled exactly once");
-            }
-        });
-        debug_assert!(definition.is_none());
+        unreachable!("cold operations no longer carry attempt-owned definitions")
     }
 }
 
@@ -1731,16 +1585,6 @@ impl ColdOperation {
                 visit_immediate_extension_roots_mut(request, visit);
             }
             _ => {}
-        }
-    }
-
-    fn visit_definition_roots_mut(&mut self, visit: &mut impl FnMut(&mut OperationDefinitionRoot)) {
-        if let Self::InputStream {
-            request: RootedInputStreamRequest::Read { definition, .. },
-            ..
-        } = self
-        {
-            visit(definition);
         }
     }
 }

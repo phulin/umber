@@ -11,7 +11,7 @@
 use tex_state::interner::Symbol;
 use tex_state::token::{Catcode, TokenWord, TracedTokenWord};
 
-use crate::attempt::{AttemptDefinitionId, AttemptTokenBufferId, AttemptTokenListId};
+use crate::attempt::{AttemptTokenBufferId, AttemptTokenListId};
 use crate::command::HotCommand;
 use crate::input::ReplayInputBuilderId;
 
@@ -125,9 +125,6 @@ pub(crate) enum TokenCollectorDestination {
     Definition {
         definition: tex_state::DefinitionBuildKey,
     },
-    AttemptDefinition {
-        definition: AttemptDefinitionId,
-    },
     /// Final generation-owned storage for a standalone escaping inserted list.
     ReplayInput {
         builder: ReplayInputBuilderId,
@@ -204,13 +201,6 @@ impl TokenCollector {
         self.prepare_destination(TokenCollectorDestination::Definition { definition })
     }
 
-    pub(crate) fn prepare_attempt_definition(
-        &mut self,
-        definition: AttemptDefinitionId,
-    ) -> Result<(), ()> {
-        self.prepare_destination(TokenCollectorDestination::AttemptDefinition { definition })
-    }
-
     pub(crate) fn prepare_replay_input(
         &mut self,
         builder: ReplayInputBuilderId,
@@ -274,6 +264,10 @@ impl TokenCollector {
         Ok(())
     }
 
+    pub(crate) fn definition_writer(&self) -> Option<&tex_state::DefinitionBuildWriter> {
+        self.definition_writer.as_ref()
+    }
+
     pub(crate) fn definition_writer_mut(
         &mut self,
     ) -> Option<&mut tex_state::DefinitionBuildWriter> {
@@ -307,8 +301,7 @@ impl TokenCollector {
                 observed_source, ..
             } => observed_source.take(),
             TokenCollectorDestination::TokenBuffers { .. }
-            | TokenCollectorDestination::Definition { .. }
-            | TokenCollectorDestination::AttemptDefinition { .. } => None,
+            | TokenCollectorDestination::Definition { .. } => None,
         }
     }
 

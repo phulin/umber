@@ -1890,6 +1890,18 @@ impl DefinitionBuildWriter {
         self.build.origin = origin;
     }
 
+    #[must_use]
+    pub fn replacement_words(&self) -> Vec<TokenWord> {
+        let start = self
+            .build
+            .mark
+            .word_head
+            .saturating_add(self.build.parameter_len);
+        (start..self.next_word)
+            .filter_map(|index| self.owner.word(index))
+            .collect()
+    }
+
     #[inline(always)]
     fn write_word(&mut self, word: TokenWord) -> Result<(), DefinitionBuildError> {
         let next_word = self

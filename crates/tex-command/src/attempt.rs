@@ -128,6 +128,7 @@ attempt_id!(AttemptDefinitionId);
 attempt_id!(AttemptTokenBufferId);
 
 attempt_id_constructor!(AttemptTokenListId);
+#[cfg(test)]
 attempt_id_constructor!(AttemptDefinitionId);
 attempt_id_constructor!(AttemptTokenBufferId);
 
@@ -405,10 +406,6 @@ pub(crate) struct AttemptArena {
     token_lists: Vec<AttemptRow<AttemptTokenStorage>>,
     definitions: Vec<AttemptRow<AttemptDefinition>>,
     recycled_definition_builders: Vec<DefinitionBuilder>,
-    #[cfg(test)]
-    fail_next_definition_builder_allocation: bool,
-    #[cfg(test)]
-    fail_next_definition_finalization: bool,
     token_lane: TokenLane,
     token_buffers: Vec<AttemptRow<AttemptTokenBuffer>>,
 }
@@ -427,10 +424,6 @@ impl Default for AttemptArena {
             token_lists: Vec::new(),
             definitions: Vec::new(),
             recycled_definition_builders: Vec::new(),
-            #[cfg(test)]
-            fail_next_definition_builder_allocation: false,
-            #[cfg(test)]
-            fail_next_definition_finalization: false,
             token_lane: TokenLane::default(),
             token_buffers: Vec::new(),
         }
@@ -761,6 +754,7 @@ impl AttemptArena {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn allocate_definition_builder(
         &mut self,
     ) -> Result<AttemptDefinitionId, AttemptError> {
@@ -768,10 +762,6 @@ impl AttemptArena {
         let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
             tex_state::measurement::HotCoreAllocationOwner::AttemptScratch,
         );
-        #[cfg(test)]
-        if core::mem::take(&mut self.fail_next_definition_builder_allocation) {
-            return Err(AttemptError::AllocationFailed);
-        }
         let id = AttemptDefinitionId::new(self.key, self.definitions.len())?;
         self.definitions
             .try_reserve(1)
@@ -799,6 +789,7 @@ impl AttemptArena {
             .ok_or(AttemptError::InvalidCoordinate)
     }
 
+    #[cfg(test)]
     fn definition_builder_mut(
         &mut self,
         id: AttemptDefinitionId,
@@ -811,6 +802,7 @@ impl AttemptArena {
             .ok_or(AttemptError::InvalidCoordinate)
     }
 
+    #[cfg(test)]
     pub(crate) fn push_definition_parameter(
         &mut self,
         id: AttemptDefinitionId,
@@ -824,6 +816,7 @@ impl AttemptArena {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_definition_parameters(
         &mut self,
         id: AttemptDefinitionId,
@@ -832,6 +825,7 @@ impl AttemptArena {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn push_definition_replacement(
         &mut self,
         id: AttemptDefinitionId,
@@ -845,40 +839,13 @@ impl AttemptArena {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_definition(
         &mut self,
         id: AttemptDefinitionId,
     ) -> Result<(), AttemptError> {
-        #[cfg(test)]
-        if core::mem::take(&mut self.fail_next_definition_finalization) {
-            return Err(AttemptError::AllocationFailed);
-        }
         self.definition_builder_mut(id)?.seal()?;
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn inject_definition_builder_allocation_failure(&mut self) {
-        self.fail_next_definition_builder_allocation = true;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn inject_definition_finalization_failure(&mut self) {
-        self.fail_next_definition_finalization = true;
-    }
-
-    pub(crate) fn definition_parameter_words(
-        &self,
-        id: AttemptDefinitionId,
-    ) -> Result<&[TokenWord], AttemptError> {
-        Ok(self.definition_builder(id)?.parameter_text())
-    }
-
-    pub(crate) fn definition_replacement_words(
-        &self,
-        id: AttemptDefinitionId,
-    ) -> Result<&[TokenWord], AttemptError> {
-        Ok(self.definition_builder(id)?.replacement_text())
     }
 
     /// Allocates one mutable scanner buffer owned by this attempt.
