@@ -38,30 +38,19 @@ collector (see `src/conditionals.rs`).
 
 - `Cargo.toml`: dependency-light crate manifest and boundary-test support.
 - `src/lib.rs`: intentionally small public facade and private module tree.
-- `src/execution_scratch.rs`: current-generation reusable execution scratch.
-  Argument admission validates the pending macro frame and its next fixed slot
-  once, then mints the writer's exact fixed-block append position, provenance-
-  run boundary, delimiter rollback coordinates, brace depth, and first-scan
-  facts. Each accepted delivery writes its packed word at that resident
-  position, classifies its literal catcode once into a compact open, close, or
-  neither brace delta for both first-scan and depth settlement, and advances
-  those scalars exactly once without another frame/slot lookup or processor
-  forwarding helper. Inside an already-balanced argument group, ordinary
-  unobserved macro-body and argument input lends one physical/provenance span
-  directly to that writer and settles its literal prefix with one input/fuel
-  advance; control sequences, active characters, parameters, braces,
-  alignment tabs, observation, and storage boundaries return to scalar
-  delivery. Publication validates the frame once
-  and installs the already-written span and facts directly in the slot;
-  delimiter-prefix holdback retains the first classification until commit.
-  Sealing changes only the frame role; retirement
-  truncates to its absolute mark and returns suffix chunks to a reusable high
-  water. A pending child can inherit a retiring parent's earlier reclaim mark,
-  and its unpublished suffix may rebase only after the last active ancestor
-  retires. Activations never own a heap buffer or arena scope. `scan_toks`
-  owners and definition writers are call-local synchronous state; a resource
-  miss unwinds them and the host replays a full checkpoint. Only semantic
-  input/replay stacks and bounded expression storage remain in engine state.
+- `src/execution_scratch.rs`: reusable command execution scratch backed by a
+  single `Vec<TracedTokenWord>`, a LIFO `Vec<MacroFrame>` stack, at most one
+  pending child `MacroFrame`, and a bounded expression stack. Argument
+  writers append traced words directly into the shared vector, track brace
+  depth, first-scan facts, and delimiter holdback locally, and publish ranges
+  into the pending frame. Retirement truncates back to the frame's reclaim
+  mark once no pending child sits above it (a retiring parent transfers its
+  earlier reclaim mark to an active pending child). `PlainRunSink`,
+  `DefinitionReplacementSink`, `CsnameNameSink`, and `ArgumentRunAdmission`
+  batch plain resident runs directly into sinks without per-word command
+  materialization. `scan_toks` owners and definition writers are call-local
+  synchronous state; a resource miss unwinds them and the host replays a full
+  checkpoint.
 - `src/scanner_kernel.rs`: stack-local synchronous scanner cursor shared by
   macro arguments and `scan_toks`. It keeps brace and first-token facts beside
   the caller-owned output sink and settles already-admitted plain input runs
