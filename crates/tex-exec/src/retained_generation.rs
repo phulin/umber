@@ -516,11 +516,8 @@ impl AttachedCheckpointControl<'_> {
         self.restore();
     }
 
-    /// Consumes a rooted live episode into the production aggregate
-    /// settlement shape.
-    pub fn prepare_live_settlement(
-        mut self,
-    ) -> Result<crate::PreparedCheckpointControl, RetainedEngineAccessError> {
+    /// Consumes a rooted live episode into the parked command shape.
+    pub fn prepare_live_settlement(mut self) -> Result<(), RetainedEngineAccessError> {
         if self.command.is_some() {
             return Err(RetainedEngineAccessError::LiveAttachment);
         }
@@ -532,9 +529,8 @@ impl AttachedCheckpointControl<'_> {
             .control
             .take()
             .expect("the attached episode owns main control");
-        let (command, prepared) = control.into_checkpoint_candidate_parts();
-        *self.command = Some(command);
-        Ok(prepared)
+        *self.command = Some(control.into_parked_command());
+        Ok(())
     }
 
     /// Consumes an independently materialized JobStart episode into its
@@ -547,7 +543,7 @@ impl AttachedCheckpointControl<'_> {
             .control
             .take()
             .expect("the attached episode owns main control");
-        *self.command = Some(control.into_independent_parked_command());
+        *self.command = Some(control.into_parked_command());
         Ok(())
     }
 
@@ -667,18 +663,16 @@ impl AdmittedEngineGeneration<'_> {
         })
     }
 
-    /// Parks the sole quiescent command owner while returning the mode
-    /// settlement receipt to the caller.
+    /// Parks the sole quiescent command owner.
     pub fn prepare_checkpoint_control(
         &mut self,
         control: crate::MainControl,
-    ) -> Result<crate::PreparedCheckpointControl, RetainedEngineAccessError> {
+    ) -> Result<(), RetainedEngineAccessError> {
         if self.command.is_some() {
             return Err(RetainedEngineAccessError::LiveAttachment);
         }
-        let (command, prepared) = control.into_checkpoint_candidate_parts();
-        *self.command = Some(command);
-        Ok(prepared)
+        *self.command = Some(control.into_parked_command());
+        Ok(())
     }
 }
 
@@ -1866,8 +1860,7 @@ mod tests {
         };
         admitted
             .prepare_checkpoint_control(control)
-            .expect("cold command owner parks")
-            .accept();
+            .expect("cold command owner parks");
         admitted.retain_checkpoint(checkpoint)
     }
 
@@ -1896,8 +1889,7 @@ mod tests {
         };
         admitted
             .prepare_checkpoint_control(control)
-            .expect("cold command owner parks")
-            .accept();
+            .expect("cold command owner parks");
         admitted.retain_checkpoint(checkpoint)
     }
 
@@ -1926,14 +1918,10 @@ mod tests {
                 crate::ExecutionBudgetCounters::default(),
             )
             .expect("candidate checkpoint");
-        let prepared = admitted
+        admitted
             .prepare_checkpoint_control(control)
             .expect("candidate command owner parks");
-        if accept_modes {
-            prepared.accept();
-        } else {
-            prepared.reject();
-        }
+        let _ = accept_modes;
         (before, admitted.retain_checkpoint(checkpoint))
     }
 
@@ -1967,8 +1955,7 @@ mod tests {
             .expect("resource checkpoint");
         admitted
             .prepare_checkpoint_control(control)
-            .expect("resource command owner parks")
-            .accept();
+            .expect("resource command owner parks");
         admitted.retain_checkpoint(checkpoint)
     }
 
@@ -2001,8 +1988,7 @@ mod tests {
         control.cancel_external_attempt_for_checkpoint_settlement(admitted.universe());
         admitted
             .prepare_checkpoint_control(control)
-            .expect("invalidated control settles before replay")
-            .accept();
+            .expect("invalidated control settles before replay");
         checkpoint
     }
 
@@ -2131,8 +2117,7 @@ mod tests {
                     .expect("loaded format checkpoint");
                 admitted
                     .prepare_checkpoint_control(control)
-                    .expect("loaded command owner parks")
-                    .accept();
+                    .expect("loaded command owner parks");
                 admitted.retain_checkpoint(checkpoint)
             })
             .expect("format checkpoint admission");
@@ -2202,8 +2187,7 @@ mod tests {
                 let result = result.expect("fulfilled resource input reaches terminal step");
                 admitted
                     .prepare_checkpoint_control(control)
-                    .expect("replayed control parks")
-                    .accept();
+                    .expect("replayed control parks");
                 result
             })
             .expect("full-checkpoint replay admission");

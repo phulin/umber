@@ -20,8 +20,23 @@ thread_local! {
     static MODE_IDENTITY_CAPTURE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-mod journal;
-pub(crate) use journal::Cursor as ModeJournalCursor;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ModeJournalCursor {
+    generation: u64,
+    frame_id: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ModeJournalError {
+    NotInnermost,
+    WrongGeneration,
+}
+
+struct ModeJournalFrame {
+    generation: u64,
+    frame_id: u64,
+    saved: Option<Vec<ModeLevelSummary>>,
+}
 
 /// TeX's sentinel depth used before any vertical-list box has established a baseline.
 pub const IGNORE_DEPTH: Scaled = Scaled::from_raw(-65_536_000);
@@ -137,7 +152,6 @@ impl ModeNest {
 pub struct ModeList {
     nodes: PageListId,
     active: PageMaterialActiveListBuilder,
-    align_state: Option<AlignState>,
     incomplete_fraction: Option<IncompleteFraction>,
     display_interrupt: Option<DisplayInterrupt>,
     display_eq_no: Option<DisplayEqNo>,
@@ -159,7 +173,6 @@ impl ModeList {
         Self {
             nodes: self.nodes.clone(),
             active: PageMaterialActiveListBuilder::vacant(),
-            align_state: self.align_state.clone(),
             incomplete_fraction: self.incomplete_fraction.clone(),
             display_interrupt: self.display_interrupt.clone(),
             display_eq_no: self.display_eq_no.clone(),
@@ -200,7 +213,6 @@ impl core::fmt::Debug for ModeList {
 impl PartialEq for ModeList {
     fn eq(&self, other: &Self) -> bool {
         self.nodes == other.nodes
-            && self.align_state == other.align_state
             && self.incomplete_fraction == other.incomplete_fraction
             && self.display_interrupt == other.display_interrupt
             && self.display_eq_no == other.display_eq_no
@@ -218,34 +230,10 @@ impl PartialEq for ModeList {
 }
 
 impl ModeList {
-    fn has_node_roots(&self) -> bool {
-        !self.nodes.is_empty()
-            || self
-                .incomplete_fraction
-                .as_ref()
-                .is_some_and(|fraction| !fraction.numerator.is_empty())
-            || self
-                .display_interrupt
-                .as_ref()
-                .and_then(|interrupt| interrupt.prototype.as_ref())
-                .is_some_and(|prototype| {
-                    !prototype.children.is_empty()
-                        || prototype
-                            .diagnostic_children
-                            .as_ref()
-                            .is_some_and(|children| !children.is_empty())
-                })
-            || self
-                .display_eq_no
-                .as_ref()
-                .is_some_and(|eqno| !eqno.display.is_empty())
-    }
-
     fn is_checkpoint_rootless(&self) -> bool {
         self.nodes.is_empty()
             && self.active.is_vacant()
             && self.pending_hchars.is_none()
-            && self.align_state.is_none()
             && self.incomplete_fraction.is_none()
             && self.display_interrupt.is_none()
             && self.display_eq_no.is_none()
@@ -524,27 +512,6 @@ impl ModeList {
     }
 
     #[must_use]
-    pub fn align_state(&self) -> Option<&AlignState> {
-        self.align_state.as_ref()
-    }
-
-    pub fn set_align_state(&mut self, state: AlignState) {
-        self.align_state = Some(state);
-    }
-
-    pub fn with_align_state_mut<R>(
-        &mut self,
-        mutate: impl for<'a> FnOnce(&'a mut AlignState) -> R,
-    ) -> Option<R> {
-        let state = self.align_state.as_mut()?;
-        Some(mutate(state))
-    }
-
-    pub fn take_align_state(&mut self) -> Option<AlignState> {
-        self.align_state.take()
-    }
-
-    #[must_use]
     pub fn incomplete_fraction(&self) -> Option<&IncompleteFraction> {
         self.incomplete_fraction.as_ref()
     }
@@ -606,63 +573,18 @@ impl ModeList {
     }
 }
 
-/// A typed, short-lived write capability for one mode list.
+/// Mutable handle to one mode list together with optional horizontal-mode
+/// scratch storage.
 ///
-/// The capability deliberately does not implement `DerefMut` or expose its
-/// backing list. Operations either consume/replace owned values or execute a
-/// higher-ranked closure whose mutable borrow cannot escape.
-enum ModeListBorrow<'a> {
-    Direct(&'a mut ModeList),
-}
-
-impl std::ops::Deref for ModeListBorrow<'_> {
-    type Target = ModeList;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Direct(list) => list,
-        }
-    }
-}
-
-impl std::ops::DerefMut for ModeListBorrow<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        match self {
-            Self::Direct(list) => list,
-        }
-    }
-}
-
-enum ModeListJournalBorrow<'a> {
-    None,
-    Journaled {
-        journal: &'a mut journal::ModeJournal,
-        index: usize,
-    },
-}
-
+/// Any active mode-journal frame snapshots `ModeNest` lazily when this handle
+/// is acquired, so every mutation below applies directly to `ModeList`.
 pub(crate) struct ModeListMutation<'a> {
-    list: ModeListBorrow<'a>,
-    journal: ModeListJournalBorrow<'a>,
+    list: &'a mut ModeList,
     scratch: Option<&'a mut HorizontalModeScratch>,
 }
 
 impl ModeListMutation<'_> {
-    fn journal_is_active(&self) -> bool {
-        match &self.journal {
-            ModeListJournalBorrow::None => false,
-            ModeListJournalBorrow::Journaled { journal, .. } => journal.has_active_frame(),
-        }
-    }
-    fn list_journal(&mut self) -> Option<journal::ListJournal<'_>> {
-        match &mut self.journal {
-            ModeListJournalBorrow::None => None,
-            ModeListJournalBorrow::Journaled { journal, index } => journal.list(*index),
-        }
-    }
-
     pub(crate) fn push(&mut self, stores: &mut CommandContext<'_>, node: Node) {
-        self.record_nodes();
         self.list.push(stores, node);
     }
 
@@ -671,7 +593,6 @@ impl ModeListMutation<'_> {
         stores: &mut CommandContext<'_>,
         initialize: impl FnOnce(tex_state::NodeDestination<'_>),
     ) {
-        self.record_nodes();
         self.list.construct(stores, initialize);
     }
 
@@ -684,7 +605,6 @@ impl ModeListMutation<'_> {
         stores: &mut CommandContext<'_>,
         nodes: impl IntoIterator<Item = Node>,
     ) {
-        self.record_nodes();
         self.list.append(stores, nodes);
     }
 
@@ -701,8 +621,7 @@ impl ModeListMutation<'_> {
             &mut PageMaterialActiveListBuilder,
         ) -> Result<(), ExecError>,
     ) -> Result<(), ExecError> {
-        self.record_nodes();
-        let ModeListBorrow::Direct(list) = &mut self.list;
+        let list = &mut *self.list;
         let pending = list
             .pending_hchars
             .as_ref()
@@ -730,17 +649,14 @@ impl ModeListMutation<'_> {
     }
 
     pub(crate) fn take_nodes(&mut self) -> PageListId {
-        self.record_nodes();
         self.list.take_nodes()
     }
 
     pub(crate) fn append_list(&mut self, stores: &mut CommandContext<'_>, nodes: PageListId) {
-        self.record_nodes();
         self.list.append_list(stores, nodes);
     }
 
     pub(crate) fn pop_last_node(&mut self, stores: &mut CommandContext<'_>) -> Option<Node> {
-        self.record_nodes();
         self.list.pop_last_node(stores)
     }
 
@@ -749,7 +665,6 @@ impl ModeListMutation<'_> {
         stores: &mut CommandContext<'_>,
         range: std::ops::RangeInclusive<usize>,
     ) -> PageListId {
-        self.record_nodes();
         self.list.remove_node_range(stores, range)
     }
 
@@ -759,7 +674,6 @@ impl ModeListMutation<'_> {
         index: usize,
         mutate: impl for<'a> FnOnce(&'a mut Node) -> R,
     ) -> Option<R> {
-        self.record_node(index);
         self.list.with_node_mut(stores, index, mutate)
     }
 
@@ -768,9 +682,6 @@ impl ModeListMutation<'_> {
         stores: &mut CommandContext<'_>,
         mutate: impl for<'a> FnOnce(&'a mut Node) -> R,
     ) -> Option<R> {
-        if let Some(index) = self.list.nodes.len().checked_sub(1) {
-            self.record_node(index);
-        }
         self.list.with_last_node_mut(stores, mutate)
     }
 
@@ -780,7 +691,6 @@ impl ModeListMutation<'_> {
         stores: &mut CommandContext<'_>,
         mutate: impl for<'a> FnOnce(&'a mut Vec<Node>) -> R,
     ) -> R {
-        self.record_nodes();
         self.list.with_reconstitution_target(stores, mutate)
     }
 
@@ -793,24 +703,11 @@ impl ModeListMutation<'_> {
         second: Option<Node>,
         third: Option<Node>,
     ) {
-        if insertion.is_some() {
-            self.record_nodes();
-        }
         self.list
             .push_reconstituted(stores, insertion, first, second, third);
     }
 
     pub(crate) fn begin_pending_hchars(&mut self, font: FontId, ch: char, origin: OriginId) {
-        if self.journal_is_active() {
-            let old = self
-                .list
-                .pending_hchars
-                .as_ref()
-                .map(journal::PendingHRunProjection::capture);
-            if let Some(mut journal) = self.list_journal() {
-                journal.record_pending_projection(old);
-            }
-        }
         let scratch = self
             .scratch
             .as_deref_mut()
@@ -819,46 +716,15 @@ impl ModeListMutation<'_> {
         self.list.begin_pending_hchars(source, font, ch, origin);
     }
 
-    /// Retires the pending word after its output has been built successfully.
-    ///
-    /// The word remains borrowed in place while TFM shaping can fail. Only the
-    /// successful edge moves its sole owner into the rollback journal, so the
-    /// journal retains a move-only receipt rather than a cloned `Vec` owner.
     pub(crate) fn clear_pending_hchars(&mut self) -> bool {
-        let mut old = self.list.take_pending_hchars();
-        let present = old.is_some();
-        if self.journal_is_active()
-            && let Some(mut journal) = self.list_journal()
-        {
-            journal.record_pending_owned(&mut old);
-        }
-        if let Some(old) = old {
-            self.scratch
-                .as_deref_mut()
-                .expect("pending horizontal runs require the mode scratch owner")
-                .recycle_pending_source(old.source);
-        }
-        present
-    }
-
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(crate) fn with_pending_hchars_mut<R>(
-        &mut self,
-        mutate: impl FnOnce(&mut PendingHRun) -> R,
-    ) -> Option<R> {
-        if self.journal_is_active() {
-            let old = self
-                .list
-                .pending_hchars
-                .as_ref()
-                .map(journal::PendingHRunProjection::capture);
-            if let Some(mut journal) = self.list_journal() {
-                journal.record_pending_projection(old);
-            }
-        }
-        let pending = self.list.pending_hchars.as_mut()?;
-        Some(mutate(pending))
+        let Some(old) = self.list.take_pending_hchars() else {
+            return false;
+        };
+        self.scratch
+            .as_deref_mut()
+            .expect("pending horizontal runs require the mode scratch owner")
+            .recycle_pending_source(old.source);
+        true
     }
 
     pub(crate) fn append_pending_hchar(
@@ -868,16 +734,6 @@ impl ModeListMutation<'_> {
         origin: OriginId,
         script: Option<tex_fonts::Script>,
     ) -> bool {
-        if self.journal_is_active() {
-            let old = self
-                .list
-                .pending_hchars
-                .as_ref()
-                .map(journal::PendingHRunProjection::capture);
-            if let Some(mut journal) = self.list_journal() {
-                journal.record_pending_projection(old);
-            }
-        }
         let Some(pending) = self.list.pending_hchars.as_mut() else {
             return false;
         };
@@ -890,10 +746,6 @@ impl ModeListMutation<'_> {
     }
 
     pub(crate) fn set_space_factor(&mut self, value: i32) {
-        let old = self.list.space_factor;
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_space_factor(old);
-        }
         self.list.set_space_factor(value);
     }
 
@@ -902,27 +754,13 @@ impl ModeListMutation<'_> {
     }
 
     pub(crate) fn set_no_boundary(&mut self, value: bool) {
-        let old = self.list.no_boundary;
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_no_boundary(old);
-        }
         self.list.set_no_boundary(value);
     }
 
     pub(crate) fn set_hyphen_context(&mut self, language: u8, left: u8, right: u8) {
-        let old = (
-            self.list.hyphen_language,
-            self.list.left_hyphen_min,
-            self.list.right_hyphen_min,
-        );
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_hyphen_context(old);
-        }
         self.list.set_hyphen_context(language, left, right);
     }
 
-    /// Called only for the newly pushed paragraph level. Rollback of that
-    /// level removes this entry value together with the level itself.
     pub(crate) fn begin_paragraph_hyphen_context(&mut self, language: u8, left: u8, right: u8) {
         self.set_hyphen_context(language, left, right);
         self.list.initial_hyphen_context = (language, left, right);
@@ -930,61 +768,15 @@ impl ModeListMutation<'_> {
 
     #[cfg(test)]
     pub(crate) fn set_hyphen_language(&mut self, language: u8) {
-        let old = (
-            self.list.hyphen_language,
-            self.list.left_hyphen_min,
-            self.list.right_hyphen_min,
-        );
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_hyphen_context(old);
-        }
         self.list.set_hyphen_language(language);
     }
 
     pub(crate) fn set_prev_depth(&mut self, depth: Scaled) {
-        let old = self.list.prev_depth;
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_prev_depth(old);
-        }
         self.list.set_prev_depth(depth);
     }
 
     pub(crate) fn set_prev_graf(&mut self, lines: i32) {
-        let old = self.list.prev_graf;
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_prev_graf(old);
-        }
         self.list.set_prev_graf(lines);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_align_state(&mut self, state: AlignState) {
-        let old = self.list.take_align_state();
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_align_state(old);
-        }
-        self.list.set_align_state(state);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_align_state_mut<R>(
-        &mut self,
-        mutate: impl for<'a> FnOnce(&'a mut AlignState) -> R,
-    ) -> Option<R> {
-        let old = self.list.align_state.clone();
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_align_state(old);
-        }
-        self.list.with_align_state_mut(mutate)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn take_align_state(&mut self) -> Option<AlignState> {
-        let old = self.list.align_state.clone();
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_align_state(old);
-        }
-        self.list.take_align_state()
     }
 
     pub(crate) fn set_incomplete_fraction(
@@ -992,18 +784,10 @@ impl ModeListMutation<'_> {
         _stores: &CommandContext<'_>,
         fraction: IncompleteFraction,
     ) {
-        let old = self.list.take_incomplete_fraction();
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_incomplete_fraction(old);
-        }
         self.list.set_incomplete_fraction(fraction);
     }
 
     pub(crate) fn take_incomplete_fraction(&mut self) -> Option<IncompleteFraction> {
-        let old = self.list.incomplete_fraction.clone();
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_incomplete_fraction(old);
-        }
         self.list.take_incomplete_fraction()
     }
 
@@ -1016,34 +800,18 @@ impl ModeListMutation<'_> {
         _stores: &CommandContext<'_>,
         interrupt: DisplayInterrupt,
     ) {
-        let old = self.list.take_display_interrupt();
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_display_interrupt(old);
-        }
         self.list.set_display_interrupt(interrupt);
     }
 
     pub(crate) fn take_display_interrupt(&mut self) -> Option<DisplayInterrupt> {
-        let old = self.list.display_interrupt.clone();
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_display_interrupt(old);
-        }
         self.list.take_display_interrupt()
     }
 
     pub(crate) fn set_display_eq_no(&mut self, _stores: &CommandContext<'_>, eq_no: DisplayEqNo) {
-        let old = self.list.take_display_eq_no();
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_display_eq_no(old);
-        }
         self.list.set_display_eq_no(eq_no);
     }
 
     pub(crate) fn take_display_eq_no(&mut self) -> Option<DisplayEqNo> {
-        let old = self.list.display_eq_no.clone();
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_display_eq_no(old);
-        }
         self.list.take_display_eq_no()
     }
 
@@ -1053,58 +821,11 @@ impl ModeListMutation<'_> {
         nodes: PageListId,
         prev_depth: Option<Scaled>,
     ) {
-        self.record_nodes();
-        let old_prev_depth = self.list.prev_depth;
-        let old_display_alignment = self.list.display_alignment;
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_prev_depth(old_prev_depth);
-            journal.record_display_alignment(old_display_alignment);
-        }
         self.list.set_display_alignment(nodes, prev_depth);
     }
 
     pub(crate) fn take_display_alignment(&mut self) -> Option<(PageListId, Option<Scaled>)> {
-        if self.list.display_alignment {
-            self.record_nodes();
-        }
-        let old_prev_depth = self.list.prev_depth;
-        let old_display_alignment = self.list.display_alignment;
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_prev_depth(old_prev_depth);
-            journal.record_display_alignment(old_display_alignment);
-        }
         self.list.take_display_alignment()
-    }
-
-    fn record_node(&mut self, index: usize) {
-        if self.journal_is_active() && index < self.list.nodes.len() {
-            let needs_nodes = self
-                .list_journal()
-                .is_some_and(|journal| journal.needs_nodes());
-            if !needs_nodes {
-                return;
-            }
-            let old = self.list.nodes.clone();
-            if let Some(mut journal) = self.list_journal() {
-                journal.record_nodes(old);
-            }
-        }
-    }
-
-    fn record_nodes(&mut self) {
-        if !self.journal_is_active() {
-            return;
-        }
-        let needs_nodes = self
-            .list_journal()
-            .is_some_and(|journal| journal.needs_nodes());
-        if !needs_nodes {
-            return;
-        }
-        let old = self.list.nodes.clone();
-        if let Some(mut journal) = self.list_journal() {
-            journal.record_nodes(old);
-        }
     }
 }
 
@@ -1520,8 +1241,7 @@ impl ModeLevelSummary {
 
     pub(crate) fn list_mutation(&mut self) -> ModeListMutation<'_> {
         ModeListMutation {
-            list: ModeListBorrow::Direct(&mut self.list),
-            journal: ModeListJournalBorrow::None,
+            list: &mut self.list,
             scratch: None,
         }
     }
@@ -1612,48 +1332,7 @@ fn hash_mode(mode: Mode, projection: &mut EngineBoundaryHasher<'_>) {
 
 fn hash_mode_list(list: &ModeList, universe: &Universe, projection: &mut EngineBoundaryHasher<'_>) {
     projection.nodes_iter(list.nodes.cursor().iter());
-    match &list.align_state {
-        Some(align) => {
-            projection.bool(true);
-            projection.u8(match align.kind {
-                AlignmentKind::HAlign => 0,
-                AlignmentKind::VAlign => 1,
-            });
-            match align.pack_spec {
-                AlignmentPackSpec::Natural => projection.u8(0),
-                AlignmentPackSpec::Exactly(size) => {
-                    projection.u8(1);
-                    projection.i32(size.raw());
-                }
-                AlignmentPackSpec::Spread(size) => {
-                    projection.u8(2);
-                    projection.i32(size.raw());
-                }
-            }
-            projection.usize(align.columns.len());
-            for column in &align.columns {
-                hash_node_tokens(&column.u_template, projection);
-                hash_node_tokens(&column.v_template, projection);
-            }
-            projection.usize(align.tabskips.len());
-            for tabskip in &align.tabskips {
-                hash_node_glue(tabskip.spec, projection);
-                projection.u8(u8::from(
-                    tabskip.origin == tex_state::node::GlueSpecOrigin::SharedZero,
-                ));
-            }
-            hash_node_glue(align.default_tabskip.spec, projection);
-            projection.u8(u8::from(
-                align.default_tabskip.origin == tex_state::node::GlueSpecOrigin::SharedZero,
-            ));
-            hash_optional_usize(align.loop_start, projection);
-            projection.usize(align.current_row);
-            projection.usize(align.current_col);
-            projection.u16(align.current_span);
-            projection.bool(align.suppress_redundant_cr);
-        }
-        None => projection.bool(false),
-    }
+    projection.bool(false);
     match &list.incomplete_fraction {
         Some(fraction) => {
             projection.bool(true);
@@ -1751,31 +1430,6 @@ fn hash_mode_list(list: &ModeList, universe: &Universe, projection: &mut EngineB
     projection.u8(list.initial_hyphen_context.2);
 }
 
-fn hash_node_tokens(
-    tokens: &tex_state::node::NodeTokenKey,
-    projection: &mut EngineBoundaryHasher<'_>,
-) {
-    projection.node_token_key(*tokens);
-}
-
-fn hash_node_glue(glue: tex_state::glue::GlueSpec, projection: &mut EngineBoundaryHasher<'_>) {
-    projection.i32(glue.width.raw());
-    projection.i32(glue.stretch.raw());
-    projection.u8(glue.stretch_order as u8);
-    projection.i32(glue.shrink.raw());
-    projection.u8(glue.shrink_order as u8);
-}
-
-fn hash_optional_usize(value: Option<usize>, projection: &mut EngineBoundaryHasher<'_>) {
-    match value {
-        Some(value) => {
-            projection.bool(true);
-            projection.usize(value);
-        }
-        None => projection.bool(false),
-    }
-}
-
 fn hash_optional_u32(value: Option<u32>, projection: &mut EngineBoundaryHasher<'_>) {
     match value {
         Some(value) => {
@@ -1850,21 +1504,141 @@ fn mode_nest_semantic_identity(levels: &[ModeLevelSummary]) -> u64 {
     hasher.finish()
 }
 
-/// Explicit stack of TeX mode levels.
+/// Explicit stack of TeX mode levels with lazy-on-first-mutation rollback frames.
 struct ModeNestStorage {
     levels: Vec<ModeLevelSummary>,
-    journal: journal::ModeJournal,
+    journal_generation: u64,
+    next_journal_frame_id: u64,
+    journal_frames: Vec<ModeJournalFrame>,
+    saved_levels_pool: Vec<Vec<ModeLevelSummary>>,
     scratch: HorizontalModeScratch,
 }
 
 impl ModeNestStorage {
-    fn recycle_level_pending_sources(&mut self) {
-        let scratch = &mut self.scratch;
-        for level in &mut self.levels {
+    fn new(levels: Vec<ModeLevelSummary>) -> Self {
+        Self {
+            levels,
+            journal_generation: 1,
+            next_journal_frame_id: 1,
+            journal_frames: Vec::new(),
+            saved_levels_pool: Vec::new(),
+            scratch: HorizontalModeScratch::default(),
+        }
+    }
+
+    fn recycle_pending_sources_from(
+        scratch: &mut HorizontalModeScratch,
+        levels: &mut [ModeLevelSummary],
+    ) {
+        for level in levels {
             if let Some(value) = level.list.pending_hchars.take() {
                 scratch.recycle_pending_source(value.source);
             }
         }
+    }
+
+    fn recycle_saved_levels(&mut self, mut saved: Vec<ModeLevelSummary>) {
+        Self::recycle_pending_sources_from(&mut self.scratch, &mut saved);
+        saved.clear();
+        self.saved_levels_pool.push(saved);
+    }
+
+    fn recycle_level_pending_sources(&mut self) {
+        Self::recycle_pending_sources_from(&mut self.scratch, &mut self.levels);
+    }
+
+    fn snapshot_before_mutation(&mut self) {
+        if let Some(frame) = self.journal_frames.last_mut()
+            && frame.saved.is_none()
+        {
+            let mut saved = self.saved_levels_pool.pop().unwrap_or_default();
+            saved.clear();
+            saved.extend(
+                self.levels
+                    .iter()
+                    .map(ModeLevelSummary::clone_operation_projection),
+            );
+            frame.saved = Some(saved);
+        }
+    }
+
+    fn validate_cursor(&self, cursor: ModeJournalCursor) -> Result<(), ModeJournalError> {
+        let Some(frame) = self.journal_frames.last() else {
+            return Err(ModeJournalError::NotInnermost);
+        };
+        if cursor.generation != self.journal_generation || cursor.generation != frame.generation {
+            return Err(ModeJournalError::WrongGeneration);
+        }
+        if cursor.frame_id != frame.frame_id {
+            return Err(ModeJournalError::NotInnermost);
+        }
+        Ok(())
+    }
+
+    fn begin_journal(&mut self) -> ModeJournalCursor {
+        let frame_id = self.next_journal_frame_id;
+        self.next_journal_frame_id = self
+            .next_journal_frame_id
+            .checked_add(1)
+            .expect("mode journal frame identity overflow");
+        self.journal_frames.push(ModeJournalFrame {
+            generation: self.journal_generation,
+            frame_id,
+            saved: None,
+        });
+        ModeJournalCursor {
+            generation: self.journal_generation,
+            frame_id,
+        }
+    }
+
+    fn commit_journal(&mut self, cursor: ModeJournalCursor) -> Result<(), ModeJournalError> {
+        self.validate_cursor(cursor)?;
+        let frame = self.journal_frames.pop().expect("validated frame exists");
+        if let Some(saved) = frame.saved {
+            if let Some(parent) = self.journal_frames.last_mut()
+                && parent.saved.is_none()
+            {
+                parent.saved = Some(saved);
+            } else {
+                self.recycle_saved_levels(saved);
+            }
+        }
+        if self.journal_frames.is_empty() {
+            self.scratch.clear();
+        }
+        Ok(())
+    }
+
+    fn roll_journal(&mut self, cursor: &mut ModeJournalCursor) -> Result<(), ModeJournalError> {
+        self.validate_cursor(*cursor)?;
+        let frame = self
+            .journal_frames
+            .last_mut()
+            .expect("validated frame exists");
+        if let Some(saved) = frame.saved.take() {
+            self.recycle_saved_levels(saved);
+        }
+        self.scratch.clear();
+        Ok(())
+    }
+
+    fn rollback_journal(&mut self, cursor: ModeJournalCursor) -> Result<(), ModeJournalError> {
+        self.validate_cursor(cursor)?;
+        let frame = self.journal_frames.pop().expect("validated frame exists");
+        if let Some(saved) = frame.saved {
+            self.recycle_level_pending_sources();
+            let old_levels = std::mem::replace(&mut self.levels, saved);
+            self.recycle_saved_levels(old_levels);
+        }
+        self.scratch.clear();
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn reset_journal_for_test(&mut self) {
+        assert!(self.journal_frames.is_empty());
+        self.journal_generation = self.journal_generation.wrapping_add(1);
     }
 }
 
@@ -1875,11 +1649,6 @@ pub(crate) struct ModeCheckpoint {
     owner: usize,
     outer: ModeLevelSummary,
     reachable_state_identity_root: Option<u64>,
-}
-
-pub(crate) enum PreparedModeReplayRestore {
-    Candidate { nest: usize, checkpoint: usize },
-    Independent { nest: usize, checkpoint: usize },
 }
 
 impl Clone for ModeCheckpoint {
@@ -1932,29 +1701,9 @@ impl ModeCheckpoint {
 
 pub struct ModeNest {
     storage: ModeNestStorage,
-    lifecycle: ModeNestLifecycle,
     /// TeX82 §216's maximum pre-push `nest_ptr`. This runtime diagnostic is
     /// intentionally absent from summaries, semantic equality, and hashes.
     max_nest_stack: usize,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ModeNestLifecycle {
-    Independent,
-    CheckpointCandidate,
-}
-
-impl Drop for ModeNest {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            return;
-        }
-        assert_eq!(
-            self.lifecycle,
-            ModeNestLifecycle::Independent,
-            "checkpoint candidate mode owner requires explicit accept or reject"
-        );
-    }
 }
 
 impl std::fmt::Debug for ModeNest {
@@ -1979,41 +1728,6 @@ impl Default for ModeNest {
 }
 
 impl ModeNest {
-    pub(crate) const fn is_checkpoint_candidate(&self) -> bool {
-        matches!(self.lifecycle, ModeNestLifecycle::CheckpointCandidate)
-    }
-
-    /// Promotes the current mode owner through the aggregate candidate
-    /// barrier. Consuming the candidate makes a second disposition impossible.
-    pub(crate) fn accept_checkpoint_candidate(mut self) -> Self {
-        self.accept_checkpoint_candidate_in_place();
-        self
-    }
-
-    /// Promotes the current mode owner without replacing its bounded stack
-    /// storage. This is the production `MainControl` settlement path: the
-    /// stack allocation remains owned by the accepted control instead of
-    /// constructing a default nest merely to move it out and back.
-    pub(crate) fn accept_checkpoint_candidate_in_place(&mut self) {
-        assert_eq!(
-            self.lifecycle,
-            ModeNestLifecycle::CheckpointCandidate,
-            "only a rooted mode candidate can be accepted"
-        );
-        self.lifecycle = ModeNestLifecycle::Independent;
-    }
-
-    /// Rejects the candidate-only mode suffix after destination owners have
-    /// returned their roots. Consuming the candidate prevents later use.
-    pub(crate) fn reject_checkpoint_candidate(mut self) {
-        assert_eq!(
-            self.lifecycle,
-            ModeNestLifecycle::CheckpointCandidate,
-            "only a rooted mode candidate can be rejected"
-        );
-        self.lifecycle = ModeNestLifecycle::Independent;
-    }
-
     /// TeX82 §11's maximum number of simultaneously saved semantic levels.
     const TEX82_NEST_SIZE: usize = 40;
     const MAX_LIVE_LEVELS: usize = Self::TEX82_NEST_SIZE + 1;
@@ -2021,17 +1735,10 @@ impl ModeNest {
     /// Creates the outer main vertical nest level.
     #[must_use]
     pub fn new() -> Self {
-        // The semantic stack is permanently bounded, so allocate its complete
-        // pointer array once just as TeX82 does.
         let mut levels = Vec::with_capacity(Self::MAX_LIVE_LEVELS);
         levels.push(ModeLevelSummary::new(Mode::Vertical));
         Self {
-            storage: ModeNestStorage {
-                levels,
-                journal: journal::ModeJournal::enabled(1),
-                scratch: HorizontalModeScratch::default(),
-            },
-            lifecycle: ModeNestLifecycle::Independent,
+            storage: ModeNestStorage::new(levels),
             max_nest_stack: 0,
         }
     }
@@ -2048,14 +1755,39 @@ impl ModeNest {
             )));
         }
         Ok(Self {
-            storage: ModeNestStorage {
-                journal: journal::ModeJournal::enabled(summary.levels.len()),
-                levels: summary.levels,
-                scratch: HorizontalModeScratch::default(),
-            },
-            lifecycle: ModeNestLifecycle::Independent,
+            storage: ModeNestStorage::new(summary.levels),
             max_nest_stack: 0,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn reset_journal_for_test(&mut self) {
+        self.storage.reset_journal_for_test();
+    }
+
+    pub(crate) fn begin_journal(&mut self) -> ModeJournalCursor {
+        self.storage.begin_journal()
+    }
+
+    pub(crate) fn commit_journal(
+        &mut self,
+        cursor: ModeJournalCursor,
+    ) -> Result<(), ModeJournalError> {
+        self.storage.commit_journal(cursor)
+    }
+
+    pub(crate) fn roll_journal(
+        &mut self,
+        cursor: &mut ModeJournalCursor,
+    ) -> Result<(), ModeJournalError> {
+        self.storage.roll_journal(cursor)
+    }
+
+    pub(crate) fn rollback_journal(
+        &mut self,
+        cursor: ModeJournalCursor,
+    ) -> Result<(), ModeJournalError> {
+        self.storage.rollback_journal(cursor)
     }
 
     #[must_use]
@@ -2087,9 +1819,6 @@ impl ModeNest {
         semantic_fingerprint_levels(&self.storage.levels, universe)
     }
 
-    /// Retains the former demand-selection entry point for callers which
-    /// enable the complete engine identity. Mode identity is now computed at
-    /// the checkpoint boundary, so there is no live state to enable.
     #[doc(hidden)]
     pub fn enable_reachable_state_identity(&mut self) {}
 
@@ -2113,12 +1842,6 @@ impl ModeNest {
         }
     }
 
-    /// Reports whether the complete mode owner can cross a named restart
-    /// boundary. TeX82 §1096 may finish an outer paragraph while command
-    /// input still owns a macro argument; if consuming that argument starts a
-    /// new paragraph, the delayed command boundary must wait for outer
-    /// vertical mode again instead of capturing the intervening horizontal
-    /// list.
     pub(crate) fn restart_checkpoint_is_quiescent(&self) -> bool {
         self.storage.levels.len() == 1
             && self.storage.levels[0].mode == Mode::Vertical
@@ -2129,75 +1852,20 @@ impl ModeNest {
         &mut self,
         checkpoint: &ModeCheckpoint,
     ) -> Result<(), ExecError> {
-        assert_eq!(
-            self.lifecycle,
-            ModeNestLifecycle::Independent,
-            "candidate settlement precedes same-owner restoration"
-        );
         self.storage.recycle_level_pending_sources();
         self.storage.levels.clear();
         self.storage.levels.push(checkpoint.outer.clone_rootless());
-        self.storage.journal = journal::ModeJournal::enabled(1);
+        self.storage.journal_frames.clear();
+        self.storage.journal_generation = self.storage.journal_generation.wrapping_add(1);
         self.storage.scratch.clear();
         Ok(())
-    }
-
-    pub(crate) fn prepare_checkpoint_restore_after_replay(
-        &self,
-        checkpoint: &ModeCheckpoint,
-    ) -> PreparedModeReplayRestore {
-        let nest = std::ptr::from_ref(self) as usize;
-        let checkpoint = checkpoint.owner;
-        if self.is_checkpoint_candidate() {
-            PreparedModeReplayRestore::Candidate { nest, checkpoint }
-        } else {
-            PreparedModeReplayRestore::Independent { nest, checkpoint }
-        }
-    }
-
-    pub(crate) fn apply_prepared_checkpoint_restore_after_replay(
-        &mut self,
-        checkpoint: &ModeCheckpoint,
-        prepared: PreparedModeReplayRestore,
-    ) -> Result<(), ExecError> {
-        match prepared {
-            PreparedModeReplayRestore::Candidate {
-                nest,
-                checkpoint: owner,
-            } if nest == std::ptr::from_ref(self) as usize
-                && owner == checkpoint.owner
-                && self.is_checkpoint_candidate() =>
-            {
-                self.storage.recycle_level_pending_sources();
-                self.storage.levels.clear();
-                self.storage.levels.push(checkpoint.outer.clone_rootless());
-                self.storage.journal = journal::ModeJournal::enabled(1);
-                self.storage.scratch.clear();
-                Ok(())
-            }
-            PreparedModeReplayRestore::Independent {
-                nest,
-                checkpoint: owner,
-            } if nest == std::ptr::from_ref(self) as usize
-                && owner == checkpoint.owner
-                && !self.is_checkpoint_candidate() =>
-            {
-                self.restore_checkpoint(checkpoint)
-            }
-            _ => Err(ExecError::ResourceReplayRequired),
-        }
     }
 
     pub(crate) fn fork_checkpoint(checkpoint: &ModeCheckpoint) -> Result<Self, ExecError> {
         let mut levels = Vec::with_capacity(Self::MAX_LIVE_LEVELS);
         levels.push(checkpoint.outer.clone_rootless());
         Ok(Self {
-            storage: ModeNestStorage {
-                levels,
-                journal: journal::ModeJournal::enabled(1),
-                scratch: HorizontalModeScratch::default(),
-            },
-            lifecycle: ModeNestLifecycle::CheckpointCandidate,
+            storage: ModeNestStorage::new(levels),
             max_nest_stack: 0,
         })
     }
@@ -2213,10 +1881,6 @@ impl ModeNest {
         self.max_nest_stack
     }
 
-    /// Retains a job's operational high-water mark across restoration of an
-    /// earlier semantic mode summary. The summary itself remains free of
-    /// diagnostic accounting, so fresh format/session materialization still
-    /// starts from zero.
     pub(crate) fn retain_maximum_saved_depth(&mut self, maximum: usize) {
         self.max_nest_stack = self.max_nest_stack.max(maximum);
     }
@@ -2230,17 +1894,10 @@ impl ModeNest {
             .mode()
     }
 
-    /// Saves the current level and enters a new empty semantic level.
-    ///
-    /// TeX82 §216 checks `nest_size` before copying `cur_list` into the
-    /// semantic stack. Accordingly, a rejected push leaves every live level
-    /// and the journal unchanged.
     pub fn push(&mut self, mode: Mode) -> Result<(), ExecError> {
         self.push_at_line(mode, 0)
     }
 
-    /// Enters a semantic level while retaining TeX's `mode_line` diagnostic
-    /// context. A negative line identifies the output-routine level.
     pub(crate) fn push_at_line(&mut self, mode: Mode, entry_line: i32) -> Result<(), ExecError> {
         let depth = self.storage.levels.len();
         if depth > Self::TEX82_NEST_SIZE {
@@ -2250,14 +1907,13 @@ impl ModeNest {
             )));
         }
         self.max_nest_stack = self.max_nest_stack.max(depth.saturating_sub(1));
+        self.storage.snapshot_before_mutation();
         let mut level = ModeLevelSummary::new(mode);
         level.set_entry_line(entry_line);
         if matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal) {
             level.mutate_list(|list| list.set_space_factor(1000));
         }
-        let storage = &mut self.storage;
-        storage.levels.push(level);
-        storage.journal.record_level_push();
+        self.storage.levels.push(level);
         Ok(())
     }
 
@@ -2268,15 +1924,13 @@ impl ModeNest {
         if self.current_list().pending_hchars().is_some() {
             return Err(ExecError::UncommittedPendingHchars);
         }
-        let storage = &mut self.storage;
-        let popped = storage
+        self.storage.snapshot_before_mutation();
+        let popped = self
+            .storage
             .levels
             .pop()
             .expect("length checked before popping mode level");
-        storage
-            .journal
-            .record_level_pop(popped.clone_operation_projection());
-        storage.scratch.clear();
+        self.storage.scratch.clear();
         Ok(popped)
     }
 
@@ -2302,43 +1956,30 @@ impl ModeNest {
             .reshape_open_type_runs_list(stores, source)
     }
 
-    /// Appends one owned node to the current mode list through its journaled
-    /// mutation boundary.
     pub fn push_current_node(&mut self, stores: &mut CommandContext<'_>, node: Node) {
         self.current_list_mutation().push(stores, node);
     }
 
     pub(crate) fn current_list_mutation(&mut self) -> ModeListMutation<'_> {
-        let storage = &mut self.storage;
-        let index = storage.levels.len() - 1;
-        let (levels, journal, scratch) = (
-            &mut storage.levels,
-            &mut storage.journal,
-            &mut storage.scratch,
-        );
+        self.storage.snapshot_before_mutation();
+        let (levels, scratch) = (&mut self.storage.levels, &mut self.storage.scratch);
         let list = &mut levels
             .last_mut()
             .expect("ModeNest always has at least one level")
             .list;
         ModeListMutation {
-            list: ModeListBorrow::Direct(list),
-            journal: ModeListJournalBorrow::Journaled { journal, index },
+            list,
             scratch: Some(scratch),
         }
     }
 
     pub(crate) fn list_mutation(&mut self, index: usize) -> Option<ModeListMutation<'_>> {
-        let storage = &mut self.storage;
-        storage.levels.get(index)?;
-        let (levels, journal, scratch) = (
-            &mut storage.levels,
-            &mut storage.journal,
-            &mut storage.scratch,
-        );
+        self.storage.levels.get(index)?;
+        self.storage.snapshot_before_mutation();
+        let (levels, scratch) = (&mut self.storage.levels, &mut self.storage.scratch);
         let list = &mut levels[index].list;
         Some(ModeListMutation {
-            list: ModeListBorrow::Direct(list),
-            journal: ModeListJournalBorrow::Journaled { journal, index },
+            list,
             scratch: Some(scratch),
         })
     }

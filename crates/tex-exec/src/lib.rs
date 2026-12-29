@@ -82,8 +82,7 @@ pub use job::{
 };
 pub use main_control::{
     AdvanceOutcome, AdvanceReadiness, AdvanceTelemetry, DiagnosticStep, DiagnosticStepResult,
-    MainControl, MainControlStep, PreparedCheckpointControl, RootCompletionPolicy, StepResult,
-    TrackedStepResult,
+    MainControl, MainControlStep, RootCompletionPolicy, StepResult, TrackedStepResult,
 };
 pub use mode::{
     AlignColumn, AlignState, AlignmentKind, AlignmentPackSpec, Mode, ModeLevelSummary, ModeList,

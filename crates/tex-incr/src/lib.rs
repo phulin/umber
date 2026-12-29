@@ -1069,25 +1069,14 @@ impl Drop for OwnedCandidateGeneration {
 
 struct PreparedCandidateRuntime {
     generation: OwnedCandidateGeneration,
-    control: Option<tex_exec::PreparedCheckpointControl>,
 }
 
 impl PreparedCandidateRuntime {
-    fn accept_control(&mut self) {
-        if let Some(control) = self.control.take() {
-            control.accept();
-        }
-    }
-
     fn generation_mut(&mut self) -> &mut tex_exec::RetainedEngineGeneration {
         self.generation.generation_mut()
     }
 
     fn into_generation(mut self) -> tex_exec::RetainedEngineGeneration {
-        assert!(
-            self.control.is_none(),
-            "mode disposition precedes aggregate candidate publication"
-        );
         self.generation
             .generation
             .take()
@@ -1095,16 +1084,6 @@ impl PreparedCandidateRuntime {
     }
 
     fn reject(self) {}
-}
-
-impl Drop for PreparedCandidateRuntime {
-    fn drop(&mut self) {
-        if let Some(control) = self.control.take() {
-            control.reject();
-        }
-        // `OwnedCandidateGeneration` drops immediately after this method and
-        // returns command, boundary, ledger, state, page, and PDF owners.
-    }
 }
 
 fn prepare_candidate_runtime(
@@ -1115,27 +1094,20 @@ fn prepare_candidate_runtime(
         .generation_mut()
         .with_admitted(|admitted| admitted.has_checkpoint_control())?;
     if !has_control {
-        return Ok(PreparedCandidateRuntime {
-            generation,
-            control: None,
-        });
+        return Ok(PreparedCandidateRuntime { generation });
     }
     let independent_job_start = generation
         .generation_mut()
         .is_independent_job_start_candidate();
-    let control = generation.generation_mut().with_admitted(|mut admitted| {
+    generation.generation_mut().with_admitted(|mut admitted| {
         let attached = admitted.open_checkpoint_control()?;
         if independent_job_start {
-            attached.park_independent_settlement()?;
-            Ok(None)
+            attached.park_independent_settlement()
         } else {
-            Ok(Some(attached.prepare_live_settlement()?))
+            attached.prepare_live_settlement()
         }
     })??;
-    Ok(PreparedCandidateRuntime {
-        generation,
-        control,
-    })
+    Ok(PreparedCandidateRuntime { generation })
 }
 
 struct CandidateRuntime {
@@ -3284,7 +3256,6 @@ impl Session {
         } else {
             let previous = self.prior_generation.take();
             let generation = if let Some(mut previous) = previous {
-                prepared.accept_control();
                 previous
                     .generation
                     .accept_candidate(prepared.generation_mut());
@@ -3296,7 +3267,6 @@ impl Session {
                 self.retired_generations = self.retired_generations.saturating_add(1);
                 generation
             } else {
-                prepared.accept_control();
                 prepared.into_generation()
             };
             Some(RetainedRevisionGeneration {

@@ -58,8 +58,7 @@ fn capture_mode_checkpoint(
     }
     admitted
         .prepare_checkpoint_control(control)
-        .expect("accepted command owner parks")
-        .accept();
+        .expect("accepted command owner parks");
     admitted.retain_checkpoint(checkpoint)
 }
 
@@ -97,8 +96,7 @@ fn inspect_and_reject_mode_fork(
     };
     admitted
         .prepare_checkpoint_control(control)
-        .expect("rejected control parks")
-        .reject();
+        .expect("rejected control parks");
     penalties
 }
 

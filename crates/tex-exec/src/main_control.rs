@@ -1151,64 +1151,29 @@ impl MainControl {
         }
     }
 
-    /// Extracts the moved command/mode owner for the aggregate settlement
-    /// barrier. Destination owners must settle before this receipt commits or
-    /// returns the source-side mode ranges.
-    #[doc(hidden)]
-    pub(crate) fn into_checkpoint_candidate_parts(
-        self,
-    ) -> (CommandState, PreparedCheckpointControl) {
-        #[cfg(feature = "profiling")]
-        let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::GenerationBoundary,
-        );
-        let Self { command, modes, .. } = self;
-        (command, PreparedCheckpointControl { modes })
-    }
-
-    /// Parks a quiescent command owner from an independently materialized
-    /// JobStart lane. No mode or command fork exists in this case, so there is
-    /// deliberately no settlement receipt: retained checkpoints already own
-    /// their rootless mode summaries and the live terminal mode nest can drop.
-    pub(crate) fn into_independent_parked_command(self) -> CommandState {
-        debug_assert!(self.command.named_boundary_is_quiescent());
+    /// Parks a quiescent command owner.
+    pub(crate) fn into_parked_command(self) -> CommandState {
         self.command
     }
 
-    /// Convenience barrier used by owner-local tests. Aggregate callers use
-    /// [`Self::prepare_checkpoint_candidate`] so destination owners settle
-    /// first.
-    pub fn accept_checkpoint_candidate(self) {
-        let (mut command, control) = self.into_checkpoint_candidate_parts();
-        control.accept();
-        command.accept_checkpoint_candidate();
+    /// Convenience barrier used by owner-local tests.
+    pub fn accept_checkpoint_candidate(mut self) {
+        self.command.accept_checkpoint_candidate();
     }
 
-    /// Returns command and mode roots through their rejection paths before
-    /// aggregate state rejection. Consuming `self` prevents later use of a
-    /// partially settled command machine.
-    pub fn reject_checkpoint_candidate(self) {
-        let (mut command, control) = self.into_checkpoint_candidate_parts();
-        control.reject();
-        command.reject_checkpoint_candidate();
+    /// Returns command roots through rejection before aggregate state rejection.
+    pub fn reject_checkpoint_candidate(mut self) {
+        self.command.reject_checkpoint_candidate();
     }
 
-    /// Settles a quiescent command/mode candidate while returning the live
-    /// control owner. The consuming transition cannot run twice.
+    /// Settles a quiescent command candidate while returning the live control owner.
     pub(crate) fn into_accepted_checkpoint_candidate(mut self) -> Self {
-        #[cfg(feature = "profiling")]
-        let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::GenerationBoundary,
-        );
-        self.modes.accept_checkpoint_candidate_in_place();
         self.command.accept_checkpoint_candidate();
         self
     }
 
     /// Clears detached diagnostic evidence before the command timeline returns
-    /// to its accepted checkpoint lineage. Resource operations are already
-    /// fully unwound at the NeedResource boundary, so no command attempt or
-    /// caller continuation needs a second settlement path here.
+    /// to its accepted checkpoint lineage.
     pub(crate) fn cancel_external_attempt_for_checkpoint_settlement(&mut self, _stores: &Universe) {
         self.pending_first_recoverable_diagnostic = None;
     }
@@ -1218,10 +1183,8 @@ impl MainControl {
         stores: &Universe,
     ) -> CommandState {
         self.cancel_external_attempt_for_checkpoint_settlement(stores);
-        let (mut command, control) = self.into_checkpoint_candidate_parts();
-        control.reject();
-        command.reject_checkpoint_candidate();
-        command
+        self.command.reject_checkpoint_candidate();
+        self.command
     }
 
     pub(crate) fn terminal_is_quiescent(&self, stores: &mut Universe) -> bool {
@@ -7427,38 +7390,6 @@ impl MainControl {
         self.capabilities.set_startup_job_name(&filename);
         self.startup_terminal_line.clone_from(&filename);
         Ok(filename)
-    }
-}
-
-/// Prepared source-side settlement kept outside the destination generation.
-///
-/// The receipt deliberately owns the live mode owner. Dropping it is only an
-/// unwind guard; normal aggregate settlement calls [`Self::accept`] or
-/// [`Self::reject`] after the destination page/layout owners have settled.
-#[doc(hidden)]
-pub struct PreparedCheckpointControl {
-    modes: ModeNest,
-}
-
-impl PreparedCheckpointControl {
-    pub fn accept(self) {
-        #[cfg(feature = "profiling")]
-        let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::GenerationBoundary,
-        );
-        if self.modes.is_checkpoint_candidate() {
-            drop(self.modes.accept_checkpoint_candidate());
-        }
-    }
-
-    pub fn reject(self) {
-        #[cfg(feature = "profiling")]
-        let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::GenerationBoundary,
-        );
-        if self.modes.is_checkpoint_candidate() {
-            self.modes.reject_checkpoint_candidate();
-        }
     }
 }
 

@@ -192,21 +192,12 @@ Command operands are scanned by `tex-command` into typed request and result valu
   unified executor's optional append-bounded evidence publication seam; every
   allocating category closes before operation commit while warmed category
   capacity remains with the operation owner.
-- `src/mode.rs` and `src/mode/`: mode nest, page-arena list roots with detached
-  active builders, checked `PageListSpan` live roots carried only within their
-  admitting `PageRegion`, an owned mode-list slot that downgrades restored or
-  journal-retained roots, a journaled move-only removal seam for generated
-  paragraph and alignment source ownership, direct-value paragraph/alignment glue, copy-only
-  pending-character provenance, rootless retained summaries, and the
-  same-region operation-local rollback journal. Restart
-  eligibility proves a sole empty outer vertical level, so a named boundary
-  stores that fixed scalar level directly and candidate forks retain no shared
-  mode tail or transient mode payload. Candidate accept/reject consume one
-  explicit lifecycle capability; normal drop cannot choose rejection, and
-  terminal MainControl parking (which is not resource-replay packaging)
-  preserves the capability until Session settles the aggregate. The move-only mode succession receipt is composed with state
-  only after all exact roots are consumed. Alignment brace depth belongs only
-  to `tex-command`.
+- `src/mode.rs` and `src/mode/tests.rs`: mode nest, `PageListId` list roots,
+  horizontal-mode pending-character scratch, rootless retained summaries, and
+  lazy-on-first-mutation operation rollback frames. Restart eligibility proves
+  a sole empty outer vertical level, so a named boundary stores that scalar
+  level directly and candidate forks simply construct an independent `ModeNest`.
+  Alignment brace depth belongs only to `tex-command`.
 - `src/job.rs` and `src/job_output.rs`: TeX job framing, terminal continuation, final cleanup, and lazy DVI/transcript output. See `docs/job_framing.md`.
 - `src/page_builder.rs`, `src/splitting.rs`, `src/vertical.rs`, `src/packing_params.rs`, and `src/pack_report.rs`: page accounting, vertical splitting/contribution, packing snapshots, and box diagnostics. Packing reports consume only
   `PackDiagnosticContext` line numbers and output-routine state; they do not

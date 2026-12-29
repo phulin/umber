@@ -425,7 +425,6 @@ pub struct EngineCheckpoint {
 
 struct PreparedCheckpointReplay {
     command: PreparedCommandReplayRoots,
-    mode: crate::mode::PreparedModeReplayRestore,
     runtime: PreparedRuntimeCheckpointReplay,
     output: crate::canonical_step::PreparedOutputReplayRestore,
     maximum_saved_depth: usize,
@@ -581,7 +580,6 @@ impl EngineCheckpoint {
             }
         };
         if let Err(error) = output.resume(output_checkpoint) {
-            modes.reject_checkpoint_candidate();
             command.reject_checkpoint_candidate();
             *command_owner = Some(command);
             source.reject_checkpoint_candidate(&mut destination);
@@ -630,7 +628,7 @@ impl EngineCheckpoint {
                 .pop_last_node(&mut context)
                 .is_some(),
         );
-        modes.reject_checkpoint_candidate();
+        drop(modes);
         drop(context);
         let mode_work = self.modes.replay_work().saturating_sub(mode_before);
         Ok([
@@ -930,7 +928,6 @@ impl EngineCheckpoint {
                     .map_err(CheckpointRestoreError::Command)?,
             )
         };
-        let mode = nest.prepare_checkpoint_restore_after_replay(&self.modes);
         let runtime = universe
             .prepare_runtime_checkpoint_after_replay(&self.runtime)
             .map_err(CheckpointRestoreError::Runtime)?;
@@ -942,7 +939,6 @@ impl EngineCheckpoint {
             .map_err(CheckpointRestoreError::Output)?;
         Ok(PreparedCheckpointReplay {
             command,
-            mode,
             runtime,
             output,
             maximum_saved_depth: nest.maximum_saved_depth(),
@@ -959,7 +955,6 @@ impl EngineCheckpoint {
     ) -> Result<(), CheckpointRestoreError> {
         let PreparedCheckpointReplay {
             command: prepared_command,
-            mode: prepared_mode,
             runtime: prepared_runtime,
             output: prepared_output,
             maximum_saved_depth,
@@ -974,7 +969,7 @@ impl EngineCheckpoint {
                         .apply_prepared_restore(prepared)
                         .expect("aggregate replay preflight retained its command destination"),
                 }
-                nest.apply_prepared_checkpoint_restore_after_replay(&self.modes, prepared_mode)
+                nest.restore_checkpoint(&self.modes)
                     .expect("aggregate replay preflight retained its mode destination");
                 // TeX's maxima are job-lifetime diagnostics, not semantic
                 // checkpoint state. Rolling back live modes must not refund

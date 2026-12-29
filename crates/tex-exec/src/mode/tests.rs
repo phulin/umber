@@ -1,6 +1,6 @@
 use super::{
-    AlignState, AlignmentKind, AlignmentPackSpec, DisplayEqNo, DisplayInterrupt, EqNoSide,
-    ExecError, IncompleteFraction, Mode, ModeLevelSummary, ModeNest,
+    DisplayEqNo, DisplayInterrupt, EqNoSide, ExecError, IncompleteFraction, Mode, ModeLevelSummary,
+    ModeNest,
 };
 use tex_command::{ConditionalMode, FatalError};
 use tex_state::ids::FontId;
@@ -76,124 +76,8 @@ fn warmed_mode_journal_begin_and_commit_allocate_nothing() {
     assert_eq!(after.requested_bytes - before.requested_bytes, 0);
 }
 
-#[cfg(feature = "profiling")]
 #[test]
-fn warmed_compact_journal_scalar_payload_and_level_rollback_allocate_nothing() {
-    let _serial = ALLOCATION_TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut nest = ModeNest::new();
-    nest.push(Mode::Horizontal).expect("horizontal mode");
-
-    let warm = nest.begin_journal();
-    {
-        let mut list = nest.current_list_mutation();
-        list.set_space_factor(777);
-        list.set_prev_depth(Scaled::from_raw(11));
-        let _ = list.take_nodes();
-        let _ = list.take_incomplete_fraction();
-        let _ = list.take_display_interrupt();
-        let _ = list.take_display_eq_no();
-    }
-    nest.pop().expect("journaled level pop");
-    nest.rollback_journal(warm).expect("warm journal rollback");
-    drop(tex_state::measurement::hot_core_allocation_scope(
-        tex_state::measurement::HotCoreAllocationOwner::SemanticApply,
-    ));
-
-    let before = semantic_apply_allocations();
-    {
-        let _scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::SemanticApply,
-        );
-        for _ in 0..16_384 {
-            let cursor = nest.begin_journal();
-            {
-                let mut list = nest.current_list_mutation();
-                list.set_space_factor(777);
-                list.set_prev_depth(Scaled::from_raw(11));
-                let _ = list.take_nodes();
-                let _ = list.take_incomplete_fraction();
-                let _ = list.take_display_interrupt();
-                let _ = list.take_display_eq_no();
-            }
-            nest.pop().expect("journaled level pop");
-            nest.rollback_journal(cursor).expect("journal rollback");
-        }
-    }
-    let after = semantic_apply_allocations();
-    assert_eq!(after.calls - before.calls, 0);
-    assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-}
-
-#[cfg(feature = "profiling")]
-#[test]
-fn warmed_long_pending_run_mutation_and_rollback_allocate_nothing() {
-    let _serial = ALLOCATION_TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut nest = ModeNest::new();
-    nest.current_list_mutation().begin_pending_hchars(
-        FontId::testing_new(2),
-        'a',
-        tex_state::token::OriginId::UNKNOWN,
-    );
-    nest.current_list_mutation()
-        .with_pending_hchars_mut(|pending| {
-            pending.source.reserve(8_192);
-            for _ in 0..4_096 {
-                pending.source.push(super::PendingHChar {
-                    font: FontId::testing_new(2),
-                    ch: 'a',
-                    origin: tex_state::token::OriginId::UNKNOWN,
-                });
-            }
-        })
-        .expect("pending run");
-    let original_len = nest
-        .current_list()
-        .pending_hchars()
-        .expect("pending run")
-        .source
-        .len();
-    drop(tex_state::measurement::hot_core_allocation_scope(
-        tex_state::measurement::HotCoreAllocationOwner::SemanticApply,
-    ));
-
-    let before = semantic_apply_allocations();
-    {
-        let _scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::SemanticApply,
-        );
-        for _ in 0..16_384 {
-            let cursor = nest.begin_journal();
-            nest.current_list_mutation()
-                .with_pending_hchars_mut(|pending| {
-                    pending.source.push(super::PendingHChar {
-                        font: FontId::testing_new(2),
-                        ch: 'b',
-                        origin: tex_state::token::OriginId::UNKNOWN,
-                    });
-                })
-                .expect("pending run");
-            nest.rollback_journal(cursor).expect("journal rollback");
-        }
-    }
-    let after = semantic_apply_allocations();
-    assert_eq!(after.calls - before.calls, 0);
-    assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-    assert_eq!(
-        nest.current_list()
-            .pending_hchars()
-            .expect("pending run")
-            .source
-            .len(),
-        original_len
-    );
-}
-
-#[test]
-fn pending_source_capacity_recycles_only_after_commit_and_rollback() {
+fn pending_source_capacity_recycles_across_commit_and_rollback() {
     let mut nest = ModeNest::new();
     nest.push(Mode::Horizontal).expect("horizontal mode");
 
@@ -224,7 +108,6 @@ fn pending_source_capacity_recycles_only_after_commit_and_rollback() {
         let mut list = nest.current_list_mutation();
         assert!(list.clear_pending_hchars());
     }
-    assert_eq!(nest.storage.scratch.pending_source.capacity(), 0);
     nest.commit_journal(commit).expect("commit pending flush");
     let recycled_capacity = nest.storage.scratch.pending_source.capacity();
     assert!(recycled_capacity > 0);
@@ -494,7 +377,6 @@ fn semantic_nest_six_modes_and_fields_initialize_canonically() {
         assert_eq!(list.prev_graf(), 0);
         assert!(!list.no_boundary());
         assert_eq!(list.hyphen_language(), 0);
-        assert!(list.align_state().is_none());
         assert!(list.incomplete_fraction().is_none());
         assert!(list.display_interrupt().is_none());
         assert!(list.display_eq_no().is_none());
@@ -596,7 +478,14 @@ fn semantic_nest_capacity_rejection_does_not_record_a_journal_push() {
             amount: 40,
         })
     );
-    assert_eq!(nest.journal_inverse_len_for_test(), 0);
+    assert!(
+        nest.storage
+            .journal_frames
+            .last()
+            .expect("journal frame")
+            .saved
+            .is_none()
+    );
     nest.rollback_journal(cursor).expect("empty rollback");
     assert_eq!(nest.summary(), full);
 }
@@ -635,21 +524,8 @@ fn semantic_nest_summary_cannot_bypass_tex82_capacity() {
     assert_eq!(nest.summary(), full);
 }
 
-fn align_state() -> AlignState {
-    AlignState::new(
-        AlignmentKind::HAlign,
-        AlignmentPackSpec::Natural,
-        Vec::new(),
-        vec![tex_state::node::GlueValue::owned(
-            tex_state::glue::GlueSpec::ZERO,
-        )],
-        tex_state::node::GlueValue::owned(tex_state::glue::GlueSpec::ZERO),
-        None,
-    )
-}
-
 #[test]
-fn journal_append_watermarks_restore_scalars_without_append_inverses() {
+fn journal_restores_nodes_scalars_and_payloads_on_rollback() {
     with_context(|context| {
         let mut nest = ModeNest::new();
         nest.current_list_mutation().push(context, kern(1));
@@ -672,7 +548,6 @@ fn journal_append_watermarks_restore_scalars_without_append_inverses() {
                 'x',
                 tex_state::token::OriginId::UNKNOWN,
             );
-            list.set_align_state(align_state());
             list.set_incomplete_fraction(
                 context,
                 IncompleteFraction {
@@ -697,14 +572,11 @@ fn journal_append_watermarks_restore_scalars_without_append_inverses() {
                 },
             );
 
-            // Later writes in the same frame must preserve the first inverse for
-            // each field rather than append another tagged record.
             list.set_space_factor(778);
             list.set_no_boundary(false);
             list.set_hyphen_language(10);
             list.set_prev_depth(Scaled::from_raw(13));
             list.set_prev_graf(14);
-            list.set_align_state(align_state());
             list.set_incomplete_fraction(
                 context,
                 IncompleteFraction {
@@ -730,93 +602,13 @@ fn journal_append_watermarks_restore_scalars_without_append_inverses() {
             );
         }
 
-        assert_eq!(
-            nest.journal_inverse_len_for_test(),
-            11,
-            "the detached PageListId replacement records one root inverse, and every later node write deduplicates against it"
-        );
         nest.rollback_journal(cursor).expect("rollback");
         assert_eq!(nest.summary(), before);
     });
 }
 
 #[test]
-fn compact_inverse_layout_and_representative_recorded_bytes_are_exact() {
-    let layout = super::journal::inverse_layout_for_test();
-    assert_eq!(
-        layout,
-        [16, 24, 112, 48, 112, 32, 8, 24, 40, 456],
-        "descriptor, list root, alignment, fraction, display interrupt, equation number, previous depth, structural pending projection, pending value, and popped level layouts"
-    );
-    let [
-        descriptor,
-        list_root,
-        _align,
-        _fraction,
-        _interrupt,
-        _eq_no,
-        prev_depth,
-        _projection,
-        _pending_value,
-        popped_level,
-    ] = layout;
-    assert_eq!(descriptor, 16);
-
-    let profiled_inline_calls = 123_024 + 106_816 + 1_142 + 8 + 4;
-    let profiled_recorded_bytes = profiled_inline_calls * descriptor
-        + 1_334 * (descriptor + prev_depth)
-        + 908 * (descriptor + layout[3]);
-    assert_eq!(profiled_inline_calls + 1_334 + 908, 233_236);
-    assert_eq!(profiled_recorded_bytes, 3_786_032);
-
-    let mut scalar = ModeNest::new();
-    scalar.reset_journal_for_test();
-    let cursor = scalar.begin_journal();
-    scalar.current_list_mutation().set_space_factor(777);
-    assert_eq!(scalar.journal_recorded_bytes_for_test(), descriptor);
-    scalar.rollback_journal(cursor).expect("scalar rollback");
-    assert_eq!(scalar.journal_recorded_bytes_for_test(), 0);
-
-    let mut root = ModeNest::new();
-    root.reset_journal_for_test();
-    let cursor = root.begin_journal();
-    let _ = root.current_list_mutation().take_nodes();
-    assert_eq!(
-        root.journal_recorded_bytes_for_test(),
-        descriptor + list_root
-    );
-    root.rollback_journal(cursor).expect("root rollback");
-    assert_eq!(root.journal_recorded_bytes_for_test(), 0);
-
-    let mut depth = ModeNest::new();
-    depth.reset_journal_for_test();
-    let cursor = depth.begin_journal();
-    depth
-        .current_list_mutation()
-        .set_prev_depth(Scaled::from_raw(11));
-    assert_eq!(
-        depth.journal_recorded_bytes_for_test(),
-        descriptor + prev_depth
-    );
-    depth.rollback_journal(cursor).expect("depth rollback");
-    assert_eq!(depth.journal_recorded_bytes_for_test(), 0);
-
-    let mut pop = ModeNest::new();
-    pop.push(Mode::Horizontal).expect("horizontal mode");
-    pop.reset_journal_for_test();
-    let cursor = pop.begin_journal();
-    pop.pop().expect("journaled level pop");
-    assert_eq!(
-        pop.journal_recorded_bytes_for_test(),
-        descriptor + popped_level
-    );
-    pop.rollback_journal(cursor).expect("level rollback");
-    assert_eq!(pop.journal_recorded_bytes_for_test(), 0);
-    assert_eq!(pop.current_mode(), Mode::Horizontal);
-}
-
-#[test]
-fn pending_projection_and_later_ownership_transfer_replay_in_reverse_order() {
+fn pending_mutation_and_clear_restore_on_rollback() {
     let mut nest = ModeNest::new();
     nest.current_list_mutation().begin_pending_hchars(
         FontId::testing_new(2),
@@ -846,23 +638,17 @@ fn pending_projection_and_later_ownership_transfer_replay_in_reverse_order() {
         tex_state::token::OriginId::UNKNOWN,
     );
     assert!(nest.current_list_mutation().clear_pending_hchars());
-    assert_eq!(
-        nest.journal_inverse_len_for_test(),
-        2,
-        "the projection and destructive transition retain separate narrow inverses"
-    );
 
     nest.rollback_journal(cursor).expect("pending rollback");
     assert_eq!(nest.current_list().pending_hchars(), before.as_ref());
 }
 
 #[test]
-fn journal_destructive_node_reconstitution_alignment_and_transfers_restore() {
+fn journal_destructive_node_reconstitution_and_transfers_restore() {
     with_context(|context| {
         let mut nest = ModeNest::new();
         nest.current_list_mutation()
             .append(context, [kern(10), kern(20), kern(30)]);
-        nest.current_list_mutation().set_align_state(align_state());
         let before = nest.summary();
         nest.reset_journal_for_test();
         let cursor = nest.begin_journal();
@@ -883,69 +669,11 @@ fn journal_destructive_node_reconstitution_alignment_and_transfers_restore() {
             None,
             None,
         );
-        nest.current_list_mutation().with_align_state_mut(|state| {
-            state.start_cell(4, 3);
-            state.finish_row();
-        });
-        let _ = nest.current_list_mutation().take_align_state();
         let _ = nest.current_list_mutation().pop_last_node(context);
         let _ = nest.current_list_mutation().take_nodes();
 
-        assert_eq!(nest.journal_inverse_len_for_test(), 2);
         nest.rollback_journal(cursor).expect("rollback");
         assert_eq!(nest.summary(), before);
-    });
-}
-
-#[test]
-fn alignment_template_coordinates_survive_destructive_journal_rollback() {
-    crate::test_harness::with_nonstop_tex82_universe(|universe| {
-        crate::test_harness::with_admitted(universe, |context| {
-            let u_template = context
-                .allocate_node_token_list(&[tex_state::token::TokenWord::pack(
-                    tex_state::token::Token::Char {
-                        ch: 'u',
-                        cat: tex_state::token::Catcode::Other,
-                    },
-                )])
-                .expect("u template");
-            let v_template = context
-                .allocate_node_token_list(&[tex_state::token::TokenWord::pack(
-                    tex_state::token::Token::Char {
-                        ch: 'v',
-                        cat: tex_state::token::Catcode::Other,
-                    },
-                )])
-                .expect("v template");
-            let mut nest = ModeNest::new();
-            nest.current_list_mutation()
-                .set_align_state(AlignState::new(
-                    AlignmentKind::HAlign,
-                    AlignmentPackSpec::Natural,
-                    vec![super::AlignColumn {
-                        u_template,
-                        v_template,
-                    }],
-                    vec![tex_state::node::GlueValue::owned(
-                        tex_state::glue::GlueSpec::ZERO,
-                    )],
-                    tex_state::node::GlueValue::owned(tex_state::glue::GlueSpec::ZERO),
-                    None,
-                ));
-            nest.reset_journal_for_test();
-            let cursor = nest.begin_journal();
-
-            let _ = nest.current_list_mutation().take_align_state();
-            nest.rollback_journal(cursor).expect("alignment rollback");
-
-            let current_list = nest.current_list();
-            let column = &current_list
-                .align_state()
-                .expect("alignment restored")
-                .columns()[0];
-            assert_eq!(column.u_template, u_template);
-            assert_eq!(column.v_template, v_template);
-        });
     });
 }
 
@@ -1102,13 +830,16 @@ fn mode_entry_lines_survive_summary_restore_and_journal_rollback() {
 
 #[test]
 fn journal_rejects_a_non_innermost_cursor_without_state_drift() {
-    use super::journal::CursorError;
+    use super::ModeJournalError;
 
     let mut nest = ModeNest::new();
     nest.reset_journal_for_test();
     let outer = nest.begin_journal();
     let inner = nest.begin_journal();
-    assert_eq!(nest.commit_journal(outer), Err(CursorError::NotInnermost));
+    assert_eq!(
+        nest.commit_journal(outer),
+        Err(ModeJournalError::NotInnermost)
+    );
     nest.rollback_journal(inner).expect("inner rollback");
     nest.commit_journal(outer).expect("outer commit");
     assert_eq!(nest.summary(), ModeNest::new().summary());
@@ -1127,13 +858,11 @@ fn journal_fatal_commit_model_and_operational_invisibility_hold() {
 
         assert_ne!(format!("{nest:?}"), debug_before);
         assert_eq!(nest_nodes(&nest, context), [kern(42)]);
-        assert_eq!(nest.journal_inverse_len_for_test(), 0);
-        assert_eq!(nest.journal_recorded_bytes_for_test(), 0);
     });
 }
 
 #[test]
-fn rooted_candidate_rewinds_the_direct_owner_and_rejects_symmetrically() {
+fn rooted_candidate_rewinds_the_direct_owner_and_drops_cleanly() {
     with_context(|context| {
         let mut source = ModeNest::new();
         let checkpoint = source.checkpoint_with_identity(false);
@@ -1150,7 +879,6 @@ fn rooted_candidate_rewinds_the_direct_owner_and_rejects_symmetrically() {
                 Some(kern(9_001))
             );
             assert!(candidate.current_list().is_empty());
-            candidate.reject_checkpoint_candidate();
         }
 
         let source_nodes = nest_nodes(&source, context);
@@ -1161,7 +889,7 @@ fn rooted_candidate_rewinds_the_direct_owner_and_rejects_symmetrically() {
 }
 
 #[test]
-fn rooted_candidate_accepts_direct_topology_and_keeps_the_mark_seedable() {
+fn rooted_candidate_keeps_the_mark_seedable() {
     with_context(|context| {
         let mut source = ModeNest::new();
         let checkpoint = source.checkpoint_with_identity(false);
@@ -1173,7 +901,6 @@ fn rooted_candidate_accepts_direct_topology_and_keeps_the_mark_seedable() {
         assert!(nest_nodes(&candidate, context).is_empty());
         candidate.push(Mode::Vertical).expect("candidate push");
         candidate.current_list_mutation().push(context, kern(3));
-        candidate = candidate.accept_checkpoint_candidate();
         assert_eq!(candidate.depth(), 2);
         assert_eq!(nest_nodes(&candidate, context), [kern(3)]);
 
@@ -1181,7 +908,6 @@ fn rooted_candidate_accepts_direct_topology_and_keeps_the_mark_seedable() {
             let sibling = ModeNest::fork_checkpoint(&checkpoint).expect("sibling fork");
             assert_eq!(sibling.depth(), 1);
             assert!(nest_nodes(&sibling, context).is_empty());
-            sibling.reject_checkpoint_candidate();
         }
         assert_eq!(candidate.depth(), 2);
         assert_eq!(nest_nodes(&candidate, context), [kern(3)]);
@@ -1197,12 +923,11 @@ fn accepted_candidate_keeps_its_published_mark_seedable() {
         candidate.current_list_mutation().set_prev_graf(1);
         let published = candidate.checkpoint_with_identity(false);
         candidate.current_list_mutation().set_prev_graf(2);
-        drop(candidate.accept_checkpoint_candidate());
+        drop(candidate);
 
         let restarted = ModeNest::fork_checkpoint(&published).expect("published fork");
         assert_eq!(restarted.current_list().prev_graf(), 1);
         assert!(nest_nodes(&restarted, context).is_empty());
-        restarted.reject_checkpoint_candidate();
     });
 }
 
@@ -1221,7 +946,6 @@ fn populate_nested_candidate(
             'a',
             tex_state::token::OriginId::UNKNOWN,
         );
-        list.set_align_state(align_state());
         list.set_space_factor(777);
         list.set_no_boundary(true);
         list.set_hyphen_context(9, 2, 3);
@@ -1269,7 +993,7 @@ fn populate_nested_candidate(
 }
 
 #[test]
-fn rooted_candidate_consuming_transitions_preserve_all_mode_families_and_sibling_marks() {
+fn rooted_candidate_preserves_all_mode_families_and_sibling_marks() {
     with_context(|context| {
         let mut source = ModeNest::new();
         {
@@ -1291,42 +1015,16 @@ fn rooted_candidate_consuming_transitions_preserve_all_mode_families_and_sibling
         );
         populate_nested_candidate(&mut accepted, context);
         let expected = accepted.summary();
-        accepted = accepted.accept_checkpoint_candidate();
-        assert_eq!(
-            accepted.summary(),
-            expected,
-            "accept preserves exact topology"
-        );
+        assert_eq!(accepted.summary(), expected);
         drop(accepted);
 
-        let sibling = ModeNest::fork_checkpoint(&checkpoint).expect("sibling after accept");
+        let sibling = ModeNest::fork_checkpoint(&checkpoint).expect("sibling after fork");
         assert_eq!(
             sibling.summary(),
             rooted,
-            "accepted work does not rewrite the mark"
+            "candidate work does not rewrite the mark"
         );
-        sibling.reject_checkpoint_candidate();
-
-        let mut rejected = ModeNest::fork_checkpoint(&checkpoint).expect("rejected fork");
-        populate_nested_candidate(&mut rejected, context);
-        rejected.reject_checkpoint_candidate();
-
-        let sibling = ModeNest::fork_checkpoint(&checkpoint).expect("sibling after reject");
-        assert_eq!(
-            sibling.summary(),
-            rooted,
-            "rejection leaves the mark reusable"
-        );
-        sibling.reject_checkpoint_candidate();
     });
-}
-
-#[test]
-#[should_panic(expected = "checkpoint candidate mode owner requires explicit accept or reject")]
-fn unresolved_mode_candidate_cannot_hide_disposition_in_drop() {
-    let mut source = ModeNest::new();
-    let checkpoint = source.checkpoint_with_identity(false);
-    let _candidate = ModeNest::fork_checkpoint(&checkpoint).expect("rooted candidate");
 }
 
 #[test]
@@ -1353,7 +1051,6 @@ fn rooted_candidate_take_excludes_the_accepted_later_suffix() {
                 [kern(-2)]
             );
             assert!(candidate.current_list().is_empty());
-            candidate.reject_checkpoint_candidate();
         }
 
         let source_nodes = nest_nodes(&source, context);
