@@ -749,13 +749,6 @@ fn ordinary_command_episode_evidence(
             frame.assert_empty();
             scalar_transitions += 1;
             whole_frame_copies += usize::from(std::ptr::addr_of!(frame) != stationary_address);
-            let mut hot = std::hint::black_box(hot_apply::HotOperation::<()>::end_ordinary_group());
-            scalar_transitions += 1;
-            whole_frame_copies += usize::from(std::ptr::addr_of!(frame) != stationary_address);
-            let _ = std::hint::black_box(&mut hot);
-            frame.assert_empty();
-            scalar_transitions += 1;
-            whole_frame_copies += usize::from(std::ptr::addr_of!(frame) != stationary_address);
         }
         // Every ordinary transition above mutates the same nonoverlapping
         // destination in place. Only typed suspension code moves a complete
@@ -793,7 +786,7 @@ fn resident_cold_scan_evidence(
     {
         let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
         let mut frame = CommandEpisode::default();
-        let mut cold = ColdOperationSlot::<()>::default();
+        let mut cold = ColdOperationSlot::default();
         let stationary_frame = std::ptr::addr_of!(frame);
         let stationary_leaf = std::ptr::addr_of!(cold);
         for index in 0..repetitions {

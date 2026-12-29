@@ -25,6 +25,7 @@ pub(in crate::main_control) fn scan(
     command: &mut CommandEpisode,
     cold: &mut ColdOperationSlot,
     global: bool,
+    flags: MeaningFlags,
     mode: Mode,
     boxes: &ReplayBoxes,
     innermost_group: Option<GroupKind>,
@@ -41,7 +42,7 @@ pub(in crate::main_control) fn scan(
         Meaning::CharToken {
             cat: Catcode::BeginGroup,
             ..
-        } => unreachable!("ordinary group entry is owned by fused hot dispatch"),
+        } => complete_cold_scan!(cold, ColdOperation::EnterGroup(GroupKind::Simple)),
         // TeX82 §1068's `handle_right_brace` sends three of its `cur_group`
         // cases to §1069's `extra_right_brace`, which names the group opener
         // the brace was mistaken for; every other unmatched brace is §1068's
@@ -61,12 +62,18 @@ pub(in crate::main_control) fn scan(
             }
         ),
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::BeginGroup) => {
-            unreachable!("semi-simple group entry is owned by fused hot dispatch")
+            complete_cold_scan!(cold, ColdOperation::EnterGroup(GroupKind::SemiSimple))
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::EndGroup)
             if innermost_group == Some(GroupKind::SemiSimple) =>
         {
-            unreachable!("semi-simple group exit is owned by fused hot dispatch")
+            complete_cold_scan!(
+                cold,
+                ColdOperation::LeaveGroup {
+                    kind: GroupKind::SemiSimple,
+                    context: "semi simple group",
+                }
+            )
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::EndGroup) => {
             // TeX82 §1215's `\let` copies `cur_cmd`/`cur_chr`, so every
@@ -951,7 +958,8 @@ pub(in crate::main_control) fn scan(
             }
         }
         Meaning::UnexpandablePrimitive(
-            primitive @ (UnexpandablePrimitive::LcCode
+            primitive @ (UnexpandablePrimitive::CatCode
+            | UnexpandablePrimitive::LcCode
             | UnexpandablePrimitive::UcCode
             | UnexpandablePrimitive::SfCode
             | UnexpandablePrimitive::MathCode
@@ -963,9 +971,6 @@ pub(in crate::main_control) fn scan(
             // bound below; it is a distinct operand and must not inherit the
             // selector's recovery.
             scan_code_table_assignment(cold, processor, primitive, global)
-        }
-        Meaning::UnexpandablePrimitive(UnexpandablePrimitive::CatCode) => {
-            unreachable!("catcode assignments are owned by fused hot dispatch")
         }
         Meaning::UnexpandablePrimitive(
             primitive @ (UnexpandablePrimitive::PdfLpCode
@@ -987,11 +992,30 @@ pub(in crate::main_control) fn scan(
             | UnexpandablePrimitive::Divide),
         ) => scan_arithmetic_assignment(cold, processor, primitive, global),
         Meaning::UnexpandablePrimitive(
-            UnexpandablePrimitive::Def
+            primitive @ (UnexpandablePrimitive::Def
             | UnexpandablePrimitive::Edef
             | UnexpandablePrimitive::Gdef
-            | UnexpandablePrimitive::Xdef,
-        ) => unreachable!("macro definitions are owned by fused hot dispatch"),
+            | UnexpandablePrimitive::Xdef),
+        ) => {
+            let definition = processor
+                .scan_macro_definition(
+                    matches!(
+                        primitive,
+                        UnexpandablePrimitive::Edef | UnexpandablePrimitive::Xdef
+                    ),
+                    global,
+                )
+                .map_err(command_error)?;
+            complete_cold_scan!(
+                cold,
+                ColdOperation::MacroDefinition {
+                    target: definition.target,
+                    definition: definition.definition,
+                    flags,
+                    global,
+                }
+            )
+        }
         Meaning::UnexpandablePrimitive(
             primitive @ (UnexpandablePrimitive::CharDef | UnexpandablePrimitive::MathCharDef),
         ) => {
@@ -1057,8 +1081,20 @@ pub(in crate::main_control) fn scan(
             complete_cold_scan!(cold, ColdOperation::Continue)
         }
         Meaning::UnexpandablePrimitive(
-            UnexpandablePrimitive::Let | UnexpandablePrimitive::FutureLet,
-        ) => unreachable!("let assignments are owned by fused hot dispatch"),
+            primitive @ (UnexpandablePrimitive::Let | UnexpandablePrimitive::FutureLet),
+        ) => {
+            let (target, meaning) = processor
+                .scan_let_assignment(primitive == UnexpandablePrimitive::FutureLet)
+                .map_err(command_error)?;
+            complete_cold_scan!(
+                cold,
+                ColdOperation::Let {
+                    target,
+                    meaning,
+                    global,
+                }
+            )
+        }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::AfterGroup) => {
             let mut destination = None;
             processor

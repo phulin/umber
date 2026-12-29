@@ -608,6 +608,22 @@ pub(in crate::main_control) enum ColdOperation<T = OperationTokenRoot, D = Opera
 {
     Continue,
     Relax,
+    MacroDefinition {
+        target: Symbol,
+        definition: tex_state::DefinitionRef,
+        flags: MeaningFlags,
+        global: bool,
+    },
+    Let {
+        target: Symbol,
+        meaning: tex_state::meaning::ResolvedMeaning,
+        global: bool,
+    },
+    EnterGroup(GroupKind),
+    LeaveGroup {
+        kind: GroupKind,
+        context: &'static str,
+    },
     /// e-TeX 2.6 `etex.ch` [17.3822--3880]'s `hmode+valign` extension:
     /// the four nonzero `valign` modifiers are text-direction nodes when
     /// `\TeXXeTstate>0`; otherwise `eTeX_enabled` diagnoses and ignores them.
@@ -1385,27 +1401,28 @@ impl ColdOperation {
     pub(in crate::main_control) fn executes_directly(&self) -> bool {
         matches!(
             self,
-            Self::Continue | Self::Relax | Self::ParagraphStart | Self::Character { .. }
+            Self::Continue
+                | Self::Relax
+                | Self::ParagraphStart
+                | Self::Character { .. }
+                | Self::EnterGroup(_)
+                | Self::LeaveGroup { .. }
         )
     }
 
-    /// Whether this is a rootless §1211 scalar assignment whose complete
-    /// arm, including §1269's `afterassignment` replay, can be applied and
-    /// settled in the delivering command context. None of these reads host
-    /// facts or retains a token list; glue registers stay out because their
-    /// e-TeX pointer-identity bookkeeping belongs to the typed episode.
-    /// Whether a directly executed operation may settle in the delivering
-    /// context and let the admitted run continue: §1045's `\relax` arm and
-    /// the rootless scalar assignments below. Relax only ends a pending
-    /// character run, exactly as the hot assignment arms do.
     pub(in crate::main_control) fn settles_in_admission(&self) -> bool {
-        matches!(self, Self::Continue | Self::Relax) || self.is_admitted_scalar_assignment()
+        matches!(
+            self,
+            Self::Continue | Self::Relax | Self::EnterGroup(_) | Self::LeaveGroup { .. }
+        ) || self.is_admitted_scalar_assignment()
     }
 
     pub(in crate::main_control) fn is_admitted_scalar_assignment(&self) -> bool {
         matches!(
             self,
-            Self::Count { .. }
+            Self::MacroDefinition { .. }
+                | Self::Let { .. }
+                | Self::Count { .. }
                 | Self::Dimen { .. }
                 | Self::IntParam { .. }
                 | Self::DimenParam { .. }

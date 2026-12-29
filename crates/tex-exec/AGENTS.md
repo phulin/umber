@@ -96,40 +96,26 @@ Command operands are scanned by `tex-command` into typed request and result valu
   continuations never cross a resource-need unwind. Delivery fields remain in
   the same caller slot and no fact cache, compatibility preparation path, or
   per-token payload exists.
-- `src/main_control/hot_apply.rs`: fused family-sized scan operands and direct
-  in-place semantic handlers for the measured definition, let, catcode, and
-  ordinary-group families. These commands bypass `ColdOperation`; dispatch
-  returns the completed hot operation directly to the admitted caller, which
-  applies it without storing it in `CommandEpisode`. Definition, let,
-  and catcode delivery, expansion, scanning, application, ordered evidence
-  publication, and §1269 `afterassignment` backup share the uninterrupted
-  admitted context; a group transition ends admission before a possible
-  page/host boundary. Detached
-  mutation values and macro-body walks are demand-selected cold evidence.
-  Ordinary `let` carries only the scanned compact meaning and journals/replaces
-  it directly; global escape promotes a local definition span once. Ordinary
-  `def`-family application receives the already-sealed destination-region key
-  and publishes it directly to the meaning cell, with no executor-side body
-  carrier or publication copy.
-- `src/main_control/cold/`: uncommon-command boundary against that same
-  interpreter and semantic state. `operation.rs` owns the typed borrow-barrier
-  values, the small attempt/prepared root fields that change domain in place,
-  and the borrow-scoped promotion writer which preflights the complete root set
-  before writing durable owners directly into those fields without an
-  aggregate receipt; `scan.rs` owns uncommon operand collection and writes
+- `src/main_control/cold/`: unified scanned-operation boundary against that
+  same interpreter and semantic state. `operation.rs` owns the typed
+  borrow-barrier values, the small attempt/prepared root fields that change
+  domain in place, and the borrow-scoped promotion writer which preflights the
+  complete root set before writing durable owners directly into those fields
+  without an aggregate receipt; `scan.rs` owns operand collection (including
+  definition, let, catcode, and ordinary group transitions) and writes
   completed leaves directly into the borrowed caller slot while returning only
   compact control outcomes; `apply.rs` mutably borrows the cold branch owned by
-  `ColdExecutionEpisode` and consumes only its semantic leaves. Ordinary cold
-  application admits the borrow-only `CommandContext` directly, lending
-  `Universe`'s semantically separated command stores and returning
-  only detached copy-small settlement facts;
-  `alignment.rs`, `pdf.rs`, and `support.rs` isolate the corresponding complex
-  families without introducing another executor. Residual transaction and
-  cold scanning constructs its admitted `CommandContext` directly and reborrows
-  it through tracked-region projection, main-control entry, and scanner
-  settlement. The admission ends before diagnostic
-  reporting, resource preparation, full-checkpoint replay, semantic apply, or rollback;
-  nested cold execution carries only the already-known tracking bit.
+  `ColdExecutionEpisode` (or the admitted run for rootless direct operations)
+  and consumes only its semantic leaves. Ordinary application admits the
+  borrow-only `CommandContext` directly, lending `Universe`'s semantically
+  separated command stores and returning only detached copy-small settlement
+  facts; `alignment.rs`, `pdf.rs`, and `support.rs` isolate the corresponding
+  complex families without introducing another executor. Residual transaction
+  and cold scanning constructs its admitted `CommandContext` directly and
+  reborrows it through tracked-region projection, main-control entry, and
+  scanner settlement. The admission ends before diagnostic reporting, resource
+  preparation, full-checkpoint replay, semantic apply, or rollback; nested cold
+  execution carries only the already-known tracking bit.
 - `src/canonical_step.rs`: shared bounded-step result protocol and the direct
   caller-owned fixed-chunk output ledger for exact-cut paragraph checkpoint
   publication, exact prior/current settlement, resource fulfillment,

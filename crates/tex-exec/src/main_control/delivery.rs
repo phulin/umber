@@ -203,7 +203,6 @@ impl MainControl {
         self.ensure_primitive_handles(stores);
         let mut diagnostics = Vec::new();
         let mut hot_admission;
-        let mut hot_operation;
         let mut direct_cold_operation;
         let raw_main_loop_delivery = self.main_loop_active;
         let outer_paragraph_was_active =
@@ -213,7 +212,6 @@ impl MainControl {
             let context = &mut admitted_context;
             'admitted: loop {
                 hot_admission = None;
-                hot_operation = None;
                 direct_cold_operation = false;
                 let mode = self.modes.current_mode();
                 if self.active_alignment.is_some()
@@ -375,12 +373,7 @@ impl MainControl {
                                     .map(PendingDiagnostic::Command),
                             );
                             match scanned {
-                                Ok(ScannedOperation::Hot(operation)) => {
-                                    frame.retain_source_role();
-                                    frame.clear_preflight();
-                                    hot_operation = Some(operation);
-                                }
-                                Ok(ScannedOperation::Cold) => {
+                                Ok(()) => {
                                     frame.retain_source_role();
                                     frame.clear_preflight();
                                     let operation = frame.unavailable(cold);
@@ -430,25 +423,6 @@ impl MainControl {
                     }
                     host_preparation.record_delivery_status(status, reported);
                 };
-                if diagnostics.is_empty()
-                    && let Some(mut operation) = hot_operation.take()
-                {
-                    let output_start = OperationOutputStart {
-                        outer_paragraph_was_active,
-                        source_role: frame.operation_source_role(),
-                        artifact_count: context.artifact_commit_count(),
-                        effect_count: context.effect_record_count(),
-                        prepared_page_count: self.prepared_dvi_pages.len(),
-                        tracked_region_is_active: false,
-                    };
-                    let admission = self.apply_hot_operation_admitted(
-                        context,
-                        host_preparation,
-                        diagnostic_effects,
-                        &mut operation,
-                    );
-                    hot_admission = Some((admission, output_start));
-                }
                 if !diagnostics.is_empty() && direct_cold_operation {
                     // Scanning the operand raised a recoverable diagnostic
                     // (for example §373's missing `\endcsname` inside
@@ -548,29 +522,6 @@ impl MainControl {
         if let Err(error) = report_pending_diagnostics(stores, diagnostic_effects, diagnostics) {
             frame.error = Some(error);
             return PreflightReadiness::Failed;
-        }
-        if let Some(mut operation) = hot_operation {
-            let output_start = OperationOutputStart {
-                outer_paragraph_was_active,
-                source_role: frame.operation_source_role(),
-                artifact_count: stores.world().committed_artifacts().len(),
-                effect_count: stores.world().effect_records().len(),
-                prepared_page_count: self.prepared_dvi_pages.len(),
-                tracked_region_is_active: false,
-            };
-            if let Err(error) = self.apply_hot_operation(
-                stores,
-                host_preparation,
-                diagnostic_effects,
-                &mut operation,
-                output_start,
-            ) {
-                frame.error = Some(error);
-            }
-            frame.clear_operation_origin();
-            host_preparation.fill_applied_direct();
-            host_preparation.discard_delivery_status();
-            return PreflightReadiness::Ready;
         }
         if frame.error.is_some() {
             return PreflightReadiness::Failed;
@@ -738,7 +689,7 @@ pub(super) fn scan_replay_step(
     diagnostics: &mut Vec<PendingDiagnostic>,
     frame: &mut CommandEpisode,
     cold: &mut ColdOperationSlot,
-) -> Result<ScannedOperation, ExecError> {
+) -> Result<(), ExecError> {
     if let Some((alignment, phase)) = alignment_preamble {
         return match phase {
             AlignmentPreamblePhase::Opening => {
@@ -756,11 +707,11 @@ pub(super) fn scan_replay_step(
                 if processor.command_trace_printed() {
                     *shown_mode = Some(mode);
                 }
-                Ok(retain_cold_operation(
+                retain_cold_operation(
                     frame,
                     cold,
                     ColdOperation::AlignmentPreambleOpening { alignment, packing },
-                ))
+                )
             }
             AlignmentPreamblePhase::Start { owner } => {
                 // TeX82 §§299, 367, 759, and 774: `init_align` has already
@@ -775,36 +726,36 @@ pub(super) fn scan_replay_step(
                 if processor.command_trace_printed() {
                     *shown_mode = Some(mode);
                 }
-                Ok(retain_cold_operation(
+                retain_cold_operation(
                     frame,
                     cold,
                     ColdOperation::AlignmentPreambleStart { alignment },
-                ))
+                )
             }
             AlignmentPreamblePhase::CellOpening => {
                 let opening = processor
                     .scan_alignment_cell_opening()
                     .map_err(command_error)?;
-                Ok(retain_cold_operation(
+                retain_cold_operation(
                     frame,
                     cold,
                     ColdOperation::AlignmentCellOpening { alignment, opening },
-                ))
+                )
             }
             AlignmentPreamblePhase::NextCellOpening => {
                 let opening = processor
                     .scan_alignment_next_cell_opening()
                     .map_err(command_error)?;
-                Ok(retain_cold_operation(
+                retain_cold_operation(
                     frame,
                     cold,
                     ColdOperation::AlignmentCellOpening { alignment, opening },
-                ))
+                )
             }
             AlignmentPreamblePhase::AlignPeek { after_noalign } => {
                 scan_alignment_peek(cold, processor, alignment, after_noalign)?;
                 frame.mark_resident_cold(cold);
-                Ok(ScannedOperation::Cold)
+                Ok(())
             }
             AlignmentPreamblePhase::NoAlignBody => scan_noalign_body(
                 processor,
@@ -977,7 +928,7 @@ pub(super) fn scan_noalign_body(
     diagnostics: &mut Vec<PendingDiagnostic>,
     frame: &mut CommandEpisode,
     cold: &mut ColdOperationSlot,
-) -> Result<ScannedOperation, ExecError> {
+) -> Result<(), ExecError> {
     prepare_command_trace(processor, mode, *shown_mode);
     let mut destination = None;
     if processor
@@ -985,11 +936,7 @@ pub(super) fn scan_noalign_body(
         .map_err(command_error)?
         != tex_command::DeliveryStatus::Command
     {
-        return Ok(retain_cold_operation(
-            frame,
-            cold,
-            ColdOperation::EndOfInput,
-        ));
+        return retain_cold_operation(frame, cold, ColdOperation::EndOfInput);
     }
     let command = destination
         .take()
@@ -1004,13 +951,9 @@ pub(super) fn scan_noalign_body(
                 processor
                     .insert_partoken_before(command)
                     .map_err(command_error)?;
-                return Ok(retain_cold_operation(frame, cold, ColdOperation::Continue));
+                return retain_cold_operation(frame, cold, ColdOperation::Continue);
             }
-            Ok(retain_cold_operation(
-                frame,
-                cold,
-                ColdOperation::NoAlignEndGroup { alignment },
-            ))
+            retain_cold_operation(frame, cold, ColdOperation::NoAlignEndGroup { alignment })
         }
         // A `\noalign` body is ordinary main control between its braces
         // (TeX82 §785's `no_align_group`), so it dispatches through the same
@@ -1052,29 +995,25 @@ pub(super) fn scan_alignment_delivery_step(
     diagnostics: &mut Vec<PendingDiagnostic>,
     frame: &mut CommandEpisode,
     cold: &mut ColdOperationSlot,
-) -> Result<ScannedOperation, ExecError> {
+) -> Result<(), ExecError> {
     prepare_command_trace(processor, mode, *shown_mode);
     let mut destination = None;
     let delivery = processor
         .get_x_alignment_delivery_into(main_loop_active, &mut destination)
         .map_err(command_error)?;
     match delivery {
-        tex_command::DeliveryStatus::End => Ok(retain_cold_operation(
-            frame,
-            cold,
-            ColdOperation::EndOfInput,
-        )),
+        tex_command::DeliveryStatus::End => {
+            retain_cold_operation(frame, cold, ColdOperation::EndOfInput)
+        }
         // An executor-owned replay episode (a math field/group/choice branch
         // or discretionary part) retired mid-cell. This must be reported
         // exactly like ordinary `scan_step`'s `ReplayCompleted` case, rather
         // than falling through to interpret whatever the cascade found next
         // as this cell's own content: that next token can belong to the
         // *enclosing* cell/field context, not the just-retired episode.
-        tex_command::DeliveryStatus::ReplayCompleted(episode) => Ok(retain_cold_operation(
-            frame,
-            cold,
-            ColdOperation::ReplayCompleted(episode),
-        )),
+        tex_command::DeliveryStatus::ReplayCompleted(episode) => {
+            retain_cold_operation(frame, cold, ColdOperation::ReplayCompleted(episode))
+        }
         tex_command::DeliveryStatus::Command => {
             let command = destination.expect("command status initializes destination");
             // TeX82 §§1034/1038 keeps an adjacent character fetched by
@@ -1118,11 +1057,7 @@ pub(super) fn scan_alignment_delivery_step(
                         tex_command::AlignmentDeliveryEvent::ClosingBrace(command),
                     )
                     .map_err(command_error)?;
-                return Ok(retain_cold_operation(
-                    frame,
-                    cold,
-                    ColdOperation::MissingAlignmentCr,
-                ));
+                return retain_cold_operation(frame, cold, ColdOperation::MissingAlignmentCr);
             }
             if matches!(command.meaning(), ResolvedMeaning::Static(Meaning::EndV)) {
                 // TeX82 §§1046-1047 route `mmode+endv` through
@@ -1135,17 +1070,13 @@ pub(super) fn scan_alignment_delivery_step(
                     processor
                         .recover_missing_math_shift(command)
                         .map_err(command_error)?;
-                    return Ok(retain_cold_operation(
-                        frame,
-                        cold,
-                        ColdOperation::MissingMathShift,
-                    ));
+                    return retain_cold_operation(frame, cold, ColdOperation::MissingMathShift);
                 }
                 if partoken_context_replays(processor, mode, 2) {
                     processor
                         .insert_partoken_before(command)
                         .map_err(command_error)?;
-                    return Ok(retain_cold_operation(frame, cold, ColdOperation::Continue));
+                    return retain_cold_operation(frame, cold, ColdOperation::Continue);
                 }
                 // TeX82 §1131 accepts end-v only when `cur_group=align_group`.
                 // The replay driver tracks align-error's inserted `{`
@@ -1161,13 +1092,13 @@ pub(super) fn scan_alignment_delivery_step(
                 {
                     scan_off_save(cold, processor, command, innermost_group)?;
                     frame.mark_resident_cold(cold);
-                    return Ok(ScannedOperation::Cold);
+                    return Ok(());
                 }
-                return Ok(retain_cold_operation(
+                return retain_cold_operation(
                     frame,
                     cold,
                     ColdOperation::AlignmentCellFinish { alignment },
-                ));
+                );
             }
             // An alignment cell's body is ordinary main control bounded by
             // §1130's `vmode+endv,hmode+endv: do_endv`, not a dispatcher of
@@ -1195,7 +1126,7 @@ pub(super) fn scan_alignment_delivery_step(
             );
             scan_alignment_delivery_event(cold, processor, alignment, event)?;
             frame.mark_resident_cold(cold);
-            Ok(ScannedOperation::Cold)
+            Ok(())
         }
         tex_command::DeliveryStatus::AlignmentClosingBrace => {
             let event = tex_command::AlignmentDeliveryEvent::ClosingBrace(
@@ -1203,7 +1134,7 @@ pub(super) fn scan_alignment_delivery_step(
             );
             scan_alignment_delivery_event(cold, processor, alignment, event)?;
             frame.mark_resident_cold(cold);
-            Ok(ScannedOperation::Cold)
+            Ok(())
         }
         tex_command::DeliveryStatus::PendingExpanded => {
             unreachable!("alignment delivery commits terminal observations")
@@ -1259,7 +1190,7 @@ pub(super) fn scan_preflight_command(
     display_eq_no: bool,
     shown_mode: &mut Option<Mode>,
     diagnostics: &mut Vec<PendingDiagnostic>,
-) -> Result<ScannedOperation, ExecError> {
+) -> Result<(), ExecError> {
     if let Some(cursor) = command.cursor {
         processor.resume_delivery_cursor(cursor);
     }
@@ -1311,7 +1242,7 @@ pub(super) fn scan_preflight_command(
             };
             write_cold_scan!(cold, operation);
             command.mark_resident_cold(cold);
-            Ok(ScannedOperation::Cold)
+            Ok(())
         }
     }
 }
@@ -1329,7 +1260,7 @@ pub(super) fn scan_step(
     diagnostics: &mut Vec<PendingDiagnostic>,
     command_owner: &mut CommandEpisode,
     cold: &mut ColdOperationSlot,
-) -> Result<ScannedOperation, ExecError> {
+) -> Result<(), ExecError> {
     // TeX82 §1030 has two fetch labels, not one. `big_switch` uses
     // `get_x_token`; §1034's inner character loop instead re-enters at
     // §1038's `main_loop_lookahead`, whose bare `get_next` is what keeps a
@@ -1343,18 +1274,14 @@ pub(super) fn scan_step(
     };
     match delivery.map_err(command_error)? {
         tex_command::DeliveryStatus::End => {
-            return Ok(retain_cold_operation(
-                command_owner,
-                cold,
-                ColdOperation::EndOfInput,
-            ));
+            return retain_cold_operation(command_owner, cold, ColdOperation::EndOfInput);
         }
         tex_command::DeliveryStatus::ReplayCompleted(episode) => {
-            return Ok(retain_cold_operation(
+            return retain_cold_operation(
                 command_owner,
                 cold,
                 ColdOperation::ReplayCompleted(episode),
-            ));
+            );
         }
         tex_command::DeliveryStatus::Command => {}
         _ => unreachable!("main-control delivery has no alignment event"),
@@ -1387,13 +1314,13 @@ pub(super) fn scan_step(
             ))
         )
     {
-        return Ok(retain_cold_operation(
+        return retain_cold_operation(
             command_owner,
             cold,
             ColdOperation::NoBoundary {
                 suppress_right: true,
             },
-        ));
+        );
     }
     command_owner.admit_settled(command, None);
     dispatch_main_control_command(
@@ -1946,7 +1873,7 @@ pub(super) fn dispatch_main_control_command(
     diagnostics: &mut Vec<PendingDiagnostic>,
     alignment: Option<AlignmentIdentity>,
     set_box_allowed: bool,
-) -> Result<ScannedOperation, ExecError> {
+) -> Result<(), ExecError> {
     // TeX82 §1078 uses §404's non-blank, non-relax fetch after every leader
     // payload. Constructed boxes close in a separate replay step, so the first
     // token after the box has already reached this dispatcher. Finish §404
@@ -2079,7 +2006,7 @@ pub(super) fn dispatch_main_control_command_inner(
     diagnostics: &mut Vec<PendingDiagnostic>,
     alignment: Option<AlignmentIdentity>,
     set_box_allowed: bool,
-) -> Result<ScannedOperation, ExecError> {
+) -> Result<(), ExecError> {
     // TeX82 §1078 fetches the command following a completed leader payload
     // inside `box_end`, before control returns to §1030's `big_switch` or
     // §1211's prefix loop. Split replay finishes the box in one step and
@@ -2094,14 +2021,10 @@ pub(super) fn dispatch_main_control_command_inner(
         };
         let scanned = scan_leader_glue_command(cold, processor, &mut command.command, mode, result);
         if !scanned? {
-            return Ok(retain_cold_operation(
-                command,
-                cold,
-                ColdOperation::LeadersNotFollowedByGlue,
-            ));
+            return retain_cold_operation(command, cold, ColdOperation::LeadersNotFollowedByGlue);
         }
         command.mark_resident_cold(cold);
-        return Ok(ScannedOperation::Cold);
+        return Ok(());
     }
     // §1030's `reswitch:` label sits *above* the big case, not at the fetch:
     // a case that has already fetched its own replacement command dispatches
@@ -2137,11 +2060,7 @@ pub(super) fn dispatch_main_control_command_inner(
                         etex,
                         site,
                     ));
-                    return Ok(retain_cold_operation(
-                        command,
-                        cold,
-                        ColdOperation::Continue,
-                    ));
+                    return retain_cold_operation(command, cold, ColdOperation::Continue);
                 }
             }
             #[cfg(feature = "profiling")]
@@ -2234,18 +2153,14 @@ pub(super) fn dispatch_main_control_command_inner(
                         .map_err(command_error)?
                     {
                         tex_command::DeliveryStatus::End => {
-                            return Ok(retain_cold_operation(
-                                command,
-                                cold,
-                                ColdOperation::EndOfInput,
-                            ));
+                            return retain_cold_operation(command, cold, ColdOperation::EndOfInput);
                         }
                         tex_command::DeliveryStatus::ReplayCompleted(episode) => {
-                            return Ok(retain_cold_operation(
+                            return retain_cold_operation(
                                 command,
                                 cold,
                                 ColdOperation::ReplayCompleted(episode),
-                            ));
+                            );
                         }
                         tex_command::DeliveryStatus::AlignmentEndTemplate => {
                             let event = tex_command::AlignmentDeliveryEvent::EndTemplate(
@@ -2255,7 +2170,7 @@ pub(super) fn dispatch_main_control_command_inner(
                             );
                             scan_alignment_delivery_event(cold, processor, alignment, event)?;
                             command.mark_resident_cold(cold);
-                            return Ok(ScannedOperation::Cold);
+                            return Ok(());
                         }
                         tex_command::DeliveryStatus::AlignmentClosingBrace => {
                             let event = tex_command::AlignmentDeliveryEvent::ClosingBrace(
@@ -2265,7 +2180,7 @@ pub(super) fn dispatch_main_control_command_inner(
                             );
                             scan_alignment_delivery_event(cold, processor, alignment, event)?;
                             command.mark_resident_cold(cold);
-                            return Ok(ScannedOperation::Cold);
+                            return Ok(());
                         }
                         tex_command::DeliveryStatus::Command
                             if matches!(
@@ -2297,11 +2212,7 @@ pub(super) fn dispatch_main_control_command_inner(
                     .map_err(command_error)?
                     != tex_command::DeliveryStatus::Command
                 {
-                    return Ok(retain_cold_operation(
-                        command,
-                        cold,
-                        ColdOperation::EndOfInput,
-                    ));
+                    return retain_cold_operation(command, cold, ColdOperation::EndOfInput);
                 }
                 destination
                     .take()
@@ -2325,11 +2236,7 @@ pub(super) fn dispatch_main_control_command_inner(
                 .map_err(command_error)?
                 != tex_command::DeliveryStatus::Command
             {
-                return Ok(retain_cold_operation(
-                    command,
-                    cold,
-                    ColdOperation::Continue,
-                ));
+                return retain_cold_operation(command, cold, ColdOperation::Continue);
             }
             let next = destination
                 .take()
@@ -2378,9 +2285,8 @@ pub(super) fn dispatch_main_control_command_inner(
             set_box_allowed,
             shown_mode,
         );
-        let scanned = scanned_result?;
+        scanned_result?;
         if suppress_left_boundary
-            && matches!(scanned, ScannedOperation::Cold)
             && let ColdOperation::Character {
                 suppress_left_boundary,
                 ..
@@ -2392,7 +2298,7 @@ pub(super) fn dispatch_main_control_command_inner(
         {
             *suppress_left_boundary = true;
         }
-        return Ok(scanned);
+        return Ok(());
     }
 }
 
@@ -2741,7 +2647,7 @@ pub(super) fn scan_command(
     display_eq_no: bool,
     set_box_allowed: bool,
     shown_mode: &mut Option<Mode>,
-) -> Result<ScannedOperation, ExecError> {
+) -> Result<(), ExecError> {
     if let ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
         primitive @ (UnexpandablePrimitive::TextFont
         | UnexpandablePrimitive::ScriptFont
@@ -2752,7 +2658,7 @@ pub(super) fn scan_command(
             .expect("the outer match restricts this to `def_family`");
         scan_math_family_assignment(cold, processor, size, global)?;
         command.mark_resident_cold(cold);
-        return Ok(ScannedOperation::Cold);
+        return Ok(());
     }
     // Math operands are scanned exclusively by `tex-command`.  The replay
     // driver receives a typed scalar request and schedules any opaque field
@@ -2777,22 +2683,14 @@ pub(super) fn scan_command(
                 return Err(error);
             }
         };
-        return Ok(retain_cold_operation(
-            command,
-            cold,
-            ColdOperation::MathDelimiter(boundary),
-        ));
+        return retain_cold_operation(command, cold, ColdOperation::MathDelimiter(boundary));
     }
     if matches!(mode, Mode::Math | Mode::DisplayMath)
         && let Some(request) = processor
             .scan_math_request(command)
             .map_err(command_error)?
     {
-        return Ok(retain_cold_operation(
-            command,
-            cold,
-            ColdOperation::Math(request),
-        ));
+        return retain_cold_operation(command, cold, ColdOperation::Math(request));
     }
     if matches!(mode, Mode::Math | Mode::DisplayMath)
         && let ResolvedMeaning::Static(Meaning::CharToken {
@@ -2800,7 +2698,7 @@ pub(super) fn scan_command(
             ..
         }) = command.meaning()
     {
-        return Ok(retain_cold_operation(
+        return retain_cold_operation(
             command,
             cold,
             ColdOperation::Math(MathRequest::Script(tex_command::ScannedMathScript {
@@ -2809,7 +2707,7 @@ pub(super) fn scan_command(
                     primary: command.origin(),
                 },
             })),
-        ));
+        );
     }
     if matches!(mode, Mode::Math | Mode::DisplayMath)
         && let ResolvedMeaning::Static(Meaning::CharToken {
@@ -2817,7 +2715,7 @@ pub(super) fn scan_command(
             ..
         }) = command.meaning()
     {
-        return Ok(retain_cold_operation(
+        return retain_cold_operation(
             command,
             cold,
             ColdOperation::Math(MathRequest::Script(tex_command::ScannedMathScript {
@@ -2826,7 +2724,7 @@ pub(super) fn scan_command(
                     primary: command.origin(),
                 },
             })),
-        ));
+        );
     }
 
     if boxes.output_routine_opening_pending
@@ -2838,11 +2736,7 @@ pub(super) fn scan_command(
             })
         )
     {
-        return Ok(retain_cold_operation(
-            command,
-            cold,
-            ColdOperation::OutputRoutineOpeningBrace,
-        ));
+        return retain_cold_operation(command, cold, ColdOperation::OutputRoutineOpeningBrace);
     }
     // `align_error`'s inserted brace is an actual execution group, even when
     // it appears inside a replayed box body.  It must therefore win over the
@@ -2856,11 +2750,7 @@ pub(super) fn scan_command(
             })
         )
     {
-        return Ok(retain_cold_operation(
-            command,
-            cold,
-            ColdOperation::BeginSimpleGroup,
-        ));
+        return retain_cold_operation(command, cold, ColdOperation::BeginSimpleGroup);
     }
     if boxes.recovery_simple_group_open
         && matches!(
@@ -2871,11 +2761,7 @@ pub(super) fn scan_command(
             })
         )
     {
-        return Ok(retain_cold_operation(
-            command,
-            cold,
-            ColdOperation::EndSimpleGroup,
-        ));
+        return retain_cold_operation(command, cold, ColdOperation::EndSimpleGroup);
     }
     // TeX82 §1068 dispatches a right brace from the current `cur_group`.
     // An ancestor simple group must not make a nested box's body closer look
@@ -2889,9 +2775,14 @@ pub(super) fn scan_command(
             })
         )
     {
-        return Ok(retain_hot_operation(
-            hot_apply::HotOperation::end_ordinary_group(),
-        ));
+        return retain_cold_operation(
+            command,
+            cold,
+            ColdOperation::LeaveGroup {
+                kind: GroupKind::Simple,
+                context: "ordinary simple group",
+            },
+        );
     }
     // TeX82 §1186's `math_group` arm of `handle_right_brace` (the brace that
     // closes a subformula scanned by §1151's `scan_math`) and §1174's
@@ -2908,11 +2799,7 @@ pub(super) fn scan_command(
             })
         )
     {
-        return Ok(retain_cold_operation(
-            command,
-            cold,
-            ColdOperation::EndMathGroup(kind),
-        ));
+        return retain_cold_operation(command, cold, ColdOperation::EndMathGroup(kind));
     }
     if innermost_group == Some(GroupKind::Disc)
         && matches!(
@@ -2923,11 +2810,7 @@ pub(super) fn scan_command(
             })
         )
     {
-        return Ok(retain_cold_operation(
-            command,
-            cold,
-            ColdOperation::DiscretionaryPartEnd,
-        ));
+        return retain_cold_operation(command, cold, ColdOperation::DiscretionaryPartEnd);
     }
     // TeX82 §1150's `mmode+left_brace`: a bare explicit brace encountered
     // directly in math mode starts a subformula that becomes the nucleus of a
@@ -2957,11 +2840,11 @@ pub(super) fn scan_command(
         processor
             .back_input(command.take_current())
             .map_err(command_error)?;
-        return Ok(retain_cold_operation(
+        return retain_cold_operation(
             command,
             cold,
             ColdOperation::Math(MathRequest::TextField(MathTextFieldKind::Ord)),
-        ));
+        );
     }
     // TeX82 §1068's `handle_right_brace` dispatches purely on `cur_group`, so
     // a box body's own closing brace is exactly the one delivered while the
@@ -2992,13 +2875,9 @@ pub(super) fn scan_command(
             processor
                 .insert_partoken_before(command.take_current())
                 .map_err(command_error)?;
-            return Ok(retain_cold_operation(
-                command,
-                cold,
-                ColdOperation::Continue,
-            ));
+            return retain_cold_operation(command, cold, ColdOperation::Continue);
         }
-        return Ok(retain_cold_operation(
+        return retain_cold_operation(
             command,
             cold,
             ColdOperation::BoxEndGroup {
@@ -3006,7 +2885,7 @@ pub(super) fn scan_command(
                 current_line: i32::try_from(processor.current_file_line_number())
                     .unwrap_or(i32::MAX),
             },
-        ));
+        );
     }
     // TeX82 §1016 opens `output_group` before replaying the braced output
     // token list. A box body nested in that list owns its closing brace first;
@@ -3025,17 +2904,9 @@ pub(super) fn scan_command(
             processor
                 .insert_partoken_before(command.take_current())
                 .map_err(command_error)?;
-            return Ok(retain_cold_operation(
-                command,
-                cold,
-                ColdOperation::Continue,
-            ));
+            return retain_cold_operation(command, cold, ColdOperation::Continue);
         }
-        return Ok(retain_cold_operation(
-            command,
-            cold,
-            ColdOperation::EndOutputRoutine,
-        ));
+        return retain_cold_operation(command, cold, ColdOperation::EndOutputRoutine);
     }
     // TeX82 §1090's `@<Cases of |main_control| that build boxes and lists@>`
     // opens with one shared vertical-mode case, not thirteen separate ones:
@@ -3064,22 +2935,14 @@ pub(super) fn scan_command(
         processor
             .back_input(command.take_current())
             .map_err(command_error)?;
-        return Ok(retain_cold_operation(
-            command,
-            cold,
-            ColdOperation::ParagraphStart,
-        ));
-    }
-    if let Some(operation) =
-        hot_apply::scan(processor, command.meaning(), global, flags, innermost_group)?
-    {
-        return Ok(ScannedOperation::Hot(operation));
+        return retain_cold_operation(command, cold, ColdOperation::ParagraphStart);
     }
     scan_cold_operation(
         processor,
         command,
         cold,
         global,
+        flags,
         mode,
         boxes,
         innermost_group,
@@ -3089,5 +2952,5 @@ pub(super) fn scan_command(
         shown_mode,
     )?;
     command.mark_resident_cold(cold);
-    Ok(ScannedOperation::Cold)
+    Ok(())
 }

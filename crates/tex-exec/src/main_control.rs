@@ -91,7 +91,6 @@ mod command_episode;
 mod delivery;
 mod discretionary;
 mod executor_facts;
-mod hot_apply;
 mod resources;
 mod root_source;
 mod settlement;
@@ -6221,7 +6220,7 @@ impl MainControl {
         self.ensure_primitive_handles(stores);
         let alignment_preamble = alignment_preamble(self.active_alignment.as_mut());
         let mut diagnostics = Vec::new();
-        let scanned = {
+        {
             let mut admitted_context = stores
                 .command_context()
                 .expect("cold scanning keeps its generation admitted");
@@ -6288,7 +6287,7 @@ impl MainControl {
                 context.innermost_group_kind(),
                 crate::page_output::job_is_all_over(context),
             );
-            let scanned = {
+            {
                 #[cfg(feature = "profiling")]
                 tex_state::measurement::record_hot_core_phase(
                     tex_state::measurement::HotCorePhase::DeliveryAndScan,
@@ -6329,8 +6328,8 @@ impl MainControl {
                 let display_alignment_tail = matches!(&delivery, OperationDelivery::Replay)
                     && mode == Mode::DisplayMath
                     && self.modes.current_list().has_display_alignment();
-                let scanned = (|| -> Result<ScannedOperation, ExecError> {
-                    Ok(match delivery {
+                let scanned = (|| -> Result<(), ExecError> {
+                    match delivery {
                         OperationDelivery::Command => scan_preflight_command(
                             &mut processor,
                             frame,
@@ -6382,11 +6381,11 @@ impl MainControl {
                                             frame,
                                             cold,
                                             ColdOperation::DisplayAlignmentRecovery,
-                                        )
+                                        )?;
                                     }
                                 },
                                 None => {
-                                    retain_cold_operation(frame, cold, ColdOperation::EndOfInput)
+                                    retain_cold_operation(frame, cold, ColdOperation::EndOfInput)?;
                                 }
                             }
                         }
@@ -6410,16 +6409,14 @@ impl MainControl {
                         OperationDelivery::ResidentCold => {
                             unreachable!("pre-scanned cold delivery bypasses operation preparation")
                         }
-                    })
+                    }
+                    Ok(())
                 })();
                 let cursor = processor.delivery_cursor();
-                let scanned = match scanned {
-                    Ok(scanned) => scanned,
-                    Err(error) => {
-                        frame.write_retry_failure(error, cursor);
-                        return Err(TypedOperationError::Preparation(frame.take_error()));
-                    }
-                };
+                if let Err(error) = scanned {
+                    frame.write_retry_failure(error, cursor);
+                    return Err(TypedOperationError::Preparation(frame.take_error()));
+                }
                 if frame.command.is_none()
                     && frame.has_preflight()
                     && !matches!(
@@ -6430,21 +6427,17 @@ impl MainControl {
                     frame.clear_preflight();
                 }
                 #[cfg(feature = "profiling")]
-                if matches!(scanned, ScannedOperation::Cold) {
-                    tex_state::measurement::record_hot_core_materialization(
-                        tex_state::measurement::HotCoreMaterialization::ScannedStep,
-                    );
-                }
+                tex_state::measurement::record_hot_core_materialization(
+                    tex_state::measurement::HotCoreMaterialization::ScannedStep,
+                );
                 diagnostics.extend(
                     processor
                         .take_semantic_diagnostics()
                         .into_iter()
                         .map(PendingDiagnostic::Command),
                 );
-                scanned
             };
-            Ok(scanned)
-        }?;
+        }
         // tex.web's `line` is maintained by `get_next` as it moves to a new
         // input line, so it is already the delivered command's own line by
         // the time that command is applied. Publish it here, after delivery,
@@ -6457,41 +6450,22 @@ impl MainControl {
         if let Err(error) = report_pending_diagnostics(stores, diagnostic_effects, diagnostics) {
             return Err(TypedOperationError::Preparation(error));
         }
-        match scanned {
-            ScannedOperation::Cold => self.execute_scanned_cold_episode(
-                stores,
-                host_preparation,
-                diagnostic_effects,
-                frame,
-                cold,
-                OperationOutputStart {
-                    outer_paragraph_was_active,
-                    source_role,
-                    artifact_count: stores.world().committed_artifacts().len(),
-                    effect_count: stores.world().effect_records().len(),
-                    prepared_page_count: self.prepared_dvi_pages.len(),
-                    tracked_region_is_active,
-                },
-                resource_provider,
-            ),
-            ScannedOperation::Hot(mut operation) => {
-                let applied = self.apply_hot_operation(
-                    stores,
-                    host_preparation,
-                    diagnostic_effects,
-                    &mut operation,
-                    OperationOutputStart {
-                        outer_paragraph_was_active,
-                        source_role,
-                        artifact_count: stores.world().committed_artifacts().len(),
-                        effect_count: stores.world().effect_records().len(),
-                        prepared_page_count: self.prepared_dvi_pages.len(),
-                        tracked_region_is_active,
-                    },
-                );
-                applied.map_err(TypedOperationError::Application)
-            }
-        }
+        self.execute_scanned_cold_episode(
+            stores,
+            host_preparation,
+            diagnostic_effects,
+            frame,
+            cold,
+            OperationOutputStart {
+                outer_paragraph_was_active,
+                source_role,
+                artifact_count: stores.world().committed_artifacts().len(),
+                effect_count: stores.world().effect_records().len(),
+                prepared_page_count: self.prepared_dvi_pages.len(),
+                tracked_region_is_active,
+            },
+            resource_provider,
+        )
     }
 
     /// Executes a completed cold branch through its typed borrow-owned episode.
@@ -6620,183 +6594,6 @@ impl MainControl {
             font_resource,
             output_start,
         })
-    }
-
-    /// Applies a measured common operation without constructing the universal
-    /// scan/preparation DTOs. `CommandProcessor` has released its borrow, but
-    /// the enclosing direct-operation transaction and persistent interpreter
-    /// remain the same ones that performed delivery and scanning.
-    fn apply_hot_operation(
-        &mut self,
-        stores: &mut Universe,
-        host_preparation: &mut OperationPreparation,
-        diagnostic_effects: &mut DiagnosticEffects,
-        operation: &mut hot_apply::HotOperation,
-        output_start: OperationOutputStart,
-    ) -> Result<ReplayStep, ExecError> {
-        let admission = {
-            let mut context = stores
-                .command_context()
-                .map_err(|_| ExecError::MissingToken {
-                    context: "hot operation admission",
-                })?;
-            self.apply_hot_operation_admitted(
-                &mut context,
-                host_preparation,
-                diagnostic_effects,
-                operation,
-            )
-        };
-        self.finish_hot_operation_admission(
-            stores,
-            host_preparation,
-            diagnostic_effects,
-            admission,
-            output_start,
-        )
-    }
-
-    fn apply_hot_operation_admitted(
-        &mut self,
-        context: &mut CommandContext<'_>,
-        host_preparation: &mut OperationPreparation,
-        diagnostic_effects: &mut DiagnosticEffects,
-        operation: &mut hot_apply::HotOperation,
-    ) -> HotApplyAdmission {
-        self.main_loop_active = false;
-        #[cfg(feature = "profiling")]
-        tex_state::measurement::record_hot_core_phase(
-            tex_state::measurement::HotCorePhase::SemanticApply,
-        );
-        #[cfg(feature = "profiling")]
-        let _semantic_allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::SemanticApply,
-        );
-        let observing = self.operation_observations.is_some();
-        let mut assignment_receipts = observing.then(Vec::new);
-        let fires_afterassignment = operation.fires_afterassignment();
-        let group_transition = operation.is_group_transition();
-        let effect_count = context.effect_record_count();
-        let artifact_count = context.artifact_commit_count();
-        let invalid_catcode = matches!(
-            operation,
-            hot_apply::HotOperation::CatCode { value, .. } if !(0..=15).contains(value)
-        );
-        // TeX82 §1211's measured definition, let, and catcode arms reach
-        // §1269's `done` label without an intervening host transition. Retain
-        // the episode's authoritative borrow through semantic apply, evidence
-        // publication, and `afterassignment` backup. Simple and semi-simple
-        // group transitions (§§1063-1065) likewise only move save-stack
-        // levels and replay `\aftergroup` tokens; one that publishes a host
-        // effect or artifact (for example a cross-file group warning written
-        // as an effect) leaves the callback and uses the generic tail below.
-        let mut result = hot_apply::apply(
-            operation,
-            context,
-            &mut self.modes,
-            &mut CommandMachine {
-                state: &mut self.command,
-                fuel: self.fuel.fuel_mut(),
-                capabilities: &mut self.capabilities,
-                resource_provider: None,
-                declined_resource_attempt: &mut self.declined_resource_attempt,
-                host_facts: CommandMachineHostFacts::Forbidden,
-                observations: &mut self.operation_observations,
-                assignment_receipts: assignment_receipts.as_mut(),
-                diagnostic_effects,
-                shown_mode: &mut self.shown_mode,
-                initex: self.initex,
-                emit_dvi_override: self.emit_dvi_override,
-                immediate_prints: &mut self.immediate_prints,
-                prepared_shipout: &mut self.prepared_shipout,
-                pending_show_completion: None,
-                pending_outer_page_build_context: None,
-                output_routine_active: self.boxes.output_routine_active,
-            },
-        );
-        Self::capture_save_stack_usage(
-            host_preparation,
-            context,
-            &self.boxes,
-            &self.command,
-            self.command_profile(),
-        );
-        // These are exactly §1211's assignment leaves. Unlike group
-        // transitions, none can contribute material, invoke the page
-        // builder, or cross a World publication boundary. A pending
-        // builder continuation is drained by the direct-episode loop
-        // before another command is delivered. Capture the page facts
-        // from this existing admission rather than opening another
-        // command context after the callback closes.
-        // Invalid catcodes emit a diagnostic host effect before substituting
-        // zero. Their mutation still uses the hot committer, but effect
-        // observation and afterassignment must settle after this admission.
-        let settles_group_transition = group_transition
-            && context.effect_record_count() == effect_count
-            && context.artifact_commit_count() == artifact_count;
-        if result.is_err()
-            || !(fires_afterassignment || settles_group_transition)
-            || invalid_catcode
-        {
-            return HotApplyAdmission {
-                result,
-                main_loop_active: None,
-                settled_in_admission: false,
-                fires_afterassignment,
-                pending_page_output: PendingPageOutputFacts::capture(context),
-                assignment_receipts,
-            };
-        }
-
-        #[cfg(feature = "profiling")]
-        tex_state::measurement::record_hot_core_phase(
-            tex_state::measurement::HotCorePhase::EvidencePublication,
-        );
-        #[cfg(feature = "profiling")]
-        let _evidence_allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::EvidencePublication,
-        );
-        publish_named_token_list_pushes(
-            &mut self.command,
-            context,
-            diagnostic_effects,
-            &mut self.operation_observations,
-        );
-        self.observe_committed(
-            assignment_receipts
-                .take()
-                .into_iter()
-                .flatten()
-                .map(CommandObservation::Mutation),
-        );
-        // §1269 publishes the completed assignment mutation before
-        // §325 observes the replay-level push of the saved token.
-        if fires_afterassignment {
-            let mut host_facts = ExecutorHostFacts {
-                modes: &self.modes,
-                pdf_ignore_depth: self.pdf_ignore_depth,
-                telemetry: &mut self.episode_telemetry,
-            };
-            if let Err(error) = schedule_afterassignment(
-                &mut self.command,
-                self.fuel.fuel_mut(),
-                &mut self.capabilities,
-                &mut host_facts,
-                &mut self.operation_observations,
-                diagnostic_effects,
-                context,
-            ) {
-                result = Err(error);
-            }
-        }
-        HotApplyAdmission {
-            result,
-            main_loop_active: None,
-            settled_in_admission: true,
-            fires_afterassignment,
-            pending_page_output: PendingPageOutputFacts::capture(context),
-            assignment_receipts,
-        }
     }
 
     /// Applies a rootless ordinary command in the same long-lived command
@@ -7183,7 +6980,9 @@ impl MainControl {
         };
         let fires_afterassignment = matches!(
             scanned,
-            ColdOperation::Count { .. }
+            ColdOperation::MacroDefinition { .. }
+                | ColdOperation::Let { .. }
+                | ColdOperation::Count { .. }
                 | ColdOperation::Dimen { .. }
                 | ColdOperation::BoxDimensionAssignment { .. }
                 | ColdOperation::Skip { .. }

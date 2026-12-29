@@ -134,6 +134,151 @@ pub(in crate::main_control) fn apply(
     let stores = &mut stores;
     match scanned {
         ColdOperation::Continue => Ok(ReplayStep::Continue),
+        ColdOperation::MacroDefinition {
+            target,
+            definition,
+            flags,
+            global,
+        } => {
+            crate::box_runtime::flush_pending_hchars_with_fuel(
+                modes,
+                stores,
+                command.diagnostic_effects,
+                command.fuel,
+            )?;
+            let observed_definition = command.observes_mutations().then_some(*definition);
+            assignment_tracing::trace_meaning_write(
+                stores,
+                command.diagnostic_effects,
+                Token::Cs(*target),
+                true,
+                *global,
+                |stores| {
+                    stores
+                        .assign_resolved_meaning(
+                            *target,
+                            tex_state::meaning::ResolvedMeaning::Macro {
+                                flags: *flags,
+                                definition: *definition,
+                            },
+                            assignment_scope(*global),
+                        )
+                        .expect("macro target belongs to the admitted generation");
+                },
+            );
+            if let Some(definition) = observed_definition {
+                let stored = stores.definition(definition);
+                if flags.contains(MeaningFlags::PROTECTED) {
+                    command.retain_hot_observation(CommandObservation::TokenList(
+                        TokenListRecord {
+                            transition: "complete",
+                            purpose: "protected_macro",
+                            tokens: observed_macro_body(
+                                stored.parameter_text(),
+                                stored.replacement_text(),
+                                stores,
+                            ),
+                        },
+                    ));
+                }
+                let record = MutationRecord {
+                    target: MutationTarget::Meaning,
+                    key: ObservationValue::Name(stores.resolve(*target).to_owned()),
+                    value: ObservationValue::Tokens(observed_stored_macro_body(
+                        *flags,
+                        stored.parameter_text(),
+                        stored.replacement_text(),
+                        stores,
+                    )),
+                    global: *global,
+                };
+                command.retain_assignment_receipt(
+                    crate::assignments::committer::MutationReceipt::observed(record),
+                );
+            }
+            Ok(ReplayStep::Continue)
+        }
+        ColdOperation::Let {
+            target,
+            meaning,
+            global,
+        } => {
+            crate::box_runtime::flush_pending_hchars_with_fuel(
+                modes,
+                stores,
+                command.diagnostic_effects,
+                command.fuel,
+            )?;
+            let mut meaning = *meaning;
+            if *global
+                && let tex_state::meaning::ResolvedMeaning::Macro { definition, .. } = &mut meaning
+            {
+                *definition = stores.promote_definition_global(*definition).map_err(|_| {
+                    ExecError::Command(tex_command::CommandError::Fatal(
+                        tex_command::FatalError::overflow("definition arena", i32::MAX),
+                    ))
+                })?;
+            }
+            let redundant = if !*global && stores.int_param(IntParam::ETEX_EXTENDED_MODE) > 0 {
+                let current = stores.meaning(*target);
+                crate::assignments::committer::redundant_local_assignment(
+                    true, &current, &meaning, false,
+                )
+            } else {
+                false
+            };
+            let committed = !redundant;
+            assignment_tracing::trace_meaning_write(
+                stores,
+                command.diagnostic_effects,
+                Token::Cs(*target),
+                committed,
+                *global,
+                |stores| {
+                    if committed {
+                        stores
+                            .assign_resolved_meaning(*target, meaning, assignment_scope(*global))
+                            .expect("let target belongs to the admitted generation");
+                    }
+                },
+            );
+            if committed && command.observes_mutations() {
+                let record = MutationRecord {
+                    target: MutationTarget::Meaning,
+                    key: ObservationValue::Name(stores.resolve(*target).to_owned()),
+                    value: meaning_mutation_value(meaning, stores),
+                    global: *global,
+                };
+                command.retain_assignment_receipt(
+                    crate::assignments::committer::MutationReceipt::observed(record),
+                );
+            }
+            Ok(ReplayStep::Continue)
+        }
+        ColdOperation::EnterGroup(kind) => {
+            crate::box_runtime::flush_pending_hchars_with_fuel(
+                modes,
+                stores,
+                command.diagnostic_effects,
+                command.fuel,
+            )?;
+            enter_group(stores, command.state, command.diagnostic_effects, *kind);
+            Ok(ReplayStep::Continue)
+        }
+        ColdOperation::LeaveGroup { kind, context } => {
+            crate::box_runtime::flush_pending_hchars_with_fuel(
+                modes,
+                stores,
+                command.diagnostic_effects,
+                command.fuel,
+            )?;
+            warn_cross_file_group_close(stores, command);
+            let aftergroup =
+                leave_group_payloads(stores, command.state, command.diagnostic_effects, *kind)
+                    .map_err(|_| ExecError::MissingToken { context })?;
+            schedule_aftergroup(command, stores, aftergroup)?;
+            Ok(ReplayStep::Continue)
+        }
         ColdOperation::AlignmentTemplateEntered => {
             // TeX82 §§1034--1038's character lookahead calls `get_next`,
             // whose alignment interception inserts the v-template and then
@@ -1083,6 +1228,12 @@ pub(in crate::main_control) fn apply(
             value,
             global,
         } => {
+            crate::box_runtime::flush_pending_hchars_with_fuel(
+                modes,
+                stores,
+                command.diagnostic_effects,
+                command.fuel,
+            )?;
             // TeX82 §§1230--1234's `def_code` reports an invalid table
             // value after scanning it, substitutes zero, and commits the
             // assignment. In particular, this is not an operation failure:
@@ -1091,7 +1242,75 @@ pub(in crate::main_control) fn apply(
             let value = recover_code_table_value(*primitive, *value, stores, command)?;
             match primitive {
                 UnexpandablePrimitive::CatCode => {
-                    unreachable!("measured catcode assignments are owned by hot_apply")
+                    let catcode = match value {
+                        0 => Catcode::Escape,
+                        1 => Catcode::BeginGroup,
+                        2 => Catcode::EndGroup,
+                        3 => Catcode::MathShift,
+                        4 => Catcode::AlignmentTab,
+                        5 => Catcode::EndLine,
+                        6 => Catcode::Parameter,
+                        7 => Catcode::Superscript,
+                        8 => Catcode::Subscript,
+                        9 => Catcode::Ignored,
+                        10 => Catcode::Space,
+                        11 => Catcode::Letter,
+                        12 => Catcode::Other,
+                        13 => Catcode::Active,
+                        14 => Catcode::Comment,
+                        15 => Catcode::Invalid,
+                        _ => {
+                            return Err(ExecError::InvalidCode {
+                                context: "\\catcode",
+                                value,
+                            });
+                        }
+                    };
+                    let old = stores.catcode(*character);
+                    let committed = AssignmentCommitter::new(stores, command.diagnostic_effects)
+                        .direct_scoped_word(
+                            old,
+                            catcode,
+                            *global,
+                            |stores, global| {
+                                stores
+                                    .assign_code(
+                                        tex_state::env::CodeTableKind::Catcode,
+                                        *character,
+                                        i64::from(catcode as u8),
+                                        assignment_scope(global),
+                                    )
+                                    .expect("catcode target belongs to the admitted generation");
+                            },
+                            |stores, diagnostic_effects, _| {
+                                assignment_tracing::trace_code(
+                                    stores,
+                                    diagnostic_effects,
+                                    "catcode",
+                                    *character,
+                                    *global,
+                                    old as i32,
+                                    catcode as i32,
+                                )
+                            },
+                        );
+                    if committed && command.observes_mutations() {
+                        let record = MutationRecord {
+                            target: MutationTarget::Catcode,
+                            key: ObservationValue::Character(u32::from(*character)),
+                            value: ObservationValue::Name(
+                                tex_command::canonical_names::catcode_assignment_name(i64::from(
+                                    value,
+                                ))
+                                .expect("validated category code")
+                                .into(),
+                            ),
+                            global: *global,
+                        };
+                        command.retain_assignment_receipt(
+                            crate::assignments::committer::MutationReceipt::observed(record),
+                        );
+                    }
                 }
                 UnexpandablePrimitive::LcCode => {
                     let value = u32::try_from(value).map_err(|_| ExecError::InvalidCode {

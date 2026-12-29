@@ -295,24 +295,11 @@ impl std::ops::Deref for CommandEpisode {
     }
 }
 
-/// One command after canonical delivery and operand scanning.
-///
-/// The hot variant is a family-sized borrow-release operand. Only the cold
-/// variant materializes a typed cold operation.
-pub(super) enum ScannedOperation {
-    Hot(hot_apply::HotOperation),
-    Cold,
-}
-
 pub(super) fn retain_cold_operation(
     frame: &mut CommandEpisode,
     cold: &mut ColdOperationSlot,
     operation: ColdOperation,
-) -> ScannedOperation {
+) -> Result<(), ExecError> {
     frame.write_unavailable(cold, operation);
-    ScannedOperation::Cold
-}
-
-pub(super) fn retain_hot_operation(operation: hot_apply::HotOperation) -> ScannedOperation {
-    ScannedOperation::Hot(operation)
+    Ok(())
 }
