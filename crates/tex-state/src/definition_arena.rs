@@ -1323,6 +1323,7 @@ pub fn resident_macro_body_read_counters() -> ResidentMacroBodyReadCounters {
 /// sole logical position; ordinary delivery reads the retained chunk directly,
 /// and only a physical crossing reborrows the region's flat directory in the
 /// cold helper below.
+#[derive(Clone)]
 pub struct ResidentMacroBody {
     definition: DefinitionRef,
     owner: Rc<DefinitionRegionOwner>,

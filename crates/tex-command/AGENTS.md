@@ -96,22 +96,6 @@ collector (see `src/conditionals.rs`).
   crosses that boundary. The live `CommandState` also owns TeX82's three
   scalar stack maxima directly; they are operational session evidence outside
   snapshot roots and survive rollback without shared synchronization.
-- `src/timeline.rs`: generation-owned reversible storage for the remaining
-  copy-small command stacks. Immutable frame payloads are admitted once in
-  dense rows; fixed-chunk journals retain exposed-row inline execution state
-  or generation-checked handles to displaced payloads. A row admitted or
-  already replaced after the newest
-  observable mark is overwritten directly on pop/push reuse only while its
-  current occupant has no compact or stored inverse; partially captured reuse
-  first journals a replacement. Only required marked or partially captured
-  versions retain displaced payloads. Physical input, parameter, condition, group, aftergroup,
-  and alignment rows survive a logical pop while a checkpoint can reach them.
-  Fixed marks retain logical tops and packed journal positions; reject redoes
-  the detached accepted suffix and accept releases its obsolete slab slots
-  without a frame clone or third lineage.
-- `src/scalar_journal.rs` and `src/scalar_journal/tests.rs`: reusable fixed-chunk
-  bidirectional command-root journal, scalar marks, two-lineage suffix
-  settlement, chunk reuse, and exact reverse-rollback/forward-redo tests.
 - `src/command.rs`: compact internal `HotToken { word, origin, site }`, fixed
   16-byte `CommandWord<G>`, and public opaque, ephemeral `CurrentCommand`.
   Command-sensitive boundaries materialize this pair from the reader's facts
@@ -335,70 +319,12 @@ collector (see `src/conditionals.rs`).
   opening installs it before the frame becomes visible; retirement borrows it
   before pop and carries only copy-small boundary facts afterward. See
   `src/tracing_nesting.rs`.
-- `src/input/history.rs` and `src/input/history/tests.rs`: the authoritative generation-tied `InputStack`.
-  Stable source, stored-token, and macro-argument rows share one ordered
-  `InputUndo` journal for exposed-row captures, cold source-owner swaps,
-  replacement/reuse, retirement, rollback/redo, candidate settlement, and
-  prefix release. One row-aligned packed marker records the rollback epoch and
-  its admitted, inline-captured, or cold-captured class; there are no parallel
-  touched/cold epoch vectors. Checkpoint creation captures the current top;
-  newly admitted descendants need no inverse, and a descendant pop captures
-  the older row it exposes before returning to delivery. Repeated source-owner changes coalesce to the
-  first inverse per checkpoint-visible row and interval. Later cursor, everyeof, and backing
-  transitions release displaced owners directly without materializing a cold
-  execution-state carrier; rows admitted in the interval do the same. Alternate
-  owners live only in checked reusable slabs; there is no generic logical-stack
-  adapter or second input representation.
-  Typed cold source operations and one `CommandState`-owned resident front
-  are the only mutable access. That front reads the semantic top index once
-  and matches the authoritative `InputLevel` row directly; it does not first
-  encode the row as a universal resident-top carrier and redispatch it. Source
-  lexing remains its own state machine. The resident front is always inlined
-  into the canonical processor loop, including its final meaning resolution,
-  suppression, fuel, and alignment settlement; no per-word result or
-  settlement helper separates cursor advancement from expansion
-  classification. Every non-source replay-token,
-  durable-token, attempt-token, macro-body, and macro-argument arm enters one
-  compile-time-inlined resident-token transition for parameter
-  handling, exhaustion, and final delivery. Each arm keeps only its concrete
-  lifetime-specific word read and cursor update. The storage tag is selected
-  exactly once before that arm drives authoritative
-  shared-header advance, parameter interception, and accounting; none of
-  those tails rematches the row. No runtime storage-handle match, stored-top
-  wrapper, advance result, or redispatch survives selection.
-  The three stored variants embed the same resident header. The checkpoint or
-  exposure transition journals the header's logical position; replay includes
-  its separate physical run/segment cursor. A
-  later cold retirement, limit, or flag mutation records
-  the remaining token state separately in the same ordered history. Every arm
-  ends its storage borrow with only the word, origin, position, and source
-  scalars required by one branch-independent final-command write and common
-  post-borrow settlement, while preserving its distinct cursor owner. Source,
-  token-list, macro-body, and macro-argument cursors therefore share a single
-  top access, direct final-command write,
-  fuel/alignment/parameter settlement,
-  restartable exhaustion pop, retirement observation/alignment/replay settlement,
-  without a callback, returned exhaustion result, or diagnostic invalidation
-  write. A cold diagnostic boundary instead captures the exposed packed frame;
-  TeX82 §1038's unobserved horizontal character lookahead may lend consecutive
-  letter/other tokens from that same resident front directly to the executor's
-  admitted list builder. It advances the already-captured authoritative cursor,
-  charges the run in place, preserves each packed origin, and resolves only the
-  first non-character tail into `CurrentCommand`. Source-line, resident-row,
-  active-alignment, observation, tracked-region, missing-character, and fuel
-  boundaries return to the scalar owner; no borrowed run survives the processor
-  episode.
-  source tops add their stable slot and exact line/cursor owner coordinate.
-  The resident transition continues immediately from the new top after an
-  ordinary token or macro-argument pop, including a v-template that has
-  crossed its retained `do_endv` boundary. The
-  resident packed frame is read through only the required scalar fields and is
-  never copied as a whole. No raw mutable top or mutable index survives.
-  Focused gates prove exact coalescing and zero-allocation hot mutation. A resident source row
-  structurally proves its source slot remains occupied, so ordinary source
-  delivery borrows that slot by physical index without repeating the ABA
-  generation check. Cold history, rollback, and detached coordinates continue
-  to validate the complete slot key.
+- `src/input/history.rs`: the authoritative `InputStack` (`Vec<InputLevel>` with
+  O(1) buffer-slot and macro-depth counters, diagnostic coordinates, and
+  editor-source rehoming) plus resident source/token delivery and retirement
+  helpers. Snapshots and summaries in `src/snapshot.rs` retain
+  reference-counted `CommandStateRoots` clones and track active lineage
+  serials directly rather than maintaining per-stack undo journals.
 - `src/input/stack.rs`, `src/input/stack/tests.rs`: exact input retirement.
   Ordinary exhausted token, macro-body, and macro-argument rows truncate the
   already-selected resident coordinate directly, release their one storage

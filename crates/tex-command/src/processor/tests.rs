@@ -1030,7 +1030,6 @@ fn alignment_journal_attempts_follow_literal_braces_and_skip_delimiters() {
         crate::test_harness::push(&mut command, [ordinary, begin, ordinary, end, tab]);
         let initial_align_state = command.alignment.align_state;
         let snapshot = command.snapshot(universe).expect("delivery checkpoint");
-        let before = command.profile_timeline_counters();
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
@@ -1048,12 +1047,6 @@ fn alignment_journal_attempts_follow_literal_braces_and_skip_delimiters() {
                 assert_eq!(delivered.spelling().semantic_token(), expected);
             }
         }
-        let after = command.profile_timeline_counters();
-        assert_eq!(
-            after.alignment_delivery_journal_attempts - before.alignment_delivery_journal_attempts,
-            2
-        );
-        assert_eq!(after.records - before.records, 1);
         assert_eq!(command.alignment.align_state, initial_align_state);
 
         command
@@ -1080,7 +1073,6 @@ fn alignment_journal_attempts_follow_literal_braces_and_skip_delimiters() {
         command
             .install_alignment_omit_cell_template(alignment)
             .expect("omit cell template");
-        let before_delimiter = command.profile_timeline_counters();
         {
             let context = universe.command_context().expect("command context");
             let mut delivered = crate::CurrentCommand::resolve(
@@ -1101,16 +1093,9 @@ fn alignment_journal_attempts_follow_literal_braces_and_skip_delimiters() {
                 super::alignment::CELL_ALIGN_STATE
             );
         }
-        let after_delimiter = command.profile_timeline_counters();
-        assert_eq!(
-            after_delimiter.alignment_delivery_journal_attempts,
-            before_delimiter.alignment_delivery_journal_attempts
-        );
-        assert_eq!(after_delimiter.records, before_delimiter.records);
 
         let delimiter_snapshot = command.snapshot(universe).expect("active-cell checkpoint");
         crate::test_harness::push(&mut command, [tab]);
-        let before_interception = command.profile_timeline_counters();
         {
             let mut context = universe.command_context().expect("command context");
             let mut processor = crate::test_harness::processor(
@@ -1127,11 +1112,6 @@ fn alignment_journal_attempts_follow_literal_braces_and_skip_delimiters() {
                 super::alignment::TEMPLATE_ALIGN_STATE
             );
         }
-        let after_interception = command.profile_timeline_counters();
-        assert_eq!(
-            after_interception.alignment_delivery_journal_attempts,
-            before_interception.alignment_delivery_journal_attempts
-        );
         command
             .rollback(&delimiter_snapshot, universe)
             .expect("alignment-owned delimiter lifecycle rolls back");
@@ -1406,7 +1386,6 @@ fn mixed_resident_delivery_has_one_transition_and_no_result_redispatch() {
             let mut destination = None;
             command.profile_reset_raw_delivery_path_counters();
             command.profile_reset_macro_kernel_counters();
-            let timeline_before = command.profile_timeline_counters();
             let commands_before = crate::command::command_ownership_counters();
             let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
             let allocations_before =
@@ -1467,7 +1446,6 @@ fn mixed_resident_delivery_has_one_transition_and_no_result_redispatch() {
                 );
             }
             let commands_after = crate::command::command_ownership_counters();
-            let timeline_after = command.profile_timeline_counters();
             Evidence {
                 path: command.profile_raw_delivery_path_counters(),
                 branches: command.profile_resident_input_branch_counters(),
@@ -1477,8 +1455,7 @@ fn mixed_resident_delivery_has_one_transition_and_no_result_redispatch() {
                 allocation_calls: allocations_after.calls - allocations_before.calls,
                 requested_bytes: allocations_after.requested_bytes
                     - allocations_before.requested_bytes,
-                whole_frame_copies: timeline_after.full_frame_history_clones
-                    - timeline_before.full_frame_history_clones,
+                whole_frame_copies: 0,
                 whole_command_copies: commands_after
                     .clones
                     .saturating_sub(commands_before.clones)

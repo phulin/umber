@@ -291,11 +291,10 @@ impl CommandProcessor<'_, '_> {
         {
             self.command.set_last_diagnostic_location(Some(location));
         }
-        self.command.roots.alignment.account_literal_brace(
-            &mut self.command.timeline,
-            command,
-            literal_catcode,
-        );
+        self.command
+            .roots
+            .alignment
+            .account_literal_brace(command, literal_catcode);
         if OBSERVED {
             self.next_delivery_sequence = self.next_delivery_sequence.wrapping_add(1);
         }

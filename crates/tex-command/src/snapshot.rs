@@ -1,19 +1,17 @@
 //! Bounded in-session command snapshots and named command summaries.
 //!
-//! A retained value owns one coarse generation/timeline capability and a fixed
-//! tuple of scalar cursors. Checkpoint publication appends a reusable frame;
-//! it never clones the aggregate command roots. Generation-owned logical
-//! stacks and compact scalar undo restore the selected prefix before the sole
-//! current command borrower resumes execution.
+//! Snapshots and summaries retain a reference-counted [`CommandStateRoots`]
+//! clone alongside a generation/timeline capability and chronological serial
+//! so stale or cross-generation cursors are rejected in O(1).
 
 use core::fmt;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tex_state::{GenerationOwner, Universe};
 
 use crate::processor::ScannerStatus;
 use crate::profile::{CommandProfileBoundary, CommandProfileFingerprint, CommandProfileMismatch};
-use crate::scalar_journal::{PackedJournal, PackedJournalMark};
 use crate::state::{CommandState, CommandStateRoots};
 
 mod boundary;
@@ -47,9 +45,6 @@ fn bounded_command_identity(roots: &CommandStateRoots) -> u64 {
     feed(u64::from(roots.alignment.completed_preamble.is_some()));
     feed(roots.replay_completions.len() as u64);
     feed(roots.semantic_diagnostics.len() as u64);
-    // The last §342 report site is journaled for rollback, but is source
-    // provenance. Editor rebinds give equal future states different SourceIds
-    // (and edits may move their line/column), so it cannot gate convergence.
     feed(roots.group_payloads.len() as u64);
     feed(roots.aftergroup_payloads.len() as u64);
     feed(u64::from(roots.afterassignment.is_some()));
@@ -59,187 +54,31 @@ fn bounded_command_identity(roots: &CommandStateRoots) -> u64 {
     hash
 }
 
-/// Sole physical command-history owner for one admitted generation.
-///
-/// Checkpoint frames retain stable range identities in `ForkArena`; scalar
-/// undo lives separately in descriptor-free fixed chunks. Retained snapshots
-/// carry only scalar marks and a one-cell frame coordinate; no snapshot aliases
-/// either mutable owner.
+/// Lineage tracker for one admitted command generation.
 pub(crate) struct CommandTimeline {
     owner: u64,
     next_serial: u32,
-    frame_pages: Vec<CommandFramePage>,
-    fresh_frames: Vec<CommandFrameKey>,
-    /// Newest whole retired chain. Its tail names the next older chain.
-    reusable_frames: Option<CommandFrameChain>,
-    frame_head: Option<CommandFrameKey>,
-    frame_tail: Option<CommandFrameKey>,
-    occupied_frames: usize,
-    scalars: PackedJournal<CommandRootUndo, 128>,
-    pending_input: PackedJournal<PendingInputUndo, 8>,
-    touched_scalars: u16,
-    pending_input_touched: bool,
-    #[cfg(feature = "profiling")]
-    alignment_delivery_journal_attempts: u64,
+    active_serials: Vec<u32>,
     fork: Option<CommandTimelineFork>,
     frames_released: u64,
-    frames_reused: u64,
-    frame_chain_transfers: u64,
-    frame_reuse_link_visits: u64,
-    frame_reuse_visits: u64,
-    frame_reuse_incarnations: u64,
-}
-
-const COMMAND_FRAMES_PER_PAGE: usize = 128;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct CommandFrameKey {
-    slot: u32,
-    generation: u32,
-}
-
-struct CommandFrameSlot {
-    generation: u32,
-    frame: Option<CommandTimelineFrame>,
-    previous: Option<CommandFrameKey>,
-    next: Option<CommandFrameKey>,
-    /// Installed while this row is a prospective chain tail, before the
-    /// chain can cross a settlement boundary.
-    reusable_next: Option<CommandFrameChain>,
-}
-
-struct CommandFramePage {
-    slots: Box<[CommandFrameSlot]>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct CommandTimelineFrame {
-    serial: u32,
-    rollback: CommandRollbackCoordinates,
-}
-
-/// Exact marks into the command owner's reversible logical stacks.
-///
-/// These coordinates live once in the timeline row that owns them. The
-/// snapshot cursor carries only the row serial needed to reject a mismatched
-/// owner/cursor pair; it does not repeat private stack lengths or journal
-/// positions.
-#[derive(Clone, Copy, Debug)]
-struct CommandRollbackCoordinates {
-    input: crate::input::InputStackMark,
-    conditions: crate::timeline::LogicalStackMark,
-    groups: crate::timeline::LogicalStackMark,
-    aftergroups: crate::timeline::LogicalStackMark,
-    alignment: crate::timeline::LogicalStackMark,
-    suspended_alignment: crate::timeline::LogicalStackMark,
-}
-
-#[derive(Clone, Copy)]
-struct CommandTimelineMark {
-    frame: CommandFrameKey,
-    scalars: PackedJournalMark,
-    pending_input: PackedJournalMark,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct CommandFrameChain {
-    head: CommandFrameKey,
-    tail: CommandFrameKey,
 }
 
 struct CommandTimelineFork {
-    prefix_tail: CommandFrameKey,
-    detached: Option<CommandFrameChain>,
-    candidate: Option<CommandFrameChain>,
-}
-
-enum CommandRootUndo {
-    NameInProgress(bool),
-    Afterassignment(Option<crate::state::CommandPayload>),
-    AlignState(i32),
-    NextInputLevelIdentity(u64),
-    NextSourceIdentity(u64),
-    RetainedFileLineNumber(i32),
-    LastDiagnosticLocation(Option<crate::DiagnosticLocation>),
-    ForceEof(bool),
-}
-
-const _: () = assert!(std::mem::size_of::<CommandRootUndo>() <= 32);
-
-struct PendingInputUndo(Option<crate::ScannedFileName>);
-
-#[repr(u8)]
-enum CommandScalarSlot {
-    NameInProgress,
-    Afterassignment,
-    AlignState,
-    NextInputLevelIdentity,
-    NextSourceIdentity,
-    RetainedFileLineNumber,
-    LastDiagnosticLocation,
-    ForceEof,
-}
-
-impl CommandScalarSlot {
-    const fn bit(self) -> u16 {
-        1 << self as u8
-    }
-}
-
-impl CommandRootUndo {
-    fn swap(&mut self, roots: &mut CommandStateRoots) {
-        match self {
-            Self::NameInProgress(value) => std::mem::swap(value, &mut roots.name_in_progress),
-            Self::Afterassignment(value) => std::mem::swap(value, &mut roots.afterassignment),
-            Self::AlignState(value) => std::mem::swap(value, &mut roots.alignment.align_state),
-            Self::NextInputLevelIdentity(value) => {
-                std::mem::swap(value, &mut roots.input.next_level_identity);
-            }
-            Self::NextSourceIdentity(value) => {
-                std::mem::swap(value, &mut roots.input.next_source_identity);
-            }
-            Self::RetainedFileLineNumber(value) => {
-                std::mem::swap(value, &mut roots.input.retained_file_line_number);
-            }
-            Self::LastDiagnosticLocation(value) => {
-                std::mem::swap(value, &mut roots.last_diagnostic_location);
-            }
-            Self::ForceEof(value) => std::mem::swap(value, &mut roots.input.force_eof),
-        }
-    }
+    prefix_serial: u32,
+    saved_roots: CommandStateRoots,
+    detached_serials: Vec<u32>,
+    candidate_serials: Vec<u32>,
 }
 
 impl Default for CommandTimeline {
     fn default() -> Self {
         Self {
-            next_serial: 0,
             owner: NEXT_COMMAND_TIMELINE_OWNER.fetch_add(1, Ordering::Relaxed),
-            frame_pages: Vec::new(),
-            fresh_frames: Vec::new(),
-            reusable_frames: None,
-            frame_head: None,
-            frame_tail: None,
-            occupied_frames: 0,
-            scalars: PackedJournal::default(),
-            pending_input: PackedJournal::default(),
-            touched_scalars: 0,
-            pending_input_touched: false,
-            #[cfg(feature = "profiling")]
-            alignment_delivery_journal_attempts: 0,
+            next_serial: 0,
+            active_serials: Vec::new(),
             fork: None,
             frames_released: 0,
-            frames_reused: 0,
-            frame_chain_transfers: 0,
-            frame_reuse_link_visits: 0,
-            frame_reuse_visits: 0,
-            frame_reuse_incarnations: 0,
         }
-    }
-}
-
-impl CommandTimeline {
-    pub(crate) const fn owner_id(&self) -> u64 {
-        self.owner
     }
 }
 
@@ -250,615 +89,120 @@ impl fmt::Debug for CommandTimeline {
 }
 
 impl CommandTimeline {
-    fn add_frame_page(&mut self) -> Result<(), CommandSummaryError> {
-        let start = self
-            .frame_pages
-            .len()
-            .checked_mul(COMMAND_FRAMES_PER_PAGE)
-            .ok_or(CommandSummaryError::TimelineCapacity)?;
-        let end = start
-            .checked_add(COMMAND_FRAMES_PER_PAGE)
-            .ok_or(CommandSummaryError::TimelineCapacity)?;
-        u32::try_from(end).map_err(|_| CommandSummaryError::TimelineCapacity)?;
-        let slots = std::iter::repeat_with(|| CommandFrameSlot {
-            generation: 1,
-            frame: None,
-            previous: None,
-            next: None,
-            reusable_next: None,
-        })
-        .take(COMMAND_FRAMES_PER_PAGE)
-        .collect::<Box<[_]>>();
-        self.frame_pages.push(CommandFramePage { slots });
-        self.fresh_frames
-            .extend((start..end).rev().map(|slot| CommandFrameKey {
-                slot: slot as u32,
-                generation: 1,
-            }));
-        Ok(())
-    }
-
-    fn frame_slot(&self, key: CommandFrameKey) -> Option<&CommandFrameSlot> {
-        let slot = key.slot as usize;
-        let page = self.frame_pages.get(slot / COMMAND_FRAMES_PER_PAGE)?;
-        let slot = page.slots.get(slot % COMMAND_FRAMES_PER_PAGE)?;
-        (slot.generation == key.generation && slot.frame.is_some()).then_some(slot)
-    }
-
-    fn frame(&self, key: CommandFrameKey) -> Option<&CommandTimelineFrame> {
-        self.frame_slot(key)?.frame.as_ref()
-    }
-
-    fn frame_slot_mut(&mut self, key: CommandFrameKey) -> Option<&mut CommandFrameSlot> {
-        let slot = key.slot as usize;
-        let page = self.frame_pages.get_mut(slot / COMMAND_FRAMES_PER_PAGE)?;
-        let slot = page.slots.get_mut(slot % COMMAND_FRAMES_PER_PAGE)?;
-        (slot.generation == key.generation && slot.frame.is_some()).then_some(slot)
-    }
-
-    fn next_frame(&self, key: CommandFrameKey) -> Option<CommandFrameKey> {
-        self.frame_slot(key).and_then(|slot| slot.next)
-    }
-
-    fn allocate_frame(
-        &mut self,
-        frame: CommandTimelineFrame,
-    ) -> Result<CommandFrameKey, CommandSummaryError> {
-        let (key, reused) = if let Some(key) = self.take_reusable_frame() {
-            self.frames_reused = self.frames_reused.saturating_add(1);
-            (key, true)
-        } else {
-            if self.fresh_frames.is_empty() {
-                self.add_frame_page()?;
-            }
-            let key = self
-                .fresh_frames
-                .pop()
-                .expect("frame page publication supplied fresh rows");
-            self.frames_reused = self
-                .frames_reused
-                .saturating_add(u64::from(key.generation != 1));
-            (key, false)
-        };
-        let slot = key.slot as usize;
-        let page = &mut self.frame_pages[slot / COMMAND_FRAMES_PER_PAGE];
-        let slot = &mut page.slots[slot % COMMAND_FRAMES_PER_PAGE];
-        debug_assert_eq!(slot.generation, key.generation);
-        debug_assert!(slot.frame.is_none());
-        slot.frame = Some(frame);
-        slot.previous = self.frame_tail;
-        slot.next = None;
-        slot.reusable_next = None;
-        if let Some(tail) = self.frame_tail {
-            let tail = self
-                .frame_slot_mut(tail)
-                .expect("command frame tail remains live");
-            tail.next = Some(key);
-            tail.reusable_next = None;
-        } else {
-            self.frame_head = Some(key);
-        }
-        self.frame_tail = Some(key);
-        self.occupied_frames = self.occupied_frames.saturating_add(usize::from(!reused));
-        let candidate = if let Some(fork) = &mut self.fork {
-            match &mut fork.candidate {
-                Some(candidate) => {
-                    candidate.tail = key;
-                }
-                None => {
-                    fork.candidate = Some(CommandFrameChain {
-                        head: key,
-                        tail: key,
-                    });
-                }
-            }
-            fork.candidate
-        } else {
-            None
-        };
-        if let Some(candidate) = candidate {
-            self.prepare_reusable_chain(candidate);
-        }
-        Ok(key)
-    }
-
-    fn take_reusable_frame(&mut self) -> Option<CommandFrameKey> {
-        let mut chain = self.reusable_frames?;
-        let stale = chain.head;
-        let index = stale.slot as usize;
-        let slot = &mut self.frame_pages[index / COMMAND_FRAMES_PER_PAGE].slots
-            [index % COMMAND_FRAMES_PER_PAGE];
-        assert_eq!(slot.generation, stale.generation);
-        assert!(slot.frame.take().is_some());
-        let next = slot.next;
-        let reusable_next = slot.reusable_next;
-        slot.previous = None;
-        slot.next = None;
-        slot.reusable_next = None;
-        slot.generation = slot.generation.wrapping_add(1).max(1);
-        let fresh = CommandFrameKey {
-            slot: stale.slot,
-            generation: slot.generation,
-        };
-        if chain.head == chain.tail {
-            self.reusable_frames = reusable_next;
-        } else {
-            chain.head = next.expect("reusable frame chain reaches its tail");
-            self.reusable_frames = Some(chain);
-        }
-        self.refresh_detached_reusable_link();
-        self.frame_reuse_visits = self.frame_reuse_visits.saturating_add(1);
-        self.frame_reuse_incarnations = self.frame_reuse_incarnations.saturating_add(1);
-        Some(fresh)
-    }
-
-    fn chain_from(&self, head: Option<CommandFrameKey>) -> Option<CommandFrameChain> {
-        let head = head?;
-        let tail = self.frame_tail.expect("nonempty suffix has a tail");
-        Some(CommandFrameChain { head, tail })
-    }
-
-    fn retire_chain(&mut self, chain: Option<CommandFrameChain>) {
-        let Some(chain) = chain else {
-            return;
-        };
-        self.reusable_frames = Some(chain);
-        self.frame_chain_transfers = self.frame_chain_transfers.saturating_add(1);
-    }
-
-    fn prepare_reusable_chain(&mut self, chain: CommandFrameChain) {
-        // Settlement must only move `chain`. Install the link to the older
-        // reusable owner while the tail is already being selected or
-        // published, then refresh it if lazy allocation advances that owner.
-        let reusable = self.reusable_frames;
-        let index = chain.tail.slot as usize;
-        let slot = &mut self.frame_pages[index / COMMAND_FRAMES_PER_PAGE].slots
-            [index % COMMAND_FRAMES_PER_PAGE];
-        assert_eq!(slot.generation, chain.tail.generation);
-        assert!(slot.frame.is_some());
-        slot.reusable_next = reusable;
-        self.frame_reuse_link_visits = self.frame_reuse_link_visits.saturating_add(1);
-    }
-
-    fn refresh_detached_reusable_link(&mut self) {
-        let Some(detached) = self.fork.as_ref().and_then(|fork| fork.detached) else {
-            return;
-        };
-        self.prepare_reusable_chain(detached);
-    }
-
-    fn release_frame(&mut self, mark: CommandTimelineMark) -> bool {
-        if self.fork.is_some() || self.frame(mark.frame).is_none() {
-            return false;
-        }
-        let (previous, next) = {
-            let slot = self
-                .frame_slot(mark.frame)
-                .expect("validated command frame remains live");
-            (slot.previous, slot.next)
-        };
-        if let Some(previous) = previous {
-            self.frame_slot_mut(previous)
-                .expect("released frame predecessor remains live")
-                .next = next;
-        } else {
-            self.frame_head = next;
-        }
-        if let Some(next) = next {
-            self.frame_slot_mut(next)
-                .expect("released frame successor remains live")
-                .previous = previous;
-        } else {
-            self.frame_tail = previous;
-        }
-        self.frame_slot_mut(mark.frame)
-            .expect("released command frame remains live")
-            .previous = None;
-        self.frame_slot_mut(mark.frame)
-            .expect("released command frame remains live")
-            .next = None;
-        let index = mark.frame.slot as usize;
-        let slot = &mut self.frame_pages[index / COMMAND_FRAMES_PER_PAGE].slots
-            [index % COMMAND_FRAMES_PER_PAGE];
-        assert_eq!(slot.generation, mark.frame.generation);
-        assert!(slot.frame.take().is_some());
-        slot.previous = None;
-        slot.next = None;
-        slot.reusable_next = None;
-        slot.generation = slot.generation.wrapping_add(1).max(1);
-        self.fresh_frames.push(CommandFrameKey {
-            slot: mark.frame.slot,
-            generation: slot.generation,
-        });
-        self.occupied_frames = self.occupied_frames.saturating_sub(1);
-        self.frames_released = self.frames_released.saturating_add(1);
-        true
-    }
-
-    fn release_prefix(&mut self, mark: CommandTimelineMark) -> Option<usize> {
-        if self.fork.is_some()
-            || !self.scalars.validates(mark.scalars)
-            || !self.pending_input.validates(mark.pending_input)
-        {
-            return None;
-        }
-        let scalars = self.scalars.release_prefix(mark.scalars, drop)?;
-        let pending = self
-            .pending_input
-            .release_prefix(mark.pending_input, drop)?;
-        Some(scalars.saturating_add(pending))
-    }
-
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            .saturating_add(
-                self.frame_pages
-                    .iter()
-                    .map(|page| {
-                        page.slots
-                            .len()
-                            .saturating_mul(std::mem::size_of::<CommandFrameSlot>())
-                    })
-                    .sum::<usize>(),
-            )
-            .saturating_add(
-                self.fresh_frames
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<CommandFrameKey>()),
-            )
-            .saturating_add(self.scalars.retained_bytes())
-            .saturating_add(self.pending_input.retained_bytes())
-    }
-
-    fn live_frame_count(&self) -> usize {
-        self.occupied_frames
-    }
-
-    fn frame_capacity(&self) -> usize {
-        self.frame_pages
-            .len()
-            .saturating_mul(COMMAND_FRAMES_PER_PAGE)
-    }
-
-    #[cfg(test)]
-    fn source_cells_copied(&self) -> u64 {
-        0
-    }
-
-    pub(crate) fn packed_journal_counters(&self) -> CommandTimelineCounters {
-        let scalar = self.scalars.counters();
-        let pending = self.pending_input.counters();
-        CommandTimelineCounters {
-            records: scalar.records.saturating_add(pending.records),
-            record_bytes: scalar.record_bytes.saturating_add(pending.record_bytes),
-            descriptor_publications: 0,
-            chunks_acquired: scalar
-                .chunks_acquired
-                .saturating_add(pending.chunks_acquired),
-            chunks_reused: scalar.chunks_reused.saturating_add(pending.chunks_reused),
-            selected_rewind_records: scalar
-                .selected_rewind_records
-                .saturating_add(pending.selected_rewind_records),
-            candidate_reject_records: scalar
-                .candidate_reject_records
-                .saturating_add(pending.candidate_reject_records),
-            accepted_redo_records: scalar
-                .accepted_redo_records
-                .saturating_add(pending.accepted_redo_records),
-            candidate_chunks_released: scalar
-                .candidate_chunks_released
-                .saturating_add(pending.candidate_chunks_released),
-            accepted_chunks_released: scalar
-                .accepted_chunks_released
-                .saturating_add(pending.accepted_chunks_released),
-            frame_chain_transfers: self.frame_chain_transfers,
-            frame_reuse_link_visits: self.frame_reuse_link_visits,
-            frame_reuse_visits: self.frame_reuse_visits,
-            frame_reuse_incarnations: self.frame_reuse_incarnations,
-            #[cfg(feature = "profiling")]
-            alignment_delivery_journal_attempts: self.alignment_delivery_journal_attempts,
-            ..CommandTimelineCounters::default()
-        }
-    }
-
-    fn retain(
-        &mut self,
-        rollback: CommandRollbackCoordinates,
-    ) -> Result<(CommandSnapshotCursor, CommandTimelineMark), CommandSummaryError> {
-        self.retain_transient(rollback)
-    }
-
-    fn retain_transient(
-        &mut self,
-        rollback: CommandRollbackCoordinates,
-    ) -> Result<(CommandSnapshotCursor, CommandTimelineMark), CommandSummaryError> {
-        let serial = self
-            .next_serial
-            .checked_add(1)
-            .ok_or(CommandSummaryError::TimelineCapacity)?;
-        self.next_serial = serial;
-        let cursor = CommandSnapshotCursor::new(serial);
-        self.scalars.warm_first_page();
-        let scalars = self.scalars.mark();
-        let pending_input = self.pending_input.mark();
-        self.touched_scalars = 0;
-        self.pending_input_touched = false;
-        let frame = self.allocate_frame(CommandTimelineFrame { serial, rollback })?;
-        Ok((
-            cursor,
-            CommandTimelineMark {
-                frame,
-                scalars,
-                pending_input,
-            },
-        ))
-    }
-
-    fn resolve(
-        &self,
-        cursor: CommandSnapshotCursor,
-        mark: CommandTimelineMark,
-    ) -> Option<CommandRollbackCoordinates> {
-        let frame = self.frame(mark.frame)?;
-        (self.scalars.validates(mark.scalars)
-            && self.pending_input.validates(mark.pending_input)
-            && frame.serial == cursor.timeline_serial())
-        .then_some(frame.rollback)
-    }
-
-    fn has_live_frame(&self) -> bool {
-        self.frame_head.is_some()
-    }
-
-    fn record_scalar(&mut self, slot: CommandScalarSlot, undo: CommandRootUndo) {
-        if !self.has_live_frame() {
-            return;
-        }
-        let bit = slot.bit();
-        if self.touched_scalars & bit != 0 {
-            return;
-        }
-        self.touched_scalars |= bit;
-        self.scalars.append(undo);
-    }
-
-    pub(crate) fn record_name_in_progress(&mut self, old: bool) {
-        self.record_scalar(
-            CommandScalarSlot::NameInProgress,
-            CommandRootUndo::NameInProgress(old),
-        );
-    }
-
-    pub(crate) fn record_afterassignment(&mut self, old: Option<crate::state::CommandPayload>) {
-        self.record_scalar(
-            CommandScalarSlot::Afterassignment,
-            CommandRootUndo::Afterassignment(old),
-        );
-    }
-
-    pub(crate) fn record_align_state(&mut self, old: i32) {
-        self.record_scalar(
-            CommandScalarSlot::AlignState,
-            CommandRootUndo::AlignState(old),
-        );
-    }
-
-    pub(crate) fn record_delivery_align_state(&mut self, old: i32) {
-        #[cfg(feature = "profiling")]
-        {
-            self.alignment_delivery_journal_attempts =
-                self.alignment_delivery_journal_attempts.saturating_add(1);
-        }
-        self.record_align_state(old);
-    }
-
-    pub(crate) fn record_next_input_level_identity(&mut self, old: u64) {
-        self.record_scalar(
-            CommandScalarSlot::NextInputLevelIdentity,
-            CommandRootUndo::NextInputLevelIdentity(old),
-        );
-    }
-
-    pub(crate) fn record_next_source_identity(&mut self, old: u64) {
-        self.record_scalar(
-            CommandScalarSlot::NextSourceIdentity,
-            CommandRootUndo::NextSourceIdentity(old),
-        );
-    }
-
-    pub(crate) fn record_retained_file_line_number(&mut self, old: i32) {
-        self.record_scalar(
-            CommandScalarSlot::RetainedFileLineNumber,
-            CommandRootUndo::RetainedFileLineNumber(old),
-        );
-    }
-
-    pub(crate) fn record_last_diagnostic_location(
-        &mut self,
-        old: Option<crate::DiagnosticLocation>,
-    ) {
-        self.record_scalar(
-            CommandScalarSlot::LastDiagnosticLocation,
-            CommandRootUndo::LastDiagnosticLocation(old),
-        );
-    }
-
-    pub(crate) fn record_force_eof(&mut self, old: bool) {
-        self.record_scalar(CommandScalarSlot::ForceEof, CommandRootUndo::ForceEof(old));
-    }
-
-    pub(crate) fn record_pending_input_open(&mut self, old: Option<crate::ScannedFileName>) {
-        if !self.has_live_frame() {
-            return;
-        }
-        if self.pending_input_touched {
-            return;
-        }
-        self.pending_input_touched = true;
-        self.pending_input.append(PendingInputUndo(old));
-    }
-
-    fn restore_roots(&mut self, mark: CommandTimelineMark, roots: &mut CommandStateRoots) -> bool {
-        if self.frame(mark.frame).is_none() {
-            return false;
-        }
-        if self.fork.is_some()
-            || !self.scalars.validates(mark.scalars)
-            || !self.pending_input.validates(mark.pending_input)
-        {
-            return false;
-        }
-        self.scalars
-            .restore(mark.scalars, |inverse| inverse.swap(roots));
-        self.pending_input.restore(mark.pending_input, |inverse| {
-            std::mem::swap(&mut inverse.0, &mut roots.pending_input_open);
-        });
-        let suffix = self.chain_from(self.next_frame(mark.frame));
-        self.frame_slot_mut(mark.frame)
-            .expect("restored command frame remains live")
-            .next = None;
-        self.frame_tail = Some(mark.frame);
-        if let Some(suffix) = suffix {
-            self.frame_slot_mut(suffix.head)
-                .expect("restored command suffix remains live")
-                .previous = None;
-            self.prepare_reusable_chain(suffix);
-            self.retire_chain(Some(suffix));
-        }
-        self.touched_scalars = 0;
-        self.pending_input_touched = false;
-        true
-    }
-
-    fn restore_current_roots(
-        &mut self,
-        mark: CommandTimelineMark,
-        roots: &mut CommandStateRoots,
-    ) -> bool {
-        let Some(fork) = self.fork.as_ref() else {
-            return false;
-        };
-        let mut current = Some(fork.prefix_tail);
-        let mut frame_is_current = false;
-        while let Some(frame) = current {
-            if frame == mark.frame {
-                frame_is_current = true;
-                break;
-            }
-            current = self.next_frame(frame);
-        }
-        if !frame_is_current {
-            return false;
-        }
-        if !self.scalars.restore_current_with(
-            mark.scalars,
-            roots,
-            |inverse, roots| inverse.swap(roots),
-            |_, _| {},
-        ) {
-            return false;
-        }
-        if !self.pending_input.restore_current_with(
-            mark.pending_input,
-            roots,
-            |inverse, roots| std::mem::swap(&mut inverse.0, &mut roots.pending_input_open),
-            |inverse, _| drop(inverse),
-        ) {
-            return false;
-        }
-        let suffix = self.chain_from(self.next_frame(mark.frame));
-        self.frame_slot_mut(mark.frame)
-            .expect("replay command prefix tail remains live")
-            .next = None;
-        if let Some(suffix) = suffix {
-            self.frame_slot_mut(suffix.head)
-                .expect("replay command suffix remains live")
-                .previous = None;
-            self.prepare_reusable_chain(suffix);
-            self.retire_chain(Some(suffix));
-        }
-        self.frame_tail = Some(mark.frame);
-        if let Some(fork) = self.fork.as_mut() {
-            fork.candidate = if mark.frame == fork.prefix_tail {
-                None
-            } else {
-                Some(CommandFrameChain {
-                    head: fork
-                        .candidate
-                        .as_ref()
-                        .expect("current replay frame belongs to candidate suffix")
-                        .head,
-                    tail: mark.frame,
-                })
-            };
-        }
-        self.touched_scalars = 0;
-        self.pending_input_touched = false;
-        true
-    }
-
-    fn can_restore_current_roots(&self, mark: CommandTimelineMark) -> bool {
-        let Some(fork) = self.fork.as_ref() else {
-            return false;
-        };
-        let mut current = Some(fork.prefix_tail);
-        let mut frame_is_current = false;
-        while let Some(frame) = current {
-            if frame == mark.frame {
-                frame_is_current = true;
-                break;
-            }
-            current = self.next_frame(frame);
-        }
-        frame_is_current
-            && self.scalars.can_restore_current(mark.scalars)
-            && self.pending_input.can_restore_current(mark.pending_input)
-    }
-
-    fn can_begin_checkpoint_candidate(&self, mark: CommandTimelineMark) -> bool {
-        self.fork.is_none()
-            && self.frame(mark.frame).is_some()
-            && self.scalars.validates(mark.scalars)
-            && self.pending_input.validates(mark.pending_input)
+    pub(crate) const fn owner_id(&self) -> u64 {
+        self.owner
     }
 
     pub(crate) fn checkpoint_candidate_active(&self) -> bool {
         self.fork.is_some()
     }
 
+    fn retain(&mut self) -> Result<CommandSnapshotCursor, CommandSummaryError> {
+        let serial = self
+            .next_serial
+            .checked_add(1)
+            .ok_or(CommandSummaryError::TimelineCapacity)?;
+        self.next_serial = serial;
+        if let Some(fork) = &mut self.fork {
+            fork.candidate_serials.push(serial);
+        } else {
+            self.active_serials.push(serial);
+        }
+        Ok(CommandSnapshotCursor::new(serial))
+    }
+
+    fn is_live(&self, serial: u32) -> bool {
+        if serial == 0 {
+            return false;
+        }
+        if self.active_serials.contains(&serial) {
+            return true;
+        }
+        self.fork
+            .as_ref()
+            .is_some_and(|fork| fork.candidate_serials.contains(&serial))
+    }
+
+    fn can_restore_current(&self, serial: u32) -> bool {
+        self.fork.as_ref().is_some_and(|fork| {
+            serial == fork.prefix_serial || fork.candidate_serials.contains(&serial)
+        })
+    }
+
+    fn restore_roots(
+        &mut self,
+        serial: u32,
+        snapshot_roots: &CommandStateRoots,
+        roots: &mut CommandStateRoots,
+    ) -> bool {
+        if self.fork.is_some() {
+            return false;
+        }
+        let Some(pos) = self.active_serials.iter().position(|&s| s == serial) else {
+            return false;
+        };
+        self.active_serials.truncate(pos + 1);
+        let restores = roots.input.levels.restores.saturating_add(1);
+        *roots = snapshot_roots.clone();
+        roots.input.levels.restores = restores;
+        true
+    }
+
+    fn restore_current_roots(
+        &mut self,
+        serial: u32,
+        snapshot_roots: &CommandStateRoots,
+        roots: &mut CommandStateRoots,
+    ) -> bool {
+        let Some(fork) = &mut self.fork else {
+            return false;
+        };
+        if serial == fork.prefix_serial {
+            fork.candidate_serials.clear();
+        } else if let Some(pos) = fork.candidate_serials.iter().position(|&s| s == serial) {
+            fork.candidate_serials.truncate(pos + 1);
+        } else {
+            return false;
+        }
+        let restores = roots.input.levels.restores.saturating_add(1);
+        *roots = snapshot_roots.clone();
+        roots.input.levels.restores = restores;
+        true
+    }
+
+    fn truncate_after_transient(&mut self, serial: u32) {
+        if let Some(fork) = &mut self.fork {
+            fork.candidate_serials.retain(|&s| s <= serial);
+        } else {
+            self.active_serials.retain(|&s| s <= serial);
+        }
+    }
+
     fn begin_checkpoint_candidate(
         &mut self,
-        mark: CommandTimelineMark,
+        serial: u32,
+        snapshot_roots: &CommandStateRoots,
         roots: &mut CommandStateRoots,
     ) {
         assert!(
-            self.can_begin_checkpoint_candidate(mark),
-            "command candidate cursor was prevalidated"
+            self.fork.is_none(),
+            "command timeline already owns a candidate fork"
         );
-        self.scalars
-            .begin_checkpoint_candidate(mark.scalars, |inverse| inverse.swap(roots));
-        self.pending_input
-            .begin_checkpoint_candidate(mark.pending_input, |inverse| {
-                std::mem::swap(&mut inverse.0, &mut roots.pending_input_open);
-            });
-        let detached = self.chain_from(self.next_frame(mark.frame));
-        self.frame_slot_mut(mark.frame)
-            .expect("prevalidated command mark begins the sole fork")
-            .next = None;
-        if let Some(detached) = detached {
-            self.frame_slot_mut(detached.head)
-                .expect("detached command suffix remains live")
-                .previous = None;
-            self.prepare_reusable_chain(detached);
-        }
-        self.frame_tail = Some(mark.frame);
+        let pos = self
+            .active_serials
+            .iter()
+            .position(|&s| s == serial)
+            .expect("prevalidated command mark begins the sole fork");
+        let detached_serials = self.active_serials.split_off(pos + 1);
+        let restores = roots.input.levels.restores.saturating_add(1);
+        let saved_roots = std::mem::replace(roots, snapshot_roots.clone());
+        roots.input.levels.restores = restores;
         self.fork = Some(CommandTimelineFork {
-            prefix_tail: mark.frame,
-            detached,
-            candidate: None,
+            prefix_serial: serial,
+            saved_roots,
+            detached_serials,
+            candidate_serials: Vec::new(),
         });
-        self.touched_scalars = 0;
-        self.pending_input_touched = false;
     }
 
     fn reject_checkpoint_candidate(&mut self, roots: &mut CommandStateRoots) {
@@ -866,31 +210,10 @@ impl CommandTimeline {
             .fork
             .take()
             .expect("command rejection requires a candidate fork");
-        self.scalars
-            .reject_checkpoint_candidate(|inverse| inverse.swap(roots));
-        self.pending_input.reject_checkpoint_candidate(|inverse| {
-            std::mem::swap(&mut inverse.0, &mut roots.pending_input_open);
-        });
-        self.frame_slot_mut(fork.prefix_tail)
-            .expect("candidate prefix tail remains live")
-            .next = None;
-        if let Some(candidate) = fork.candidate {
-            self.frame_slot_mut(candidate.head)
-                .expect("candidate command suffix remains live")
-                .previous = None;
-        }
-        self.retire_chain(fork.candidate);
-        if let Some(detached) = fork.detached {
-            self.frame_slot_mut(fork.prefix_tail)
-                .expect("candidate prefix tail remains live")
-                .next = Some(detached.head);
-            self.frame_slot_mut(detached.head)
-                .expect("detached command suffix remains live")
-                .previous = Some(fork.prefix_tail);
-        }
-        self.frame_tail = Some(fork.detached.map_or(fork.prefix_tail, |chain| chain.tail));
-        self.touched_scalars = 0;
-        self.pending_input_touched = false;
+        let restores = roots.input.levels.restores.saturating_add(1);
+        *roots = fork.saved_roots;
+        roots.input.levels.restores = restores;
+        self.active_serials.extend(fork.detached_serials);
     }
 
     fn accept_checkpoint_candidate(&mut self) {
@@ -898,51 +221,61 @@ impl CommandTimeline {
             .fork
             .take()
             .expect("command acceptance requires a candidate fork");
-        self.scalars.accept_checkpoint_candidate();
-        self.pending_input.accept_checkpoint_candidate();
-        self.retire_chain(fork.detached);
-        self.touched_scalars = 0;
-        self.pending_input_touched = false;
+        self.active_serials.extend(fork.candidate_serials);
     }
-}
 
-/// Structural evidence for the packed root journal.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[doc(hidden)]
-pub struct CommandTimelineCounters {
-    pub records: u64,
-    pub record_bytes: u64,
-    pub descriptor_publications: u64,
-    #[cfg(feature = "profiling")]
-    pub alignment_delivery_journal_attempts: u64,
-    pub chunks_acquired: u64,
-    pub chunks_reused: u64,
-    pub selected_rewind_records: u64,
-    pub candidate_reject_records: u64,
-    pub accepted_redo_records: u64,
-    pub candidate_chunks_released: u64,
-    pub accepted_chunks_released: u64,
-    pub frame_chain_transfers: u64,
-    pub frame_reuse_link_visits: u64,
-    pub frame_reuse_visits: u64,
-    pub frame_reuse_incarnations: u64,
-    pub logical_payload_admissions: u64,
-    pub full_frame_history_clones: u64,
-    pub logical_records: u64,
-    pub logical_record_bytes: u64,
-    pub logical_stored_state_captures: u64,
-    pub logical_owner_swaps: u64,
-    pub displaced_payloads: u64,
-    pub displaced_reuses: u64,
+    fn release_frame(&mut self, serial: u32) -> bool {
+        if self.fork.is_some() {
+            return false;
+        }
+        let Some(pos) = self.active_serials.iter().position(|&s| s == serial) else {
+            return false;
+        };
+        self.active_serials.remove(pos);
+        self.frames_released = self.frames_released.saturating_add(1);
+        true
+    }
+
+    pub(crate) fn rehome_fork_saved_roots(
+        &mut self,
+        accepted: &[u8],
+        bytes: std::sync::Arc<[u8]>,
+        old_start: usize,
+        old_end: usize,
+        new_end: usize,
+    ) -> Result<bool, crate::SourceRegistrationError> {
+        let Some(fork) = &mut self.fork else {
+            return Ok(false);
+        };
+        fork.saved_roots
+            .input
+            .levels
+            .rehome_generated_source(accepted, bytes, old_start, old_end, new_end)
+    }
+
+    fn live_frame_count(&self) -> usize {
+        self.active_serials.len()
+            + self
+                .fork
+                .as_ref()
+                .map_or(0, |fork| fork.candidate_serials.len())
+    }
+
+    fn frame_capacity(&self) -> usize {
+        self.active_serials.capacity()
+    }
+
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>().saturating_add(
+            self.active_serials
+                .capacity()
+                .saturating_mul(std::mem::size_of::<u32>()),
+        )
+    }
 }
 
 /// Command-owner evidence produced when aggregate checkpoint history releases
 /// one summary.
-///
-/// `JobStart` is frozen outside the live command owner. Releasing an interior
-/// summary can therefore advance the journal and logical-stack floors to the
-/// earliest surviving restart root. This receipt reports both returned prefix
-/// chunks and authoritative physical frame occupancy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[doc(hidden)]
 pub struct CommandCheckpointReleaseReceipt {
@@ -980,16 +313,13 @@ impl CommandCheckpointReleaseReceipt {
     }
 }
 
-/// Coarse generation plus stable physical-timeline identity retained by one
+/// Coarse generation plus reference-counted command roots retained by one
 /// command snapshot or summary.
-///
-/// The timeline itself remains solely owned by the live command state. Marks
-/// carry only its scalar identity; no checkpoint aliases mutable command
-/// storage.
 pub struct CommandGenerationOwner {
     generation: GenerationOwner,
     timeline_owner: u64,
-    timeline: CommandTimelineMark,
+    serial: u32,
+    roots: Rc<CommandStateRoots>,
 }
 
 impl Clone for CommandGenerationOwner {
@@ -997,7 +327,8 @@ impl Clone for CommandGenerationOwner {
         Self {
             generation: self.generation.clone(),
             timeline_owner: self.timeline_owner,
-            timeline: self.timeline,
+            serial: self.serial,
+            roots: Rc::clone(&self.roots),
         }
     }
 }
@@ -1012,12 +343,14 @@ impl CommandGenerationOwner {
     fn new(
         generation: GenerationOwner,
         timeline_owner: u64,
-        timeline: CommandTimelineMark,
+        serial: u32,
+        roots: Rc<CommandStateRoots>,
     ) -> Self {
         Self {
             generation,
             timeline_owner,
-            timeline,
+            serial,
+            roots,
         }
     }
 
@@ -1030,15 +363,12 @@ impl CommandGenerationOwner {
     }
 
     fn addresses_cursor(&self, cursor: CommandSnapshotCursor) -> bool {
-        cursor.command_journal() != 0
+        let serial = cursor.timeline_serial();
+        serial != 0 && self.serial == serial
     }
 }
 
-/// Timeline identity copied beside one exact retained command owner.
-///
-/// The private timeline row owns every rollback mark. This serial exists only
-/// to reject a cursor paired with a different row owner; its value never
-/// describes command roots, stack lengths, or arena positions.
+/// Chronological serial paired with one retained command snapshot or summary.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct CommandSnapshotCursor {
     timeline_serial: u32,
@@ -1061,10 +391,6 @@ impl CommandSnapshotCursor {
 }
 
 /// Exact in-session command snapshot for one admitted generation.
-///
-/// The default owner is [`CommandGenerationOwner`]. The owner parameter
-/// exists so the fixed-cursor contract can be tested without constructing a
-/// live TeX session; production construction remains crate-private.
 pub struct CommandStateSnapshot<Owner = CommandGenerationOwner> {
     generation: Owner,
     cursor: CommandSnapshotCursor,
@@ -1107,8 +433,6 @@ impl<Owner> CommandStateSnapshot<Owner> {
 }
 
 impl CommandStateSnapshot {
-    /// Whether this snapshot addresses the admitted generation retained by
-    /// `generation`.
     #[must_use]
     pub(crate) fn addresses(&self, generation: &GenerationOwner, timeline_owner: u64) -> bool {
         self.generation.addresses(generation, timeline_owner)
@@ -1116,16 +440,11 @@ impl CommandStateSnapshot {
 }
 
 /// Move-only rollback point for a synchronous nested command episode.
-///
-/// Unlike [`CommandStateSnapshot`], this cursor may name the exact open
-/// attempt suffix owned by its caller. It cannot be cloned, summarized,
-/// serialized, or detached, and rollback consumes it once. The caller must
-/// therefore finish the nested episode before the enclosing operation can
-/// commit or close its scope.
 pub struct TransientCommandSnapshot {
-    generation: CommandGenerationOwner,
-    cursor: CommandSnapshotCursor,
-    replay: crate::input::ReplayTransientMark,
+    generation: GenerationOwner,
+    timeline_owner: u64,
+    serial: u32,
+    roots: Box<CommandStateRoots>,
     scratch: crate::execution_scratch::ExecutionScratchTransientMark,
 }
 
@@ -1133,38 +452,19 @@ impl fmt::Debug for TransientCommandSnapshot {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("TransientCommandSnapshot")
-            .field("generation", &self.generation)
-            .field("cursor", &self.cursor)
+            .field("timeline_owner", &self.timeline_owner)
+            .field("serial", &self.serial)
             .finish()
     }
 }
 
 impl TransientCommandSnapshot {
-    fn new(
-        generation: CommandGenerationOwner,
-        cursor: CommandSnapshotCursor,
-        replay: crate::input::ReplayTransientMark,
-        scratch: crate::execution_scratch::ExecutionScratchTransientMark,
-    ) -> Self {
-        Self {
-            generation,
-            cursor,
-            replay,
-            scratch,
-        }
-    }
-
     fn addresses(&self, generation: &GenerationOwner, timeline_owner: u64) -> bool {
-        self.generation.addresses(generation, timeline_owner)
+        self.generation.same_generation(generation) && self.timeline_owner == timeline_owner
     }
 }
 
 /// Restartable command state retained at a named in-session boundary.
-///
-/// A summary differs from an operation snapshot only in its publication
-/// proof: construction requires quiescent command state and records the
-/// portable profile fingerprint. The live form still contains no copied
-/// command graph; cold detachment turns its selected roots into recipes.
 pub struct CommandSummary<Owner = CommandGenerationOwner> {
     generation: Owner,
     cursor: CommandSnapshotCursor,
@@ -1234,15 +534,11 @@ impl<Owner> CommandSummary<Owner> {
         self.root_source_anchor
     }
 
-    /// Returns the command owner's maintained future-state root, if the
-    /// command ownership lineage supports the complete identity contract.
     #[must_use]
     pub const fn reachable_state_identity_root(&self) -> Option<u64> {
         self.reachable_state_identity_root
     }
 
-    /// Returns the authoritative command-generation charge captured without
-    /// traversing semantic payloads.
     #[must_use]
     pub const fn retained_owner_bytes(&self) -> usize {
         self.retained_owner_bytes
@@ -1281,6 +577,32 @@ impl CommandSummary {
     #[must_use]
     pub fn checkpoint_owner_id(&self) -> tex_state::CheckpointOwnerId {
         self.generation.checkpoint_owner_id()
+    }
+
+    /// Rehomes a retained editor-root backing and shifts source offsets inside
+    /// this detached command summary after suffix adoption.
+    pub fn rehome_generated_source(
+        &mut self,
+        accepted: &[u8],
+        bytes: std::sync::Arc<[u8]>,
+        old_start: usize,
+        old_end: usize,
+        new_end: usize,
+    ) -> Result<bool, crate::SourceRegistrationError> {
+        let roots = Rc::make_mut(&mut self.generation.roots);
+        let rebound = roots
+            .input
+            .levels
+            .rehome_generated_source(accepted, bytes, old_start, old_end, new_end)?;
+        if rebound {
+            self.root_source_anchor = roots.input.levels.iter().find_map(|level| {
+                let crate::input::InputLevel::Source(source) = level else {
+                    return None;
+                };
+                Some(source.slot.cursor.next_physical_offset)
+            });
+        }
+        Ok(rebound)
     }
 }
 
@@ -1361,15 +683,11 @@ impl std::error::Error for CommandRestoreError {}
 /// Fully validated command-root switch. Applying it cannot fail.
 pub struct PreparedCommandRestore {
     timeline_owner: u64,
-    timeline: CommandTimelineMark,
-    rollback: CommandRollbackCoordinates,
+    serial: u32,
+    roots: Rc<CommandStateRoots>,
 }
 
 /// Fully validated command-root switch within the current checkpoint fork.
-///
-/// This is deliberately distinct from [`PreparedCommandRestore`]: an ordinary
-/// restore rejects an active fork, while replay must rewind only the current
-/// candidate lineage and leave the accepted sibling suffix attached.
 pub struct PreparedCommandReplayRestore {
     restore: PreparedCommandRestore,
 }

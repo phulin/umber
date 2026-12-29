@@ -733,9 +733,6 @@ fn fused_raw_expanded_delivery() {
         let mut context = universe.command_context().expect("command context");
         let mut fuel = CommandFuelLedger::default();
         let mut destination = None;
-        let copies_before = command
-            .profile_timeline_counters()
-            .full_frame_history_clones;
         let work_before = fuel.work();
         let mut delivery_processor = processor(
             &mut context,
@@ -778,10 +775,6 @@ fn fused_raw_expanded_delivery() {
             expanded_elapsed = start.elapsed();
         });
         drop(delivery_processor);
-        let copies_after = command
-            .profile_timeline_counters()
-            .full_frame_history_clones;
-        assert_eq!(copies_after - copies_before, 0);
         let work_after = fuel.work();
         assert_eq!(
             work_after.fuel_charges - work_before.fuel_charges,

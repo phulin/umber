@@ -1,7 +1,4 @@
-//! Generation-owned authoritative input rows and ordered inverse history.
-
-#[cfg(test)]
-mod tests;
+//! Authoritative input stack and resident delivery helpers.
 
 use core::hash::{Hash, Hasher};
 use core::ops::{Deref, Index};
@@ -10,68 +7,8 @@ use core::slice::SliceIndex;
 use crate::observation::{
     AlignmentRecord, CommandObservation, CommandObserver, InputReason, InputRecord, InputTransition,
 };
-use crate::scalar_journal::{PackedJournal, PackedJournalMark};
-use crate::timeline::{PayloadHandle, PayloadSlab};
 
-use super::levels::RowRollbackMarker;
-use super::{
-    CompactSourceTokenizationStep, InputLevel, InputLevelInlineState, SourceLevel,
-    SourceLevelExecutionState, SourceLexExecutionState, SourceSlot, SourceSlotKey,
-};
-
-const INPUT_UNDO_RECORDS_PER_CHUNK: usize = 16;
-
-const ROW_ROLLBACK_STATE_BITS: u32 = 2;
-const MAX_ROW_ROLLBACK_EPOCH: u64 = u64::MAX >> ROW_ROLLBACK_STATE_BITS;
-
-#[repr(u64)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RowRollbackState {
-    /// The row was admitted or replaced during this epoch and has no inverse.
-    Admitted = 0,
-    /// Its ordinary inline cursor or source lexer state has an inverse.
-    Inline = 1,
-    /// Its complete cold token or source-owner state has an inverse.
-    Cold = 2,
-}
-
-impl RowRollbackMarker {
-    #[inline(always)]
-    pub(crate) const fn in_epoch(self, epoch: u64) -> bool {
-        self.0 >> ROW_ROLLBACK_STATE_BITS == epoch
-    }
-
-    #[inline(always)]
-    const fn state(self) -> RowRollbackState {
-        match self.0 & ((1 << ROW_ROLLBACK_STATE_BITS) - 1) {
-            0 => RowRollbackState::Admitted,
-            1 => RowRollbackState::Inline,
-            2 => RowRollbackState::Cold,
-            _ => unreachable!(),
-        }
-    }
-
-    #[inline(always)]
-    fn set(&mut self, epoch: u64, state: RowRollbackState) {
-        debug_assert!((1..=MAX_ROW_ROLLBACK_EPOCH).contains(&epoch));
-        self.0 = (epoch << ROW_ROLLBACK_STATE_BITS) | state as u64;
-    }
-
-    #[inline(always)]
-    const fn needs_replacement(self, epoch: u64) -> bool {
-        !self.in_epoch(epoch) || !matches!(self.state(), RowRollbackState::Admitted)
-    }
-
-    #[inline(always)]
-    const fn needs_source_owner_inverse(self, epoch: u64) -> bool {
-        !self.in_epoch(epoch) || matches!(self.state(), RowRollbackState::Inline)
-    }
-
-    #[inline(always)]
-    const fn cold_captured(self, epoch: u64) -> bool {
-        self.in_epoch(epoch) && matches!(self.state(), RowRollbackState::Cold)
-    }
-}
+use super::{CompactSourceTokenizationStep, InputLevel, InputLevelId, SourceLevel, SourceSlot};
 
 /// Profiling-only proof that active-source delivery is independent of input
 /// depth. Shipping builds contain neither the counters nor their updates.
@@ -84,11 +21,6 @@ pub(crate) struct InputSourceContextCounters {
     pub(crate) source_lex_slot_borrows: u64,
 }
 
-/// Profiling proof for the unified resident-input cursor mutation boundary.
-///
-/// Cursor advancement performs one typed top-row access and no rollback work.
-/// Checkpoint and exposure transitions capture the sole mutable row before a
-/// delivery can reach it. The resident transition has no callback dispatch.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct InputCursorMutationCounters {
@@ -103,50 +35,8 @@ pub(crate) struct InputCursorMutationCounters {
     pub(crate) closure_dispatches: u64,
 }
 
-enum SourceOwnerTransition {
-    Cursor,
-    EveryEof,
-    Backing(super::RegisteredSource),
-}
-
-impl SourceOwnerTransition {
-    fn apply(
-        self,
-        source: &SourceLevel,
-        slot: &mut SourceSlot,
-        retain_inverse: bool,
-    ) -> Option<SourceLevelExecutionState> {
-        match (self, retain_inverse) {
-            (Self::Cursor, true) => Some(SourceLevelExecutionState::cursor(source, slot)),
-            (Self::EveryEof, true) => Some(SourceLevelExecutionState::every_eof(source, slot)),
-            (Self::Backing(replacement), true) => Some(SourceLevelExecutionState::backing(
-                source,
-                slot,
-                replacement,
-            )),
-            (Self::Cursor, false) => {
-                slot.cursor.release_execution_owners();
-                None
-            }
-            (Self::EveryEof, false) => {
-                slot.cursor.release_execution_owners();
-                slot.every_eof = None;
-                None
-            }
-            (Self::Backing(replacement), false) => {
-                slot.cursor.backing = replacement;
-                slot.cursor.backing_registered = false;
-                slot.cursor.backing_capability = None;
-                slot.cursor.release_execution_owners();
-                None
-            }
-        }
-    }
-}
-
 pub(crate) struct ResidentSourceTop<'a> {
     pub(crate) source: &'a mut SourceLevel,
-    pub(crate) slot: &'a mut SourceSlot,
 }
 
 pub(crate) enum ResidentSourceAdvance {
@@ -156,8 +46,8 @@ pub(crate) enum ResidentSourceAdvance {
         super::SourceLocation,
     ),
     InvalidCharacter,
-    NeedLine(super::InputLevelId),
-    Exhausted(super::InputLevelId),
+    NeedLine(InputLevelId),
+    Exhausted(InputLevelId),
 }
 
 impl ResidentSourceTop<'_> {
@@ -167,10 +57,10 @@ impl ResidentSourceTop<'_> {
         &self,
         location: super::SourceLocation,
     ) -> Option<super::DiagnosticLocation> {
-        let line = self.slot.cursor.line.as_ref()?;
-        let source = match self.slot.name_class {
+        let line = self.source.slot.cursor.line.as_ref()?;
+        let source = match self.source.slot.name_class {
             super::SourceNameClass::File | super::SourceNameClass::Scantokens(_) => {
-                self.slot.cursor.backing.id
+                self.source.slot.cursor.backing.id
             }
             super::SourceNameClass::Terminal | super::SourceNameClass::ReadStream(_) => {
                 return None;
@@ -181,7 +71,7 @@ impl ResidentSourceTop<'_> {
 
     #[inline(always)]
     pub(crate) fn force_eof(&self, requested: bool) -> bool {
-        requested && self.slot.name_class == super::SourceNameClass::File
+        requested && self.source.slot.name_class == super::SourceNameClass::File
     }
 
     #[inline(never)]
@@ -194,7 +84,7 @@ impl ResidentSourceTop<'_> {
     ) -> Result<ResidentSourceAdvance, ()> {
         record_source_lex_slot_borrow();
         if state.tracked_region_is_active() {
-            super::observe_immutable_source(state, self.source, self.slot);
+            super::observe_immutable_source(state, self.source, &self.source.slot);
         }
         let identity = self.source.identity();
         let step = {
@@ -204,10 +94,12 @@ impl ResidentSourceTop<'_> {
             };
             match profile.character_mode() {
                 crate::CharacterMode::EightBitExact => self
+                    .source
                     .slot
                     .cursor
                     .next_compact_exact_byte_step(force_eof, &mut queries),
                 crate::CharacterMode::UnicodeExtended => self
+                    .source
                     .slot
                     .cursor
                     .next_compact_unicode_step(force_eof, &mut queries),
@@ -220,11 +112,6 @@ impl ResidentSourceTop<'_> {
                 {
                     Err(())
                 } else {
-                    // The session epoch outlives one materialized JobStart
-                    // generation, but its dense meaning bank does not. Admit
-                    // an active source spelling before direct row lookup just
-                    // as escaped source control sequences are admitted while
-                    // their packed token is formed.
                     if let tex_state::token::Token::Char {
                         ch,
                         cat: tex_state::token::Catcode::Active,
@@ -298,74 +185,11 @@ fn record_source_lex_slot_borrow() {
     });
 }
 
-#[inline(always)]
-fn record_source_owner_slot_lookup() {
-    #[cfg(any(test, feature = "profiling"))]
-    INPUT_SOURCE_CONTEXT_COUNTERS.with(|slot| {
-        let mut counters = slot.get();
-        counters.owner_slot_lookups = counters.owner_slot_lookups.saturating_add(1);
-        slot.set(counters);
-    });
-}
-
-/// One inverse in the authoritative ordering of all input mutations.
-///
-/// Source owners and displaced rows live in generation-checked reusable slabs;
-/// the journal retains only their compact handles. Token and macro-argument
-/// frame state is copy-small and remains inline.
-pub(crate) enum InputUndo {
-    Inline {
-        index: u32,
-        state: InputLevelInlineState,
-    },
-    SourceLex {
-        index: u32,
-        payload: PayloadHandle,
-    },
-    SourceOwner {
-        index: u32,
-        payload: PayloadHandle,
-    },
-    /// An editor-root backing substitution. Keeping this distinct from a
-    /// complete owner capture lets an exposure boundary retain the row's
-    /// resulting execution state in the ordinary ordered journal.
-    PhysicalBacking {
-        index: u32,
-        payload: PayloadHandle,
-    },
-    /// One active external-source scalar changed by editor-root rebinding.
-    /// This remains separate from exposed-row cursor capture so a later
-    /// exposure still records the row's initial delivery position.
-    SourceContext {
-        index: u32,
-        source: Option<tex_state::packed_input::SourceContext>,
-    },
-    Replacement {
-        index: u32,
-        payload: PayloadHandle,
-    },
-}
-
-/// One rollback coordinate in a generation's dedicated input history.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub(crate) struct InputStackMark {
-    pub(crate) top: u32,
-    pub(crate) undo: PackedJournalMark,
-    pub(crate) occupied_source_buffer_slots: usize,
-    pub(crate) active_macro_bodies: usize,
-    pub(crate) active_macro_parameters: usize,
-}
-
 /// Allocation-free identity of the one mutable input row that can affect a
 /// newly captured TeX82 error context.
-///
-/// Rows below the semantic top are immutable while buried. Their source
-/// context is copied into every descendant frame, so a generated-source
-/// rebind is also visible in the top frame. `row_admissions` prevents a
-/// push/pop ABA from making an older coordinate name the exposed row again.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct InputStackContextCoordinate {
-    history_interval: u64,
+    restores: u64,
     row_admissions: u64,
     source_owner_swaps: u64,
     top: DiagnosticInputTop,
@@ -376,7 +200,6 @@ enum DiagnosticInputTop {
     Empty,
     Source {
         frame: super::PackedInputFrame,
-        slot: SourceSlotKey,
         name_class: super::SourceNameClass,
         cursor: DiagnosticSourceCursor,
     },
@@ -386,11 +209,11 @@ enum DiagnosticInputTop {
         position: u32,
     },
     MacroBody {
-        identity: super::InputLevelId,
+        identity: InputLevelId,
         position: u32,
     },
     MacroArgument {
-        identity: super::InputLevelId,
+        identity: InputLevelId,
         position: u32,
     },
 }
@@ -450,90 +273,32 @@ impl DiagnosticSourceCursor {
     }
 }
 
-#[derive(Debug)]
-struct InputStackFork {
-    accepted_top: usize,
-    accepted_occupied_source_buffer_slots: usize,
-    accepted_active_macro_bodies: usize,
-    accepted_active_macro_parameters: usize,
-}
-
-/// One generation-tied input stack whose live rows are authoritative.
-///
-/// Stable rows cover sources, stored spans, and direct macro-argument ranges.
-/// All mutable execution state, cold source-owner swaps, row replacement, and
-/// lifecycle changes share the single ordered [`InputUndo`] journal.
+/// Authoritative input stack backed by a plain `Vec<InputLevel>`.
+#[derive(Clone, Default)]
 pub(crate) struct InputStack {
     pub(crate) rows: Vec<InputLevel>,
-    pub(crate) top: usize,
-    pub(crate) undo: PackedJournal<InputUndo, INPUT_UNDO_RECORDS_PER_CHUNK>,
-    displaced_rows: PayloadSlab<InputLevel>,
-    pub(crate) source_lex_states: PayloadSlab<SourceLexExecutionState>,
-    source_owner_states: PayloadSlab<SourceLevelExecutionState>,
-    pub(crate) source_slots: PayloadSlab<SourceSlot>,
     occupied_source_buffer_slots: usize,
     active_macro_bodies: usize,
     active_macro_parameters: usize,
-    fork: Option<InputStackFork>,
-    pub(crate) recording: bool,
-    pub(crate) interval: u64,
     row_admissions: u64,
-    pub(crate) source_lex_captures: u64,
     source_owner_swaps: u64,
+    pub(crate) restores: u64,
     #[cfg(test)]
     pub(crate) cursor_mutations: InputCursorMutationCounters,
-}
-
-impl Default for InputStack {
-    fn default() -> Self {
-        Self {
-            rows: Vec::new(),
-            top: 0,
-            undo: PackedJournal::default(),
-            displaced_rows: PayloadSlab::default(),
-            source_lex_states: PayloadSlab::default(),
-            source_owner_states: PayloadSlab::default(),
-            source_slots: PayloadSlab::default(),
-            occupied_source_buffer_slots: 0,
-            active_macro_bodies: 0,
-            active_macro_parameters: 0,
-            fork: None,
-            recording: false,
-            interval: 1,
-            row_admissions: 0,
-            source_lex_captures: 0,
-            source_owner_swaps: 0,
-            #[cfg(test)]
-            cursor_mutations: InputCursorMutationCounters::default(),
-        }
-    }
 }
 
 impl core::fmt::Debug for InputStack {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_struct("InputStack")
-            .field("rows", &&self.rows[..self.top])
-            .field("top", &self.top)
+            .field("rows", &self.rows)
             .finish_non_exhaustive()
     }
 }
 
 impl PartialEq for InputStack {
     fn eq(&self, other: &Self) -> bool {
-        self.as_slice().len() == other.as_slice().len()
-            && self
-                .as_slice()
-                .iter()
-                .zip(other.as_slice())
-                .all(|(left, right)| match (left, right) {
-                    (InputLevel::Source(left), InputLevel::Source(right)) => {
-                        left == right
-                            && self.source_level_slot(left) == other.source_level_slot(right)
-                    }
-                    (InputLevel::Resident(left), InputLevel::Resident(right)) => left == right,
-                    _ => false,
-                })
+        self.rows == other.rows
     }
 }
 
@@ -541,13 +306,7 @@ impl Eq for InputStack {}
 
 impl Hash for InputStack {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_slice().len().hash(state);
-        for level in self.as_slice() {
-            level.hash(state);
-            if let InputLevel::Source(source) = level {
-                self.source_level_slot(source).hash(state);
-            }
-        }
+        self.rows.hash(state);
     }
 }
 
@@ -555,7 +314,7 @@ impl Deref for InputStack {
     type Target = [InputLevel];
 
     fn deref(&self) -> &Self::Target {
-        self.as_slice()
+        &self.rows
     }
 }
 
@@ -566,7 +325,7 @@ where
     type Output = I::Output;
 
     fn index(&self, index: I) -> &Self::Output {
-        &self.as_slice()[index]
+        &self.rows[index]
     }
 }
 
@@ -575,7 +334,7 @@ impl<'a> IntoIterator for &'a InputStack {
     type IntoIter = core::slice::Iter<'a, InputLevel>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.iter()
+        self.rows.iter()
     }
 }
 
@@ -619,17 +378,13 @@ impl InputStack {
     }
 
     pub(crate) fn diagnostic_context_coordinate(&self) -> InputStackContextCoordinate {
-        let top = match self.rows.get(self.top.saturating_sub(1)) {
+        let top = match self.rows.last() {
             None => DiagnosticInputTop::Empty,
-            Some(InputLevel::Source(source)) => {
-                let slot = self.source_slot(source.slot);
-                DiagnosticInputTop::Source {
-                    frame: source.frame,
-                    slot: source.slot,
-                    name_class: slot.name_class,
-                    cursor: DiagnosticSourceCursor::capture(&slot.cursor),
-                }
-            }
+            Some(InputLevel::Source(source)) => DiagnosticInputTop::Source {
+                frame: source.frame,
+                name_class: source.slot.name_class,
+                cursor: DiagnosticSourceCursor::capture(&source.slot.cursor),
+            },
             Some(InputLevel::Resident(row)) => match &row.storage {
                 super::ResidentTokenStorage::MacroBody(_) => DiagnosticInputTop::MacroBody {
                     identity: row.header.identity(),
@@ -649,7 +404,7 @@ impl InputStack {
             },
         };
         InputStackContextCoordinate {
-            history_interval: self.interval,
+            restores: self.restores,
             row_admissions: self.row_admissions,
             source_owner_swaps: self.source_owner_swaps,
             top,
@@ -673,93 +428,69 @@ impl InputStack {
     ) -> Result<bool, crate::SourceRegistrationError> {
         let offsets = super::source::SourceOffsetMap::new(old_start, old_end, new_end);
         let mut rebound = false;
-        let mut failure = None;
         let mut replacement = None;
-        let mut root_slot = None;
-        self.source_slots.for_each_value_mut(|handle, slot| {
-            if failure.is_some() || !slot.cursor.backing.is_editor_backing(accepted) {
-                return;
+        for level in &mut self.rows {
+            let InputLevel::Source(source) = level else {
+                continue;
+            };
+            if !source.slot.cursor.backing.is_editor_backing(accepted) {
+                continue;
             }
             if replacement.is_none() {
-                match slot
-                    .cursor
-                    .backing
-                    .rehome_generated(std::sync::Arc::clone(&bytes).into())
-                {
-                    Ok(prepared) => replacement = Some(prepared),
-                    Err(error) => {
-                        failure = Some(error);
-                        return;
-                    }
-                }
+                replacement = Some(
+                    source
+                        .slot
+                        .cursor
+                        .backing
+                        .rehome_generated(std::sync::Arc::clone(&bytes).into())?,
+                );
             }
-            slot.cursor
+            source
+                .slot
+                .cursor
                 .backing
                 .clone_from(replacement.as_ref().expect("replacement was prepared"));
-            slot.cursor.backing_registered = false;
-            slot.cursor.backing_capability = None;
-            slot.cursor.rehome_offsets(offsets);
-            slot.occupied_buffer_slots = super::source::occupied_source_buffer_slots(&slot.cursor);
-            root_slot = Some(SourceSlotKey(handle));
+            source.slot.cursor.backing_registered = false;
+            source.slot.cursor.backing_capability = None;
+            source.slot.cursor.rehome_offsets(offsets);
+            source.slot.occupied_buffer_slots =
+                super::source::occupied_source_buffer_slots(&source.slot.cursor);
             rebound = true;
-        });
+        }
         if rebound {
             self.source_owner_swaps = self.source_owner_swaps.saturating_add(1);
-            let root_slot = root_slot.expect("a rebound source owns its slot");
-            self.source_lex_states
-                .for_each_value_mut(|_, state| state.rehome_offsets(root_slot, offsets));
-            let replacement = replacement
-                .as_ref()
-                .expect("a rebound source prepared its replacement");
-            self.source_owner_states.for_each_value_mut(|_, state| {
-                state.rehome_physical_backing(root_slot, accepted, replacement);
-                state.rehome_offsets(root_slot, offsets);
-            });
             self.refresh_occupied_source_buffer_slots();
         }
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(rebound),
-        }
+        Ok(rebound)
     }
 
     pub(crate) fn push_source(&mut self, frame: super::PackedInputFrame, slot: SourceSlot) {
-        self.source_slots.warm_first_page();
-        let slot = SourceSlotKey::new(self.source_slots.insert(slot));
         self.push_row(InputLevel::Source(SourceLevel {
             frame,
-            slot,
-            rollback: RowRollbackMarker::default(),
+            slot: Box::new(slot),
         }));
     }
 
-    pub(crate) fn source_slot(&self, key: SourceSlotKey) -> &SourceSlot {
-        record_source_owner_slot_lookup();
-        self.source_slots
-            .value(key.0)
-            .expect("source row names its live ABA-checked slot")
-    }
-
-    pub(crate) fn source_level_slot(&self, source: &SourceLevel) -> &SourceSlot {
-        self.source_slot(source.slot)
+    pub(crate) fn source_level_slot<'a>(&self, source: &'a SourceLevel) -> &'a SourceSlot {
+        &source.slot
     }
 
     pub(crate) fn top_source(&self) -> Option<(&SourceLevel, &SourceSlot)> {
-        let InputLevel::Source(source) = self.rows.get(self.top.checked_sub(1)?)? else {
+        let InputLevel::Source(source) = self.rows.last()? else {
             return None;
         };
-        Some((source, self.source_slot(source.slot)))
+        Some((source, &source.slot))
     }
 
     pub(crate) fn physical_source(
         &self,
         id: tex_state::SourceId,
     ) -> Option<&super::RegisteredSource> {
-        self.as_slice().iter().find_map(|level| {
+        self.rows.iter().find_map(|level| {
             let InputLevel::Source(source) = level else {
                 return None;
             };
-            let backing = &self.source_level_slot(source).cursor.backing;
+            let backing = &source.slot.cursor.backing;
             (backing.id == id).then_some(backing)
         })
     }
@@ -769,50 +500,32 @@ impl InputStack {
         id: tex_state::SourceId,
         replacement: super::RegisteredSource,
     ) -> bool {
-        let Some(index) = self.as_slice().iter().position(|level| {
+        let Some(index) = self.rows.iter().position(|level| {
             let InputLevel::Source(source) = level else {
                 return false;
             };
-            self.source_level_slot(source).cursor.backing.id == id
+            source.slot.cursor.backing.id == id
         }) else {
             return false;
         };
-        let key = match &self.rows[index] {
-            InputLevel::Source(source) => source.slot,
-            _ => unreachable!("physical source lookup returned a token row"),
+        let InputLevel::Source(source) = &mut self.rows[index] else {
+            unreachable!("physical source lookup returned a token row");
         };
-        let (rows, slots) = (&mut self.rows, &mut self.source_slots);
-        let InputLevel::Source(source) = &mut rows[index] else {
-            unreachable!()
-        };
-        let slot = slots.value_mut(key.0).expect("source slot remains live");
-        let prior_buffer_slots = slot.occupied_buffer_slots;
+        let prior_buffer_slots = source.slot.occupied_buffer_slots;
         let replacement_id = replacement.id;
-        let state = SourceLevelExecutionState::physical_backing(source, slot, replacement);
-        let current_buffer_slots = super::source::occupied_source_buffer_slots(&slot.cursor);
-        slot.occupied_buffer_slots = current_buffer_slots;
-        if self.recording {
-            self.source_owner_states.warm_first_page();
-            let payload = self.source_owner_states.insert(state);
-            self.undo.append(InputUndo::PhysicalBacking {
-                index: u32::try_from(index).expect("input row index fits u32"),
-                payload,
-            });
-        }
-        for index in 0..self.top {
-            let Some(source_context) = self.rows[index].source_context() else {
+        source.slot.cursor.backing = replacement;
+        source.slot.cursor.backing_registered = false;
+        source.slot.cursor.backing_capability = None;
+        let current_buffer_slots = super::source::occupied_source_buffer_slots(&source.slot.cursor);
+        source.slot.occupied_buffer_slots = current_buffer_slots;
+        for level in &mut self.rows {
+            let Some(source_context) = level.source_context() else {
                 continue;
             };
             if source_context.source() != id {
                 continue;
             }
-            if self.recording {
-                self.undo.append(InputUndo::SourceContext {
-                    index: u32::try_from(index).expect("input row index fits u32"),
-                    source: Some(source_context),
-                });
-            }
-            self.rows[index].set_source_context(Some(tex_state::packed_input::SourceContext::new(
+            level.set_source_context(Some(tex_state::packed_input::SourceContext::new(
                 replacement_id,
                 source_context.role(),
             )));
@@ -823,39 +536,248 @@ impl InputStack {
     }
 
     /// External file or `\scantokens` context of the semantic top.
-    ///
-    /// Every admitted row carries this compact immutable execution fact in
-    /// its common frame, so the query reads one row and never walks input
-    /// ancestry or validates a source-owner slot.
     #[inline(always)]
     pub(crate) fn current_source_context(&self) -> Option<tex_state::packed_input::SourceContext> {
         record_source_context_read();
-        self.rows
-            .get(self.top.checked_sub(1)?)
-            .and_then(InputLevel::source_context)
+        self.rows.last().and_then(InputLevel::source_context)
     }
 
-    /// Mutates only copy-small lexer execution state.
-    ///
-    /// The closure must not replace the loaded line or its backing, retained
-    /// end, or normalized endline. Those cold owner changes must use
-    /// [`Self::mutate_top_source`] so buffer occupancy is updated once.
+    /// Mutates only lexer execution state without replacing line ownership.
     pub(crate) fn mutate_top_source_lex<R>(
         &mut self,
-        mutate: impl FnOnce(&mut SourceLevel, &mut SourceSlot) -> R,
+        mutate: impl FnOnce(InputLevelId, &mut SourceSlot) -> R,
     ) -> Option<R> {
-        let index = self.top.checked_sub(1)?;
-        let (rows, slots) = (&mut self.rows, &mut self.source_slots);
-        let InputLevel::Source(source) = &mut rows[index] else {
+        let InputLevel::Source(source) = self.rows.last_mut()? else {
             return None;
         };
-        let key = source.slot;
-        let slot = slots
-            .value_mut(key.0)
-            .expect("source row names its live ABA-checked slot");
         record_source_lex_slot_borrow();
-        let result = mutate(source, slot);
+        let identity = source.identity();
+        Some(mutate(identity, &mut source.slot))
+    }
+
+    #[cfg(feature = "profiling")]
+    pub(crate) fn set_top_token_retirement(
+        &mut self,
+        retirement: super::RetirementBehavior,
+    ) -> bool {
+        let Some(row) = self.rows.last_mut() else {
+            return false;
+        };
+        let Some(cursor) = row.stored_common_mut() else {
+            return false;
+        };
+        cursor.set_retirement(retirement);
+        true
+    }
+
+    pub(crate) fn retain_top_v_template(&mut self) -> bool {
+        let Some(row) = self.rows.last_mut() else {
+            return false;
+        };
+        let Some(cursor) = row.stored_common_mut() else {
+            return false;
+        };
+        cursor.set_retirement(super::RetirementBehavior::AwaitingVTemplateRetirement);
+        cursor
+            .frame
+            .add_flags(tex_state::packed_input::InputFrameFlags::RETAIN_AT_END);
+        true
+    }
+
+    pub(crate) fn extend_top_token_limit(
+        &mut self,
+        additional: u32,
+        replay_cursor: super::ResidentReplayCursor,
+    ) -> Option<bool> {
+        let InputLevel::Resident(super::ResidentTokenRow {
+            header,
+            storage: super::ResidentTokenStorage::Replay { cursor, .. },
+        }) = self.rows.last_mut()?
+        else {
+            return None;
+        };
+        *cursor = replay_cursor;
+        Some(header.frame.extend_limit(additional).is_some())
+    }
+
+    #[cfg(feature = "profiling")]
+    pub(crate) fn toggle_top_token_retirement(&mut self) -> bool {
+        let Some(current) = self
+            .rows
+            .last()
+            .and_then(|row| row.stored_common().map(|cursor| cursor.retirement()))
+        else {
+            return false;
+        };
+        let retirement = match current {
+            super::RetirementBehavior::Pop => super::RetirementBehavior::StopAtEnd,
+            _ => super::RetirementBehavior::Pop,
+        };
+        self.set_top_token_retirement(retirement)
+    }
+
+    pub(crate) fn push(&mut self, value: InputLevel) {
+        assert!(
+            !matches!(value, InputLevel::Source(_)),
+            "source rows are admitted with their sole owner slot"
+        );
+        self.push_row(value);
+    }
+
+    fn push_row(&mut self, value: InputLevel) {
+        self.row_admissions = self.row_admissions.saturating_add(1);
+        if let InputLevel::Source(source) = &value {
+            self.occupied_source_buffer_slots = self
+                .occupied_source_buffer_slots
+                .saturating_add(source.slot.occupied_buffer_slots);
+        }
+        self.rows.push(value);
+    }
+
+    pub(crate) fn pop_project<R>(
+        &mut self,
+        project: impl FnOnce(&InputLevel, Option<&SourceSlot>) -> R,
+    ) -> Option<R> {
+        let retired = self.rows.pop()?;
+        let source = match &retired {
+            InputLevel::Source(source) => Some(&*source.slot),
+            _ => None,
+        };
+        let result = project(&retired, source);
+        if let Some(source) = source {
+            self.occupied_source_buffer_slots = self
+                .occupied_source_buffer_slots
+                .saturating_sub(source.occupied_buffer_slots);
+        }
         Some(result)
+    }
+
+    /// Pops a non-source row already admitted as the resident semantic top.
+    pub(super) fn pop_resident(&mut self, index: usize) {
+        debug_assert_eq!(index.checked_add(1), Some(self.rows.len()));
+        debug_assert!(!matches!(self.rows[index], InputLevel::Source(_)));
+        self.rows.pop();
+    }
+
+    pub(super) fn resident_at(&self, index: usize) -> &InputLevel {
+        debug_assert_eq!(index.checked_add(1), Some(self.rows.len()));
+        &self.rows[index]
+    }
+
+    pub(crate) fn mutate_top_source_cursor<R>(
+        &mut self,
+        mutate: impl FnOnce(InputLevelId, &mut SourceSlot) -> R,
+    ) -> Option<R> {
+        self.mutate_top_source(|slot| slot.cursor.finish_line(), mutate)
+    }
+
+    pub(crate) fn mutate_top_source_every_eof<R>(
+        &mut self,
+        mutate: impl FnOnce(InputLevelId, &mut SourceSlot) -> R,
+    ) -> Option<R> {
+        self.mutate_top_source(
+            |slot| {
+                slot.cursor.finish_line();
+                slot.every_eof = None;
+            },
+            mutate,
+        )
+    }
+
+    pub(crate) fn mutate_top_source_backing<R>(
+        &mut self,
+        replacement: super::RegisteredSource,
+        mutate: impl FnOnce(InputLevelId, &mut SourceSlot) -> R,
+    ) -> Option<R> {
+        self.mutate_top_source(
+            |slot| {
+                slot.cursor.backing = replacement;
+                slot.cursor.backing_registered = false;
+                slot.cursor.backing_capability = None;
+                slot.cursor.finish_line();
+            },
+            mutate,
+        )
+    }
+
+    fn mutate_top_source<R>(
+        &mut self,
+        prepare: impl FnOnce(&mut SourceSlot),
+        mutate: impl FnOnce(InputLevelId, &mut SourceSlot) -> R,
+    ) -> Option<R> {
+        let InputLevel::Source(source) = self.rows.last_mut()? else {
+            return None;
+        };
+        let identity = source.identity();
+        let prior_buffer_slots = source.slot.occupied_buffer_slots;
+        prepare(&mut source.slot);
+        let result = mutate(identity, &mut source.slot);
+        let current_buffer_slots = super::source::occupied_source_buffer_slots(&source.slot.cursor);
+        source.slot.occupied_buffer_slots = current_buffer_slots;
+        self.source_owner_swaps = self.source_owner_swaps.saturating_add(1);
+        self.replace_source_buffer_slots(prior_buffer_slots, current_buffer_slots);
+        Some(result)
+    }
+
+    pub(crate) fn as_slice(&self) -> &[InputLevel] {
+        &self.rows
+    }
+
+    /// Exact occupied TeX source-buffer slots across all live source levels.
+    #[inline(always)]
+    pub(crate) const fn occupied_source_buffer_slots(&self) -> usize {
+        self.occupied_source_buffer_slots
+    }
+
+    /// Exact occupied source-buffer slots below the current semantic top.
+    #[inline(always)]
+    pub(crate) fn occupied_source_buffer_slots_below_top(&self) -> usize {
+        let top = self
+            .top_source()
+            .map_or(0, |(_, slot)| slot.occupied_buffer_slots);
+        self.occupied_source_buffer_slots.saturating_sub(top)
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let source_slots = self
+            .rows
+            .iter()
+            .filter(|level| matches!(level, InputLevel::Source(_)))
+            .count()
+            .saturating_mul(std::mem::size_of::<SourceSlot>());
+        std::mem::size_of::<Self>()
+            .saturating_add(
+                self.rows
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<InputLevel>()),
+            )
+            .saturating_add(source_slots)
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn cursor_mutation_counters(&self) -> InputCursorMutationCounters {
+        self.cursor_mutations
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_cursor_mutation_counters(&mut self) {
+        self.cursor_mutations = InputCursorMutationCounters::default();
+    }
+
+    fn replace_source_buffer_slots(&mut self, prior: usize, current: usize) {
+        self.occupied_source_buffer_slots = self
+            .occupied_source_buffer_slots
+            .saturating_sub(prior)
+            .saturating_add(current);
+    }
+
+    fn refresh_occupied_source_buffer_slots(&mut self) {
+        self.occupied_source_buffer_slots = self.rows.iter().fold(0, |total, level| {
+            let InputLevel::Source(source) = level else {
+                return total;
+            };
+            total.saturating_add(source.slot.occupied_buffer_slots)
+        });
     }
 }
 
@@ -873,25 +795,16 @@ pub(crate) struct ResidentRun {
 impl crate::CommandState {
     /// Consumes the ordinary prefix of the active macro-body or argument span
     /// directly into a macro-argument writer or an open definition.
-    ///
-    /// The prefix stops before every token that needs the canonical delivery
-    /// machine, as decided by the caller's admission: outer or alignment-bound
-    /// commands, parameter substitution, closing braces, or input exhaustion. The
-    /// scanner therefore crosses the input/scratch boundary once for the
-    /// whole admitted physical span rather than once per ordinary token.
     pub(crate) fn consume_plain_resident_run(
         &mut self,
         writer: &mut impl crate::execution_scratch::PlainRunSink,
         fuel: &mut crate::fuel::CommandFuel,
         mut admission: crate::execution_scratch::ArgumentRunAdmission<'_, '_>,
     ) -> Result<ResidentRun, crate::CommandError> {
-        let Some(resident_index) = self.roots.input.levels.top.checked_sub(1) else {
+        let Some(InputLevel::Resident(row)) = self.roots.input.levels.rows.last_mut() else {
             return Ok(ResidentRun::default());
         };
-        let (roots, scratch) = (&mut self.roots, &mut self.scratch);
-        let InputLevel::Resident(row) = &mut roots.input.levels.rows[resident_index] else {
-            return Ok(ResidentRun::default());
-        };
+        let scratch = &mut self.scratch;
         let position = row.header.frame.position();
         if position >= row.header.frame.limit() {
             return Ok(ResidentRun {
@@ -900,8 +813,6 @@ impl crate::CommandState {
             });
         }
         let frame_remaining = (row.header.frame.limit() - position) as usize;
-        // A `\noexpand`-marked frame settles its control sequences through
-        // ordinary delivery.
         admission = if row.header.frame.flags().contains(
             tex_state::packed_input::InputFrameFlags::SUPPRESS_EXPANDABLE_CONTROL_SEQUENCE,
         ) {
@@ -969,9 +880,6 @@ impl crate::CommandState {
                 at_transition: parameter_next,
             });
         }
-        // The span append above succeeded in full, so the authoritative cursor
-        // and fuel settle as one atomic scalar run. Rollback was captured when
-        // this row became exposed.
         row.header
             .frame
             .advance_resident_run(consumed)
@@ -989,11 +897,7 @@ impl crate::CommandState {
             }
         }
         let exhausted = row.header.frame.position() >= row.header.frame.limit();
-        // TeX82 §347 counts the run's interior braces in `align_state`; no
-        // alignment is active when the admission accepts braces.
         if admission.brace_delta() != 0 {
-            self.timeline
-                .record_delivery_align_state(self.roots.alignment.align_state);
             self.roots.alignment.align_state += admission.brace_delta();
         }
         fuel.charge_run(consumed)?;
@@ -1052,9 +956,7 @@ impl crate::CommandState {
             .argument_range(owner, slot)
             .map_err(|_| ())?
             .ok_or(())?;
-        let identity = super::InputLevelId(self.roots.input.next_level_identity);
-        self.timeline
-            .record_next_input_level_identity(self.roots.input.next_level_identity);
+        let identity = InputLevelId(self.roots.input.next_level_identity);
         self.roots.input.next_level_identity = self.roots.input.next_level_identity.wrapping_add(1);
         let origin_run = self
             .scratch
@@ -1101,9 +1003,9 @@ impl crate::CommandState {
     pub(crate) fn finish_resident_exhaustion(
         &mut self,
         resident_index: usize,
-        identity: super::InputLevelId,
+        identity: InputLevelId,
         observer: &mut Option<&mut dyn CommandObserver>,
-        immediate_write_retirement: &mut Option<super::InputLevelId>,
+        immediate_write_retirement: &mut Option<InputLevelId>,
     ) -> Result<Option<super::ResidentBoundary>, ()> {
         let retirement = self
             .retire_resident_ordinary_input(resident_index, observer, immediate_write_retirement)
@@ -1118,7 +1020,7 @@ impl crate::CommandState {
         &mut self,
         retirement: super::InputRetirement,
         observer: &mut Option<&mut dyn CommandObserver>,
-        immediate_write_retirement: &mut Option<super::InputLevelId>,
+        immediate_write_retirement: &mut Option<InputLevelId>,
     ) -> Option<crate::CommandReplayEpisode> {
         self.settle_retirement(
             retirement.identity,
@@ -1133,11 +1035,11 @@ impl crate::CommandState {
     #[inline(always)]
     pub(super) fn settle_resident_retirement(
         &mut self,
-        identity: super::InputLevelId,
+        identity: InputLevelId,
         action: super::InputRetirementAction,
         reason: Option<super::InputRetirementReason>,
         observer: &mut Option<&mut dyn CommandObserver>,
-        immediate_write_retirement: &mut Option<super::InputLevelId>,
+        immediate_write_retirement: &mut Option<InputLevelId>,
     ) -> Option<crate::CommandReplayEpisode> {
         debug_assert!(matches!(
             action,
@@ -1157,15 +1059,13 @@ impl crate::CommandState {
     #[inline(always)]
     fn settle_retirement(
         &mut self,
-        identity: super::InputLevelId,
+        identity: InputLevelId,
         action: super::InputRetirementAction,
         retirement_reason: Option<super::InputRetirementReason>,
         source_context: Option<(super::SourceNameClass, tex_state::SourceId)>,
         observer: &mut Option<&mut dyn CommandObserver>,
-        immediate_write_retirement: &mut Option<super::InputLevelId>,
+        immediate_write_retirement: &mut Option<InputLevelId>,
     ) -> Option<crate::CommandReplayEpisode> {
-        // Unobserved retirements may omit the reason, which only names the
-        // observer's records; the write-retirement slot still clears.
         debug_assert!(observer.is_none() || retirement_reason.is_some());
         let write = *immediate_write_retirement == Some(identity);
         if write {
@@ -1224,7 +1124,6 @@ impl crate::CommandState {
         );
         if popped {
             let previous_align_state = self.roots.alignment.align_state;
-            self.record_alignment_phase();
             if self.roots.alignment.finish_u_template(identity)
                 && let Some(sink) = observer.as_deref_mut()
             {
@@ -1271,739 +1170,5 @@ pub(crate) fn observed_retirement_reason(
             crate::processor::stored_input_reason(stored)
         }
         (_, super::InputRetirementReason::Source) => InputReason::Source,
-    }
-}
-
-impl InputStack {
-    #[cfg(any(test, feature = "profiling"))]
-    pub(crate) fn set_top_token_retirement(
-        &mut self,
-        retirement: super::RetirementBehavior,
-    ) -> bool {
-        let index = match self.top.checked_sub(1) {
-            Some(index) => index,
-            None => return false,
-        };
-        if self.rows[index].stored_common().is_none() {
-            return false;
-        }
-        self.record_token_state(index);
-        let cursor = self.rows[index].stored_common_mut().expect("stored row");
-        cursor.set_retirement(retirement);
-        true
-    }
-
-    pub(crate) fn retain_top_v_template(&mut self) -> bool {
-        let index = match self.top.checked_sub(1) {
-            Some(index) => index,
-            None => return false,
-        };
-        if self.rows[index].stored_common().is_none() {
-            return false;
-        }
-        self.record_token_state(index);
-        let cursor = self.rows[index].stored_common_mut().expect("stored row");
-        cursor.set_retirement(super::RetirementBehavior::AwaitingVTemplateRetirement);
-        cursor
-            .frame
-            .add_flags(tex_state::packed_input::InputFrameFlags::RETAIN_AT_END);
-        true
-    }
-
-    pub(crate) fn extend_top_token_limit(
-        &mut self,
-        additional: u32,
-        replay_cursor: super::ResidentReplayCursor,
-    ) -> Option<bool> {
-        let index = self.top.checked_sub(1)?;
-        let InputLevel::Resident(super::ResidentTokenRow {
-            storage: super::ResidentTokenStorage::Replay { .. },
-            ..
-        }) = &self.rows[index]
-        else {
-            return None;
-        };
-        if self.recording && !self.rows[index].rollback_marker().in_epoch(self.interval) {
-            let InputLevel::Resident(super::ResidentTokenRow {
-                header,
-                storage: super::ResidentTokenStorage::Replay { cursor, .. },
-            }) = &self.rows[index]
-            else {
-                unreachable!()
-            };
-            self.record_inline(
-                index,
-                InputLevelInlineState::replay_cursor(header.frame.position(), *cursor),
-            );
-        }
-        self.record_token_state(index);
-        let InputLevel::Resident(super::ResidentTokenRow {
-            header,
-            storage: super::ResidentTokenStorage::Replay { cursor, .. },
-        }) = &mut self.rows[index]
-        else {
-            unreachable!()
-        };
-        *cursor = replay_cursor;
-        let extended = header.frame.extend_limit(additional).is_some();
-        Some(extended)
-    }
-
-    #[cfg(any(test, feature = "profiling"))]
-    pub(crate) fn toggle_top_token_retirement(&mut self) -> bool {
-        let Some(current) = self
-            .rows
-            .get(self.top.saturating_sub(1))
-            .and_then(|row| row.stored_common().map(|cursor| cursor.retirement()))
-        else {
-            return false;
-        };
-        let retirement = match current {
-            super::RetirementBehavior::Pop => super::RetirementBehavior::StopAtEnd,
-            _ => super::RetirementBehavior::Pop,
-        };
-        self.set_top_token_retirement(retirement)
-    }
-
-    pub(crate) fn push(&mut self, value: InputLevel) {
-        assert!(
-            !matches!(value, InputLevel::Source(_)),
-            "source rows are admitted with their sole owner slot"
-        );
-        self.push_row(value);
-    }
-
-    fn push_row(&mut self, mut value: InputLevel) {
-        self.row_admissions = self.row_admissions.saturating_add(1);
-        value
-            .rollback_marker_mut()
-            .set(self.interval, RowRollbackState::Admitted);
-        if self.top == self.rows.len() {
-            self.rows.push(value);
-        } else if self.recording
-            && self.rows[self.top]
-                .rollback_marker()
-                .needs_replacement(self.interval)
-        {
-            self.displaced_rows.warm_first_page();
-            let old = std::mem::replace(&mut self.rows[self.top], value);
-            let payload = self.displaced_rows.insert(old);
-            self.undo.append(InputUndo::Replacement {
-                index: u32::try_from(self.top).expect("input row index fits u32"),
-                payload,
-            });
-        } else {
-            let old = std::mem::replace(&mut self.rows[self.top], value);
-            if let InputLevel::Source(source) = old {
-                self.source_slots.release(source.slot.0);
-            }
-        }
-        if let InputLevel::Source(source) = &self.rows[self.top] {
-            self.occupied_source_buffer_slots = self
-                .occupied_source_buffer_slots
-                .saturating_add(self.source_slot(source.slot).occupied_buffer_slots);
-        }
-        self.top += 1;
-    }
-
-    pub(crate) fn pop_project<R>(
-        &mut self,
-        project: impl FnOnce(&InputLevel, Option<&SourceSlot>) -> R,
-    ) -> Option<R> {
-        let index = self.top.checked_sub(1)?;
-        let source = match &self.rows[index] {
-            InputLevel::Source(source) => Some(self.source_slot(source.slot)),
-            _ => None,
-        };
-        let result = project(&self.rows[index], source);
-        if let Some(source) = source {
-            self.occupied_source_buffer_slots = self
-                .occupied_source_buffer_slots
-                .saturating_sub(source.occupied_buffer_slots);
-        }
-        self.top = index;
-        if !self.recording {
-            let retired = self.rows.pop().expect("input top exists");
-            if let InputLevel::Source(source) = retired {
-                self.source_slots.release(source.slot.0);
-            }
-        }
-        self.capture_exposed_top();
-        Some(result)
-    }
-
-    /// Pops a non-source row already admitted as the resident semantic top.
-    ///
-    /// The caller carries `index` from the one top selection which found
-    /// exhaustion, so this performs neither another top lookup nor the
-    /// identity validation required by cold detached coordinates.
-    pub(super) fn pop_resident(&mut self, index: usize) {
-        debug_assert_eq!(index.checked_add(1), Some(self.top));
-        debug_assert!(!matches!(self.rows[index], InputLevel::Source(_)));
-        self.top = index;
-        if !self.recording {
-            self.rows.pop();
-        }
-        self.capture_exposed_top();
-    }
-
-    pub(super) fn resident_at(&self, index: usize) -> &InputLevel {
-        debug_assert_eq!(index.checked_add(1), Some(self.top));
-        &self.rows[index]
-    }
-
-    pub(crate) fn mutate_top_source_cursor<R>(
-        &mut self,
-        mutate: impl FnOnce(&mut SourceLevel, &mut SourceSlot) -> R,
-    ) -> Option<R> {
-        self.mutate_top_source(SourceOwnerTransition::Cursor, mutate)
-    }
-
-    pub(crate) fn mutate_top_source_every_eof<R>(
-        &mut self,
-        mutate: impl FnOnce(&mut SourceLevel, &mut SourceSlot) -> R,
-    ) -> Option<R> {
-        self.mutate_top_source(SourceOwnerTransition::EveryEof, mutate)
-    }
-
-    pub(crate) fn mutate_top_source_backing<R>(
-        &mut self,
-        replacement: super::RegisteredSource,
-        mutate: impl FnOnce(&mut SourceLevel, &mut SourceSlot) -> R,
-    ) -> Option<R> {
-        self.mutate_top_source(SourceOwnerTransition::Backing(replacement), mutate)
-    }
-
-    /// Moves the first source-owner inverse in an interval into the same
-    /// ordered history as row advances and replacements.
-    ///
-    /// Later owner transitions of that row release their displaced owner in
-    /// place: rollback needs only the interval's initial owner, and candidate
-    /// redo obtains the final owner by swapping that one inverse a second
-    /// time. A row admitted during the interval likewise releases directly.
-    fn mutate_top_source<R>(
-        &mut self,
-        transition: SourceOwnerTransition,
-        mutate: impl FnOnce(&mut SourceLevel, &mut SourceSlot) -> R,
-    ) -> Option<R> {
-        let index = self.top.checked_sub(1)?;
-        if !matches!(self.rows[index], InputLevel::Source(_)) {
-            return None;
-        }
-        let key = match &self.rows[index] {
-            InputLevel::Source(source) => source.slot,
-            _ => unreachable!("source mutation names a source row"),
-        };
-        let prior_buffer_slots = self
-            .source_slots
-            .value(key.0)
-            .expect("source slot remains live")
-            .occupied_buffer_slots;
-        let retain_inverse = self.recording
-            && self.rows[index]
-                .rollback_marker()
-                .needs_source_owner_inverse(self.interval);
-        if retain_inverse {
-            self.source_owner_states.warm_first_page();
-        }
-        let (payload, result, current_buffer_slots) = {
-            let (rows, slots, owner_states) = (
-                &mut self.rows,
-                &mut self.source_slots,
-                &mut self.source_owner_states,
-            );
-            let InputLevel::Source(source) = &mut rows[index] else {
-                unreachable!()
-            };
-            let slot = slots.value_mut(key.0).expect("source slot remains live");
-            let payload = transition
-                .apply(source, slot, retain_inverse)
-                .map(|state| owner_states.insert(state));
-            let result = mutate(source, slot);
-            let current_buffer_slots = super::source::occupied_source_buffer_slots(&slot.cursor);
-            slot.occupied_buffer_slots = current_buffer_slots;
-            (payload, result, current_buffer_slots)
-        };
-        if let Some(payload) = payload {
-            self.undo.append(InputUndo::SourceOwner {
-                index: u32::try_from(index).expect("input row index fits u32"),
-                payload,
-            });
-            self.rows[index]
-                .rollback_marker_mut()
-                .set(self.interval, RowRollbackState::Cold);
-            self.source_owner_swaps = self.source_owner_swaps.saturating_add(1);
-        }
-        self.replace_source_buffer_slots(prior_buffer_slots, current_buffer_slots);
-        Some(result)
-    }
-
-    pub(crate) fn mark(&mut self) -> Option<InputStackMark> {
-        self.recording = true;
-        self.undo.warm_first_page();
-        self.displaced_rows.warm_first_page();
-        self.source_lex_states.warm_first_page();
-        self.source_owner_states.warm_first_page();
-        let mark = InputStackMark {
-            top: u32::try_from(self.top).ok()?,
-            undo: self.undo.mark(),
-            occupied_source_buffer_slots: self.occupied_source_buffer_slots,
-            active_macro_bodies: self.active_macro_bodies,
-            active_macro_parameters: self.active_macro_parameters,
-        };
-        self.begin_interval();
-        Some(mark)
-    }
-
-    pub(crate) fn validates(&self, mark: InputStackMark) -> bool {
-        mark.top as usize <= self.rows.len() && self.undo.validates(mark.undo)
-    }
-
-    pub(crate) fn restore(&mut self, mark: InputStackMark) -> bool {
-        if self.fork.is_some() || !self.validates(mark) {
-            return false;
-        }
-        let (rows, displaced, source_lex, source_owners, source_slots) = (
-            &mut self.rows,
-            &mut self.displaced_rows,
-            &mut self.source_lex_states,
-            &mut self.source_owner_states,
-            &mut self.source_slots,
-        );
-        let restored = self.undo.restore_with(
-            mark.undo,
-            &mut (rows, displaced, source_lex, source_owners, source_slots),
-            |inverse, state| inverse.swap(state),
-            |inverse, (_, displaced, source_lex, source_owners, source_slots)| {
-                inverse.release(displaced, source_lex, source_owners, source_slots);
-            },
-        );
-        if restored {
-            self.top = mark.top as usize;
-            self.occupied_source_buffer_slots = mark.occupied_source_buffer_slots;
-            self.active_macro_bodies = mark.active_macro_bodies;
-            self.active_macro_parameters = mark.active_macro_parameters;
-            self.begin_interval();
-        }
-        restored
-    }
-
-    pub(crate) fn restore_current(&mut self, mark: InputStackMark) -> bool {
-        if !self.can_restore_current(mark) {
-            return false;
-        }
-        let (rows, displaced, source_lex, source_owners, source_slots) = (
-            &mut self.rows,
-            &mut self.displaced_rows,
-            &mut self.source_lex_states,
-            &mut self.source_owner_states,
-            &mut self.source_slots,
-        );
-        let restored = self.undo.restore_current_with(
-            mark.undo,
-            &mut (rows, displaced, source_lex, source_owners, source_slots),
-            |inverse, state| inverse.swap(state),
-            |inverse, (_, displaced, source_lex, source_owners, source_slots)| {
-                inverse.release(displaced, source_lex, source_owners, source_slots);
-            },
-        );
-        if restored {
-            self.top = mark.top as usize;
-            self.occupied_source_buffer_slots = mark.occupied_source_buffer_slots;
-            self.active_macro_bodies = mark.active_macro_bodies;
-            self.active_macro_parameters = mark.active_macro_parameters;
-            self.begin_interval();
-        }
-        restored
-    }
-
-    pub(crate) fn can_restore_current(&self, mark: InputStackMark) -> bool {
-        self.fork.is_some()
-            && mark.top as usize <= self.rows.len()
-            && self.undo.can_restore_current(mark.undo)
-    }
-
-    pub(crate) fn release_prefix(&mut self, mark: InputStackMark) -> Option<usize> {
-        if self.fork.is_some() || !self.validates(mark) {
-            return None;
-        }
-        let (displaced, source_lex, source_owners, source_slots) = (
-            &mut self.displaced_rows,
-            &mut self.source_lex_states,
-            &mut self.source_owner_states,
-            &mut self.source_slots,
-        );
-        self.undo.release_prefix(mark.undo, |inverse| {
-            inverse.release(displaced, source_lex, source_owners, source_slots);
-        })
-    }
-
-    pub(crate) fn begin_checkpoint_candidate(&mut self, mark: InputStackMark) {
-        assert!(
-            self.fork.is_none(),
-            "input stack already owns a candidate fork"
-        );
-        assert!(
-            self.validates(mark),
-            "input candidate mark was prevalidated"
-        );
-        let accepted_top = self.top;
-        let accepted_occupied_source_buffer_slots = self.occupied_source_buffer_slots;
-        let accepted_active_macro_bodies = self.active_macro_bodies;
-        let accepted_active_macro_parameters = self.active_macro_parameters;
-        let (rows, displaced, source_lex, source_owners, source_slots) = (
-            &mut self.rows,
-            &mut self.displaced_rows,
-            &mut self.source_lex_states,
-            &mut self.source_owner_states,
-            &mut self.source_slots,
-        );
-        self.undo.begin_checkpoint_candidate(mark.undo, |inverse| {
-            inverse.swap(&mut (rows, displaced, source_lex, source_owners, source_slots));
-        });
-        self.top = mark.top as usize;
-        self.occupied_source_buffer_slots = mark.occupied_source_buffer_slots;
-        self.active_macro_bodies = mark.active_macro_bodies;
-        self.active_macro_parameters = mark.active_macro_parameters;
-        self.fork = Some(InputStackFork {
-            accepted_top,
-            accepted_occupied_source_buffer_slots,
-            accepted_active_macro_bodies,
-            accepted_active_macro_parameters,
-        });
-        self.begin_interval();
-    }
-
-    pub(crate) fn reject_checkpoint_candidate(&mut self) {
-        let fork = self
-            .fork
-            .take()
-            .expect("input rejection requires a candidate fork");
-        let (rows, displaced, source_lex, source_owners, source_slots) = (
-            &mut self.rows,
-            &mut self.displaced_rows,
-            &mut self.source_lex_states,
-            &mut self.source_owner_states,
-            &mut self.source_slots,
-        );
-        self.undo.reject_checkpoint_candidate_with(
-            &mut (rows, displaced, source_lex, source_owners, source_slots),
-            |inverse, state| inverse.swap(state),
-            |inverse, (_, displaced, source_lex, source_owners, source_slots)| {
-                inverse.release(displaced, source_lex, source_owners, source_slots);
-            },
-        );
-        self.top = fork.accepted_top;
-        self.occupied_source_buffer_slots = fork.accepted_occupied_source_buffer_slots;
-        self.active_macro_bodies = fork.accepted_active_macro_bodies;
-        self.active_macro_parameters = fork.accepted_active_macro_parameters;
-        self.begin_interval();
-    }
-
-    pub(crate) fn accept_checkpoint_candidate(&mut self) {
-        self.fork
-            .take()
-            .expect("input acceptance requires a candidate fork");
-        self.undo.accept_checkpoint_candidate_with(
-            &mut (
-                &mut self.displaced_rows,
-                &mut self.source_lex_states,
-                &mut self.source_owner_states,
-                &mut self.source_slots,
-            ),
-            |inverse, (displaced, source_lex, source_owners, source_slots)| {
-                inverse.release(displaced, source_lex, source_owners, source_slots);
-            },
-        );
-        self.begin_interval();
-    }
-
-    pub(crate) fn as_slice(&self) -> &[InputLevel] {
-        &self.rows[..self.top]
-    }
-
-    /// Exact occupied TeX source-buffer slots across all live source levels.
-    #[inline(always)]
-    pub(crate) const fn occupied_source_buffer_slots(&self) -> usize {
-        self.occupied_source_buffer_slots
-    }
-
-    /// Exact occupied source-buffer slots below the current semantic top.
-    #[inline(always)]
-    pub(crate) fn occupied_source_buffer_slots_below_top(&self) -> usize {
-        let top = self
-            .top_source()
-            .map_or(0, |(_, slot)| slot.occupied_buffer_slots);
-        self.occupied_source_buffer_slots.saturating_sub(top)
-    }
-
-    pub(crate) fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            .saturating_add(
-                self.rows
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<InputLevel>()),
-            )
-            .saturating_add(self.undo.retained_bytes())
-            .saturating_add(self.displaced_rows.retained_bytes())
-            .saturating_add(self.source_lex_states.retained_bytes())
-            .saturating_add(self.source_owner_states.retained_bytes())
-            .saturating_add(self.source_slots.retained_bytes())
-    }
-
-    pub(crate) fn counters(&self) -> crate::timeline::LogicalStackCounters {
-        let undo = self.undo.counters();
-        crate::timeline::LogicalStackCounters {
-            payload_admissions: self.row_admissions,
-            full_payload_history_clones: 0,
-            undo_records: undo.records,
-            undo_record_bytes: undo.record_bytes,
-            displaced_payloads: self.displaced_rows.live,
-            displaced_reuses: self.displaced_rows.reuses,
-            stored_state_captures: self.source_lex_captures,
-            owner_swaps: self.source_owner_swaps,
-            selected_rewind_records: undo.selected_rewind_records,
-            candidate_reject_records: undo.candidate_reject_records,
-            accepted_redo_records: undo.accepted_redo_records,
-            candidate_chunks_released: undo.candidate_chunks_released,
-            accepted_chunks_released: undo.accepted_chunks_released,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn cursor_mutation_counters(&self) -> InputCursorMutationCounters {
-        self.cursor_mutations
-    }
-
-    #[cfg(test)]
-    pub(crate) fn reset_cursor_mutation_counters(&mut self) {
-        self.cursor_mutations = InputCursorMutationCounters::default();
-    }
-
-    fn record_inline(&mut self, index: usize, state: InputLevelInlineState) {
-        if !self.recording || self.rows[index].rollback_marker().in_epoch(self.interval) {
-            return;
-        }
-        self.rows[index]
-            .rollback_marker_mut()
-            .set(self.interval, RowRollbackState::Inline);
-        self.undo.append(InputUndo::Inline {
-            index: u32::try_from(index).expect("input row index fits u32"),
-            state,
-        });
-    }
-
-    /// Captures the one row that may mutate in the current interval.
-    ///
-    /// A row admitted after the interval began is already tagged `Admitted`
-    /// and needs no inverse. Every older row is captured exactly when a
-    /// checkpoint begins or a pop exposes it, before control can return to a
-    /// token consumer. Cursor advancement can therefore update only the
-    /// authoritative row and perform no rollback test or journal access.
-    #[inline]
-    fn capture_exposed_top(&mut self) {
-        if !self.recording {
-            return;
-        }
-        let Some(index) = self.top.checked_sub(1) else {
-            return;
-        };
-        if self.rows[index].rollback_marker().in_epoch(self.interval) {
-            return;
-        }
-        self.capture_uncaptured_row(index);
-    }
-
-    /// Records the first in-epoch rollback state of the exposed row.
-    #[inline(never)]
-    fn capture_uncaptured_row(&mut self, index: usize) {
-        match &self.rows[index] {
-            InputLevel::Source(source) => {
-                let state = SourceLexExecutionState::capture(source, self.source_slot(source.slot));
-                let payload = self.source_lex_states.insert(state);
-                self.rows[index]
-                    .rollback_marker_mut()
-                    .set(self.interval, RowRollbackState::Inline);
-                self.undo.append(InputUndo::SourceLex {
-                    index: u32::try_from(index).expect("input row index fits u32"),
-                    payload,
-                });
-                self.source_lex_captures = self.source_lex_captures.saturating_add(1);
-            }
-            InputLevel::Resident(row) => {
-                let position = row.header.frame.position();
-                let state = match &row.storage {
-                    super::ResidentTokenStorage::Replay { cursor, .. } => {
-                        InputLevelInlineState::replay_cursor(position, *cursor)
-                    }
-                    super::ResidentTokenStorage::MacroArgument(argument) => {
-                        InputLevelInlineState::macro_argument(position, argument.origin_run)
-                    }
-                    super::ResidentTokenStorage::MacroBody(_) => {
-                        InputLevelInlineState::macro_body(position)
-                    }
-                    super::ResidentTokenStorage::BackedUpWord(_)
-                    | super::ResidentTokenStorage::Durable(_) => {
-                        InputLevelInlineState::token_position(position)
-                    }
-                };
-                self.rows[index]
-                    .rollback_marker_mut()
-                    .set(self.interval, RowRollbackState::Inline);
-                self.undo.append(InputUndo::Inline {
-                    index: u32::try_from(index).expect("input row index fits u32"),
-                    state,
-                });
-            }
-        }
-        #[cfg(test)]
-        {
-            self.cursor_mutations.exposure_captures =
-                self.cursor_mutations.exposure_captures.saturating_add(1);
-        }
-    }
-
-    /// Captures the complete cold token execution state once per interval.
-    /// A preceding resident advance may already have retained only the scalar
-    /// position, so cold retirement/limit/flag mutation has its own capture
-    /// bit and ordered inverse.
-    fn record_token_state(&mut self, index: usize) {
-        if !self.recording
-            || self.rows[index]
-                .rollback_marker()
-                .cold_captured(self.interval)
-        {
-            return;
-        }
-        let state = match &self.rows[index] {
-            super::InputLevel::Resident(super::ResidentTokenRow {
-                header,
-                storage: super::ResidentTokenStorage::MacroBody(_),
-            }) => InputLevelInlineState::macro_body_frame(header.frame),
-            super::InputLevel::Resident(row) => {
-                InputLevelInlineState::new(row.header.frame, row.header.retirement())
-            }
-            super::InputLevel::Source(_) => unreachable!("cold token capture names a token row"),
-        };
-        self.rows[index]
-            .rollback_marker_mut()
-            .set(self.interval, RowRollbackState::Cold);
-        self.undo.append(InputUndo::Inline {
-            index: u32::try_from(index).expect("input row index fits u32"),
-            state,
-        });
-    }
-
-    fn begin_interval(&mut self) {
-        self.interval = if self.interval == MAX_ROW_ROLLBACK_EPOCH {
-            1
-        } else {
-            self.interval + 1
-        };
-        if self.interval == 1 {
-            for row in &mut self.rows {
-                *row.rollback_marker_mut() = RowRollbackMarker::default();
-            }
-        }
-        self.capture_exposed_top();
-    }
-
-    fn replace_source_buffer_slots(&mut self, prior: usize, current: usize) {
-        self.occupied_source_buffer_slots = self
-            .occupied_source_buffer_slots
-            .saturating_sub(prior)
-            .saturating_add(current);
-    }
-
-    fn refresh_occupied_source_buffer_slots(&mut self) {
-        self.occupied_source_buffer_slots = self.as_slice().iter().fold(0, |total, level| {
-            let InputLevel::Source(source) = level else {
-                return total;
-            };
-            total.saturating_add(self.source_level_slot(source).occupied_buffer_slots)
-        });
-    }
-}
-
-type InputUndoState<'a> = (
-    &'a mut Vec<InputLevel>,
-    &'a mut PayloadSlab<InputLevel>,
-    &'a mut PayloadSlab<SourceLexExecutionState>,
-    &'a mut PayloadSlab<SourceLevelExecutionState>,
-    &'a mut PayloadSlab<SourceSlot>,
-);
-
-impl InputUndo {
-    fn swap(&mut self, state: &mut InputUndoState<'_>) {
-        let (rows, displaced, source_lex, source_owners, source_slots) = state;
-        match self {
-            Self::Inline { index, state } => {
-                rows[*index as usize].swap_input_inline_state(state);
-            }
-            Self::SourceLex { index, payload } => {
-                let state = source_lex
-                    .value_mut(*payload)
-                    .expect("input source-lexer inverse remains live");
-                let InputLevel::Source(source) = &mut rows[*index as usize] else {
-                    unreachable!("source lexer inverse names a source row")
-                };
-                let slot = source_slots
-                    .value_mut(source.slot.0)
-                    .expect("source lexer inverse names a live source slot");
-                source.swap_lex_state(slot, state);
-            }
-            Self::SourceOwner { index, payload, .. }
-            | Self::PhysicalBacking { index, payload, .. } => {
-                let state = source_owners
-                    .value_mut(*payload)
-                    .expect("input source-owner inverse remains live");
-                let InputLevel::Source(source) = &mut rows[*index as usize] else {
-                    unreachable!("source owner inverse names a source row")
-                };
-                let slot = source_slots
-                    .value_mut(source.slot.0)
-                    .expect("source owner inverse names a live source slot");
-                source.swap_execution_state(slot, state);
-                slot.occupied_buffer_slots =
-                    super::source::occupied_source_buffer_slots(&slot.cursor);
-            }
-            Self::SourceContext { index, source } => {
-                let level = &mut rows[*index as usize];
-                let mut current = level.source_context();
-                level.set_source_context(*source);
-                core::mem::swap(source, &mut current);
-            }
-            Self::Replacement { index, payload } => {
-                let displaced_row = displaced
-                    .value_mut(*payload)
-                    .expect("input replacement inverse remains live");
-                rows[*index as usize].swap_payload_preserving_rollback(displaced_row);
-            }
-        }
-    }
-
-    fn release(
-        self,
-        displaced: &mut PayloadSlab<InputLevel>,
-        source_lex: &mut PayloadSlab<SourceLexExecutionState>,
-        source_owners: &mut PayloadSlab<SourceLevelExecutionState>,
-        source_slots: &mut PayloadSlab<SourceSlot>,
-    ) {
-        match self {
-            Self::Replacement { payload, .. } => {
-                if let Some(InputLevel::Source(source)) = displaced.value(payload) {
-                    let key = source.slot;
-                    displaced.release(payload);
-                    source_slots.release(key.0);
-                } else {
-                    displaced.release(payload);
-                }
-            }
-            Self::SourceLex { payload, .. } => source_lex.release(payload),
-            Self::SourceOwner { payload, .. } | Self::PhysicalBacking { payload, .. } => {
-                source_owners.release(payload)
-            }
-            Self::Inline { .. } | Self::SourceContext { .. } => {}
-        }
     }
 }

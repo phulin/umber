@@ -83,33 +83,11 @@ fn hot_character_delivery_has_no_host_lookup_surface() {
 
 #[test]
 #[allow(clippy::disallowed_methods)] // host-side architecture test
-fn source_checkpoint_and_probe_paths_cannot_clone_variable_owners() {
+fn source_probe_paths_cannot_clone_variable_owners() {
     let manifest_dir = test_support::repository_root().join("crates/tex-command");
-    let source = fs::read_to_string(manifest_dir.join("src/input/source.rs"))
-        .expect("read source owner implementation");
-    let lines = fs::read_to_string(manifest_dir.join("src/input/lines.rs"))
-        .expect("read source line implementation");
     let tokenizer = fs::read_to_string(manifest_dir.join("src/input/tokenizer.rs"))
         .expect("read source tokenizer implementation");
-    let levels = fs::read_to_string(manifest_dir.join("src/input/levels.rs"))
-        .expect("read input checkpoint implementation");
-    let history = fs::read_to_string(manifest_dir.join("src/input/history.rs"))
-        .expect("read dedicated input history implementation");
-    let owners = format!("{source}\n{lines}\n{levels}");
 
-    for owner in ["SourceCursor", "SourceLineState", "SourceOpenDepths"] {
-        let declaration = format!("struct {owner}");
-        let prefix = owners.split(&declaration).next().unwrap_or_default();
-        let derive = prefix.rsplit("#[derive(").next().unwrap_or_default();
-        assert!(
-            !derive
-                .split(')')
-                .next()
-                .unwrap_or_default()
-                .contains("Clone"),
-            "{owner} must remain a move-only variable owner"
-        );
-    }
     assert!(tokenizer.contains("struct LineProbe"));
     assert!(tokenizer.contains("LineProbe::new(line.cursor)"));
     for forbidden in [
@@ -123,35 +101,6 @@ fn source_checkpoint_and_probe_paths_cannot_clone_variable_owners() {
             "source probes must not clone owner state through {forbidden}"
         );
     }
-    assert!(!levels.contains("source.slot.cursor.clone()"));
-    assert!(levels.contains("struct SourceLexExecutionState"));
-    assert!(levels.contains("position: u32"));
-    assert!(!levels.contains("LogicalStackElement for InputLevel"));
-    assert!(history.contains("enum InputUndo"));
-    assert!(history.contains("pub(crate) struct InputStack"));
-    assert!(history.contains("source_slots: PayloadSlab<SourceSlot>"));
-    assert!(levels.contains("struct RowRollbackMarker"));
-    assert_eq!(
-        levels
-            .matches("pub(crate) rollback: RowRollbackMarker")
-            .count(),
-        2
-    );
-    assert!(!history.contains("rollback_markers"));
-    for retired_lane in [
-        "touched: Vec<u64>",
-        "partially_captured",
-        "cold_state_captured",
-    ] {
-        assert!(
-            !history.contains(retired_lane),
-            "input rollback must not restore the parallel {retired_lane} lane"
-        );
-    }
-    assert!(history.contains("mutate_top_source_lex"));
-    assert!(!history.contains("fn last_mut"));
-    assert!(!levels.contains("slot: Box<SourceSlot"));
-    assert!(!history.contains("LogicalStack<InputLevel"));
 }
 
 #[test]

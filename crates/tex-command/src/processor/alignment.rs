@@ -244,7 +244,7 @@ impl std::fmt::Display for AlignmentLifecycleError {
 impl std::error::Error for AlignmentLifecycleError {}
 
 /// Persistent ownership for alignment-sensitive raw delivery.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct AlignmentDeliveryState {
     pub(crate) align_state: i32,
     /// TeX82 §772's `align_stack`, restricted to the one field this layer
@@ -252,9 +252,9 @@ pub(crate) struct AlignmentDeliveryState {
     /// `pop_alignment` restores.  Every alignment pushes an entry, nested or
     /// not, so `fin_align` always returns `align_state` to the running brace
     /// count that was live when `\\halign`/`\\valign` was read.
-    pub(crate) align_stack: crate::timeline::LogicalStack<i32>,
+    pub(crate) align_stack: Vec<i32>,
     pub(crate) active_alignment: Option<AlignmentIdentity>,
-    pub(crate) suspended: crate::timeline::LogicalStack<SuspendedAlignment>,
+    pub(crate) suspended: Vec<SuspendedAlignment>,
     pub(crate) active_cell: Option<ActiveCellDelivery>,
     pub(crate) completed_preamble: Option<AlignmentPreamble>,
     /// The delimiter just returned from `do_endv`, retained until `fin_col`
@@ -285,9 +285,9 @@ impl Default for AlignmentDeliveryState {
     fn default() -> Self {
         Self {
             align_state: TOP_LEVEL_ALIGN_STATE,
-            align_stack: crate::timeline::LogicalStack::default(),
+            align_stack: Vec::new(),
             active_alignment: None,
-            suspended: crate::timeline::LogicalStack::default(),
+            suspended: Vec::new(),
             active_cell: None,
             completed_preamble: None,
             pending_fin_col_delimiter: None,
@@ -297,33 +297,10 @@ impl Default for AlignmentDeliveryState {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SuspendedAlignment {
     pub(crate) alignment: AlignmentIdentity,
     pub(crate) active_cell: Option<ActiveCellDelivery>,
-}
-
-impl Clone for SuspendedAlignment {
-    fn clone(&self) -> Self {
-        Self {
-            alignment: self.alignment,
-            active_cell: self.active_cell.clone(),
-        }
-    }
-}
-
-impl crate::timeline::LogicalStackElement for SuspendedAlignment {
-    type State = ();
-
-    fn capture_state(&self) -> Self::State {}
-
-    fn swap_state(&mut self, (): &mut Self::State) {}
-}
-
-impl PartialEq for SuspendedAlignment {
-    fn eq(&self, other: &Self) -> bool {
-        self.alignment == other.alignment && self.active_cell == other.active_cell
-    }
 }
 
 #[derive(Debug)]
@@ -423,11 +400,11 @@ impl crate::CommandState {
         literal_catcode: Option<Catcode>,
     ) {
         let mut hot = crate::command::HotCommand::from_current_ref(command);
-        if !self.roots.alignment.account_literal_brace(
-            &mut self.timeline,
-            &mut hot,
-            literal_catcode,
-        ) {
+        if !self
+            .roots
+            .alignment
+            .account_literal_brace(&mut hot, literal_catcode)
+        {
             self.roots.alignment.classify_delimiter(&mut hot);
         }
         *command = hot.materialize();
@@ -435,19 +412,15 @@ impl crate::CommandState {
 }
 
 impl AlignmentDeliveryState {
-    /// Literal braces are the only ordinary deliveries which mutate
-    /// `align_state`, so they alone first-touch its rollback scalar. Delimiter
-    /// interception is intentionally separate and cold. `align_state` is
-    /// TeX's global brace counter even without an active alignment, so this
-    /// accounting stays on the ordinary path.
+    /// Literal braces mutate `align_state` on the ordinary path; delimiter
+    /// interception is intentionally separate and cold.
     #[inline(always)]
     pub(crate) fn account_literal_brace(
         &mut self,
-        timeline: &mut crate::snapshot::CommandTimeline,
         command: &mut crate::command::HotCommand,
         literal_catcode: Option<Catcode>,
     ) -> bool {
-        let adjustment = self.account_literal_catcode(timeline, literal_catcode);
+        let adjustment = self.account_literal_catcode(literal_catcode);
         if adjustment == AlignmentDeliveryAdjustment::None {
             return false;
         }
@@ -458,17 +431,14 @@ impl AlignmentDeliveryState {
     #[inline(always)]
     pub(crate) fn account_literal_catcode(
         &mut self,
-        timeline: &mut crate::snapshot::CommandTimeline,
         literal_catcode: Option<Catcode>,
     ) -> AlignmentDeliveryAdjustment {
         match literal_catcode {
             Some(Catcode::BeginGroup) => {
-                timeline.record_delivery_align_state(self.align_state);
                 self.align_state += 1;
                 AlignmentDeliveryAdjustment::BeginGroup
             }
             Some(Catcode::EndGroup) => {
-                timeline.record_delivery_align_state(self.align_state);
                 self.align_state -= 1;
                 AlignmentDeliveryAdjustment::EndGroup
             }
@@ -802,7 +772,7 @@ impl AlignmentDeliveryState {
     ) -> Result<(), AlignmentLifecycleError> {
         let suspended = self
             .suspended
-            .pop_project(Clone::clone)
+            .pop()
             .ok_or(AlignmentLifecycleError::NoSuspendedAlignment)?;
         if suspended.alignment != alignment {
             self.suspended.push(suspended);
@@ -826,7 +796,7 @@ impl AlignmentDeliveryState {
         self.active_alignment = None;
         self.active_cell = None;
         self.completed_preamble = None;
-        self.align_state = self.align_stack.pop_copy().unwrap_or(TOP_LEVEL_ALIGN_STATE);
+        self.align_state = self.align_stack.pop().unwrap_or(TOP_LEVEL_ALIGN_STATE);
         Ok(())
     }
 }

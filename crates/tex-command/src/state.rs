@@ -48,7 +48,7 @@ pub(crate) fn retirement_top_source_checks() -> u64 {
 /// and rollback-coupled provenance state only: host capabilities, aggregate
 /// engine state, call-local accumulators, and discardable accelerations are
 /// deliberately absent.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 #[doc(hidden)]
 pub struct CommandStateRoots {
     /// Demand latch for fixed-size semantic root publication. The root itself
@@ -84,9 +84,9 @@ pub struct CommandStateRoots {
     /// TeX82 §§280--282 `insert_token` payloads paired with the exact state
     /// save level that owns them. Frames and words are generation-branded by
     /// this aggregate root; no payload registry or per-value owner exists.
-    pub(crate) group_payloads: crate::timeline::LogicalStack<CommandGroupPayload>,
+    pub(crate) group_payloads: Vec<CommandGroupPayload>,
     /// Generation-owned append lane addressed by compact group-local spans.
-    pub(crate) aftergroup_payloads: crate::timeline::LogicalStack<CommandPayload>,
+    pub(crate) aftergroup_payloads: Vec<CommandPayload>,
     /// TeX82 §1269's single pending token. The traced spelling remains in the
     /// same command root as input and group payloads, so rollback cannot leave
     /// an uncheckpointed side value behind.
@@ -391,14 +391,6 @@ impl Clone for CommandPayload {
 
 impl Copy for CommandPayload {}
 
-impl crate::timeline::LogicalStackElement for CommandPayload {
-    type State = ();
-
-    fn capture_state(&self) -> Self::State {}
-
-    fn swap_state(&mut self, (): &mut Self::State) {}
-}
-
 impl CommandPayload {
     const fn new(spelling: TracedTokenWord) -> Self {
         Self { spelling }
@@ -425,19 +417,6 @@ impl Clone for CommandGroupPayload {
 }
 
 impl Copy for CommandGroupPayload {}
-
-impl crate::timeline::LogicalStackElement for CommandGroupPayload {
-    type State = (usize, Option<u32>);
-
-    fn capture_state(&self) -> Self::State {
-        (self.token_top, self.latest_aftergroup_position)
-    }
-
-    fn swap_state(&mut self, state: &mut Self::State) {
-        std::mem::swap(&mut self.token_top, &mut state.0);
-        std::mem::swap(&mut self.latest_aftergroup_position, &mut state.1);
-    }
-}
 
 impl CommandGroupPayload {
     const fn new(frame: GroupFrame, token_start: usize) -> Self {
@@ -630,13 +609,13 @@ impl CommandState {
             .map_err(CommandGroupError::State)?;
         let group = self
             .group_payloads
-            .pop_copy()
+            .pop()
             .expect("validated command group frame remains present");
         let aftergroup = self.aftergroup_payloads[group.token_start..group.token_top]
             .iter()
             .map(|payload| payload.spelling)
             .collect();
-        assert!(self.aftergroup_payloads.truncate_top(group.token_start));
+        self.aftergroup_payloads.truncate(group.token_start);
         Ok(CommandGroupExit {
             restorations,
             aftergroup,
@@ -651,7 +630,6 @@ impl CommandState {
         spelling: TracedTokenWord,
     ) -> Result<(), CommandGroupError> {
         self.validate_group_payloads(state)?;
-        self.timeline.record_afterassignment(self.afterassignment);
         self.afterassignment = Some(CommandPayload::new(spelling));
         Ok(())
     }
@@ -662,13 +640,10 @@ impl CommandState {
         &mut self,
         state: &CommandContext<'_>,
     ) -> Result<Option<TracedTokenWord>, CommandGroupError> {
-        // Nearly every assignment finds no pending token; taking nothing
-        // leaves the root unchanged and needs no rollback record.
         if self.afterassignment.is_none() {
             return Ok(None);
         }
         self.validate_group_payloads(state)?;
-        self.timeline.record_afterassignment(self.afterassignment);
         Ok(self.afterassignment.take().map(|payload| payload.spelling))
     }
 
@@ -751,15 +726,11 @@ impl CommandState {
     }
 
     pub(crate) fn take_pending_input_open(&mut self) -> Option<crate::ScannedFileName> {
-        let pending = self.pending_input_open.take();
-        self.timeline.record_pending_input_open(pending.clone());
-        pending
+        self.pending_input_open.take()
     }
 
     pub(crate) fn retain_pending_input_open(&mut self, file_name: crate::ScannedFileName) {
         debug_assert!(self.pending_input_open.is_none());
-        self.timeline
-            .record_pending_input_open(self.pending_input_open.clone());
         self.pending_input_open = Some(file_name);
     }
 
@@ -767,38 +738,12 @@ impl CommandState {
         if self.name_in_progress {
             return Err(crate::CommandError::input_invariant());
         }
-        self.timeline.record_name_in_progress(self.name_in_progress);
         self.name_in_progress = true;
         Ok(())
     }
 
     pub(crate) fn end_file_name(&mut self) {
-        self.timeline.record_name_in_progress(self.name_in_progress);
         self.name_in_progress = false;
-    }
-
-    pub(crate) fn record_alignment_phase(&mut self) {
-        self.timeline.record_align_state(self.alignment.align_state);
-    }
-
-    /// Opens the smallest rollback-coupled scalar mutation for the standalone
-    /// checkpoint allocation gate.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_first_timeline_mutation(&mut self) {
-        self.begin_file_name()
-            .expect("profiling fixture begins outside filename scanning");
-    }
-
-    /// Rewrites one rollback-coupled scalar repeatedly inside one checkpoint
-    /// interval, exercising dense first-touch coalescing without semantic I/O.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_repeated_timeline_mutations(&mut self, mutations: usize) {
-        for _ in 0..mutations {
-            self.timeline.record_name_in_progress(self.name_in_progress);
-            self.name_in_progress = !self.name_in_progress;
-        }
     }
 
     /// Rewrites one token-frame execution phase repeatedly while its immutable
@@ -827,8 +772,7 @@ impl CommandState {
             .expect("profiling fixture keeps a source frame on top");
     }
 
-    /// Rewrites only the copy-small source lexer cursor. One checkpoint
-    /// interval must retain one checked stored-state handle and no owner copy.
+    /// Rewrites only the copy-small source lexer cursor.
     #[doc(hidden)]
     #[cfg(feature = "profiling")]
     pub fn profile_repeated_source_lex_mutations(&mut self, mutations: usize) {
@@ -852,8 +796,7 @@ impl CommandState {
         }
     }
 
-    /// Moves one loaded-line owner into ordered rollback history and installs
-    /// the next physical line without cloning its backing or spelling arena.
+    /// Advances the loaded source line.
     #[doc(hidden)]
     #[cfg(feature = "profiling")]
     pub fn profile_advance_source_line(&mut self, endlinechar: i32) {
@@ -863,136 +806,6 @@ impl CommandState {
             .mutate_top_source_cursor(|_, slot| slot.cursor.load_next_line(endlinechar).is_some())
             .expect("profiling fixture keeps a source frame on top");
         assert!(loaded, "profiling source has a second line");
-    }
-
-    /// Captures one compact source inverse, reuses its physical row for a
-    /// token frame, and mutates that replacement. The ordered journal must
-    /// preserve the source incarnation without cloning either full row.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_source_lex_then_token_row_reuse(
-        &mut self,
-        stores: &tex_state::CommandContext<'_>,
-        tokens: tex_state::TokenListId,
-    ) {
-        self.profile_repeated_source_lex_mutations(1);
-        self.profile_replace_source_row_with_token(stores, tokens);
-    }
-
-    /// Moves one cold source owner into history before reusing its physical
-    /// row for a token frame. This is the owner-bearing counterpart of
-    /// [`Self::profile_source_lex_then_token_row_reuse`].
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_source_owner_then_token_row_reuse(
-        &mut self,
-        stores: &tex_state::CommandContext<'_>,
-        tokens: tex_state::TokenListId,
-        endlinechar: i32,
-    ) {
-        self.profile_advance_source_line(endlinechar);
-        self.profile_replace_source_row_with_token(stores, tokens);
-    }
-
-    #[cfg(feature = "profiling")]
-    fn profile_replace_source_row_with_token(
-        &mut self,
-        stores: &tex_state::CommandContext<'_>,
-        tokens: tex_state::TokenListId,
-    ) {
-        self.pop_input_level_at_end_of_job()
-            .expect("profiling ordered reuse retires its source frame");
-        let words = stores.token_list(tokens);
-        self.push_token_level(
-            crate::input::PackedTokenSpanHandle::durable(words),
-            crate::input::TokenBehavior::Ordinary,
-            crate::input::RetirementBehavior::Pop,
-            crate::input::ReplayTrace::Stored(crate::input::StoredReplayReason::EveryPar),
-        );
-        let mutated = self
-            .input
-            .levels
-            .set_top_token_retirement(crate::input::RetirementBehavior::StopAtEnd);
-        assert!(mutated, "profiling ordered reuse installs a token frame");
-    }
-
-    /// Reuses one physical input-stack row repeatedly after its current
-    /// interval has reached the requested high water. No retained checkpoint
-    /// observes an intermediate frame, so the loop must allocate and append
-    /// no rollback history after the caller's one-transition warmup.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_repeated_input_level_reuse(
-        &mut self,
-        stores: &tex_state::CommandContext<'_>,
-        tokens: tex_state::TokenListId,
-        transitions: usize,
-    ) {
-        for _ in 0..transitions {
-            let words = stores.token_list(tokens.clone());
-            self.push_token_level(
-                crate::input::PackedTokenSpanHandle::durable(words),
-                crate::input::TokenBehavior::Ordinary,
-                crate::input::RetirementBehavior::Pop,
-                crate::input::ReplayTrace::Stored(crate::input::StoredReplayReason::EveryPar),
-            );
-            self.pop_input_level_at_end_of_job()
-                .expect("profiling reuse retires its just-pushed token frame");
-        }
-    }
-
-    /// Returns structural packed-journal evidence for standalone gates.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn profile_timeline_counters(&self) -> crate::CommandTimelineCounters {
-        let mut counters = self.timeline.packed_journal_counters();
-        for stack in [
-            self.input.levels.counters(),
-            self.conditions.frames.counters(),
-            self.group_payloads.counters(),
-            self.aftergroup_payloads.counters(),
-            self.alignment.align_stack.counters(),
-            self.alignment.suspended.counters(),
-        ] {
-            counters.logical_payload_admissions = counters
-                .logical_payload_admissions
-                .saturating_add(stack.payload_admissions);
-            counters.full_frame_history_clones = counters
-                .full_frame_history_clones
-                .saturating_add(stack.full_payload_history_clones);
-            counters.logical_records = counters.logical_records.saturating_add(stack.undo_records);
-            counters.logical_record_bytes = counters
-                .logical_record_bytes
-                .saturating_add(stack.undo_record_bytes);
-            counters.logical_stored_state_captures = counters
-                .logical_stored_state_captures
-                .saturating_add(stack.stored_state_captures);
-            counters.logical_owner_swaps = counters
-                .logical_owner_swaps
-                .saturating_add(stack.owner_swaps);
-            counters.displaced_payloads = counters
-                .displaced_payloads
-                .saturating_add(u64::from(stack.displaced_payloads));
-            counters.displaced_reuses = counters
-                .displaced_reuses
-                .saturating_add(stack.displaced_reuses);
-            counters.selected_rewind_records = counters
-                .selected_rewind_records
-                .saturating_add(stack.selected_rewind_records);
-            counters.candidate_reject_records = counters
-                .candidate_reject_records
-                .saturating_add(stack.candidate_reject_records);
-            counters.accepted_redo_records = counters
-                .accepted_redo_records
-                .saturating_add(stack.accepted_redo_records);
-            counters.candidate_chunks_released = counters
-                .candidate_chunks_released
-                .saturating_add(stack.candidate_chunks_released);
-            counters.accepted_chunks_released = counters
-                .accepted_chunks_released
-                .saturating_add(stack.accepted_chunks_released);
-        }
-        counters
     }
 
     /// Reads the scalar used by the standalone rollback/fork isolation gate.
@@ -1048,11 +861,7 @@ impl CommandState {
         &mut self,
         location: Option<crate::DiagnosticLocation>,
     ) {
-        if self.last_diagnostic_location != location {
-            self.timeline
-                .record_last_diagnostic_location(self.last_diagnostic_location);
-            self.last_diagnostic_location = location;
-        }
+        self.last_diagnostic_location = location;
     }
 
     /// Resets the focused active-source delivery counters.
@@ -1707,7 +1516,6 @@ impl CommandState {
                 self.finish_alignment_cell(alignment)?,
             )),
             AlignmentRequest::RecoverExtraTab(alignment) => {
-                self.record_alignment_phase();
                 self.alignment.recover_extra_tab(alignment)?;
                 Ok(AlignmentRequestResult::ExtraTabRecovered)
             }
@@ -1729,7 +1537,6 @@ impl CommandState {
     /// Begins an executor-owned structural alignment at the canonical preamble
     /// sentinel. Delimiter classification remains exclusively in `get_next`.
     pub fn begin_alignment(&mut self, alignment: AlignmentIdentity) {
-        self.record_alignment_phase();
         self.alignment.begin_alignment(alignment);
         self.delivery_mode.set_alignment_active(true);
     }
@@ -1739,7 +1546,6 @@ impl CommandState {
         &mut self,
         alignment: AlignmentIdentity,
     ) -> Result<(), AlignmentLifecycleError> {
-        self.record_alignment_phase();
         self.alignment.set_preamble_phase(alignment)
     }
 
@@ -1754,7 +1560,6 @@ impl CommandState {
         alignment: AlignmentIdentity,
         templates: PreparedAlignmentCellTemplates,
     ) -> Result<(), AlignmentLifecycleError> {
-        self.record_alignment_phase();
         self.alignment.begin_cell(alignment, templates)
     }
 
@@ -1766,7 +1571,6 @@ impl CommandState {
         alignment: AlignmentIdentity,
     ) -> Result<(), AlignmentLifecycleError> {
         let template = self.alignment.active_cell_template(alignment)?;
-        self.record_alignment_phase();
         if let Some(template) = template {
             let level = self.push_alignment_template(
                 stores,
@@ -1791,7 +1595,6 @@ impl CommandState {
             .alignment
             .active_alignment
             .ok_or(AlignmentLifecycleError::NoActiveAlignment)?;
-        self.record_alignment_phase();
         self.alignment.align_state = 1_000_000;
         Ok(())
     }
@@ -1806,7 +1609,6 @@ impl CommandState {
         alignment: AlignmentIdentity,
     ) -> Result<(), AlignmentLifecycleError> {
         let previous_align_state = self.alignment.align_state;
-        self.record_alignment_phase();
         let cell = self.alignment.active_cell_mut(alignment)?;
         if cell.u_template_installed {
             return Err(AlignmentLifecycleError::UTemplateAlreadyInstalled);
@@ -1859,7 +1661,6 @@ impl CommandState {
                 ReplayTrace::VTemplate,
             ),
         };
-        self.record_alignment_phase();
         self.alignment
             .begin_v_template(alignment, level, delimiter, delimiter_line)
     }
@@ -1881,7 +1682,6 @@ impl CommandState {
         self.prove_endv_input_shape(level)?;
         // TeX82 §791 changes `align_state` in `fin_col` before `get_next`
         // reaches the exhausted scanner backup and retained v-template.
-        self.record_alignment_phase();
         self.alignment.finish_cell(alignment, level)
     }
 
@@ -1946,7 +1746,6 @@ impl CommandState {
         alignment: AlignmentIdentity,
     ) -> Result<crate::FinishedAlignmentCell, AlignmentLifecycleError> {
         let level = self.alignment.active_v_template_level(alignment)?;
-        self.record_alignment_phase();
         self.alignment.finish_cell(alignment, level)
     }
 
@@ -1955,7 +1754,6 @@ impl CommandState {
         &mut self,
         alignment: AlignmentIdentity,
     ) -> Result<(), AlignmentLifecycleError> {
-        self.record_alignment_phase();
         let result = self.alignment.suspend_alignment(alignment);
         if result.is_ok() {
             self.delivery_mode.set_alignment_active(false);
@@ -1968,7 +1766,6 @@ impl CommandState {
         &mut self,
         alignment: AlignmentIdentity,
     ) -> Result<(), AlignmentLifecycleError> {
-        self.record_alignment_phase();
         let result = self.alignment.resume_alignment(alignment);
         if result.is_ok() {
             self.delivery_mode.set_alignment_active(true);
@@ -1981,7 +1778,6 @@ impl CommandState {
         &mut self,
         alignment: AlignmentIdentity,
     ) -> Result<(), AlignmentLifecycleError> {
-        self.record_alignment_phase();
         let result = self.alignment.finish_alignment(alignment);
         if result.is_ok() {
             self.delivery_mode.set_alignment_active(false);
@@ -2032,8 +1828,6 @@ impl CommandState {
             .map_err(|_| SourceRegistrationError::SourceIdentityExhausted)?;
         let id = tex_state::SourceId::new(raw);
         let source = RegisteredSource::register(id, self.profile(), registration)?;
-        self.timeline
-            .record_next_source_identity(self.input.next_source_identity);
         self.input.next_source_identity += 1;
         let previous = self.input.pending_sources.insert(raw, source);
         debug_assert!(previous.is_none(), "source identities are unique");
@@ -2069,8 +1863,6 @@ impl CommandState {
             .map_err(|_| SourceRegistrationError::SourceIdentityExhausted)?;
         let id = tex_state::SourceId::new(raw);
         let replacement = accepted.rebind_generated(id, bytes.into())?;
-        self.timeline
-            .record_next_source_identity(self.input.next_source_identity);
         self.input.next_source_identity += 1;
         let rebound = self
             .input
@@ -2080,9 +1872,7 @@ impl CommandState {
         Ok(id)
     }
 
-    /// Rehomes the accepted editor backing after convergence. This runs only
-    /// after the current candidate has been rejected and does not create a
-    /// command-journal branch or another generation.
+    /// Rehomes the accepted editor backing after convergence.
     #[doc(hidden)]
     pub fn rehome_generated_editor_source(
         &mut self,
@@ -2091,15 +1881,18 @@ impl CommandState {
         old_start: usize,
         old_end: usize,
         new_end: usize,
-    ) -> Result<(), SourceRegistrationError> {
-        if !self
-            .input
-            .levels
-            .rehome_generated_source(accepted, bytes, old_start, old_end, new_end)?
-        {
-            return Err(SourceRegistrationError::RestartPrefixMismatch { anchor: 0 });
-        }
-        Ok(())
+    ) -> Result<bool, SourceRegistrationError> {
+        let rebound_live = self.input.levels.rehome_generated_source(
+            accepted,
+            std::sync::Arc::clone(&bytes),
+            old_start,
+            old_end,
+            new_end,
+        )?;
+        let rebound_fork = self
+            .timeline
+            .rehome_fork_saved_roots(accepted, bytes, old_start, old_end, new_end)?;
+        Ok(rebound_live || rebound_fork)
     }
 
     fn take_registered_source(
@@ -2220,7 +2013,7 @@ impl CommandState {
         self.input
             .levels
             .mutate_top_source_cursor(|active, slot| {
-                assert_eq!(active.identity(), identity);
+                assert_eq!(active, identity);
                 slot.cursor.pending_acquired_line = true;
             })
             .expect("the inserted replacement source was just pushed");
@@ -2272,8 +2065,7 @@ impl CommandState {
             .levels
             .mutate_top_source_backing(registered, |active, slot| {
                 assert_eq!(
-                    active.identity(),
-                    level,
+                    active, level,
                     "begin_read_line keeps the exact source level active during acquisition"
                 );
                 slot.name_class = name_class;
@@ -2444,7 +2236,6 @@ impl CommandState {
             })
             .is_some();
         if has_source {
-            self.timeline.record_force_eof(self.input.force_eof);
             self.input.force_eof = true;
         }
         has_source

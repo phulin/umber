@@ -561,17 +561,6 @@ impl RevisionTransaction {
     pub fn dvi_bytes(&self) -> Result<Vec<u8>, DviError> {
         dvi_bytes(&self.completion)
     }
-
-    /// Demand-free command ownership counters on the exact current owner.
-    #[doc(hidden)]
-    pub fn command_timeline_counters(
-        &mut self,
-    ) -> Result<tex_command::CommandTimelineCounters, SessionError> {
-        self.generation
-            .with_admitted(|admitted| admitted.command_timeline_counters())
-            .map_err(SessionError::RetainedEngine)?
-            .map_err(SessionError::RetainedEngine)
-    }
 }
 
 struct CandidatePlan {
@@ -2798,23 +2787,6 @@ impl Session {
         self.prior_generation
             .as_ref()
             .map_or(0, |generation| generation.checkpoint_count)
-    }
-
-    /// Demand-free command checkpoint work on the accepted production owner.
-    #[doc(hidden)]
-    pub fn command_timeline_counters(
-        &mut self,
-    ) -> Result<Option<tex_command::CommandTimelineCounters>, SessionError> {
-        self.prior_generation
-            .as_mut()
-            .map(|generation| {
-                generation
-                    .generation
-                    .with_admitted(|admitted| admitted.command_timeline_counters())
-                    .map_err(SessionError::RetainedEngine)?
-                    .map_err(SessionError::RetainedEngine)
-            })
-            .transpose()
     }
 
     pub fn register_input_file(

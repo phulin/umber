@@ -1524,13 +1524,6 @@ impl MainControl {
         &mut self.command
     }
 
-    /// Demand-free command checkpoint ownership and settlement work.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn command_timeline_counters(&self) -> tex_command::CommandTimelineCounters {
-        self.command.profile_timeline_counters()
-    }
-
     /// Returns the number of live TeX input levels.
     #[must_use]
     pub fn input_level_count(&self) -> usize {

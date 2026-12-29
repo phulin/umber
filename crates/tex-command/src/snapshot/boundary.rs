@@ -8,20 +8,8 @@ impl CommandState {
         self.timeline.checkpoint_candidate_active()
     }
 
-    /// Runs only the command-family fork for its standalone allocation gate.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_fork_summary(
-        self,
-        summary: &CommandSummary,
-        universe: &Universe,
-    ) -> Result<Self, CommandRestoreError> {
-        Self::fork_summary(self, summary, universe, universe)
-    }
-
     /// Moves the returned command-root loan into one candidate and restores the
-    /// accepted summary's exact logical prefix. Runtime scratch and attempt
-    /// lanes begin quiescent.
+    /// accepted summary's exact logical prefix.
     #[doc(hidden)]
     pub fn fork_summary(
         mut command: Self,
@@ -56,9 +44,6 @@ impl CommandState {
 
     /// Reports whether the live command machine can publish one named
     /// boundary without retaining a scanner, delivery, or attempt owner.
-    ///
-    /// The executor recomputes unreachable attempt suffixes before calling
-    /// this projection. It does not allocate a timeline row or mutate state.
     #[must_use]
     pub fn named_boundary_is_quiescent(&self) -> bool {
         self.validate_summary_quiescence().is_ok()
@@ -66,18 +51,13 @@ impl CommandState {
 
     /// Reports whether the terminal format boundary can discard the remaining
     /// command-only state without abandoning an active scanner or attempt.
-    ///
-    /// TeX's terminal `\dump` can leave unread input or macro levels behind;
-    /// those levels are not part of a fresh-job format image. They are dropped
-    /// only after aggregate image capture has succeeded.
     #[must_use]
     pub fn format_dump_is_quiescent(&self) -> bool {
         self.validate_format_dump_quiescence().is_ok()
     }
 
     /// Drops the command-only remainder of one successfully captured terminal
-    /// format boundary. Engine semantics live in the format's Universe state;
-    /// no input, continuation, timeline, or attempt owner crosses with it.
+    /// format boundary.
     pub fn close_format_dump_boundary(&mut self) {
         assert!(
             self.format_dump_is_quiescent(),
@@ -87,47 +67,6 @@ impl CommandState {
         self.timeline = CommandTimeline::default();
         self.scratch = crate::execution_scratch::ExecutionScratch::default();
         self.synchronize_delivery_mode_roots();
-    }
-
-    fn checkpoint_rollback_coordinates(
-        &mut self,
-    ) -> Result<CommandRollbackCoordinates, CommandSummaryError> {
-        let input = self
-            .input
-            .levels
-            .mark()
-            .ok_or(CommandSummaryError::TimelineCapacity)?;
-        let conditions = self
-            .conditions
-            .frames
-            .mark()
-            .ok_or(CommandSummaryError::TimelineCapacity)?;
-        let groups = self
-            .group_payloads
-            .mark()
-            .ok_or(CommandSummaryError::TimelineCapacity)?;
-        let aftergroups = self
-            .aftergroup_payloads
-            .mark()
-            .ok_or(CommandSummaryError::TimelineCapacity)?;
-        let alignment = self
-            .alignment
-            .align_stack
-            .mark()
-            .ok_or(CommandSummaryError::TimelineCapacity)?;
-        let suspended = self
-            .alignment
-            .suspended
-            .mark()
-            .ok_or(CommandSummaryError::TimelineCapacity)?;
-        Ok(CommandRollbackCoordinates {
-            input,
-            conditions,
-            groups,
-            aftergroups,
-            alignment,
-            suspended_alignment: suspended,
-        })
     }
 
     fn validate_summary_quiescence(&self) -> Result<(), CommandSummaryError> {
@@ -141,10 +80,6 @@ impl CommandState {
         Ok(())
     }
 
-    /// Validates state that cannot be discarded even at a terminal format
-    /// boundary. Input and macro replay levels are intentionally omitted:
-    /// TeX's `\dump` may be delivered through either, and a successful format
-    /// capture closes those command-only levels rather than serializing them.
     fn validate_format_dump_quiescence(&self) -> Result<(), CommandSummaryError> {
         match self.scanner.status() {
             ScannerStatus::Normal => {}
@@ -181,81 +116,34 @@ impl CommandState {
         Ok(())
     }
 
-    fn retain_cursor(
-        &mut self,
-    ) -> Result<(CommandSnapshotCursor, CommandTimelineMark), CommandSummaryError> {
-        let rollback = self.checkpoint_rollback_coordinates()?;
-        self.timeline.retain(rollback)
-    }
-
     fn resolve_restore(
         &self,
         owner: &CommandGenerationOwner,
         cursor: CommandSnapshotCursor,
     ) -> Result<PreparedCommandRestore, CommandRestoreError> {
-        if !owner.addresses_cursor(cursor) || owner.timeline_owner != self.timeline.owner {
-            return Err(CommandRestoreError::InvalidCursor);
-        }
-        let rollback = self
-            .timeline
-            .resolve(cursor, owner.timeline)
-            .ok_or(CommandRestoreError::InvalidCursor)?;
-        let matches = self.input.levels.validates(rollback.input)
-            && self.conditions.frames.validates(rollback.conditions)
-            && self.group_payloads.validates(rollback.groups)
-            && self.aftergroup_payloads.validates(rollback.aftergroups)
-            && self.alignment.align_stack.validates(rollback.alignment)
-            && self
-                .alignment
-                .suspended
-                .validates(rollback.suspended_alignment);
-        if !matches {
+        let serial = cursor.timeline_serial();
+        if !owner.addresses_cursor(cursor)
+            || owner.timeline_owner != self.timeline.owner
+            || !self.timeline.is_live(serial)
+        {
             return Err(CommandRestoreError::InvalidCursor);
         }
         Ok(PreparedCommandRestore {
             timeline_owner: self.timeline.owner,
-            timeline: owner.timeline,
-            rollback,
+            serial,
+            roots: Rc::clone(&owner.roots),
         })
-    }
-
-    fn restore_logical_stacks(&mut self, rollback: CommandRollbackCoordinates) -> bool {
-        self.input.levels.restore(rollback.input)
-            && self.conditions.frames.restore(rollback.conditions)
-            && self.group_payloads.restore(rollback.groups)
-            && self.aftergroup_payloads.restore(rollback.aftergroups)
-            && self.alignment.align_stack.restore(rollback.alignment)
-            && self
-                .alignment
-                .suspended
-                .restore(rollback.suspended_alignment)
     }
 
     fn begin_prepared_candidate(&mut self, restore: PreparedCommandRestore) {
         debug_assert_eq!(restore.timeline_owner, self.timeline.owner);
         self.timeline
-            .begin_checkpoint_candidate(restore.timeline, &mut self.roots);
-        self.input
-            .levels
-            .begin_checkpoint_candidate(restore.rollback.input);
-        self.conditions
-            .frames
-            .begin_checkpoint_candidate(restore.rollback.conditions);
-        self.group_payloads
-            .begin_checkpoint_candidate(restore.rollback.groups);
-        self.aftergroup_payloads
-            .begin_checkpoint_candidate(restore.rollback.aftergroups);
-        self.alignment
-            .align_stack
-            .begin_checkpoint_candidate(restore.rollback.alignment);
-        self.alignment
-            .suspended
-            .begin_checkpoint_candidate(restore.rollback.suspended_alignment);
+            .begin_checkpoint_candidate(restore.serial, &restore.roots, &mut self.roots);
         self.synchronize_delivery_mode_roots();
     }
 
     /// Consumes the sole physical command owner and opens its prevalidated
-    /// accepted/detached-prior/current transaction at `restore`.
+    /// candidate transaction at `restore`.
     #[doc(hidden)]
     pub fn begin_checkpoint_candidate(mut self, restore: PreparedCommandRestore) -> Self {
         self.begin_prepared_candidate(restore);
@@ -264,12 +152,6 @@ impl CommandState {
 
     #[doc(hidden)]
     pub fn reject_checkpoint_candidate(&mut self) {
-        self.alignment.suspended.reject_checkpoint_candidate();
-        self.alignment.align_stack.reject_checkpoint_candidate();
-        self.aftergroup_payloads.reject_checkpoint_candidate();
-        self.group_payloads.reject_checkpoint_candidate();
-        self.conditions.frames.reject_checkpoint_candidate();
-        self.input.levels.reject_checkpoint_candidate();
         self.timeline.reject_checkpoint_candidate(&mut self.roots);
         self.synchronize_delivery_mode_roots();
     }
@@ -277,16 +159,9 @@ impl CommandState {
     #[doc(hidden)]
     pub fn accept_checkpoint_candidate(&mut self) {
         self.timeline.accept_checkpoint_candidate();
-        self.input.levels.accept_checkpoint_candidate();
-        self.conditions.frames.accept_checkpoint_candidate();
-        self.group_payloads.accept_checkpoint_candidate();
-        self.aftergroup_payloads.accept_checkpoint_candidate();
-        self.alignment.align_stack.accept_checkpoint_candidate();
-        self.alignment.suspended.accept_checkpoint_candidate();
     }
 
-    /// Captures one exact in-session command position as bounded marks. The
-    /// live root remains exclusively mutable and no accumulated payload moves.
+    /// Captures one exact in-session command position.
     pub fn snapshot(
         &mut self,
         universe: &Universe,
@@ -294,9 +169,15 @@ impl CommandState {
         let generation = universe
             .generation_owner()
             .map_err(|_| CommandSummaryError::GenerationUnavailable)?;
-        let (cursor, timeline) = self.retain_cursor()?;
+        let cursor = self.timeline.retain()?;
+        let roots = Rc::new(self.roots.clone());
         Ok(CommandStateSnapshot::new(
-            CommandGenerationOwner::new(generation, self.timeline.owner, timeline),
+            CommandGenerationOwner::new(
+                generation,
+                self.timeline.owner,
+                cursor.timeline_serial(),
+                roots,
+            ),
             cursor,
         ))
     }
@@ -309,21 +190,17 @@ impl CommandState {
         let generation = universe
             .generation_owner()
             .map_err(|_| CommandSummaryError::GenerationUnavailable)?;
-        let rollback = self.checkpoint_rollback_coordinates()?;
-        let (cursor, timeline) = self.timeline.retain_transient(rollback)?;
-        let replay = self.input.begin_transient_replay();
         let scratch = self.scratch.begin_transient();
-        Ok(TransientCommandSnapshot::new(
-            CommandGenerationOwner::new(generation, self.timeline.owner, timeline),
-            cursor,
-            replay,
+        Ok(TransientCommandSnapshot {
+            generation,
+            timeline_owner: self.timeline.owner,
+            serial: self.timeline.next_serial,
+            roots: Box::new(self.roots.clone()),
             scratch,
-        ))
+        })
     }
 
-    /// Publishes a bounded named-boundary summary. Ordinary mutation remains
-    /// direct before and after capture; accumulated command roots are not
-    /// cloned.
+    /// Publishes a named-boundary summary.
     pub fn publish_summary(
         &mut self,
         universe: &Universe,
@@ -332,25 +209,25 @@ impl CommandState {
         let generation = universe
             .generation_owner()
             .map_err(|_| CommandSummaryError::GenerationUnavailable)?;
-        let (cursor, timeline) = self.retain_cursor()?;
+        let cursor = self.timeline.retain()?;
         let root_source_anchor = self.input.levels.iter().find_map(|level| {
             let crate::input::InputLevel::Source(source) = level else {
                 return None;
             };
-            Some(
-                self.input
-                    .levels
-                    .source_level_slot(source)
-                    .cursor
-                    .next_physical_offset,
-            )
+            Some(source.slot.cursor.next_physical_offset)
         });
         let retained_owner_bytes = self
             .roots
             .retained_bytes()
             .saturating_add(self.timeline.retained_bytes());
+        let roots = Rc::new(self.roots.clone());
         Ok(CommandSummary::new(
-            CommandGenerationOwner::new(generation, self.timeline.owner, timeline),
+            CommandGenerationOwner::new(
+                generation,
+                self.timeline.owner,
+                cursor.timeline_serial(),
+                roots,
+            ),
             cursor,
             self.checkpoint_profile_fingerprint().get(),
             root_source_anchor,
@@ -360,8 +237,6 @@ impl CommandState {
     }
 
     /// Enables bounded command-root publication before incremental execution.
-    /// Late selection fails closed because existing command activity may have
-    /// crossed mutation barriers without maintaining semantic value metadata.
     #[doc(hidden)]
     pub fn enable_reachable_state_identity(&mut self) -> bool {
         if self.roots.reachable_state_identity_enabled {
@@ -406,40 +281,13 @@ impl CommandState {
     }
 
     /// Validates a retained summary against the current candidate fork.
-    ///
-    /// Replay is the only caller allowed to use this preparation. It accepts
-    /// a mark on the current fork lineage and keeps the detached accepted
-    /// sibling available for later candidate rejection or acceptance.
     pub fn prepare_summary_restore_after_replay(
         &self,
         summary: &CommandSummary,
         universe: &Universe,
     ) -> Result<PreparedCommandReplayRestore, CommandRestoreError> {
         let restore = self.prepare_summary_restore(summary, universe)?;
-        let timeline = self.timeline.can_restore_current_roots(restore.timeline);
-        let input = self
-            .input
-            .levels
-            .can_restore_current(restore.rollback.input);
-        let conditions = self
-            .conditions
-            .frames
-            .can_restore_current(restore.rollback.conditions);
-        let groups = self
-            .group_payloads
-            .can_restore_current(restore.rollback.groups);
-        let aftergroups = self
-            .aftergroup_payloads
-            .can_restore_current(restore.rollback.aftergroups);
-        let alignment = self
-            .alignment
-            .align_stack
-            .can_restore_current(restore.rollback.alignment);
-        let suspended = self
-            .alignment
-            .suspended
-            .can_restore_current(restore.rollback.suspended_alignment);
-        if !(timeline && input && conditions && groups && aftergroups && alignment && suspended) {
+        if !self.timeline.can_restore_current(restore.serial) {
             return Err(CommandRestoreError::InvalidCursor);
         }
         Ok(PreparedCommandReplayRestore { restore })
@@ -454,33 +302,12 @@ impl CommandState {
         if restore.timeline_owner != self.timeline.owner {
             return Err(CommandRestoreError::ForeignGeneration);
         }
-        let restored = self
+        if !self
             .timeline
-            .restore_current_roots(restore.timeline, &mut self.roots);
-        if !restored {
+            .restore_current_roots(restore.serial, &restore.roots, &mut self.roots)
+        {
             return Err(CommandRestoreError::InvalidCursor);
         }
-        assert!(self.input.levels.restore_current(restore.rollback.input));
-        assert!(
-            self.conditions
-                .frames
-                .restore_current(restore.rollback.conditions)
-        );
-        assert!(self.group_payloads.restore_current(restore.rollback.groups));
-        assert!(
-            self.aftergroup_payloads
-                .restore_current(restore.rollback.aftergroups)
-        );
-        assert!(
-            self.alignment
-                .align_stack
-                .restore_current(restore.rollback.alignment)
-        );
-        assert!(
-            self.alignment
-                .suspended
-                .restore_current(restore.rollback.suspended_alignment)
-        );
         self.synchronize_delivery_mode_roots();
         Ok(())
     }
@@ -493,13 +320,12 @@ impl CommandState {
         if restore.timeline_owner != self.timeline.owner {
             return Err(CommandRestoreError::ForeignGeneration);
         }
-        let restored = self
+        if !self
             .timeline
-            .restore_roots(restore.timeline, &mut self.roots);
-        if !restored {
+            .restore_roots(restore.serial, &restore.roots, &mut self.roots)
+        {
             return Err(CommandRestoreError::InvalidCursor);
         }
-        assert!(self.restore_logical_stacks(restore.rollback));
         self.synchronize_delivery_mode_roots();
         Ok(())
     }
@@ -514,13 +340,8 @@ impl CommandState {
         self.apply_prepared_restore(restore)
     }
 
-    /// Validates one aggregate checkpoint-history release against this sole
-    /// physical command owner and reports its exact storage effect.
-    ///
-    /// `oldest_retained` is also validated when present so a stale or foreign
-    /// aggregate low-water cannot be published. JobStart is frozen
-    /// independently, so the chosen ordinary low-water becomes the journals'
-    /// logical base and every whole prefix chunk is returned to its pool.
+    /// Validates one aggregate checkpoint-history release against this command
+    /// owner and removes the released serial from the active lineage.
     #[doc(hidden)]
     pub fn release_checkpoint_summary(
         &mut self,
@@ -533,48 +354,22 @@ impl CommandState {
         {
             return Err(CommandRestoreError::ForeignGeneration);
         }
-        let released_restore = self.resolve_restore(released.generation(), released.cursor())?;
-        let floor = oldest_retained.unwrap_or(released);
-        let floor_restore = if let Some(oldest) = oldest_retained {
-            self.resolve_restore(oldest.generation(), oldest.cursor())?
-        } else {
-            released_restore
-        };
-        if !self.timeline.release_frame(released.generation().timeline) {
+        let _ = self.resolve_restore(released.generation(), released.cursor())?;
+        if let Some(oldest) = oldest_retained {
+            let _ = self.resolve_restore(oldest.generation(), oldest.cursor())?;
+        }
+        if !self
+            .timeline
+            .release_frame(released.cursor().timeline_serial())
+        {
             return Err(CommandRestoreError::InvalidCursor);
         }
-        let command_journal_chunks_released = self
-            .timeline
-            .release_prefix(floor.generation().timeline)
-            .ok_or(CommandRestoreError::InvalidCursor)?;
-        let rollback = floor_restore.rollback;
-        let mut logical_stack_chunks_released = 0usize;
-        macro_rules! release_stack_prefix {
-            ($stack:expr, $mark:expr) => {
-                logical_stack_chunks_released = logical_stack_chunks_released.saturating_add(
-                    $stack
-                        .release_prefix($mark)
-                        .ok_or(CommandRestoreError::InvalidCursor)?,
-                );
-            };
-        }
-        logical_stack_chunks_released = logical_stack_chunks_released.saturating_add(
-            self.input
-                .levels
-                .release_prefix(rollback.input)
-                .ok_or(CommandRestoreError::InvalidCursor)?,
-        );
-        release_stack_prefix!(self.conditions.frames, rollback.conditions);
-        release_stack_prefix!(self.group_payloads, rollback.groups);
-        release_stack_prefix!(self.aftergroup_payloads, rollback.aftergroups);
-        release_stack_prefix!(self.alignment.align_stack, rollback.alignment);
-        release_stack_prefix!(self.alignment.suspended, rollback.suspended_alignment);
         Ok(CommandCheckpointReleaseReceipt {
             timeline_frames_live: self.timeline.live_frame_count(),
             timeline_frame_capacity: self.timeline.frame_capacity(),
             timeline_frames_released: self.timeline.frames_released,
-            command_journal_chunks_released,
-            logical_stack_chunks_released,
+            command_journal_chunks_released: 0,
+            logical_stack_chunks_released: 0,
         })
     }
 
@@ -620,26 +415,21 @@ impl CommandState {
         if !snapshot.addresses(&generation, self.timeline.owner) {
             return Err(CommandRestoreError::ForeignGeneration);
         }
-        let restore = self.resolve_restore(&snapshot.generation, snapshot.cursor)?;
         self.profile()
             .validate_fingerprint(CommandProfileBoundary::Snapshot, self.profile.fingerprint())
             .map_err(CommandRestoreError::Profile)?;
-        self.apply_prepared_restore(restore)?;
+        let restores = self.roots.input.levels.restores.saturating_add(1);
+        self.roots = *snapshot.roots;
+        self.roots.input.levels.restores = restores;
+        self.timeline.truncate_after_transient(snapshot.serial);
+        self.synchronize_delivery_mode_roots();
         self.scratch
             .rollback_transient(snapshot.scratch)
-            .map_err(|_| CommandRestoreError::InvalidCursor)?;
-        self.input
-            .rollback_transient_replay(snapshot.replay)
-            .map_err(|()| CommandRestoreError::InvalidCursor)
+            .map_err(|_| CommandRestoreError::InvalidCursor)
     }
 
     /// Consumes one synchronous nested-episode rollback point after its
     /// mutations have committed.
-    ///
-    /// The journal suffix remains authoritative history for any older named
-    /// checkpoint. Only the transient frame row is released, so repeated
-    /// successful nested episodes reuse one bounded coordinate without
-    /// cloning roots or retaining one frame per command.
     pub fn commit_transient(
         &mut self,
         snapshot: TransientCommandSnapshot,
@@ -648,23 +438,11 @@ impl CommandState {
         let generation = universe
             .generation_owner()
             .map_err(|_| CommandRestoreError::ForeignGeneration)?;
-        if !snapshot.addresses(&generation, self.timeline.owner)
-            || self
-                .timeline
-                .resolve(snapshot.cursor, snapshot.generation.timeline)
-                .is_none()
-        {
+        if !snapshot.addresses(&generation, self.timeline.owner) {
             return Err(CommandRestoreError::InvalidCursor);
         }
-        self.timeline
-            .release_frame(snapshot.generation.timeline)
-            .then_some(())
-            .ok_or(CommandRestoreError::InvalidCursor)?;
         self.scratch
             .commit_transient(snapshot.scratch)
-            .map_err(|_| CommandRestoreError::InvalidCursor)?;
-        self.input
-            .commit_transient_replay()
-            .map_err(|()| CommandRestoreError::InvalidCursor)
+            .map_err(|_| CommandRestoreError::InvalidCursor)
     }
 }

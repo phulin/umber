@@ -509,6 +509,18 @@ impl EngineCheckpointRelease {
 }
 
 impl EngineCheckpoint {
+    pub(crate) fn rehome_command_editor_source(
+        &mut self,
+        accepted: &[u8],
+        bytes: std::sync::Arc<[u8]>,
+        old_start: usize,
+        old_end: usize,
+        new_end: usize,
+    ) -> Result<bool, tex_command::SourceRegistrationError> {
+        self.command
+            .rehome_generated_source(accepted, bytes, old_start, old_end, new_end)
+    }
+
     pub(crate) fn rehome_output_coordinates(
         &mut self,
         root_anchor: usize,

@@ -46,13 +46,7 @@ impl CommandProcessor<'_, '_> {
         else {
             return Err(CommandError::input_invariant());
         };
-        let slot = command_state
-            .roots
-            .input
-            .levels
-            .source_slots
-            .resident_value_mut(source.slot.0.slot);
-        let mut top = ResidentSourceTop { source, slot };
+        let mut top = ResidentSourceTop { source };
         let force_eof = top.force_eof(force_eof_requested);
         let identity = top.source.identity();
         // The source cursor advances the physical-line pointer when it loads
@@ -62,11 +56,12 @@ impl CommandProcessor<'_, '_> {
         // coordinate and a backed-up stale copy could pass after a later
         // direct delivery.
         let position = top
+            .source
             .slot
             .cursor
             .line
             .as_ref()
-            .map_or(top.slot.cursor.next_physical_offset, |line| {
+            .map_or(top.source.slot.cursor.next_physical_offset, |line| {
                 line.cursor.byte_cursor
             });
         let active_source = top.source.frame.source_context();
@@ -77,6 +72,7 @@ impl CommandProcessor<'_, '_> {
         {
             ResidentSourceAdvance::Delivered(word, origin, location) => {
                 let direct_source_line = top
+                    .source
                     .slot
                     .cursor
                     .line

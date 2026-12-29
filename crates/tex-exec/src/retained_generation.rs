@@ -642,21 +642,6 @@ impl AdmittedEngineGeneration<'_> {
         self.universe
     }
 
-    /// Reads the sole parked or live command owner's checkpoint work without
-    /// traversing command payloads or changing candidate state.
-    #[doc(hidden)]
-    pub fn command_timeline_counters(
-        &self,
-    ) -> Result<tex_command::CommandTimelineCounters, RetainedEngineAccessError> {
-        if let Some(command) = self.command.as_ref() {
-            return Ok(command.profile_timeline_counters());
-        }
-        self.control
-            .as_ref()
-            .map(crate::MainControl::command_timeline_counters)
-            .ok_or(RetainedEngineAccessError::StaleAttachment)
-    }
-
     /// Splits the aggregate state and checkpoint store for an executor loop.
     pub fn parts(
         &mut self,
@@ -1416,16 +1401,16 @@ impl RetainedEngineGeneration {
                 .as_mut()
                 .ok_or(RetainedEngineAccessError::StaleAttachment)?;
             boundaries.validate_revision_rehome(plan)?;
-            command
+            let _ = command
                 .rehome_generated_editor_source(
                     accepted,
-                    bytes,
+                    Arc::clone(&bytes),
                     plan.old_start,
                     plan.old_end,
                     plan.new_end,
                 )
                 .map_err(|_| RetainedEngineAccessError::StaleCheckpoint)?;
-            boundaries.rehome_revision_suffix(plan)?;
+            let _ = boundaries.rehome_revision_suffix(accepted, &bytes, plan)?;
             Ok(boundaries.live_roots)
         })?
     }
@@ -2023,8 +2008,10 @@ impl BoundaryLane {
 
     fn rehome_revision_suffix(
         &mut self,
+        accepted_bytes: &[u8],
+        new_bytes: &Arc<[u8]>,
         plan: RetainedEditorRevisionRehomePlan,
-    ) -> Result<(), RetainedEngineAccessError> {
+    ) -> Result<bool, RetainedEngineAccessError> {
         let RetainedEditorRevisionRehomePlan {
             revision,
             old_start,
@@ -2044,6 +2031,7 @@ impl BoundaryLane {
         let mut adopting_suffix = false;
         let mut old_effect_prefix = 0;
         let mut old_artifact_prefix = 0;
+        let mut rebound_any = false;
         while let Some(key) = accepted.pop_front() {
             let evidence = self
                 .slot_by_index(key.slot)
@@ -2074,6 +2062,17 @@ impl BoundaryLane {
                     .as_mut()
                     .ok_or(RetainedEngineAccessError::StaleCheckpoint)?;
                 cell.evidence.revision = revision;
+                if let Some(checkpoint) = cell.checkpoint.as_mut() {
+                    rebound_any |= checkpoint
+                        .rehome_command_editor_source(
+                            accepted_bytes,
+                            Arc::clone(new_bytes),
+                            old_start,
+                            old_end,
+                            new_end,
+                        )
+                        .map_err(|_| RetainedEngineAccessError::StaleCheckpoint)?;
+                }
                 if adopting_suffix {
                     cell.evidence.position =
                         map_revision_offset(cell.evidence.position, old_start, old_end, new_end)
@@ -2102,7 +2101,7 @@ impl BoundaryLane {
         }
         self.ownership = BoundaryOwnership::Accepted(retained);
         self.live_roots = self.visible_live_roots();
-        Ok(())
+        Ok(rebound_any)
     }
 
     fn validate_all(&self) -> Result<(), RetainedEngineAccessError> {

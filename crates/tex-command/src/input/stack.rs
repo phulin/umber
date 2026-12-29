@@ -195,12 +195,10 @@ impl CommandState {
             .saturating_add(self.terminal_buffer_slots)
             .saturating_add(occupied_below_active);
         let profile = self.profile();
-        let old_next_source_identity = self.input.next_source_identity;
         let (physical, retained_line) = {
             let usage = &mut self.stack_usage;
             let input = &mut self.roots.input;
-            let Some(result) = input.levels.mutate_top_source_cursor(|source, slot| {
-                let identity = source.identity();
+            let Some(result) = input.levels.mutate_top_source_cursor(|identity, slot| {
                 let name_class = slot.name_class;
                 if pending_acquired_line {
                     slot.cursor.pending_acquired_line = true;
@@ -231,7 +229,7 @@ impl CommandState {
                                 .unwrap_or(0),
                             SourceNameClass::Terminal | SourceNameClass::ReadStream(_) => 0,
                         };
-                        debug_assert_eq!(source.identity(), identity);
+                        let _ = identity;
                         (physical, retained_line)
                     })
             }) else {
@@ -242,10 +240,6 @@ impl CommandState {
             };
             result
         };
-        if self.input.next_source_identity != old_next_source_identity {
-            self.timeline
-                .record_next_source_identity(old_next_source_identity);
-        }
         self.set_retained_file_line_number(retained_line);
         Ok(Some(physical))
     }
@@ -264,8 +258,8 @@ impl CommandState {
     ) -> Result<(), ()> {
         self.input
             .levels
-            .mutate_top_source_lex(|source, slot| {
-                if source.identity() != identity {
+            .mutate_top_source_lex(|active, slot| {
+                if active != identity {
                     return Err(());
                 }
                 register_pending_source_backings(state, &mut slot.cursor);
@@ -275,11 +269,6 @@ impl CommandState {
     }
 
     pub(crate) fn set_retained_file_line_number(&mut self, line: i32) {
-        if self.input.retained_file_line_number == line {
-            return;
-        }
-        self.timeline
-            .record_retained_file_line_number(self.input.retained_file_line_number);
         self.input.retained_file_line_number = line;
     }
 
@@ -620,7 +609,6 @@ impl CommandState {
             // §362 clears the process-global `force_eof` for the same
             // `name>17` case, which is why both live under this gate.
             if name_class == SourceNameClass::File {
-                self.timeline.record_force_eof(self.input.force_eof);
                 self.input.force_eof = false;
             }
             return Ok(InputRetirement {
@@ -803,8 +791,6 @@ impl CommandState {
 
     pub(crate) fn allocate_input_level_identity(&mut self) -> InputLevelId {
         let identity = InputLevelId(self.input.next_level_identity);
-        self.timeline
-            .record_next_input_level_identity(self.input.next_level_identity);
         self.input.next_level_identity = self.input.next_level_identity.wrapping_add(1);
         identity
     }

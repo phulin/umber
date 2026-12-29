@@ -1210,7 +1210,6 @@ impl CommandProcessor<'_, '_> {
                     // brace would have done. The token itself is not pushed:
                     // the caller continues after it while the rejected command
                     // remains first on the backed-up input level.
-                    self.command.record_alignment_phase();
                     self.command.alignment.align_state += 1;
                     return Ok(ScannedLeftBrace::Inserted);
                 }
@@ -1263,7 +1262,6 @@ impl CommandProcessor<'_, '_> {
                         arguments: Vec::new(),
                     }),
                 );
-                self.command.record_alignment_phase();
                 self.command.alignment.align_state += 1;
                 let context = self.command.output_open_context(self.state);
                 let mut report = self.state.print_err("Missing { inserted");
@@ -2007,7 +2005,6 @@ impl CommandProcessor<'_, '_> {
         // §482: `s:=align_state; align_state:=1000000` disables tab marks and
         // `\cr` for the whole collection, and is restored whatever happens.
         let saved_align_state = self.command.alignment.align_state;
-        self.command.record_alignment_phase();
         self.command.alignment.align_state = TEMPLATE_ALIGN_STATE;
         let mut collector = None;
         let result = (|| {
@@ -2036,7 +2033,6 @@ impl CommandProcessor<'_, '_> {
         if let Some(mut active) = collector {
             let _ = self.discard_scan_toks_collector(&mut active);
         }
-        self.command.record_alignment_phase();
         self.command.alignment.align_state = saved_align_state;
         self.finish_scanner_episode(episode);
         result
@@ -2146,13 +2142,11 @@ impl CommandProcessor<'_, '_> {
                     site,
                 });
             self.set_runaway_partial(FILE_ENDED_WITHIN_READ_DIAGNOSTIC, &partial);
-            self.command.record_alignment_phase();
             self.command.alignment.align_state = TEMPLATE_ALIGN_STATE;
         }
         if raw_catcodes {
             self.collect_read_line_verbatim(level, collector)?;
             if file_ended {
-                self.command.record_alignment_phase();
                 self.command.alignment.align_state = TEMPLATE_ALIGN_STATE;
             }
             return Ok(());
@@ -2225,7 +2219,6 @@ impl CommandProcessor<'_, '_> {
                         _ => return Err(CommandError::input_invariant()),
                     }
                 }
-                self.command.record_alignment_phase();
                 self.command.alignment.align_state = TEMPLATE_ALIGN_STATE;
                 return Ok(());
             }

@@ -14,20 +14,18 @@ mod tokenizer;
 mod tests;
 
 pub(crate) use history::{
-    InputStack, InputStackContextCoordinate, InputStackMark, ResidentRun, ResidentSourceAdvance,
-    ResidentSourceTop, observed_retirement_reason,
+    InputStack, InputStackContextCoordinate, ResidentRun, ResidentSourceAdvance, ResidentSourceTop,
+    observed_retirement_reason,
 };
 #[cfg(any(test, feature = "profiling"))]
 pub(crate) use history::{input_source_context_counters, reset_input_source_context_counters};
 pub(crate) use levels::{
-    BackedUpToken, BackupTreatment, InputLevel, InputLevelId, InputLevelInlineState,
-    MacroArgumentCursor, MacroBodyCursor, PackedInputFrame, PackedTokenOwnership,
-    PackedTokenSources, PackedTokenSpanHandle, PackedTokenSpanSource, ReplayInputBuilderId,
-    ReplayLane, ReplayPayloadId, ReplayTrace, ReplayTransientMark, ResidentReplayCursor,
-    ResidentTokenRow, ResidentTokenStorage, RetirementBehavior, SourceLevel,
-    SourceLevelExecutionState, SourceLexExecutionState, SourceOpenDepths, SourceRetirement,
-    SourceSlot, SourceSlotKey, StoredReplayReason, TokenBehavior, TokenRowHeader,
-    packed_token_frame,
+    BackedUpToken, BackupTreatment, InputLevel, InputLevelId, MacroArgumentCursor, MacroBodyCursor,
+    PackedInputFrame, PackedTokenOwnership, PackedTokenSources, PackedTokenSpanHandle,
+    PackedTokenSpanSource, ReplayInputBuilderId, ReplayLane, ReplayPayloadId, ReplayTrace,
+    ResidentReplayCursor, ResidentTokenRow, ResidentTokenStorage, RetirementBehavior, SourceLevel,
+    SourceOpenDepths, SourceRetirement, SourceSlot, StoredReplayReason, TokenBehavior,
+    TokenRowHeader, packed_token_frame,
 };
 #[cfg(feature = "profiling")]
 pub use levels::{
@@ -65,7 +63,7 @@ pub(crate) use tokenizer::{
 /// This state owns only future deliveries and semantic identity allocation.
 /// Conditions, scanner policy, meanings, and host capabilities belong to
 /// other ownership classes.
-#[derive(Debug, Default, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct InputState {
     pub(crate) levels: InputStack,
     /// Stable coarse-segment replay storage. Input levels carry only compact
@@ -140,31 +138,6 @@ impl InputState {
             pending_source_count: self.pending_sources.len(),
             force_eof: self.force_eof,
         }
-    }
-
-    pub(crate) fn begin_transient_replay(&mut self) -> ReplayTransientMark {
-        self.replay.begin_transient()
-    }
-
-    pub(crate) fn rollback_transient_replay(
-        &mut self,
-        mark: ReplayTransientMark,
-    ) -> Result<(), ()> {
-        self.replay.rollback_transient(mark);
-        for level in self.levels.iter() {
-            if let InputLevel::Resident(ResidentTokenRow {
-                storage: ResidentTokenStorage::Replay { replay, .. },
-                ..
-            }) = level
-            {
-                self.replay.reactivate(*replay);
-            }
-        }
-        self.replay.end_transient().map_err(|_| ())
-    }
-
-    pub(crate) fn commit_transient_replay(&mut self) -> Result<(), ()> {
-        self.replay.end_transient().map_err(|_| ())
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {

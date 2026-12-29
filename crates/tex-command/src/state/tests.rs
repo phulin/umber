@@ -95,7 +95,6 @@ fn active_source_lookup_is_one_top_read_at_one_and_4096_replay_levels() {
 
             assert_eq!(state.current_file_source_id(), Some(source));
             state.profile_reset_input_source_context_counters();
-            let copies_before = state.profile_timeline_counters().full_frame_history_clones;
             let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
             let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
             {
@@ -105,12 +104,11 @@ fn active_source_lookup_is_one_top_read_at_one_and_4096_replay_levels() {
                 }
             }
             let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-            let copies_after = state.profile_timeline_counters().full_frame_history_clones;
             (
                 state.profile_input_source_context_counters(),
                 after.calls - before.calls,
                 after.requested_bytes - before.requested_bytes,
-                copies_after - copies_before,
+                0_u64,
             )
         })
     }

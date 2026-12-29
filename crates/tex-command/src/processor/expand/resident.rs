@@ -101,9 +101,7 @@ impl CommandProcessor<'_, '_> {
             return Ok(true);
         }
         let levels = &self.command.roots.input.levels;
-        let Some(InputLevel::Resident(row)) =
-            levels.top.checked_sub(1).map(|top| &levels.rows[top])
-        else {
+        let Some(InputLevel::Resident(row)) = levels.rows.last() else {
             return Ok(false);
         };
         let ResidentTokenStorage::MacroBody(body) = &row.storage else {
@@ -141,7 +139,8 @@ impl CommandProcessor<'_, '_> {
         command_state: &mut CommandState,
         mut admit: impl FnMut(TokenWord, OriginId) -> ResidentAdmission,
     ) -> ControlFlow<(), ResidentWordRead> {
-        let Some(resident_index) = command_state.roots.input.levels.top.checked_sub(1) else {
+        let Some(resident_index) = command_state.roots.input.levels.rows.len().checked_sub(1)
+        else {
             return ControlFlow::Continue(ResidentWordRead::NoResident);
         };
         #[cfg(test)]
