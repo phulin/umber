@@ -183,7 +183,6 @@ pub(super) fn run_mixed(
         text_chars,
         body_words,
     );
-    let operation = command.begin_attempt_operation();
     let mut fuel = CommandFuelLedger::default();
     let mut text = TextConsumer::new(text_chars);
     {
@@ -248,9 +247,6 @@ pub(super) fn run_mixed(
     let elapsed_ns = start.elapsed().as_nanos();
     drop(processor);
     drop(context);
-    command
-        .commit_attempt_operation(operation)
-        .expect("mixed benchmark operation commit");
     let work_after = fuel.work();
     let structural = structural_delta(hooks, snapshot_before);
     let mut body_checksum = 0;
@@ -354,7 +350,6 @@ fn validate_mixed_fixture(
     let mut context = universe
         .command_context()
         .expect("mixed validation context");
-    let operation = command.begin_attempt_operation();
     let mut processor = CommandProcessor::new(
         &mut command,
         &mut context,
@@ -375,9 +370,6 @@ fn validate_mixed_fixture(
     assert_eq!(macro_evidence, expected_chain(1));
     let definition_ref = step.definition.expect("mixed definition");
     drop(processor);
-    command
-        .commit_attempt_operation(operation)
-        .expect("mixed validation operation commit");
     let body_checksum = validate_body(
         &context,
         definition_ref,

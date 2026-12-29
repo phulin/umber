@@ -142,7 +142,7 @@ pub enum InternalValue {
     /// which slot it came from is not part of the value: `\\the` installs the
     /// copy through §467's `ins_list` either way.
     Tokens {
-        tokens: crate::AttemptTokenListId,
+        tokens: Option<tex_state::TokenListId>,
     },
 }
 
@@ -2568,9 +2568,7 @@ impl CommandProcessor<'_, '_> {
                     .state
                     .token_register(index)
                     .expect("scanner produced an admitted token-register index");
-                InternalValue::Tokens {
-                    tokens: self.copy_durable_token_list_into_attempt(tokens)?,
-                }
+                InternalValue::Tokens { tokens }
             }
             // TeX82 §424's `scan_something_internal` treats `\wd`, `\ht`,
             // and `\dp` as dimensions. Their register selectors use the
@@ -2877,18 +2875,14 @@ impl CommandProcessor<'_, '_> {
                     .state
                     .token_register(index)
                     .expect("meaning contains an admitted token-register index");
-                InternalValue::Tokens {
-                    tokens: self.copy_durable_token_list_into_attempt(tokens)?,
-                }
+                InternalValue::Tokens { tokens }
             }
             Meaning::TokParam(index) => {
                 let tokens = self
                     .state
                     .token_parameter(tex_state::env::banks::TokParam::new(index))
                     .expect("meaning contains an admitted token-parameter index");
-                InternalValue::Tokens {
-                    tokens: self.copy_durable_token_list_into_attempt(tokens)?,
-                }
+                InternalValue::Tokens { tokens }
             }
             Meaning::InternalInteger(integer) => {
                 let value = self.fetch_internal_integer(integer);
@@ -3132,19 +3126,19 @@ impl CommandProcessor<'_, '_> {
             InternalValue::Font(symbol) => {
                 ObservationValue::Name(self.state.resolve(symbol).to_owned())
             }
-            InternalValue::Tokens { tokens, .. } => {
-                let words = self
-                    .command
-                    .attempt
-                    .arena()
-                    .token_words(tokens)
-                    .map_err(crate::scan_toks::attempt_command_error)
-                    .expect("internal token value belongs to the installed attempt")
-                    .to_vec();
+            InternalValue::Tokens { tokens } => {
+                let words: Vec<tex_state::token::TokenWord> = tokens
+                    .map(|id| self.state.token_list(id).iter().collect())
+                    .unwrap_or_default();
                 ObservationValue::Tokens(
                     words
                         .into_iter()
-                        .map(|word| self.observed_token(word))
+                        .map(|word| {
+                            self.observed_token(tex_state::token::TracedTokenWord::from_parts(
+                                word,
+                                OriginId::UNKNOWN,
+                            ))
+                        })
                         .collect(),
                 )
             }

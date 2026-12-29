@@ -11,7 +11,6 @@
 use tex_state::interner::Symbol;
 use tex_state::token::{Catcode, TokenWord, TracedTokenWord};
 
-use crate::attempt::{AttemptTokenBufferId, AttemptTokenListId};
 use crate::command::HotCommand;
 use crate::input::ReplayInputBuilderId;
 
@@ -117,11 +116,7 @@ pub(crate) struct PendingParameter {
 /// One authoritative in-progress collection destination.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum TokenCollectorDestination {
-    TokenBuffers {
-        writer: AttemptTokenBufferId,
-        replacement: AttemptTokenBufferId,
-        parameter_result: Option<AttemptTokenListId>,
-    },
+    TokenVec(Vec<TracedTokenWord>),
     Definition {
         definition: tex_state::DefinitionBuildKey,
     },
@@ -182,16 +177,8 @@ impl TokenCollector {
         Ok(())
     }
 
-    pub(crate) fn prepare_token_buffers(
-        &mut self,
-        parameter: AttemptTokenBufferId,
-        replacement: AttemptTokenBufferId,
-    ) -> Result<(), ()> {
-        self.prepare_destination(TokenCollectorDestination::TokenBuffers {
-            writer: parameter,
-            replacement,
-            parameter_result: None,
-        })
+    pub(crate) fn prepare_token_vec(&mut self) -> Result<(), ()> {
+        self.prepare_destination(TokenCollectorDestination::TokenVec(Vec::new()))
     }
 
     pub(crate) fn prepare_definition(
@@ -300,7 +287,7 @@ impl TokenCollector {
             TokenCollectorDestination::ReplayInput {
                 observed_source, ..
             } => observed_source.take(),
-            TokenCollectorDestination::TokenBuffers { .. }
+            TokenCollectorDestination::TokenVec(_)
             | TokenCollectorDestination::Definition { .. } => None,
         }
     }

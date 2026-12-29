@@ -626,62 +626,6 @@ impl<'a> AdmittedStateMut<'a> {
         )
     }
 
-    /// Publishes a completely preflighted batch directly into its resident
-    /// destination fields.
-    pub(crate) fn promote_resident_batch<B>(
-        &mut self,
-        batch: &mut B,
-    ) -> Result<(), crate::universe::PromotionError>
-    where
-        B: crate::universe::ResidentPromotionBatch,
-    {
-        let definition_count = batch.definition_count();
-        let definition_source_count = batch.definition_source_count();
-        let token_list_count = batch.token_list_count();
-        let token_list_source_count = batch.token_list_source_count();
-
-        let definitions_arena = self.generation.definitions();
-        for index in 0..definition_source_count {
-            definitions_arena.validate_builder(batch.definition(index))?;
-        }
-        let definition_words = (0..definition_source_count)
-            .try_fold(0usize, |total, index| {
-                total.checked_add(batch.definition(index).words().len())
-            })
-            .ok_or(crate::universe::PromotionError::CapacityOverflow)?;
-        let token_words = (0..token_list_source_count)
-            .try_fold(0usize, |total, index| {
-                total.checked_add(batch.token_list_len(index))
-            })
-            .ok_or(crate::universe::PromotionError::CapacityOverflow)?;
-
-        // Reserve every destination before the first resident field changes.
-        // Publication and field settlement below are then infallible.
-        self.generation
-            .definitions_mut()
-            .reserve_batch(definition_count, definition_words)?;
-        self.generation
-            .token_lists_mut()
-            .reserve_batch(token_list_count, token_words)?;
-
-        for _ in 0..definition_count {
-            let definition = self
-                .generation
-                .definitions_mut()
-                .publish_prevalidated(batch.next_definition_mut());
-            batch.settle_next_definition(definition);
-        }
-        for _ in 0..token_list_count {
-            let tokens = self
-                .generation
-                .token_lists_mut()
-                .allocate_from_iter(batch.next_token_list_words())
-                .expect("the complete resident token-list batch was reserved");
-            batch.settle_next_token_list(tokens);
-        }
-        Ok(())
-    }
-
     fn promote_value_streams_from<Definition, TokenLists, Words, Glue, Provenance>(
         &mut self,
         definitions: &mut [Definition],

@@ -1217,25 +1217,20 @@ pub(super) fn scan_preflight_command(
         }
         PreflightCommandPhase::ImmediatePdfRetry(primitive) => {
             let operation = match primitive {
-                UnexpandablePrimitive::PdfObject => ColdOperation::ImmediateExtension(
-                    ImmediateExtension::PdfObject(
+                UnexpandablePrimitive::PdfObject => {
+                    ColdOperation::ImmediateExtension(ImmediateExtension::PdfObject(
                         processor.scan_pdf_object_request().map_err(command_error)?,
-                    )
-                    .into(),
-                ),
-                UnexpandablePrimitive::PdfXForm => ColdOperation::ImmediateExtension(
-                    ImmediateExtension::PdfForm(
+                    ))
+                }
+                UnexpandablePrimitive::PdfXForm => {
+                    ColdOperation::ImmediateExtension(ImmediateExtension::PdfForm(
                         processor
                             .scan_pdf_form_request(UnexpandablePrimitive::PdfXForm)
                             .map_err(command_error)?,
-                    )
-                    .into(),
-                ),
+                    ))
+                }
                 UnexpandablePrimitive::PdfXImage => ColdOperation::PdfXImage {
-                    request: processor
-                        .scan_pdf_image_request()
-                        .map_err(command_error)?
-                        .into(),
+                    request: processor.scan_pdf_image_request().map_err(command_error)?,
                     resource: PdfImageResource::Unavailable,
                 },
                 _ => unreachable!("only immediate PDF retries reach this delivery"),
@@ -1812,7 +1807,7 @@ pub(super) fn scan_marks_operation(
         cold,
         ColdOperation::Mark {
             class,
-            tokens: text.tokens.into(),
+            tokens: text.tokens,
         }
     )
 }

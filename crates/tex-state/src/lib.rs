@@ -233,11 +233,11 @@ pub use source_fragments::{
 };
 pub use universe::{
     DefinitionPromotion, EngineBoundaryHasher, InteractionMode, NodePromotionError,
-    PreparedRuntimeCheckpointReplay, PromotionError, PromotionReceipt, ResidentPromotionBatch,
-    RetainedStateRetirement, RuntimeCheckpoint, RuntimeCheckpointFontScanCounters,
-    RuntimeCheckpointIdentityRoots, RuntimeCheckpointRetention, ShipoutTransaction,
-    StateCheckpoint, StateCheckpointMark, TokenListPromotion, Universe, UniverseError,
-    UniverseRetirement, with_universe, with_universe_for_profile, with_universe_in_epoch,
+    PreparedRuntimeCheckpointReplay, PromotionError, PromotionReceipt, RetainedStateRetirement,
+    RuntimeCheckpoint, RuntimeCheckpointFontScanCounters, RuntimeCheckpointIdentityRoots,
+    RuntimeCheckpointRetention, ShipoutTransaction, StateCheckpoint, StateCheckpointMark,
+    TokenListPromotion, Universe, UniverseError, UniverseRetirement, with_universe,
+    with_universe_for_profile, with_universe_in_epoch,
 };
 #[cfg(feature = "profiling")]
 pub use universe::{SourceFontCheckpointHarness, SourceFontCheckpointMark};

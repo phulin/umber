@@ -10,10 +10,9 @@ mod tests;
 
 use tex_state::TokenListId;
 use tex_state::meaning::{Meaning, UnexpandablePrimitive};
-use tex_state::token::{Catcode, Token, TracedTokenWord};
+use tex_state::token::{Catcode, Token, TokenWord, TracedTokenWord};
 
 use crate::CurrentCommand;
-use crate::attempt::AttemptTokenListId;
 use crate::input::InputLevelId;
 
 /// Whether TeX82 §24 has resolved this delivery to the given character
@@ -60,13 +59,13 @@ impl AlignmentIdentity {
     }
 }
 
-/// Exact identities of the templates selected for one cell.
+/// Exact templates selected for one cell.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct AlignmentCellTemplates {
     /// Prefix replayed before the cell body. `None` is TeX's `\omit` path.
-    pub u_template: Option<AttemptTokenListId>,
+    pub u_template: Option<Vec<TokenWord>>,
     /// Suffix replayed between the intercepted delimiter and its re-delivery.
-    pub v_template: AttemptTokenListId,
+    pub v_template: Vec<TokenWord>,
 }
 
 /// Generation-durable templates selected for an active alignment cell.

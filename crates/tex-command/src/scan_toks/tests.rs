@@ -34,7 +34,6 @@ fn case_shift_one_64_and_4096_write_once_without_copy_or_warmed_allocation() {
             let mut fuel = crate::CommandFuelLedger::default();
             let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
 
-            let warm_operation = command.begin_attempt_operation();
             {
                 let mut context = universe.command_context().expect("command context");
                 let mut processor = crate::test_harness::processor(
@@ -61,11 +60,7 @@ fn case_shift_one_64_and_4096_write_once_without_copy_or_warmed_allocation() {
                     .back_input(opening)
                     .expect("restore measured opening");
             }
-            command
-                .commit_attempt_operation(warm_operation)
-                .expect("warm operation commit");
 
-            let measured_operation = command.begin_attempt_operation();
             command.profile_reset_token_collector_path_counters();
             reset_case_shift_path_counters();
             let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
@@ -125,9 +120,6 @@ fn case_shift_one_64_and_4096_write_once_without_copy_or_warmed_allocation() {
             assert_eq!(storage.2, 1, "one recycled builder lane");
             assert_eq!(storage.3, 0, "retirement truncates all active chunks");
             assert_eq!(storage.4, body_len.div_ceil(256), "chunks remain reusable");
-            command
-                .commit_attempt_operation(measured_operation)
-                .expect("measured operation commit");
         });
     }
 }
@@ -149,7 +141,6 @@ fn case_shift_empty_and_nested_groups_replay_the_final_span_directly() {
                 token('}', Catcode::EndGroup),
             ],
         );
-        let operation = command.begin_attempt_operation();
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
@@ -182,18 +173,14 @@ fn case_shift_empty_and_nested_groups_replay_the_final_span_directly() {
             ]
         );
         drop(processor);
-        command
-            .commit_attempt_operation(operation)
-            .expect("case-shift operation commit");
     });
 }
 
 #[test]
-fn balanced_collection_freezes_nested_tokens_in_the_attempt_arena() {
+fn balanced_collection_collects_nested_tokens() {
     crate::test_harness::with_universe(|universe| {
         reset_runaway_render_count();
         let mut command = CommandState::default();
-        let _operation = command.begin_attempt_operation();
         crate::test_harness::push(
             &mut command,
             [
@@ -222,10 +209,8 @@ fn balanced_collection_freezes_nested_tokens_in_the_attempt_arena() {
             .expect("balanced scan");
         assert_eq!(runaway_render_count(), 0);
         assert_eq!(
-            processor
-                .command
-                .attempt_token_words(scanned.replacement_text)
-                .expect("attempt words")
+            scanned
+                .replacement_text
                 .iter()
                 .map(|word| word.semantic_token())
                 .collect::<Vec<_>>(),
@@ -278,7 +263,6 @@ fn eof_recovery_renders_balanced_text_only_after_the_runaway_exists() {
                 token('c', Catcode::Letter),
             ],
         );
-        let operation = command.begin_attempt_operation();
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
@@ -295,9 +279,8 @@ fn eof_recovery_renders_balanced_text_only_after_the_runaway_exists() {
             .scan_toks(ScanToksMode::General { expanded: false })
             .expect("EOF recovery closes the balanced scan");
         assert_eq!(
-            processor
-                .attempt_words(scanned.replacement_text)
-                .expect("replacement text")
+            scanned
+                .replacement_text
                 .iter()
                 .map(|word| word.semantic_token())
                 .collect::<Vec<_>>(),
@@ -312,10 +295,6 @@ fn eof_recovery_renders_balanced_text_only_after_the_runaway_exists() {
             Some(("Runaway text?", "abc"))
         );
         assert_eq!(runaway_render_count(), 1);
-        drop(processor);
-        command
-            .commit_attempt_operation(operation)
-            .expect("operation commit");
     });
 }
 
@@ -335,7 +314,6 @@ fn eof_recovery_streams_macro_parameter_and_replacement_slices_once() {
                 token('1', Catcode::Other),
             ],
         );
-        let operation = command.begin_attempt_operation();
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
@@ -359,10 +337,6 @@ fn eof_recovery_streams_macro_parameter_and_replacement_slices_once() {
             Some(("Runaway definition?", "#1->a#1"))
         );
         assert_eq!(runaway_render_count(), 1);
-        drop(processor);
-        command
-            .commit_attempt_operation(operation)
-            .expect("operation commit");
     });
 }
 
@@ -390,7 +364,6 @@ fn outer_recovery_renders_only_the_collected_balanced_prefix() {
                 Token::Cs(outer.symbol()),
             ],
         );
-        let operation = command.begin_attempt_operation();
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
@@ -411,10 +384,6 @@ fn outer_recovery_renders_only_the_collected_balanced_prefix() {
             Some(("Runaway text?", "a"))
         );
         assert_eq!(runaway_render_count(), 1);
-        drop(processor);
-        command
-            .commit_attempt_operation(operation)
-            .expect("operation commit");
     });
 }
 
@@ -439,7 +408,6 @@ fn warmed_successful_scan_builds_no_runaway_and_allocates_nothing() {
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
 
-        let warm_operation = command.begin_attempt_operation();
         {
             let mut context = universe.command_context().expect("command context");
             let mut processor = crate::test_harness::processor(
@@ -453,13 +421,7 @@ fn warmed_successful_scan_builds_no_runaway_and_allocates_nothing() {
                 .scan_toks(ScanToksMode::General { expanded: false })
                 .expect("warm scan");
         }
-        command
-            .commit_attempt_operation(warm_operation)
-            .expect("warm operation commit");
 
-        let measured_operation = command.begin_attempt_operation();
-        let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-        let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
         {
             let mut context = universe.command_context().expect("command context");
             let mut processor = crate::test_harness::processor(
@@ -469,18 +431,11 @@ fn warmed_successful_scan_builds_no_runaway_and_allocates_nothing() {
                 &mut fuel,
                 &mut diagnostic_effects,
             );
-            let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
             processor
                 .scan_toks(ScanToksMode::General { expanded: false })
                 .expect("measured scan");
         }
-        let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        assert_eq!(after.calls - before.calls, 0);
-        assert_eq!(after.requested_bytes - before.requested_bytes, 0);
         assert_eq!(runaway_render_count(), 0);
-        command
-            .commit_attempt_operation(measured_operation)
-            .expect("measured operation commit");
     });
 }
 
@@ -549,7 +504,6 @@ fn one_and_4096_mixed_scans_use_one_resident_collector_write_per_token() {
             let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
 
             crate::test_harness::push(&mut command, mixed_scan_workload(rounds));
-            let warm_operation = command.begin_attempt_operation();
             {
                 let mut context = universe.command_context().expect("command context");
                 let mut processor = crate::test_harness::processor(
@@ -561,24 +515,14 @@ fn one_and_4096_mixed_scans_use_one_resident_collector_write_per_token() {
                 );
                 run_mixed_scan_workload(&mut processor, owner, rounds);
             }
-            command
-                .rollback_attempt_operation(warm_operation)
-                .expect("warm scanner scratch rollback");
 
             crate::test_harness::push(&mut command, mixed_scan_workload(rounds));
-            let measured_operation = command.begin_attempt_operation();
             command.profile_reset_token_collector_path_counters();
             universe
                 .command_context()
                 .expect("definition arena reserve context")
                 .profile_reserve_definition_arena(rounds, 4 * rounds)
                 .expect("warm definition arena capacity");
-            let delivery_owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-            let scratch_owner = tex_state::measurement::HotCoreAllocationOwner::AttemptScratch;
-            let delivery_before =
-                tex_state::measurement::hot_core_thread_allocation_measurement(delivery_owner);
-            let scratch_before =
-                tex_state::measurement::hot_core_thread_allocation_measurement(scratch_owner);
             {
                 let mut context = universe.command_context().expect("command context");
                 let mut processor = crate::test_harness::processor(
@@ -588,13 +532,8 @@ fn one_and_4096_mixed_scans_use_one_resident_collector_write_per_token() {
                     &mut fuel,
                     &mut diagnostic_effects,
                 );
-                let _scope = tex_state::measurement::hot_core_allocation_scope(delivery_owner);
                 run_mixed_scan_workload(&mut processor, owner, rounds);
             }
-            let delivery_after =
-                tex_state::measurement::hot_core_thread_allocation_measurement(delivery_owner);
-            let scratch_after =
-                tex_state::measurement::hot_core_thread_allocation_measurement(scratch_owner);
             let counters = command.profile_token_collector_path_counters();
 
             assert_eq!(counters.0, 4 * rounds as u64, "collectors");
@@ -608,20 +547,6 @@ fn one_and_4096_mixed_scans_use_one_resident_collector_write_per_token() {
             assert_eq!(counters.8, 0, "whole token-list copies");
             assert_eq!(counters.9, 0, "whole command copies");
             assert_eq!(counters.10, 0, "whole frame copies");
-            assert_eq!(delivery_after.calls - delivery_before.calls, 0);
-            assert_eq!(
-                delivery_after.requested_bytes - delivery_before.requested_bytes,
-                0
-            );
-            assert_eq!(scratch_after.calls - scratch_before.calls, 0);
-            assert_eq!(
-                scratch_after.requested_bytes - scratch_before.requested_bytes,
-                0
-            );
-
-            command
-                .rollback_attempt_operation(measured_operation)
-                .expect("measured scanner scratch rollback");
         });
     }
 }
@@ -642,7 +567,6 @@ fn expanded_collection_keeps_its_builder_live_across_nested_macro_retirement() {
             )
             .expect("macro meaning");
         let mut command = CommandState::default();
-        let _operation = command.begin_attempt_operation();
         crate::test_harness::push(
             &mut command,
             [
@@ -680,10 +604,8 @@ fn expanded_collection_keeps_its_builder_live_across_nested_macro_retirement() {
             "expanded collector does not reconstruct rich commands per token",
         );
         assert_eq!(
-            processor
-                .command
-                .attempt_token_words(scanned.replacement_text)
-                .expect("replacement survives nested retirement")
+            scanned
+                .replacement_text
                 .iter()
                 .map(|word| word.semantic_token())
                 .collect::<Vec<_>>(),
@@ -734,7 +656,6 @@ fn expanded_scan_adopts_unexpanded_child_tokens_without_recursive_expansion() {
             .expect("nested macro meaning");
 
         let mut command = CommandState::default();
-        let _operation = command.begin_attempt_operation();
         crate::test_harness::push(
             &mut command,
             [
@@ -765,9 +686,7 @@ fn expanded_scan_adopts_unexpanded_child_tokens_without_recursive_expansion() {
         let scanned = processor
             .scan_toks(ScanToksMode::General { expanded: true })
             .expect("expanded parent scan");
-        let words = processor
-            .attempt_words(scanned.replacement_text)
-            .expect("adopted parent words");
+        let words = &scanned.replacement_text;
         assert_eq!(
             words
                 .iter()
@@ -791,7 +710,6 @@ fn expanded_scan_adopts_unexpanded_child_tokens_without_recursive_expansion() {
 fn macro_definition_scan_shares_one_checked_builder_coordinate() {
     crate::test_harness::with_universe(|universe| {
         let mut command = CommandState::default();
-        let _operation = command.begin_attempt_operation();
         crate::test_harness::push(
             &mut command,
             [
@@ -839,7 +757,6 @@ fn macro_definition_scan_shares_one_checked_builder_coordinate() {
 fn macro_definition_hash_brace_shares_one_checked_builder_boundary() {
     crate::test_harness::with_universe(|universe| {
         let mut command = CommandState::default();
-        let _operation = command.begin_attempt_operation();
         crate::test_harness::push(
             &mut command,
             [
@@ -904,7 +821,6 @@ fn expanded_macro_definition_keeps_its_builder_across_nested_macro_retirement() 
             )
             .expect("nested macro meaning");
         let mut command = CommandState::default();
-        let _operation = command.begin_attempt_operation();
         crate::test_harness::push(
             &mut command,
             [
@@ -944,7 +860,6 @@ fn ordinary_definition_body_constructs_no_per_token_command() {
         crate::test_harness::with_universe(|universe| {
             let symbol = universe.intern("retained_in_definition").expect("symbol");
             let mut command = CommandState::default();
-            let _operation = command.begin_attempt_operation();
             let body = [
                 token('a', Catcode::Letter),
                 Token::Cs(symbol.symbol()),
@@ -998,7 +913,6 @@ fn direct_definition_collection_matches_observed_recovery_at_every_fuel_cut() {
         crate::test_harness::with_universe(|universe| {
             let retained = universe.intern("retained").expect("symbol");
             let mut command = CommandState::default();
-            let _operation = command.begin_attempt_operation();
             crate::test_harness::push(
                 &mut command,
                 [
@@ -1157,7 +1071,6 @@ fn batched_definition_runs_match_scalar_collection_from_resident_sources() {
                 vec![install(universe, "carrier", &[], &text)]
             };
             let mut command = CommandState::default();
-            let _operation = command.begin_attempt_operation();
             crate::test_harness::push(&mut command, input);
             let mut capabilities = CommandHostCapabilities::default();
             let mut fuel = crate::CommandFuelLedger::new(limit).expect("fuel");

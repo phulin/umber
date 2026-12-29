@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tex_state::{GenerationOwner, Universe};
 
-use crate::attempt::AttemptMark;
 use crate::processor::ScannerStatus;
 use crate::profile::{CommandProfileBoundary, CommandProfileFingerprint, CommandProfileMismatch};
 use crate::scalar_journal::{PackedJournal, PackedJournalMark};
@@ -564,12 +563,8 @@ impl CommandTimeline {
 
     fn retain(
         &mut self,
-        attempt: AttemptMark,
         rollback: CommandRollbackCoordinates,
     ) -> Result<(CommandSnapshotCursor, CommandTimelineMark), CommandSummaryError> {
-        if !attempt.is_empty() {
-            return Err(CommandSummaryError::AttemptSuspended);
-        }
         self.retain_transient(rollback)
     }
 
@@ -994,7 +989,6 @@ impl CommandCheckpointReleaseReceipt {
 pub struct CommandGenerationOwner {
     generation: GenerationOwner,
     timeline_owner: u64,
-    attempt: AttemptMark,
     timeline: CommandTimelineMark,
 }
 
@@ -1003,7 +997,6 @@ impl Clone for CommandGenerationOwner {
         Self {
             generation: self.generation.clone(),
             timeline_owner: self.timeline_owner,
-            attempt: self.attempt,
             timeline: self.timeline,
         }
     }
@@ -1019,13 +1012,11 @@ impl CommandGenerationOwner {
     fn new(
         generation: GenerationOwner,
         timeline_owner: u64,
-        attempt: AttemptMark,
         timeline: CommandTimelineMark,
     ) -> Self {
         Self {
             generation,
             timeline_owner,
-            attempt,
             timeline,
         }
     }
@@ -1372,7 +1363,6 @@ pub struct PreparedCommandRestore {
     timeline_owner: u64,
     timeline: CommandTimelineMark,
     rollback: CommandRollbackCoordinates,
-    attempt: AttemptMark,
 }
 
 /// Fully validated command-root switch within the current checkpoint fork.

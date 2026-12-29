@@ -266,35 +266,6 @@ fn prepared_restore_cannot_be_applied_to_a_foreign_command_machine() {
 }
 
 #[test]
-fn timeline_capture_rejects_nonempty_attempts_and_retains_only_empty_marks() {
-    crate::test_harness::with_universe(|universe| {
-        let mut command = crate::CommandState::default();
-        let empty = command.begin_attempt_operation();
-        command
-            .attempt
-            .arena_mut()
-            .begin_token_list()
-            .expect("live attempt row allocates");
-        assert!(matches!(
-            command.snapshot(universe),
-            Err(CommandSummaryError::AttemptSuspended)
-        ));
-
-        command
-            .rollback_attempt_operation(empty)
-            .expect("empty operation rolls back");
-        let snapshot = command
-            .snapshot(universe)
-            .expect("empty command attempt snapshots");
-        let _rollback = command
-            .timeline
-            .resolve(snapshot.cursor(), snapshot.generation().timeline)
-            .expect("snapshot owner resolves");
-        assert!(snapshot.generation().attempt.is_empty());
-    });
-}
-
-#[test]
 fn rollback_restores_replay_lane_coordinates_after_candidate_admission() {
     crate::test_harness::with_universe(|universe| {
         let mut command = crate::CommandState::default();
@@ -1699,19 +1670,12 @@ fn mismatched_snapshot_identity_does_not_truncate_attempt_or_replace_roots() {
         let captured = snapshot.cursor;
         snapshot.cursor = CommandSnapshotCursor::new(captured.command_journal() + 1);
         command.begin_file_name().expect("filename guard opens");
-        command
-            .attempt
-            .arena_mut()
-            .begin_token_list()
-            .expect("attempt suffix allocates");
-        let live_attempt = command.attempt.arena().mark();
 
         assert!(matches!(
             command.prepare_snapshot_restore(&snapshot, universe),
             Err(CommandRestoreError::InvalidCursor)
         ));
         assert!(command.name_in_progress());
-        assert_eq!(command.attempt.arena().mark(), live_attempt);
     });
 }
 

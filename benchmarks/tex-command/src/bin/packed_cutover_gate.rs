@@ -1231,25 +1231,19 @@ fn stationary_scan_toks_progress() {
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         let mut fuel = CommandFuelLedger::default();
         let mut scan_one = || {
-            let operation = command.begin_attempt_operation();
-            {
-                let mut context = universe.command_context().expect("command context");
-                let mut processor = processor(
-                    &mut context,
-                    &mut command,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                );
-                black_box(
-                    processor
-                        .scan_balanced_text(false)
-                        .expect("balanced text scan"),
-                );
-            }
-            command
-                .commit_attempt_operation(operation)
-                .expect("scan_toks operation commit");
+            let mut context = universe.command_context().expect("command context");
+            let mut processor = processor(
+                &mut context,
+                &mut command,
+                &mut capabilities,
+                &mut fuel,
+                &mut diagnostic_effects,
+            );
+            black_box(
+                processor
+                    .scan_balanced_text(false)
+                    .expect("balanced text scan"),
+            );
         };
         for _ in 0..WARMUPS {
             scan_one();
@@ -1315,7 +1309,6 @@ fn direct_definition_scanning() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         let mut fuel = CommandFuelLedger::default();
-        let operation = command.begin_attempt_operation();
         let mut context = universe.command_context().expect("command context");
         let mut processor = processor(
             &mut context,
@@ -1349,9 +1342,6 @@ fn direct_definition_scanning() {
         drop(scan_one);
         drop(processor);
         drop(context);
-        command
-            .commit_attempt_operation(operation)
-            .expect("definition operation commit");
     });
 }
 

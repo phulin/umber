@@ -123,7 +123,7 @@ pub enum ImmediateExtension {
     },
     Write {
         stream: WriteStreamSelector,
-        tokens: AttemptTokenListId,
+        tokens: Vec<tex_state::token::TokenWord>,
     },
     CloseOut {
         stream: WriteStreamSelector,

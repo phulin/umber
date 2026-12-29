@@ -47,7 +47,7 @@ pub(super) enum LeaderGlueResult {
 /// suspension boundary.
 #[derive(Default)]
 pub(super) struct ColdOperationSlot {
-    pub(super) operation: Option<PreparedColdCommand>,
+    pub(super) operation: Option<ColdOperation>,
 }
 
 impl ColdOperationSlot {
@@ -67,7 +67,7 @@ impl ColdOperationSlot {
 }
 
 pub(super) struct ColdExecutionEpisode<'operation> {
-    pub(super) operation: &'operation mut PreparedColdCommand,
+    pub(super) operation: &'operation mut ColdOperation,
     pub(super) alignment_preamble: Option<PreparedAlignmentPreamble>,
     /// Active font payload returned by the provider or materialized from a
     /// retained capability. It is scoped to this cold application only; the

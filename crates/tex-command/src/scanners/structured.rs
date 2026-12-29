@@ -9,13 +9,11 @@ use tex_state::ids::FontId;
 use tex_state::interner::Symbol;
 use tex_state::meaning::{Meaning, ResolvedMeaning, UnexpandablePrimitive};
 use tex_state::scaled::{FontSizeSpec, Scaled};
-use tex_state::token::{Catcode, OriginId, Token, TracedTokenWord};
+use tex_state::token::{Catcode, OriginId, Token, TokenWord, TracedTokenWord};
 use tex_state::{
     SourceId,
     env::banks::{GlueParam, IntParam},
 };
-
-use crate::attempt::{AttemptTokenBufferId, AttemptTokenListId};
 
 use crate::input::{
     BackupTreatment, InputLevelId, PackedTokenSpanHandle, ReplayTrace, RetirementBehavior,
@@ -91,15 +89,10 @@ impl CommandProcessor<'_, '_> {
     pub fn expand_output_replay(
         &mut self,
         tokens: tex_state::TokenListId,
-    ) -> Result<crate::attempt::AttemptTokenListId, CommandError> {
+    ) -> Result<Vec<TokenWord>, CommandError> {
         self.invalidate_delivery_freshness();
         let episode = self.command.push_output_replay_episode(self.state, tokens);
-        let expanded = self
-            .command
-            .attempt
-            .arena_mut()
-            .allocate_token_buffer()
-            .map_err(|_| CommandError::input_invariant())?;
+        let mut expanded = Vec::new();
         let mut destination = None;
         loop {
             match self.get_x_or_protected_with_replay_completion_into(&mut destination)? {
@@ -107,11 +100,7 @@ impl CommandProcessor<'_, '_> {
                     let command = destination
                         .take()
                         .ok_or_else(|| CommandError::input_invariant())?;
-                    self.command
-                        .attempt
-                        .arena_mut()
-                        .push_buffer_token(expanded, command.spelling())
-                        .map_err(|_| CommandError::input_invariant())?;
+                    expanded.push(command.spelling().token_word());
                 }
                 DeliveryStatus::ReplayCompleted(completed) if completed == episode => break,
                 DeliveryStatus::ReplayCompleted(_) => continue,
@@ -119,11 +108,7 @@ impl CommandProcessor<'_, '_> {
                 _ => return Err(CommandError::input_invariant()),
             }
         }
-        self.command
-            .attempt
-            .arena_mut()
-            .finish_token_buffer(expanded)
-            .map_err(|_| CommandError::input_invariant())
+        Ok(expanded)
     }
 
     /// Projects the packed token spelling into a definition target without

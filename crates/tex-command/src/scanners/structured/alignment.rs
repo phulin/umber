@@ -6,19 +6,15 @@ impl CommandProcessor<'_, '_> {
         builder: TokenBuilderId,
         spelling: TracedTokenWord,
     ) -> Result<(), CommandError> {
-        let live_tokens = self
+        let live = self
             .command
             .transient
             .builders
-            .iter()
+            .iter_mut()
             .find(|live| live.identity == builder.0)
-            .ok_or_else(|| CommandError::input_invariant())?
-            .tokens;
-        self.command
-            .attempt
-            .arena_mut()
-            .push_buffer_token(live_tokens, spelling)
-            .map_err(|_| CommandError::input_invariant())
+            .ok_or_else(|| CommandError::input_invariant())?;
+        live.tokens.push(spelling);
+        Ok(())
     }
 
     pub(crate) fn abort_alignment_preamble(
@@ -169,18 +165,12 @@ impl CommandProcessor<'_, '_> {
             let builder = TokenBuilderId(self.command.transient.next_builder_identity);
             self.command.transient.next_builder_identity =
                 self.command.transient.next_builder_identity.wrapping_add(1);
-            let live_tokens = self
-                .command
-                .attempt
-                .arena_mut()
-                .allocate_token_buffer()
-                .map_err(|_| CommandError::input_invariant())?;
             self.command
                 .transient
                 .builders
                 .push(crate::state::LiveTokenBuilder {
                     identity: builder.0,
-                    tokens: live_tokens,
+                    tokens: Vec::new(),
                 });
             let scanner_episode = self.begin_scanner_episode(
                 ScannerStatus::Aligning(AlignmentScanContext {
@@ -219,18 +209,8 @@ impl CommandProcessor<'_, '_> {
                 tabskips: vec![current_tabskip],
                 current_tabskip,
                 repeat_start: None,
-                u_template: self
-                    .command
-                    .attempt
-                    .arena_mut()
-                    .allocate_token_buffer()
-                    .map_err(|_| CommandError::input_invariant())?,
-                v_template: self
-                    .command
-                    .attempt
-                    .arena_mut()
-                    .allocate_token_buffer()
-                    .map_err(|_| CommandError::input_invariant())?,
+                u_template: Vec::new(),
+                v_template: Vec::new(),
                 phase: AlignmentPreamblePhase::UTemplate,
             }
         };
@@ -297,16 +277,7 @@ impl CommandProcessor<'_, '_> {
                             ))
                         );
                     if terminator && self.command.alignment.align_state == PREAMBLE_ALIGN_STATE {
-                        if tab
-                            && self
-                                .command
-                                .attempt
-                                .arena()
-                                .token_buffer(pending.u_template)
-                                .map_err(|_| CommandError::input_invariant())?
-                                .is_empty()
-                            && pending.repeat_start.is_none()
-                        {
+                        if tab && pending.u_template.is_empty() && pending.repeat_start.is_none() {
                             pending.repeat_start = Some(pending.columns.len());
                             continue;
                         }
@@ -340,19 +311,9 @@ impl CommandProcessor<'_, '_> {
                             cat: Catcode::Space,
                             ..
                         })
-                    ) || !self
-                        .command
-                        .attempt
-                        .arena()
-                        .token_buffer(pending.u_template)
-                        .map_err(|_| CommandError::input_invariant())?
-                        .is_empty()
+                    ) || !pending.u_template.is_empty()
                     {
-                        self.command
-                            .attempt
-                            .arena_mut()
-                            .push_buffer_token(pending.u_template, command.spelling())
-                            .map_err(|_| CommandError::input_invariant())?;
+                        pending.u_template.push(command.spelling().token_word());
                         self.push_alignment_live_token(pending.builder, command.spelling())?;
                     }
                 }
@@ -367,18 +328,8 @@ impl CommandProcessor<'_, '_> {
                     if (ends_column || ends_preamble)
                         && self.command.alignment.align_state == PREAMBLE_ALIGN_STATE
                     {
-                        let u_template = self
-                            .command
-                            .attempt
-                            .arena_mut()
-                            .finish_token_buffer(pending.u_template)
-                            .map_err(|_| CommandError::input_invariant())?;
-                        let v_template = self
-                            .command
-                            .attempt
-                            .arena_mut()
-                            .finish_token_buffer(pending.v_template)
-                            .map_err(|_| CommandError::input_invariant())?;
+                        let u_template = std::mem::take(&mut pending.u_template);
+                        let v_template = std::mem::take(&mut pending.v_template);
                         pending.columns.push(AlignmentCellTemplates {
                             u_template: Some(u_template),
                             v_template,
@@ -387,18 +338,6 @@ impl CommandProcessor<'_, '_> {
                         if ends_preamble {
                             break;
                         }
-                        pending.u_template = self
-                            .command
-                            .attempt
-                            .arena_mut()
-                            .allocate_token_buffer()
-                            .map_err(|_| CommandError::input_invariant())?;
-                        pending.v_template = self
-                            .command
-                            .attempt
-                            .arena_mut()
-                            .allocate_token_buffer()
-                            .map_err(|_| CommandError::input_invariant())?;
                         pending.phase = AlignmentPreamblePhase::UTemplate;
                         continue;
                     }
@@ -425,11 +364,7 @@ impl CommandProcessor<'_, '_> {
                         );
                         continue;
                     }
-                    self.command
-                        .attempt
-                        .arena_mut()
-                        .push_buffer_token(pending.v_template, command.spelling())
-                        .map_err(|_| CommandError::input_invariant())?;
+                    pending.v_template.push(command.spelling().token_word());
                     self.push_alignment_live_token(pending.builder, command.spelling())?;
                 }
             }

@@ -51,9 +51,9 @@ Command operands are scanned by `tex-command` into typed request and result valu
 - `src/main_control/settlement.rs`: direct-operation evidence ownership,
   begin/commit/rollback, resource-need and diagnostic settlement, ordered
   semantic/effect/artifact publication, and exact-cut main-source paragraph
-  checkpoint sealing. Shipout contributes only output-ledger evidence. Its direct-operation mark
-  moves only tex-command's opaque lifecycle edge; the authoritative ordinary
-  attempt coordinate remains in `CommandState`.
+  checkpoint sealing. Shipout contributes only output-ledger evidence. Its
+  direct-operation mark retains the state, mode, scratch macro-depth, and
+  active-box rollback cursors.
 - `src/main_control/resources.rs`: typed host-resource resolution and
   installation for fonts, input streams, and PDF images. It borrows the same
   `MainControl` and `Universe` owners and preserves checkpoint-replay errors.
@@ -98,10 +98,9 @@ Command operands are scanned by `tex-command` into typed request and result valu
   per-token payload exists.
 - `src/main_control/cold/`: unified scanned-operation boundary against that
   same interpreter and semantic state. `operation.rs` owns the typed
-  borrow-barrier values, the small attempt/prepared root fields that change
-  domain in place, and the borrow-scoped promotion writer which preflights the
-  complete root set before writing durable owners directly into those fields
-  without an aggregate receipt; `scan.rs` owns operand collection (including
+  borrow-barrier `ColdOperation` values directly (embedding `tex_command`
+  request DTOs and `Vec<TokenWord>` without intermediate rooted wrappers or
+  attempt promotion); `scan.rs` owns operand collection (including
   definition, let, catcode, and ordinary group transitions) and writes
   completed leaves directly into the borrowed caller slot while returning only
   compact control outcomes; `apply.rs` mutably borrows the cold branch owned by

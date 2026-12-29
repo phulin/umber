@@ -524,7 +524,6 @@ fn project_token_cursor(
                 project_token(hash, word.semantic_token(), state)?;
             }
         }
-        PackedTokenSpanHandle::AttemptList { .. } => return None,
         PackedTokenSpanHandle::Word(word) => project_token(hash, word.semantic_token(), state)?,
     }
     Some(())
@@ -591,7 +590,6 @@ impl ProjectionHasher {
 struct TokenContextStorage<'a, 'state> {
     stores: &'a tex_state::CommandContext<'state>,
     replay_lane: &'a ReplayLane,
-    attempt: &'a crate::attempt::AttemptArena,
     scratch: &'a crate::execution_scratch::ExecutionScratch,
 }
 
@@ -605,10 +603,9 @@ impl InputState {
     pub(crate) fn output_open_context(
         &self,
         stores: &tex_state::CommandContext<'_>,
-        attempt: &crate::attempt::AttemptArena,
         scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
-        let rendered = self.render_context_for_levels(&self.levels, None, stores, attempt, scratch);
+        let rendered = self.render_context_for_levels(&self.levels, None, stores, scratch);
         #[cfg(test)]
         DIAGNOSTIC_CONTEXT_MEASUREMENT.with(|measurement| {
             let mut measurement = measurement.get();
@@ -632,7 +629,6 @@ impl InputState {
     pub(crate) fn open_context_starts_with_print_ln(
         &self,
         stores: &tex_state::CommandContext<'_>,
-        attempt: &crate::attempt::AttemptArena,
         scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> bool {
         let widths = stores.error_context_widths();
@@ -681,7 +677,6 @@ impl InputState {
                             TokenContextStorage {
                                 stores,
                                 replay_lane: &self.replay,
-                                attempt,
                                 scratch,
                             },
                             level,
@@ -705,16 +700,14 @@ impl InputState {
         &self,
         retiring: &SourceLevel,
         stores: &tex_state::CommandContext<'_>,
-        attempt: &crate::attempt::AttemptArena,
         scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
-        self.render_context_for_levels(&self.levels, Some(retiring), stores, attempt, scratch)
+        self.render_context_for_levels(&self.levels, Some(retiring), stores, scratch)
     }
 
     pub(crate) fn output_close_context(
         &self,
         stores: &tex_state::CommandContext<'_>,
-        attempt: &crate::attempt::AttemptArena,
         scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
         let output_index = self.levels.iter().position(|level| {
@@ -731,7 +724,6 @@ impl InputState {
             &self.levels.as_slice()[..level_count],
             None,
             stores,
-            attempt,
             scratch,
         )
     }
@@ -741,7 +733,6 @@ impl InputState {
         input_levels: &[InputLevel],
         retiring_source: Option<&SourceLevel>,
         stores: &tex_state::CommandContext<'_>,
-        attempt: &crate::attempt::AttemptArena,
         scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
         let widths = stores.error_context_widths();
@@ -788,7 +779,6 @@ impl InputState {
                     TokenContextStorage {
                         stores,
                         replay_lane: &self.replay,
-                        attempt,
                         scratch,
                     },
                     level,
@@ -1191,7 +1181,6 @@ impl InputState {
         let TokenContextStorage {
             stores,
             replay_lane,
-            attempt,
             scratch,
         } = storage;
         fn span_len(
@@ -1207,10 +1196,9 @@ impl InputState {
             span: &PackedTokenSpanHandle,
             replay_lane: &ReplayLane,
             index: usize,
-            attempt: &crate::attempt::AttemptArena,
             _scratch: &crate::execution_scratch::ExecutionScratch,
         ) -> Option<tex_state::token::Token> {
-            PackedTokenSources::new(replay_lane, attempt)
+            PackedTokenSources::new(replay_lane)
                 .indexed_token_at_cold(span, index)
                 .map(|(word, _)| word.semantic_token())
         }
@@ -1268,7 +1256,7 @@ impl InputState {
             if before.is_complete() {
                 break;
             }
-            if let Some(token) = span_token(stores, &span, replay_lane, index, attempt, scratch) {
+            if let Some(token) = span_token(stores, &span, replay_lane, index, scratch) {
                 render_token(stores, token, &mut raw, &mut rendered);
                 before.prepend_str(&rendered);
             }
@@ -1322,7 +1310,7 @@ impl InputState {
             if after.is_complete() {
                 break;
             }
-            if let Some(token) = span_token(stores, &span, replay_lane, index, attempt, scratch) {
+            if let Some(token) = span_token(stores, &span, replay_lane, index, scratch) {
                 render_token(stores, token, &mut raw, &mut rendered);
                 after.push_str(&rendered);
             }

@@ -20,7 +20,11 @@ impl CommandProcessor<'_, '_> {
         let scanned = self.scan_toks(ScanToksMode::General { expanded })?;
         let provenance = provenance(&scanned);
         Ok(ScannedBalancedText {
-            tokens: scanned.replacement_text,
+            tokens: scanned
+                .replacement_text
+                .into_iter()
+                .map(TracedTokenWord::token_word)
+                .collect(),
             provenance,
         })
     }

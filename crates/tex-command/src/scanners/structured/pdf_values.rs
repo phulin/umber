@@ -23,7 +23,7 @@ pub struct PdfImageRequest {
     pub page_box_explicit: bool,
     /// pdftex.web §1553's live fallback DPI, frozen when the host lookup begins.
     pub resolution: u32,
-    pub attr: Option<AttemptTokenListId>,
+    pub attr: Option<Vec<tex_state::token::TokenWord>>,
 }
 
 impl PdfImageRequest {
@@ -133,11 +133,11 @@ pub enum PdfFormRequest {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScannedPdfFontAction {
     pub font: Option<FontId>,
-    pub first: Option<AttemptTokenListId>,
-    pub second: Option<AttemptTokenListId>,
+    pub first: Option<Vec<tex_state::token::TokenWord>>,
+    pub second: Option<Vec<tex_state::token::TokenWord>>,
 }
 
 /// Completed `\\pdfrefobj` operand.

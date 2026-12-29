@@ -21,7 +21,7 @@ impl CommandProcessor<'_, '_> {
         let scanned = self.scan_toks(crate::scan_toks::ScanToksMode::GeneralText {
             purpose: "scantokens",
         })?;
-        let mut text = self.attempt_token_list_string_text(scanned.replacement_text)?;
+        let mut text = self.token_words_string_text(&scanned.replacement_text);
         let newline = self.state.int_param(IntParam::NEWLINE_CHAR);
         if let Some(newline) = char::from_u32(u32::try_from(newline).unwrap_or(u32::MAX))
             && newline != '\n'

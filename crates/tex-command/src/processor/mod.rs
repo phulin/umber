@@ -27,7 +27,7 @@ mod tests;
 
 use tex_state::CommandContext;
 
-use crate::{CommandError, CommandFuel, CommandHostContext, CommandState};
+use crate::{CommandFuel, CommandHostContext, CommandState};
 
 use crate::input::{InputLevel, InputLevelId, input_level_identity};
 
@@ -475,25 +475,6 @@ impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
 }
 
 impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
-    pub(crate) fn copy_durable_token_list_into_attempt(
-        &mut self,
-        tokens: Option<tex_state::TokenListId>,
-    ) -> Result<crate::AttemptTokenListId, CommandError> {
-        let arena = self.command.attempt.arena_mut();
-        match tokens {
-            Some(tokens) => {
-                arena.allocate_token_list(self.state.token_list(tokens).iter().map(|word| {
-                    tex_state::token::TracedTokenWord::from_parts(
-                        word,
-                        tex_state::token::OriginId::UNKNOWN,
-                    )
-                }))
-            }
-            None => arena.allocate_token_list([]),
-        }
-        .map_err(crate::scan_toks::attempt_command_error)
-    }
-
     /// Prints TeX82 §§299/1030's command trace at the fetch boundary.
     ///
     /// This must run before operand scanning because restricted scanners can

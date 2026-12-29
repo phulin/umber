@@ -43,9 +43,6 @@ impl CommandState {
             return Err(CommandRestoreError::ForeignGeneration);
         }
         let restore = command.resolve_restore(summary.generation(), summary.cursor())?;
-        if !restore.attempt.is_empty() {
-            return Err(CommandRestoreError::InvalidCursor);
-        }
         command
             .profile()
             .validate_fingerprint(
@@ -88,9 +85,7 @@ impl CommandState {
         );
         self.roots = crate::state::CommandStateRoots::default();
         self.timeline = CommandTimeline::default();
-        self.attempt = crate::CommandAttempt::default();
         self.scratch = crate::execution_scratch::ExecutionScratch::default();
-        self.active_attempt_operation = None;
         self.synchronize_delivery_mode_roots();
     }
 
@@ -180,10 +175,7 @@ impl CommandState {
         if !self.transient.rollback_roots.is_empty() {
             return Err(CommandSummaryError::LiveRollbackRoot);
         }
-        if self.active_attempt_operation.is_some()
-            || !self.attempt.is_empty()
-            || !self.scratch.is_quiescent()
-        {
+        if !self.scratch.is_quiescent() {
             return Err(CommandSummaryError::AttemptSuspended);
         }
         Ok(())
@@ -191,10 +183,9 @@ impl CommandState {
 
     fn retain_cursor(
         &mut self,
-        attempt: AttemptMark,
     ) -> Result<(CommandSnapshotCursor, CommandTimelineMark), CommandSummaryError> {
         let rollback = self.checkpoint_rollback_coordinates()?;
-        self.timeline.retain(attempt, rollback)
+        self.timeline.retain(rollback)
     }
 
     fn resolve_restore(
@@ -209,7 +200,6 @@ impl CommandState {
             .timeline
             .resolve(cursor, owner.timeline)
             .ok_or(CommandRestoreError::InvalidCursor)?;
-        let attempt = owner.attempt;
         let matches = self.input.levels.validates(rollback.input)
             && self.conditions.frames.validates(rollback.conditions)
             && self.group_payloads.validates(rollback.groups)
@@ -222,15 +212,10 @@ impl CommandState {
         if !matches {
             return Err(CommandRestoreError::InvalidCursor);
         }
-        self.attempt
-            .arena()
-            .validate_mark(attempt)
-            .map_err(|_| CommandRestoreError::InvalidCursor)?;
         Ok(PreparedCommandRestore {
             timeline_owner: self.timeline.owner,
             timeline: owner.timeline,
             rollback,
-            attempt,
         })
     }
 
@@ -266,10 +251,6 @@ impl CommandState {
         self.alignment
             .suspended
             .begin_checkpoint_candidate(restore.rollback.suspended_alignment);
-        self.attempt
-            .arena_mut()
-            .truncate(restore.attempt)
-            .expect("prevalidated command candidate attempt mark");
         self.synchronize_delivery_mode_roots();
     }
 
@@ -313,19 +294,14 @@ impl CommandState {
         let generation = universe
             .generation_owner()
             .map_err(|_| CommandSummaryError::GenerationUnavailable)?;
-        let attempt = self.attempt.arena().mark();
-        let (cursor, timeline) = self.retain_cursor(attempt)?;
+        let (cursor, timeline) = self.retain_cursor()?;
         Ok(CommandStateSnapshot::new(
-            CommandGenerationOwner::new(generation, self.timeline.owner, attempt, timeline),
+            CommandGenerationOwner::new(generation, self.timeline.owner, timeline),
             cursor,
         ))
     }
 
     /// Captures a move-only rollback point inside one live operation.
-    ///
-    /// This is the synchronous nested-episode counterpart to [`Self::snapshot`]:
-    /// it may retain an open attempt mark, but neither the mark nor its coarse
-    /// generation owner can escape through a clone, summary, or detached DTO.
     pub fn transient_snapshot(
         &mut self,
         universe: &Universe,
@@ -333,13 +309,12 @@ impl CommandState {
         let generation = universe
             .generation_owner()
             .map_err(|_| CommandSummaryError::GenerationUnavailable)?;
-        let attempt = self.attempt.arena().mark();
         let rollback = self.checkpoint_rollback_coordinates()?;
         let (cursor, timeline) = self.timeline.retain_transient(rollback)?;
         let replay = self.input.begin_transient_replay();
         let scratch = self.scratch.begin_transient();
         Ok(TransientCommandSnapshot::new(
-            CommandGenerationOwner::new(generation, self.timeline.owner, attempt, timeline),
+            CommandGenerationOwner::new(generation, self.timeline.owner, timeline),
             cursor,
             replay,
             scratch,
@@ -357,8 +332,7 @@ impl CommandState {
         let generation = universe
             .generation_owner()
             .map_err(|_| CommandSummaryError::GenerationUnavailable)?;
-        let attempt = self.attempt.arena().mark();
-        let (cursor, timeline) = self.retain_cursor(attempt)?;
+        let (cursor, timeline) = self.retain_cursor()?;
         let root_source_anchor = self.input.levels.iter().find_map(|level| {
             let crate::input::InputLevel::Source(source) = level else {
                 return None;
@@ -376,7 +350,7 @@ impl CommandState {
             .retained_bytes()
             .saturating_add(self.timeline.retained_bytes());
         Ok(CommandSummary::new(
-            CommandGenerationOwner::new(generation, self.timeline.owner, attempt, timeline),
+            CommandGenerationOwner::new(generation, self.timeline.owner, timeline),
             cursor,
             self.checkpoint_profile_fingerprint().get(),
             root_source_anchor,
@@ -393,10 +367,7 @@ impl CommandState {
         if self.roots.reachable_state_identity_enabled {
             return true;
         }
-        if !self.attempt.is_empty()
-            || self.active_attempt_operation.is_some()
-            || !self.roots.replay_completions.is_empty()
-        {
+        if !self.roots.replay_completions.is_empty() {
             return false;
         }
         self.roots.reachable_state_identity_enabled = true;
@@ -510,16 +481,11 @@ impl CommandState {
                 .suspended
                 .restore_current(restore.rollback.suspended_alignment)
         );
-        self.attempt
-            .arena_mut()
-            .truncate(restore.attempt)
-            .expect("prepared replay command restore validated its attempt mark");
         self.synchronize_delivery_mode_roots();
         Ok(())
     }
 
-    /// Revalidates the destination and attempt suffix, then installs one
-    /// prepared command root before discarding that suffix.
+    /// Revalidates the destination, then installs one prepared command root.
     pub fn apply_prepared_restore(
         &mut self,
         restore: PreparedCommandRestore,
@@ -527,10 +493,6 @@ impl CommandState {
         if restore.timeline_owner != self.timeline.owner {
             return Err(CommandRestoreError::ForeignGeneration);
         }
-        self.attempt
-            .arena()
-            .validate_mark(restore.attempt)
-            .map_err(|_| CommandRestoreError::InvalidCursor)?;
         let restored = self
             .timeline
             .restore_roots(restore.timeline, &mut self.roots);
@@ -538,10 +500,6 @@ impl CommandState {
             return Err(CommandRestoreError::InvalidCursor);
         }
         assert!(self.restore_logical_stacks(restore.rollback));
-        self.attempt
-            .arena_mut()
-            .truncate(restore.attempt)
-            .expect("prepared command restore validated its attempt mark");
         self.synchronize_delivery_mode_roots();
         Ok(())
     }

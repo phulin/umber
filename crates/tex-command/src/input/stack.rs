@@ -317,7 +317,6 @@ impl CommandState {
             ResidentTokenStorage::Replay { replay, .. } => (false, None, Some(*replay)),
             ResidentTokenStorage::BackedUpWord(_)
             | ResidentTokenStorage::Durable(_)
-            | ResidentTokenStorage::Attempt(_)
             | ResidentTokenStorage::MacroArgument(_) => (false, None, None),
         };
         let parameter_count = arguments.map_or(0, |arguments| {
@@ -513,12 +512,6 @@ impl CommandState {
                     storage: ResidentTokenStorage::Durable(list),
                 })
             }
-            PackedTokenSpanHandle::AttemptList { list, .. } => {
-                InputLevel::Resident(ResidentTokenRow {
-                    header,
-                    storage: ResidentTokenStorage::Attempt(list),
-                })
-            }
             PackedTokenSpanHandle::Word(word) => InputLevel::Resident(ResidentTokenRow {
                 header,
                 storage: ResidentTokenStorage::BackedUpWord(word),
@@ -526,31 +519,6 @@ impl CommandState {
         };
         self.push_input_level(level);
         identity
-    }
-
-    /// Pushes one attempt-local list owned by its enclosing attempt scope.
-    ///
-    /// The arena's scope stack, rather than this input level, owns storage.
-    /// Exact-LIFO macro/scanner retirement therefore keeps this coordinate
-    /// live without a copied high-water mark or an input-stack census.
-    pub(crate) fn push_attempt_list_level(
-        &mut self,
-        list: crate::attempt::AttemptTokenListId,
-        len: u32,
-        behavior: TokenBehavior,
-        retirement: RetirementBehavior,
-        trace: ReplayTrace,
-    ) -> Result<InputLevelId, crate::AttemptError> {
-        let admitted = self.attempt.arena().token_words(list)?;
-        if admitted.len() != len as usize {
-            return Err(crate::AttemptError::InvalidCoordinate);
-        }
-        Ok(self.push_token_level(
-            PackedTokenSpanHandle::AttemptList { list, len },
-            behavior,
-            retirement,
-            trace,
-        ))
     }
 
     /// Commits the end-of-level action selected by the exhausted top level.
@@ -693,7 +661,6 @@ impl CommandState {
             ResidentTokenStorage::Replay { replay, .. } => Some(*replay),
             ResidentTokenStorage::BackedUpWord(_)
             | ResidentTokenStorage::Durable(_)
-            | ResidentTokenStorage::Attempt(_)
             | ResidentTokenStorage::MacroArgument(_) => None,
             ResidentTokenStorage::MacroBody(_) => unreachable!("macro body returned above"),
         };
@@ -798,7 +765,6 @@ impl CommandState {
             ResidentTokenStorage::Replay { replay, .. } => Some(*replay),
             ResidentTokenStorage::BackedUpWord(_)
             | ResidentTokenStorage::Durable(_)
-            | ResidentTokenStorage::Attempt(_)
             | ResidentTokenStorage::MacroArgument(_) => None,
             ResidentTokenStorage::MacroBody(_) => unreachable!("macro body returned above"),
         };

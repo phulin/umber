@@ -217,7 +217,10 @@ fn write_prints_a_control_character_equal_to_newlinechar_as_a_physical_newline()
         );
 
         assert_eq!(
-            admitted!(stores, |context| write_text(&tokens, context)),
+            admitted!(stores, |context| {
+                let words: Vec<_> = context.token_list(tokens.clone()).iter().collect();
+                write_text(&words, context)
+            }),
             "A\nB\n"
         );
     });

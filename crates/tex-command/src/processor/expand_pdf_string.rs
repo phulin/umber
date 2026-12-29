@@ -78,8 +78,8 @@ impl CommandProcessor<'_, '_> {
             .scan_toks(crate::scan_toks::ScanToksMode::General { expanded: true })?
             .replacement_text;
         let right = self.scan_toks(crate::scan_toks::ScanToksMode::General { expanded: true })?;
-        let left = self.attempt_token_list_string_text(left)?;
-        let right = self.attempt_token_list_string_text(right.replacement_text)?;
+        let left = self.token_words_string_text(&left);
+        let right = self.token_words_string_text(&right.replacement_text);
         let value = match left.as_bytes().cmp(right.as_bytes()) {
             std::cmp::Ordering::Less => -1,
             std::cmp::Ordering::Equal => 0,
@@ -101,7 +101,7 @@ impl CommandProcessor<'_, '_> {
         opener: OriginId,
     ) -> Result<(), CommandError> {
         let scanned = self.scan_toks(crate::scan_toks::ScanToksMode::General { expanded: true })?;
-        let text = self.attempt_token_list_string_text(scanned.replacement_text)?;
+        let text = self.token_words_string_text(&scanned.replacement_text);
         let escaped = escape_pdf_literal_string(&text);
         observe!(
             self,
@@ -134,7 +134,7 @@ impl CommandProcessor<'_, '_> {
     /// TeX82 §464's `str_toks` returns those digits as category-12 characters.
     pub(super) fn expand_pdf_escape_hex(&mut self, opener: OriginId) -> Result<(), CommandError> {
         let scanned = self.scan_toks(crate::scan_toks::ScanToksMode::General { expanded: true })?;
-        let bytes = self.attempt_token_list_bytes(scanned.replacement_text)?;
+        let bytes = self.token_words_bytes(&scanned.replacement_text);
         let escaped = escape_pdf_hex(&bytes);
         observe!(
             self,
@@ -168,7 +168,7 @@ impl CommandProcessor<'_, '_> {
     /// every other decoded byte category 12.
     pub(super) fn expand_pdf_unescape_hex(&mut self, opener: OriginId) -> Result<(), CommandError> {
         let scanned = self.scan_toks(crate::scan_toks::ScanToksMode::General { expanded: true })?;
-        let bytes = self.attempt_token_list_bytes(scanned.replacement_text)?;
+        let bytes = self.token_words_bytes(&scanned.replacement_text);
         let unescaped = unescape_pdf_hex(&bytes);
         observe!(
             self,
@@ -216,8 +216,8 @@ impl CommandProcessor<'_, '_> {
         }
         let pattern = self.scan_balanced_text(true)?.tokens;
         let haystack = self.scan_balanced_text(true)?.tokens;
-        let pattern = pdftex_c_string(self.attempt_token_list_bytes(pattern)?);
-        let haystack = pdftex_c_string(self.attempt_token_list_bytes(haystack)?);
+        let pattern = pdftex_c_string(self.token_word_slice_bytes(&pattern));
+        let haystack = pdftex_c_string(self.token_word_slice_bytes(&haystack));
         let regex = match PosixRegexBuilder::new(&pattern)
             .with_default_classes()
             .extended(true)

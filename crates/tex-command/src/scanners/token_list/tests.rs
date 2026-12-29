@@ -7,11 +7,10 @@ fn token(ch: char, cat: Catcode) -> Token {
 }
 
 #[test]
-fn token_register_assignment_returns_attempt_local_balanced_text() {
+fn token_register_assignment_returns_balanced_text() {
     crate::test_harness::with_universe(|universe| {
         let owner = universe.intern("toks").expect("owner").symbol();
         let mut command = CommandState::default();
-        let _operation = command.begin_attempt_operation();
         crate::test_harness::push(
             &mut command,
             [
@@ -39,15 +38,10 @@ fn token_register_assignment_returns_attempt_local_balanced_text() {
         assert_eq!(scanned.index, 7);
         assert!(scanned.source.is_none());
         assert_eq!(
-            processor
-                .command
-                .attempt_token_words(
-                    scanned
-                        .tokens
-                        .expect("new balanced text has attempt-local storage"),
-                )
-                .expect("attempt list")
-                .iter()
+            scanned
+                .tokens
+                .expect("new balanced text")
+                .into_iter()
                 .map(|word| word.semantic_token())
                 .collect::<Vec<_>>(),
             [token('x', Catcode::Letter)]

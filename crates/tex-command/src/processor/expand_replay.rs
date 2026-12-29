@@ -3,7 +3,6 @@
 use tex_state::env::banks::IntParam;
 use tex_state::token::{OriginId, Token, TracedTokenWord};
 
-use crate::CommandError;
 use crate::input::{PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, TokenBehavior};
 use crate::observation::{
     CommandObservation, InputReason, InputRecord, InputTransition, RecoveryKind, RecoveryRecord,
@@ -12,38 +11,42 @@ use crate::observation::{
 use super::CommandProcessor;
 
 impl CommandProcessor<'_, '_> {
-    pub(super) fn attempt_token_list_string_text(
-        &mut self,
-        tokens: crate::AttemptTokenListId,
-    ) -> Result<String, CommandError> {
-        let words = self
-            .command
-            .attempt
-            .arena()
-            .token_words(tokens)
-            .map_err(crate::scan_toks::attempt_command_error)?
-            .to_vec();
+    pub(super) fn token_words_string_text(&mut self, words: &[TracedTokenWord]) -> String {
         let mut text = String::new();
         let _ = self.state.int_param(IntParam::ESCAPE_CHAR);
         for word in words {
             self.state
                 .append_token_string_text(word.semantic_token(), &mut text);
         }
-        Ok(text)
+        text
     }
 
-    pub(super) fn attempt_token_list_bytes(
-        &mut self,
-        tokens: crate::AttemptTokenListId,
-    ) -> Result<Vec<u8>, CommandError> {
-        Ok(self
-            .attempt_token_list_string_text(tokens)?
+    pub(super) fn token_words_bytes(&mut self, words: &[TracedTokenWord]) -> Vec<u8> {
+        self.token_words_string_text(words)
             .chars()
             .map(|ch| {
                 u8::try_from(u32::from(ch))
                     .expect("pdfTeX profile expanded strings contain only byte characters")
             })
-            .collect())
+            .collect()
+    }
+
+    pub(super) fn token_word_slice_bytes(
+        &mut self,
+        words: &[tex_state::token::TokenWord],
+    ) -> Vec<u8> {
+        let mut text = String::new();
+        let _ = self.state.int_param(IntParam::ESCAPE_CHAR);
+        for word in words {
+            self.state
+                .append_token_string_text(word.semantic_token(), &mut text);
+        }
+        text.chars()
+            .map(|ch| {
+                u8::try_from(u32::from(ch))
+                    .expect("pdfTeX profile expanded strings contain only byte characters")
+            })
+            .collect()
     }
 
     /// Installs TeX82 §470 `conv_toks` output as an inserted recovery level.

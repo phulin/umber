@@ -35,7 +35,7 @@ impl CommandProcessor<'_, '_> {
             tex_state::PdfColorStackMode::Origin
         };
         let initial = self.scan_balanced_text(true)?.tokens;
-        let initial = self.attempt_token_list_bytes(initial)?;
+        let initial = self.token_word_slice_bytes(&initial);
         let id = match self
             .state
             .allocate_pdf_color_stack(mode, restore_at_page_start, initial)

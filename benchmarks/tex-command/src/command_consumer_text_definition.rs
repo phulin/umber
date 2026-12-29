@@ -161,7 +161,6 @@ pub(super) fn run_definition_body(
         0,
         body_words,
     );
-    let operation = command.begin_attempt_operation();
     let mut fuel = CommandFuelLedger::default();
     {
         let mut capabilities = CommandHostCapabilities::default();
@@ -220,9 +219,6 @@ pub(super) fn run_definition_body(
     let elapsed_ns = start.elapsed().as_nanos();
     drop(processor);
     drop(context);
-    command
-        .commit_attempt_operation(operation)
-        .expect("definition benchmark operation commit");
     let work_after = fuel.work();
     let structural = structural_delta(hooks, snapshot_before);
     let mut body_checksum = 0;
@@ -294,7 +290,6 @@ fn validate_definition_fixture(
     let mut context = universe
         .command_context()
         .expect("definition validation context");
-    let operation = command.begin_attempt_operation();
     let mut processor = CommandProcessor::new(
         &mut command,
         &mut context,
@@ -307,9 +302,6 @@ fn validate_definition_fixture(
         .scan_macro_definition(false, false)
         .expect("definition validation scan");
     drop(processor);
-    command
-        .commit_attempt_operation(operation)
-        .expect("definition validation operation commit");
     assert_eq!(scanned.target, symbols.target);
     let expected = fixtures::body_tokens(symbols.body_control, body_words);
     assert_definition_words(&context, scanned.definition, &[Token::Param(1)], &expected);

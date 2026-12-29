@@ -33,7 +33,7 @@ impl CommandProcessor<'_, '_> {
         }
         let tokens = self.scan_balanced_text(true)?.tokens;
         let name = self
-            .attempt_token_list_bytes(tokens)?
+            .token_word_slice_bytes(&tokens)
             .into_iter()
             .map(char::from)
             .collect::<String>();
@@ -62,7 +62,7 @@ impl CommandProcessor<'_, '_> {
     pub(super) fn expand_pdf_file_size(&mut self, opener: OriginId) -> Result<(), CommandError> {
         let tokens = self.scan_balanced_text(true)?.tokens;
         let name = self
-            .attempt_token_list_bytes(tokens)?
+            .token_word_slice_bytes(&tokens)
             .into_iter()
             .map(char::from)
             .collect::<String>();
@@ -100,7 +100,7 @@ impl CommandProcessor<'_, '_> {
         use md5::{Digest, Md5};
         let file = self.scan_keyword("file")?.value;
         let tokens = self.scan_balanced_text(true)?.tokens;
-        let mut bytes = self.attempt_token_list_bytes(tokens)?;
+        let mut bytes = self.token_word_slice_bytes(&tokens);
         if file {
             let name = bytes.iter().copied().map(char::from).collect::<String>();
             let request = crate::FileEnquiryRequest::new(name, crate::FileEnquiryIntent::MdFiveSum);
@@ -121,7 +121,7 @@ impl CommandProcessor<'_, '_> {
     fn scan_pdf_file_name(&mut self) -> Result<String, CommandError> {
         let tokens = self.scan_balanced_text(true)?.tokens;
         Ok(self
-            .attempt_token_list_bytes(tokens)?
+            .token_word_slice_bytes(&tokens)
             .into_iter()
             .map(char::from)
             .collect())

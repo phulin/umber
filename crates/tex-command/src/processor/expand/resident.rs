@@ -234,48 +234,6 @@ impl CommandProcessor<'_, '_> {
                     &mut loaded,
                 )
             }
-            ResidentTokenStorage::Attempt(list) => {
-                #[cfg(test)]
-                {
-                    command_state
-                        .roots
-                        .input
-                        .levels
-                        .cursor_mutations
-                        .attempt_domain_dispatches = command_state
-                        .roots
-                        .input
-                        .levels
-                        .cursor_mutations
-                        .attempt_domain_dispatches
-                        .saturating_add(1);
-                    command_state
-                        .roots
-                        .input
-                        .levels
-                        .cursor_mutations
-                        .stored_token_branch_entries = command_state
-                        .roots
-                        .input
-                        .levels
-                        .cursor_mutations
-                        .stored_token_branch_entries
-                        .saturating_add(1);
-                }
-                read_selected_run(
-                    || {
-                        next_word_from_current_frame(&mut row.header.frame, |position| {
-                            command_state
-                                .attempt
-                                .arena()
-                                .resident_token_word(list, position as usize)
-                                .map(|word| (word.token_word(), word.origin()))
-                        })
-                    },
-                    &mut admit,
-                    &mut loaded,
-                )
-            }
             ResidentTokenStorage::BackedUpWord(word) => {
                 let word = *word;
                 read_selected_run(
@@ -435,8 +393,7 @@ impl CommandProcessor<'_, '_> {
                 ResidentTokenStorage::MacroArgument(_) => None,
                 ResidentTokenStorage::Replay { .. }
                 | ResidentTokenStorage::BackedUpWord(_)
-                | ResidentTokenStorage::Durable(_)
-                | ResidentTokenStorage::Attempt(_) => Some(None),
+                | ResidentTokenStorage::Durable(_) => Some(None),
             };
             if let Some(arguments) = arguments {
                 #[cfg(test)]

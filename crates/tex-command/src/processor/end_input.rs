@@ -224,10 +224,7 @@ impl CommandProcessor<'_, '_> {
         let output_has_remaining = match &self.command.input.levels[output_index] {
             level @ InputLevel::Resident(_) => level
                 .stored_indexed_token_at_cold(
-                    PackedTokenSources::new(
-                        &self.command.input.replay,
-                        self.command.attempt.arena(),
-                    ),
+                    PackedTokenSources::new(&self.command.input.replay),
                     self.state,
                 )
                 .is_some(),
@@ -244,10 +241,10 @@ impl CommandProcessor<'_, '_> {
                             Some(TokenBehavior::BackedUp(_))
                         )
                             && level
-                                .stored_indexed_token_at_cold(PackedTokenSources::new(
-                                    &self.command.input.replay,
-                                    self.command.attempt.arena(),
-                                ), self.state)
+                                .stored_indexed_token_at_cold(
+                                    PackedTokenSources::new(&self.command.input.replay),
+                                    self.state,
+                                )
                             .is_none()
                 )
             });
@@ -275,10 +272,7 @@ impl CommandProcessor<'_, '_> {
                         Some(
                             level
                                 .stored_indexed_token_at_cold(
-                                    PackedTokenSources::new(
-                                        &self.command.input.replay,
-                                        self.command.attempt.arena(),
-                                    ),
+                                    PackedTokenSources::new(&self.command.input.replay),
                                     self.state,
                                 )
                                 .is_some(),
@@ -320,8 +314,7 @@ impl CommandProcessor<'_, '_> {
         ) {
             return Ok(());
         }
-        let sources =
-            PackedTokenSources::new(&self.command.input.replay, self.command.attempt.arena());
+        let sources = PackedTokenSources::new(&self.command.input.replay);
         if !matches!(row.header.behavior(), TokenBehavior::BackedUp(_))
             || level
                 .stored_indexed_token_at_cold(sources, self.state)
@@ -330,11 +323,8 @@ impl CommandProcessor<'_, '_> {
                 level
                     .stored_span_cold()
                     .and_then(|span| {
-                        PackedTokenSources::new(
-                            &self.command.input.replay,
-                            self.command.attempt.arena(),
-                        )
-                        .indexed_token_at_cold(&span, 0)
+                        PackedTokenSources::new(&self.command.input.replay)
+                            .indexed_token_at_cold(&span, 0)
                     })
                     .map(|(word, _)| word.semantic_token()),
                 Some(Token::Char {

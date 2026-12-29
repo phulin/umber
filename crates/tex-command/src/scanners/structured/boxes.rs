@@ -140,16 +140,13 @@ impl CommandProcessor<'_, '_> {
             // control-sequence token, then `token_show` uses `print_cs`.
             // Its control-word delimiter therefore precedes §1293's period.
             InternalValue::Font(symbol) => print_cs_text(self.state, symbol),
-            InternalValue::Tokens { tokens, .. } => {
+            InternalValue::Tokens { tokens } => {
                 let mut text = String::new();
-                let words = self
-                    .command
-                    .attempt_token_words(tokens)
-                    .map_err(crate::scan_toks::attempt_command_error)?
-                    .to_vec();
-                for token in words {
-                    self.state
-                        .append_token_selector_text(token.semantic_token(), &mut text);
+                if let Some(tokens) = tokens {
+                    for token in self.state.token_list(tokens).iter() {
+                        self.state
+                            .append_token_selector_text(token.semantic_token(), &mut text);
+                    }
                 }
                 text
             }
@@ -173,7 +170,11 @@ impl CommandProcessor<'_, '_> {
         })?;
         let provenance = provenance(&scanned);
         Ok(ScannedBalancedText {
-            tokens: scanned.replacement_text,
+            tokens: scanned
+                .replacement_text
+                .into_iter()
+                .map(TracedTokenWord::token_word)
+                .collect(),
             provenance,
         })
     }

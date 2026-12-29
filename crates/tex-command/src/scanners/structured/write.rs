@@ -1,5 +1,10 @@
 use super::*;
 
+enum WriteSource<'a> {
+    Words(&'a [TokenWord]),
+    Durable(tex_state::TokenListId),
+}
+
 impl CommandProcessor<'_, '_> {
     /// Scans TeX82 §1350's `new_write_whatsit` stream number for a
     /// `write_node_size` extension.
@@ -103,18 +108,8 @@ impl CommandProcessor<'_, '_> {
     ) -> Result<ImmediateExtension, CommandError> {
         // TeX82 §53 first saves write text without expansion, then
         // `write_out` replays it under an outer `\\endwrite` stopper.
-        let tokens = match self.scan_immediate_write_text() {
-            Ok(tokens) => tokens,
-            Err(error) => {
-                return Err(error);
-            }
-        };
-        let expanded = match self.expand_write_text(tokens) {
-            Ok(expanded) => expanded,
-            Err(error) => {
-                return Err(error);
-            }
-        };
+        let tokens = self.scan_immediate_write_text()?;
+        let expanded = self.expand_write_text(&tokens)?;
         Ok(ImmediateExtension::Write {
             stream,
             tokens: expanded.tokens,
@@ -168,34 +163,35 @@ impl CommandProcessor<'_, '_> {
     /// source input.
     pub fn expand_write_text(
         &mut self,
-        tokens: AttemptTokenListId,
+        tokens: &[TokenWord],
     ) -> Result<ExpandedWriteText, CommandError> {
         self.write_expansion_depth = self
             .write_expansion_depth
             .checked_add(1)
             .ok_or_else(|| CommandError::input_invariant())?;
-        let result = self.expand_write_text_inner(tokens);
+        let result = self.expand_write_text_inner(WriteSource::Words(tokens));
         self.write_expansion_depth -= 1;
         result
     }
 
-    /// Expands one generation-durable write payload without exposing the
-    /// operation-local coordinate used by the write scanner.
-    ///
-    /// The durable words are copied into the current attempt before the
-    /// artificial brace and frozen-`\endwrite` episode is installed. The
-    /// attempt id remains entirely command-owned.
+    /// Expands one generation-durable write payload inside the artificial
+    /// brace and frozen-`\endwrite` episode.
     pub fn expand_durable_write_text(
         &mut self,
         tokens: tex_state::TokenListId,
     ) -> Result<ExpandedWriteText, CommandError> {
-        let tokens = self.copy_durable_token_list_into_attempt(Some(tokens))?;
-        self.expand_write_text(tokens)
+        self.write_expansion_depth = self
+            .write_expansion_depth
+            .checked_add(1)
+            .ok_or_else(|| CommandError::input_invariant())?;
+        let result = self.expand_write_text_inner(WriteSource::Durable(tokens));
+        self.write_expansion_depth -= 1;
+        result
     }
 
     fn expand_write_text_inner(
         &mut self,
-        tokens: AttemptTokenListId,
+        source: WriteSource<'_>,
     ) -> Result<ExpandedWriteText, CommandError> {
         let endwrite = self
             .state
@@ -210,27 +206,39 @@ impl CommandProcessor<'_, '_> {
             cat: Catcode::BeginGroup,
         };
         let (stopper_level, write_words) = {
-            let write_words = self
-                .command
-                .attempt
-                .arena()
-                .token_words(tokens)
-                .map_err(|_| CommandError::input_invariant())?
-                .len();
             // The bottom stopper delivers the synthetic closing brace followed
             // by frozen outer `\\endwrite`; the write list and opening brace sit
             // above it exactly as TeX82's three `ins_list` calls do.
             let stopper_level = self.push_write_recovery([right_brace, endwrite], right_brace);
-            let write_level = self
-                .command
-                .push_attempt_list_level(
-                    tokens,
-                    u32::try_from(write_words).map_err(|_| CommandError::input_invariant())?,
-                    TokenBehavior::Ordinary,
-                    RetirementBehavior::Pop,
-                    ReplayTrace::Stored(StoredReplayReason::Write),
-                )
-                .map_err(|_| CommandError::input_invariant())?;
+            let (write_level, write_words) = match &source {
+                WriteSource::Words(words) => {
+                    let level = self.command.push_token_level(
+                        PackedTokenSpanHandle::transient(
+                            words
+                                .iter()
+                                .copied()
+                                .map(|word| TracedTokenWord::from_parts(word, OriginId::UNKNOWN)),
+                        ),
+                        TokenBehavior::Ordinary,
+                        RetirementBehavior::Pop,
+                        ReplayTrace::Stored(StoredReplayReason::Write),
+                    );
+                    (level, words.len())
+                }
+                WriteSource::Durable(tokens) => {
+                    let len = self.state.token_list(tokens.clone()).len();
+                    let level = self.command.push_token_level(
+                        PackedTokenSpanHandle::DurableList {
+                            list: tokens.clone(),
+                            len: u32::try_from(len).map_err(|_| CommandError::input_invariant())?,
+                        },
+                        TokenBehavior::Ordinary,
+                        RetirementBehavior::Pop,
+                        ReplayTrace::Stored(StoredReplayReason::Write),
+                    );
+                    (level, len)
+                }
+            };
             // TeX82 §§323 and 1370 trace the named write_text list at
             // begin_token_list, before the opening-brace insertion and expanded
             // scan_toks can report an error.
@@ -244,18 +252,25 @@ impl CommandProcessor<'_, '_> {
                     self.state, "write", &mut text,
                 );
                 text.push_str("->");
-                let words = self
-                    .command
-                    .attempt
-                    .arena()
-                    .token_words(tokens)
-                    .map_err(|_| CommandError::input_invariant())?;
-                for word in words.iter() {
-                    crate::processor::expand_render::append_token_list_token_text(
-                        self.state,
-                        word.semantic_token(),
-                        &mut text,
-                    );
+                match &source {
+                    WriteSource::Words(words) => {
+                        for word in *words {
+                            crate::processor::expand_render::append_token_list_token_text(
+                                self.state,
+                                word.semantic_token(),
+                                &mut text,
+                            );
+                        }
+                    }
+                    WriteSource::Durable(tokens) => {
+                        for word in self.state.token_list(tokens.clone()).iter() {
+                            crate::processor::expand_render::append_token_list_token_text(
+                                self.state,
+                                word.semantic_token(),
+                                &mut text,
+                            );
+                        }
+                    }
                 }
                 self.command
                     .semantic_diagnostics
@@ -271,20 +286,9 @@ impl CommandProcessor<'_, '_> {
 
         self.outer_recovered_while_absorbing = false;
 
-        let expanded = match self.scan_balanced_text(true) {
-            Ok(expanded) => expanded.tokens,
-            Err(error) => {
-                return Err(error);
-            }
-        };
+        let expanded = self.scan_balanced_text(true)?.tokens;
         let transient_words = self.command.transient_dynamic_words();
-        let expanded_words = self
-            .command
-            .attempt
-            .arena()
-            .token_words(expanded)
-            .map_err(|_| CommandError::input_invariant())?
-            .len();
+        let expanded_words = expanded.len();
         // TeX82 §1370 keeps the source list, expanded result, live command
         // buffers, and three artificial tokens until the stopper is read.
         self.state.observe_transient_token_words(
@@ -330,13 +334,17 @@ impl CommandProcessor<'_, '_> {
     /// terminator has been validated and backed up. Unlike general-text
     /// callers, §53's `new_write_whatsit` enters the absorbing collection at
     /// that already-backed-up brace.
-    fn scan_immediate_write_text(&mut self) -> Result<AttemptTokenListId, CommandError> {
+    fn scan_immediate_write_text(&mut self) -> Result<Vec<TokenWord>, CommandError> {
         let scanned = self.scan_toks(ScanToksMode::GeneralAfterOpening {
             expanded: false,
             primary: OriginId::UNKNOWN,
             owner: None,
         })?;
-        Ok(scanned.replacement_text)
+        Ok(scanned
+            .replacement_text
+            .into_iter()
+            .map(TracedTokenWord::token_word)
+            .collect())
     }
 
     fn push_write_recovery(

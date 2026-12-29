@@ -24,7 +24,7 @@ impl CommandProcessor<'_, '_> {
         let scanned = self.scan_toks(crate::scan_toks::ScanToksMode::GeneralText {
             purpose: "detokenize",
         })?;
-        let text = self.attempt_token_list_string_text(scanned.replacement_text)?;
+        let text = self.token_words_string_text(&scanned.replacement_text);
         self.push_rendered_text(&text, opener);
         Ok(())
     }
@@ -37,14 +37,7 @@ impl CommandProcessor<'_, '_> {
     /// expansion loop instead of being rendered to characters.
     pub(super) fn expand_expanded(&mut self) -> Result<(), CommandError> {
         let scanned = self.scan_toks(crate::scan_toks::ScanToksMode::General { expanded: true })?;
-        let replacement = scanned.replacement_text;
-        let words = self
-            .command
-            .attempt
-            .arena()
-            .token_words(replacement)
-            .map_err(crate::scan_toks::attempt_command_error)?
-            .to_vec();
+        let words = scanned.replacement_text;
         let first = words.first().map(|word| word.semantic_token());
         self.insert_expansion_list(PackedTokenSpanHandle::transient(words), first);
         Ok(())
@@ -115,17 +108,21 @@ impl CommandProcessor<'_, '_> {
             self.push_rendered_text(&text, opener);
         } else {
             match value {
-                // §466 copies the register's list rather than sharing its
-                // durable source. The operation-local copy remains in the
-                // attempt until this inserted level has copied its words.
                 crate::InternalValue::Tokens { tokens } => {
-                    let words = self
-                        .command
-                        .attempt
-                        .arena()
-                        .token_words(tokens)
-                        .map_err(crate::scan_toks::attempt_command_error)?
-                        .to_vec();
+                    let words: Vec<tex_state::token::TracedTokenWord> = tokens
+                        .map(|id| {
+                            self.state
+                                .token_list(id)
+                                .iter()
+                                .map(|word| {
+                                    tex_state::token::TracedTokenWord::from_parts(
+                                        word,
+                                        OriginId::UNKNOWN,
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     let first = words.first().map(|word| word.semantic_token());
                     self.insert_expansion_list(PackedTokenSpanHandle::transient(words), first);
                 }

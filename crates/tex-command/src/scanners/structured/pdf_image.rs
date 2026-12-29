@@ -20,13 +20,8 @@ impl CommandProcessor<'_, '_> {
         };
         let page = if self.scan_keyword("named")?.value {
             let tokens = self.scan_pdf_navigation_text()?.tokens;
-            let semantic = self
-                .command
-                .attempt
-                .arena()
-                .token_words(tokens)
-                .map_err(|_| CommandError::input_invariant())?
-                .iter()
+            let semantic = tokens
+                .into_iter()
                 .map(|word| word.semantic_token())
                 .collect::<Vec<_>>();
             PdfImagePageSelection::Named(

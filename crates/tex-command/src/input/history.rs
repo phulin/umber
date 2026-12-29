@@ -98,7 +98,6 @@ pub(crate) struct InputCursorMutationCounters {
     pub(crate) macro_argument_branch_entries: u64,
     pub(crate) replay_domain_dispatches: u64,
     pub(crate) durable_domain_dispatches: u64,
-    pub(crate) attempt_domain_dispatches: u64,
     pub(crate) macro_body_domain_dispatches: u64,
     pub(crate) exposure_captures: u64,
     pub(crate) closure_dispatches: u64,
@@ -1844,8 +1843,7 @@ impl InputStack {
                         InputLevelInlineState::macro_body(position)
                     }
                     super::ResidentTokenStorage::BackedUpWord(_)
-                    | super::ResidentTokenStorage::Durable(_)
-                    | super::ResidentTokenStorage::Attempt(_) => {
+                    | super::ResidentTokenStorage::Durable(_) => {
                         InputLevelInlineState::token_position(position)
                     }
                 };

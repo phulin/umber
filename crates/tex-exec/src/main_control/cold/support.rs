@@ -1654,15 +1654,16 @@ pub(in crate::main_control) fn message_text(
     stores: &tex_state::CommandContext<'_>,
     tokens: tex_state::TokenListId,
 ) -> String {
-    message_tokens_text(stores, tokens)
+    let words: Vec<_> = stores.token_list(tokens).iter().collect();
+    message_tokens_text(stores, &words)
 }
 
 pub(in crate::main_control) fn message_tokens_text(
     stores: &tex_state::CommandContext<'_>,
-    tokens: tex_state::TokenListId,
+    tokens: &[tex_state::token::TokenWord],
 ) -> String {
     let mut text = String::new();
-    for token in stores.token_list(tokens) {
+    for token in tokens {
         tex_state::token_show::append_token_string_text(stores, token.semantic_token(), &mut text);
     }
     text
@@ -1674,19 +1675,20 @@ pub(in crate::main_control) fn show_tokens_text(
     stores: &tex_state::CommandContext<'_>,
     tokens: tex_state::TokenListId,
 ) -> String {
-    show_tokens_tokens_text(stores, tokens)
+    let words: Vec<_> = stores.token_list(tokens).iter().collect();
+    show_tokens_tokens_text(stores, &words)
 }
 
 pub(in crate::main_control) fn show_tokens_tokens_text(
     stores: &tex_state::CommandContext<'_>,
-    tokens: tex_state::TokenListId,
+    tokens: &[tex_state::token::TokenWord],
 ) -> String {
     let newlinechar = u32::try_from(stores.int_param(IntParam::NEWLINE_CHAR))
         .ok()
         .filter(|&code| code <= u8::MAX.into())
         .and_then(char::from_u32);
     let mut text = String::new();
-    for token in stores.token_list(tokens) {
+    for token in tokens {
         tex_state::token_show::append_token_selector_text(
             stores,
             token.semantic_token(),

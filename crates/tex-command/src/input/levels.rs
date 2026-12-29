@@ -9,7 +9,6 @@ use super::{
     lines::SourceLexCursor,
     source::{RegisteredSource, SourceCursor, SourceCursorExecutionState, SourceNameClass},
 };
-use crate::attempt::AttemptTokenListId;
 
 /// Operational rollback state owned by one authoritative input row.
 ///
@@ -259,7 +258,6 @@ pub(crate) enum ResidentTokenStorage {
     /// and releases nothing in the replay lane.
     BackedUpWord(TracedTokenWord),
     Durable(tex_state::TokenListId),
-    Attempt(AttemptTokenListId),
     MacroBody(MacroBodyCursor),
     MacroArgument(MacroArgumentCursor),
 }
@@ -453,7 +451,6 @@ impl InputLevel {
                     ResidentTokenStorage::Replay { .. }
                     | ResidentTokenStorage::BackedUpWord(_)
                     | ResidentTokenStorage::Durable(_)
-                    | ResidentTokenStorage::Attempt(_)
                     | ResidentTokenStorage::MacroArgument(_),
                 ..
             }) => None,
@@ -524,13 +521,6 @@ impl InputLevel {
                 len: header.frame.limit(),
             }),
             Self::Resident(ResidentTokenRow {
-                header,
-                storage: ResidentTokenStorage::Attempt(list),
-            }) => Some(PackedTokenSpanHandle::AttemptList {
-                list: *list,
-                len: header.frame.limit(),
-            }),
-            Self::Resident(ResidentTokenRow {
                 storage: ResidentTokenStorage::BackedUpWord(word),
                 ..
             }) => Some(PackedTokenSpanHandle::Word(*word)),
@@ -575,8 +565,6 @@ pub(crate) enum PackedTokenSpanHandle {
         list: tex_state::TokenListId,
         len: u32,
     },
-    /// One attempt-local token list, replayed literally by range.
-    AttemptList { list: AttemptTokenListId, len: u32 },
     /// One inline backed-up word.
     Word(TracedTokenWord),
 }
@@ -592,10 +580,6 @@ impl Clone for PackedTokenSpanHandle {
                 list: list.clone(),
                 len: *len,
             },
-            Self::AttemptList { list, len } => Self::AttemptList {
-                list: *list,
-                len: *len,
-            },
             Self::Word(word) => Self::Word(*word),
         }
     }
@@ -604,19 +588,14 @@ impl Clone for PackedTokenSpanHandle {
 /// Borrowed storage boundary for every immutable stored-token source.
 pub(crate) struct PackedTokenSources<'a> {
     replay: &'a ReplayLane,
-    attempt: &'a crate::attempt::AttemptArena,
     #[cfg(any(test, feature = "profiling"))]
     benchmark_macro: Option<&'a [TokenWord]>,
 }
 
 impl<'a> PackedTokenSources<'a> {
-    pub(crate) const fn new(
-        replay: &'a ReplayLane,
-        attempt: &'a crate::attempt::AttemptArena,
-    ) -> Self {
+    pub(crate) const fn new(replay: &'a ReplayLane) -> Self {
         Self {
             replay,
-            attempt,
             #[cfg(any(test, feature = "profiling"))]
             benchmark_macro: None,
         }
@@ -639,11 +618,6 @@ impl<'a> PackedTokenSources<'a> {
                 .replay
                 .indexed_get_cold(*replay, index)
                 .map(|word| (word.token_word(), word.origin())),
-            PackedTokenSpanHandle::AttemptList { list, .. } => self
-                .attempt
-                .token_word(*list, index)
-                .ok()
-                .map(|word| (word.token_word(), word.origin())),
             PackedTokenSpanHandle::DurableList { list, .. } => {
                 list.word_at(index).map(|word| (word, OriginId::UNKNOWN))
             }
@@ -664,11 +638,6 @@ impl<'a> PackedTokenSources<'a> {
             PackedTokenSpanHandle::Replay { replay, .. } => self
                 .replay
                 .indexed_get_cold(*replay, index)
-                .map(|word| (word.token_word(), word.origin())),
-            PackedTokenSpanHandle::AttemptList { list, .. } => self
-                .attempt
-                .token_word(*list, index)
-                .ok()
                 .map(|word| (word.token_word(), word.origin())),
             PackedTokenSpanHandle::DurableList { list, .. } => {
                 list.word_at(index).map(|word| (word, OriginId::UNKNOWN))
@@ -2178,7 +2147,6 @@ impl PackedTokenSpanHandle {
         match self {
             Self::Replay { len, .. } => *len as usize,
             Self::DurableList { len, .. } => *len as usize,
-            Self::AttemptList { len, .. } => *len as usize,
             Self::Word(_) => 1,
         }
     }
@@ -2197,7 +2165,6 @@ pub struct MixedPackedCursorBenchmark {
     macro_argument: crate::execution_scratch::MacroArgumentRange,
     positions: [u32; 5],
     replay: ReplayLane,
-    attempt: crate::attempt::AttemptArena,
     scratch: crate::execution_scratch::ExecutionScratch,
     semantic: [TokenWord; 4],
 }
@@ -2240,11 +2207,6 @@ impl MixedPackedCursorBenchmark {
             )
             .expect("mixed-cursor replay span");
 
-        let mut attempt = crate::attempt::AttemptArena::default();
-        let attempt_list = attempt
-            .allocate_token_list(traced)
-            .expect("mixed-cursor attempt span");
-
         let mut scratch = crate::execution_scratch::ExecutionScratch::default();
         let matching = scratch
             .begin_macro_match()
@@ -2274,11 +2236,8 @@ impl MixedPackedCursorBenchmark {
         Self {
             spans: [
                 replay_span.clone(),
+                replay_span.clone(),
                 replay_span,
-                PackedTokenSpanHandle::AttemptList {
-                    list: attempt_list,
-                    len: semantic.len() as u32,
-                },
                 durable,
             ],
             behaviors: [
@@ -2292,7 +2251,6 @@ impl MixedPackedCursorBenchmark {
             // cursor rather than merely resetting empty spans.
             positions: [1; 5],
             replay,
-            attempt,
             scratch,
             semantic,
         }
@@ -2302,8 +2260,7 @@ impl MixedPackedCursorBenchmark {
     /// scalar cursors after every source has crossed real span ends.
     pub fn run(&mut self, rounds: u32) -> MixedPackedCursorReceipt {
         let opening = self.positions;
-        let sources = PackedTokenSources::new(&self.replay, &self.attempt)
-            .with_benchmark_macro(&self.semantic);
+        let sources = PackedTokenSources::new(&self.replay).with_benchmark_macro(&self.semantic);
         let mut checksum = 0_u64;
         let mut retirements = 0_u64;
         for _ in 0..rounds {

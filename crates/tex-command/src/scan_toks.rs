@@ -11,7 +11,6 @@ use tex_state::interner::{ControlSequenceKind, Symbol};
 use tex_state::meaning::{ExpandablePrimitive, Meaning, MeaningFlags, ResolvedMeaning};
 use tex_state::token::{Catcode, OriginId, Token, TracedTokenWord};
 
-use crate::attempt::{AttemptError, AttemptMark, AttemptTokenListId};
 use crate::command::{CommandClass, HotCommand};
 use crate::processor::alignment::TEMPLATE_ALIGN_STATE;
 use crate::processor::status::{
@@ -114,7 +113,7 @@ enum ScanToksGrammar {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum ScanToksDestination {
-    Attempt,
+    TokenVec,
     ReplayInput { transform: ReplayWordTransform },
     Definition { global: bool },
 }
@@ -186,12 +185,9 @@ struct ScanToksConfig {
     status_visibility: ScannerStatusVisibility,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum ScannedToksStorage {
-    Tokens {
-        parameter: AttemptTokenListId,
-        replacement: AttemptTokenListId,
-    },
+    Tokens(Vec<TracedTokenWord>),
     Definition(tex_state::DefinitionRef),
     ReplayInputBuilder {
         builder: crate::input::ReplayInputBuilderId,
@@ -204,7 +200,7 @@ enum ScannedToksStorage {
 }
 
 enum ScannedWords<'a> {
-    Traced(crate::attempt::AttemptTokenListView<'a>),
+    Traced(&'a [TracedTokenWord]),
     DefinitionParameter(tex_state::DefinitionView<'a>),
     DefinitionReplacement(tex_state::DefinitionView<'a>),
     ReplayBuilder {
@@ -305,7 +301,7 @@ impl ScanToksConfig {
         match mode {
             ScanToksMode::General { expanded } => Self {
                 grammar: ScanToksGrammar::General,
-                destination: ScanToksDestination::Attempt,
+                destination: ScanToksDestination::TokenVec,
                 opening: ScanToksOpening::Required,
                 expansion: expansion(expanded),
                 owner: ScanToksOwner::Absorbed(None),
@@ -314,7 +310,7 @@ impl ScanToksConfig {
             },
             ScanToksMode::GeneralFor { expanded, owner } => Self {
                 grammar: ScanToksGrammar::General,
-                destination: ScanToksDestination::Attempt,
+                destination: ScanToksDestination::TokenVec,
                 opening: ScanToksOpening::Required,
                 expansion: expansion(expanded),
                 owner: ScanToksOwner::Absorbed(Some(owner)),
@@ -327,7 +323,7 @@ impl ScanToksConfig {
                 owner,
             } => Self {
                 grammar: ScanToksGrammar::General,
-                destination: ScanToksDestination::Attempt,
+                destination: ScanToksDestination::TokenVec,
                 opening: ScanToksOpening::Prevalidated { primary },
                 expansion: expansion(expanded),
                 owner: ScanToksOwner::Absorbed(owner),
@@ -336,7 +332,7 @@ impl ScanToksConfig {
             },
             ScanToksMode::GeneralText { purpose } => Self {
                 grammar: ScanToksGrammar::General,
-                destination: ScanToksDestination::Attempt,
+                destination: ScanToksDestination::TokenVec,
                 opening: ScanToksOpening::Required,
                 expansion: ScanToksExpansion::Unexpanded,
                 owner: ScanToksOwner::Absorbed(None),
@@ -415,17 +411,16 @@ impl ScanToksConfig {
     }
 }
 
-/// Frozen output of one `scan_toks` episode.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Output of one `scan_toks` episode.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ScannedToks {
-    pub(crate) parameter_text: AttemptTokenListId,
-    pub(crate) replacement_text: AttemptTokenListId,
+    pub(crate) replacement_text: Vec<TracedTokenWord>,
     pub(crate) primary: OriginId,
     pub(crate) malformed_parameter: bool,
 }
 
 /// Scanner-completed buffers before an owning publication policy is chosen.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ScannedToksBuffers {
     storage: ScannedToksStorage,
     pub(crate) primary: OriginId,
@@ -507,21 +502,9 @@ impl CommandProcessor<'_, '_> {
         observed: bool,
     ) -> Result<(), CommandError> {
         match (grammar, destination) {
-            (ScanToksGrammar::General, ScanToksDestination::Attempt) => {
-                let parameter = self
-                    .command
-                    .attempt
-                    .arena_mut()
-                    .allocate_token_buffer()
-                    .map_err(attempt_command_error)?;
-                let replacement = self
-                    .command
-                    .attempt
-                    .arena_mut()
-                    .allocate_token_buffer()
-                    .map_err(attempt_command_error)?;
+            (ScanToksGrammar::General, ScanToksDestination::TokenVec) => {
                 collector
-                    .prepare_token_buffers(parameter, replacement)
+                    .prepare_token_vec()
                     .map_err(|()| CommandError::input_invariant())?;
             }
             (ScanToksGrammar::General, ScanToksDestination::ReplayInput { transform }) => {
@@ -545,7 +528,7 @@ impl CommandProcessor<'_, '_> {
                     .prepare_definition(definition)
                     .map_err(|()| CommandError::input_invariant())?;
             }
-            (ScanToksGrammar::MacroDefinition, ScanToksDestination::Attempt)
+            (ScanToksGrammar::MacroDefinition, ScanToksDestination::TokenVec)
             | (ScanToksGrammar::MacroDefinition, ScanToksDestination::ReplayInput { .. })
             | (ScanToksGrammar::General, ScanToksDestination::Definition { .. }) => {
                 return Err(CommandError::input_invariant());
@@ -582,7 +565,7 @@ impl CommandProcessor<'_, '_> {
     ) -> Result<(), CommandError> {
         let definition = match collector.destination() {
             TokenCollectorDestination::Definition { definition } => *definition,
-            TokenCollectorDestination::TokenBuffers { .. }
+            TokenCollectorDestination::TokenVec(_)
             | TokenCollectorDestination::ReplayInput { .. } => return Ok(()),
         };
         let phase = match collector.phase() {
@@ -643,12 +626,10 @@ impl CommandProcessor<'_, '_> {
             return Err(CommandError::input_invariant());
         }
         let result: Result<(), CommandError> = match collector.destination_mut() {
-            TokenCollectorDestination::TokenBuffers { writer, .. } => self
-                .command
-                .attempt
-                .arena_mut()
-                .push_buffer_token(*writer, word)
-                .map_err(attempt_command_error),
+            TokenCollectorDestination::TokenVec(tokens) => {
+                tokens.push(word);
+                Ok(())
+            }
             TokenCollectorDestination::Definition { .. } => match phase {
                 TokenCollectorPhase::Parameter => collector
                     .definition_writer_mut()
@@ -728,20 +709,7 @@ impl CommandProcessor<'_, '_> {
             return Err(CommandError::input_invariant());
         }
         match collector.destination_mut() {
-            TokenCollectorDestination::TokenBuffers {
-                writer,
-                replacement,
-                parameter_result,
-            } => {
-                *parameter_result = Some(
-                    self.command
-                        .attempt
-                        .arena_mut()
-                        .finish_token_buffer(*writer)
-                        .map_err(attempt_command_error)?,
-                );
-                *writer = *replacement;
-            }
+            TokenCollectorDestination::TokenVec(_) => {}
             TokenCollectorDestination::Definition { .. } => collector
                 .definition_writer_mut()
                 .ok_or_else(CommandError::input_invariant)?
@@ -769,23 +737,13 @@ impl CommandProcessor<'_, '_> {
         }
         let expected_definition = match collector.destination() {
             TokenCollectorDestination::Definition { definition } => Some(*definition),
-            TokenCollectorDestination::TokenBuffers { .. }
+            TokenCollectorDestination::TokenVec(_)
             | TokenCollectorDestination::ReplayInput { .. } => None,
         };
-        let storage = match collector.destination() {
-            TokenCollectorDestination::TokenBuffers {
-                writer,
-                replacement,
-                parameter_result: Some(parameter),
-            } if writer == replacement => ScannedToksStorage::Tokens {
-                parameter: *parameter,
-                replacement: self
-                    .command
-                    .attempt
-                    .arena_mut()
-                    .finish_token_buffer(*replacement)
-                    .map_err(attempt_command_error)?,
-            },
+        let storage = match collector.destination_mut() {
+            TokenCollectorDestination::TokenVec(tokens) => {
+                ScannedToksStorage::Tokens(std::mem::take(tokens))
+            }
             TokenCollectorDestination::Definition { .. } => {
                 let writer = collector
                     .take_definition_writer()
@@ -806,19 +764,16 @@ impl CommandProcessor<'_, '_> {
                 ScannedToksStorage::Definition(definition)
             }
             TokenCollectorDestination::ReplayInput { builder, .. } => {
+                let builder = *builder;
                 let len = self
                     .command
                     .roots
                     .input
                     .replay
-                    .input_builder_len(*builder)
+                    .input_builder_len(builder)
                     .ok_or_else(CommandError::input_invariant)?;
-                ScannedToksStorage::ReplayInputBuilder {
-                    builder: *builder,
-                    len,
-                }
+                ScannedToksStorage::ReplayInputBuilder { builder, len }
             }
-            _ => return Err(CommandError::input_invariant()),
         };
         collector
             .complete()
@@ -830,57 +785,38 @@ impl CommandProcessor<'_, '_> {
         Ok(storage)
     }
 
-    fn scanned_parameter_words(
-        &self,
-        scanned: &ScannedToksBuffers,
-    ) -> Result<ScannedWords<'_>, CommandError> {
-        let arena = self.command.attempt.arena();
-        match scanned.storage {
-            ScannedToksStorage::Tokens { parameter, .. } => arena
-                .token_words(parameter)
-                .map(ScannedWords::Traced)
-                .map_err(attempt_command_error),
+    fn scanned_parameter_words<'a>(
+        &'a self,
+        scanned: &'a ScannedToksBuffers,
+    ) -> Result<ScannedWords<'a>, CommandError> {
+        match &scanned.storage {
+            ScannedToksStorage::Tokens(_) => Ok(ScannedWords::Traced(&[])),
             ScannedToksStorage::Definition(definition) => Ok(ScannedWords::DefinitionParameter(
-                self.state.definition(definition),
+                self.state.definition(*definition),
             )),
             ScannedToksStorage::ReplayInputBuilder { .. }
             | ScannedToksStorage::ReplayInput { .. } => Err(CommandError::input_invariant()),
         }
     }
 
-    fn scanned_replacement_words(
-        &self,
-        scanned: &ScannedToksBuffers,
-    ) -> Result<ScannedWords<'_>, CommandError> {
-        let arena = self.command.attempt.arena();
-        match scanned.storage {
-            ScannedToksStorage::Tokens { replacement, .. } => arena
-                .token_words(replacement)
-                .map(ScannedWords::Traced)
-                .map_err(attempt_command_error),
+    fn scanned_replacement_words<'a>(
+        &'a self,
+        scanned: &'a ScannedToksBuffers,
+    ) -> Result<ScannedWords<'a>, CommandError> {
+        match &scanned.storage {
+            ScannedToksStorage::Tokens(tokens) => Ok(ScannedWords::Traced(tokens.as_slice())),
             ScannedToksStorage::Definition(definition) => Ok(ScannedWords::DefinitionReplacement(
-                self.state.definition(definition),
+                self.state.definition(*definition),
             )),
             ScannedToksStorage::ReplayInputBuilder { builder, len } => {
                 Ok(ScannedWords::ReplayBuilder {
                     lane: &self.command.roots.input.replay,
-                    builder,
-                    len,
+                    builder: *builder,
+                    len: *len,
                 })
             }
             ScannedToksStorage::ReplayInput { .. } => Err(CommandError::input_invariant()),
         }
-    }
-
-    fn attempt_words(
-        &self,
-        list: AttemptTokenListId,
-    ) -> Result<crate::attempt::AttemptTokenListView<'_>, CommandError> {
-        self.command
-            .attempt
-            .arena()
-            .token_words(list)
-            .map_err(attempt_command_error)
     }
 
     /// TeX.web's special token-list collector (parts 26--27).
@@ -891,15 +827,10 @@ impl CommandProcessor<'_, '_> {
     /// to retire an inserted replay level.
     pub(crate) fn scan_toks(&mut self, mode: ScanToksMode) -> Result<ScannedToks, CommandError> {
         let result = self.scan_toks_buffers(mode)?;
-        let ScannedToksStorage::Tokens {
-            parameter: parameter_text,
-            replacement: replacement_text,
-        } = result.storage
-        else {
+        let ScannedToksStorage::Tokens(replacement_text) = result.storage else {
             return Err(CommandError::input_invariant());
         };
         Ok(ScannedToks {
-            parameter_text,
             replacement_text,
             primary: result.primary,
             malformed_parameter: result.malformed_parameter,
@@ -914,28 +845,13 @@ impl CommandProcessor<'_, '_> {
         // Token collection is an ordinary synchronous scanner.  A resource
         // miss is cleaned up below and propagated to the host checkpoint; no
         // collector owner is published into execution scratch.
-        // Only attempt-arena sinks are allocated before the scanner scope
-        // opens; other destinations leave nothing there for failure to trim.
-        let attempt_opening = matches!(config.destination, ScanToksDestination::Attempt)
-            .then(|| self.command.attempt.arena().mark());
         let mut collector = TokenCollector::default();
-        if let Err(error) = self.prepare_scan_toks_collector(
+        self.prepare_scan_toks_collector(
             &mut collector,
             config.grammar,
             config.destination,
             self.is_observed(),
-        ) {
-            self.truncate_attempt_opening(attempt_opening)?;
-            return Err(error);
-        }
-        let scope = match self.command.begin_attempt_scanner_scope() {
-            Ok(scope) => scope,
-            Err(error) => {
-                self.discard_scan_toks_collector(&mut collector)?;
-                self.truncate_attempt_opening(attempt_opening)?;
-                return Err(attempt_command_error(error));
-            }
-        };
+        )?;
         let builder = TokenBuilderId(self.command.transient.next_builder_identity);
         self.command.transient.next_builder_identity =
             self.command.transient.next_builder_identity.wrapping_add(1);
@@ -947,7 +863,7 @@ impl CommandProcessor<'_, '_> {
         );
         let mut phase = ScanToksStage::Opening;
         if let Err(error) = self.admit_scan_toks_definition_writer(&mut collector) {
-            self.settle_failed_scan_toks(&mut collector, episode, scope, attempt_opening)?;
+            self.settle_failed_scan_toks(&mut collector, episode)?;
             return Err(error);
         }
         let result = self.scan_toks_inner(config, &mut collector, &episode, &mut phase);
@@ -957,17 +873,12 @@ impl CommandProcessor<'_, '_> {
                 // `scan_toks` is a synchronous parser.  A missing immutable
                 // resource unwinds the collector and lets the host restore a
                 // full aggregate checkpoint; it never enters a scanner lane.
-                self.settle_failed_scan_toks(&mut collector, episode, scope, attempt_opening)?;
+                self.settle_failed_scan_toks(&mut collector, episode)?;
                 let _ = self.command.scratch.unwind_resource_failure();
                 return Err(error);
             }
             Err(error) => {
-                self.finish_scanner_episode(episode);
-                self.discard_scan_toks_collector(&mut collector)?;
-                self.command
-                    .discard_attempt_scope_suffix(scope)
-                    .map_err(attempt_command_error)?;
-                self.truncate_attempt_opening(attempt_opening)?;
+                self.settle_failed_scan_toks(&mut collector, episode)?;
                 return Err(error);
             }
         };
@@ -1015,9 +926,6 @@ impl CommandProcessor<'_, '_> {
                 tokens: completed_tokens,
             }),
         );
-        self.command
-            .defer_attempt_scope_retirement(scope)
-            .map_err(attempt_command_error)?;
         if let ScannedToksStorage::ReplayInputBuilder { builder, .. } = result.storage {
             let span = match self
                 .command
@@ -1045,38 +953,13 @@ impl CommandProcessor<'_, '_> {
         Ok(result)
     }
 
-    /// Rejects one unpublished scanner result deepest-first.
-    ///
-    /// The scanner scope opens after its parent-owned result sinks so normal
-    /// completion can return them without a copy. Failure therefore closes
-    /// the scope first and separately truncates the exact pre-sink suffix.
     fn settle_failed_scan_toks(
         &mut self,
         collector: &mut TokenCollector,
         episode: ScannerEpisode,
-        scope: crate::attempt::OwnedAttemptScope,
-        attempt_opening: Option<AttemptMark>,
     ) -> Result<(), CommandError> {
         self.finish_scanner_episode(episode);
-        self.discard_scan_toks_collector(collector)?;
-        self.command
-            .discard_attempt_scope_suffix(scope)
-            .map_err(attempt_command_error)?;
-        self.truncate_attempt_opening(attempt_opening)
-    }
-
-    fn truncate_attempt_opening(
-        &mut self,
-        attempt_opening: Option<AttemptMark>,
-    ) -> Result<(), CommandError> {
-        let Some(mark) = attempt_opening else {
-            return Ok(());
-        };
-        self.command
-            .attempt
-            .arena_mut()
-            .truncate(mark)
-            .map_err(attempt_command_error)
+        self.discard_scan_toks_collector(collector)
     }
 
     /// Completes TeX82 §306's partial-list display only when this exact
@@ -1826,20 +1709,12 @@ impl CommandProcessor<'_, '_> {
                 }
                 self.push_scan_toks_word(collector, word)?;
             }
-            crate::InternalValue::Tokens { tokens, .. } => {
-                let len = self
-                    .command
-                    .attempt_token_words(tokens)
-                    .map_err(crate::scan_toks::attempt_command_error)?
-                    .len();
-                for index in 0..len {
-                    let source = self
-                        .command
-                        .attempt
-                        .arena()
-                        .token_word(tokens, index)
-                        .map_err(attempt_command_error)?;
-                    let word = TracedTokenWord::pack(source.semantic_token(), OriginId::UNKNOWN);
+            crate::InternalValue::Tokens { tokens } => {
+                let words: Vec<tex_state::token::TokenWord> = tokens
+                    .map(|id| self.state.token_list(id).iter().collect())
+                    .unwrap_or_default();
+                for source in words {
+                    let word = TracedTokenWord::from_parts(source, OriginId::UNKNOWN);
                     if self.is_observed() {
                         observed.push(self.observed_token(word));
                     }
@@ -1891,43 +1766,12 @@ impl CommandProcessor<'_, '_> {
         let scanned = self.scan_toks(ScanToksMode::GeneralText {
             purpose: "unexpanded",
         })?;
-        let direct_destination = match collector.destination() {
-            TokenCollectorDestination::TokenBuffers { writer, .. } => Some(*writer),
-            TokenCollectorDestination::Definition { .. } => None,
-            TokenCollectorDestination::ReplayInput { .. } => {
-                return Err(CommandError::input_invariant());
-            }
-        };
-        let len = self.attempt_words(scanned.replacement_text)?.len();
         let mut observed = Vec::new();
-        for index in 0..len {
-            let word = self
-                .command
-                .attempt
-                .arena()
-                .token_word(scanned.replacement_text, index)
-                .map_err(attempt_command_error)?;
+        for word in scanned.replacement_text {
             if self.is_observed() {
                 observed.push(self.observed_token(word));
             }
-            if direct_destination.is_none() {
-                // A definition must shed attempt-local provenance and publish
-                // durable semantic words. That lifetime conversion is the one
-                // intentional per-word boundary; token-buffer parents instead
-                // adopt the completed child sink below without copying.
-                self.push_scan_toks_word(collector, word)?;
-            }
-        }
-        if let Some(destination) = direct_destination {
-            let moved = self
-                .command
-                .attempt
-                .arena_mut()
-                .consume_token_list_into_buffer(scanned.replacement_text, destination)
-                .map_err(attempt_command_error)?;
-            if moved as usize != len {
-                return Err(CommandError::input_invariant());
-            }
+            self.push_scan_toks_word(collector, word)?;
         }
         // TeX82 §478 attaches `the_toks` only when `link(temp_head)<>null`.
         if !observed.is_empty() {
@@ -1953,9 +1797,8 @@ impl CommandProcessor<'_, '_> {
         let scanned = self.scan_toks(ScanToksMode::GeneralText {
             purpose: "detokenize",
         })?;
-        let words = self.attempt_words(scanned.replacement_text)?;
         let mut text = String::new();
-        for word in words {
+        for word in scanned.replacement_text {
             self.state
                 .append_token_string_text(word.semantic_token(), &mut text);
         }
@@ -2072,24 +1915,6 @@ fn runaway_render_count() -> u64 {
 #[cfg(test)]
 fn reset_runaway_render_count() {
     RUNAWAY_RENDER_COUNT.with(|count| count.set(0));
-}
-
-pub(crate) fn attempt_command_error(error: AttemptError) -> CommandError {
-    match error {
-        AttemptError::CapacityOverflow
-        | AttemptError::AllocationFailed
-        | AttemptError::Definition(
-            tex_state::DefinitionBuildError::AllocationFailed
-            | tex_state::DefinitionBuildError::CapacityOverflow,
-        ) => CommandError::Fatal(crate::FatalError::overflow(
-            "scanner token storage",
-            i32::MAX,
-        )),
-        AttemptError::ForeignAttempt
-        | AttemptError::InvalidCoordinate
-        | AttemptError::Definition(_)
-        | AttemptError::Promotion(_) => CommandError::input_invariant(),
-    }
 }
 
 fn definition_allocation_command_error(

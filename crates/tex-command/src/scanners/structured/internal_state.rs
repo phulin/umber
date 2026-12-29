@@ -16,8 +16,8 @@ pub(crate) struct AlignmentPreambleState {
     pub(super) tabskips: Vec<tex_state::node::GlueValue>,
     pub(super) current_tabskip: tex_state::node::GlueValue,
     pub(super) repeat_start: Option<usize>,
-    pub(super) u_template: AttemptTokenBufferId,
-    pub(super) v_template: AttemptTokenBufferId,
+    pub(super) u_template: Vec<tex_state::token::TokenWord>,
+    pub(super) v_template: Vec<tex_state::token::TokenWord>,
     pub(super) phase: AlignmentPreamblePhase,
 }
 

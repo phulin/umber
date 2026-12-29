@@ -8,11 +8,11 @@ use super::operation::*;
 use super::support::*;
 
 pub(in crate::main_control) fn write_text(
-    tokens: &tex_state::TokenListId,
+    tokens: &[tex_state::token::TokenWord],
     stores: &tex_state::CommandContext<'_>,
 ) -> String {
     let mut text = String::new();
-    for word in stores.token_list(tokens.clone()) {
+    for word in tokens {
         tex_state::token_show::append_token_string_text(stores, word.semantic_token(), &mut text);
     }
     let mut text = crate::diagnostics::print_text_with_newlinechar(stores, &text);
@@ -42,6 +42,17 @@ pub(in crate::main_control) fn tex_byte_text(text: &str) -> Vec<u8> {
 }
 
 pub(in crate::main_control) fn pdf_graphics_text(
+    tokens: &[tex_state::token::TokenWord],
+    stores: &tex_state::CommandContext<'_>,
+) -> Vec<u8> {
+    let mut text = String::new();
+    for word in tokens {
+        tex_state::token_show::append_token_string_text(stores, word.semantic_token(), &mut text);
+    }
+    tex_byte_text(&text)
+}
+
+fn pdf_token_list_text(
     tokens: &tex_state::TokenListId,
     stores: &tex_state::CommandContext<'_>,
 ) -> Vec<u8> {
@@ -61,10 +72,10 @@ pub(in crate::main_control) fn pdf_navigation_identity(
             tex_state::PdfDestinationIdentity::Number(*number)
         }
         tex_state::PdfActionIdentifier::Name(tokens) => {
-            tex_state::PdfDestinationIdentity::Name(pdf_graphics_text(tokens, stores))
+            tex_state::PdfDestinationIdentity::Name(pdf_token_list_text(tokens, stores))
         }
         tex_state::PdfActionIdentifier::Raw(tokens) => {
-            tex_state::PdfDestinationIdentity::Name(pdf_graphics_text(tokens, stores))
+            tex_state::PdfDestinationIdentity::Name(pdf_token_list_text(tokens, stores))
         }
     }
 }
@@ -86,84 +97,115 @@ fn node_pdf_navigation_identifier(
     }
 }
 
-fn take_admitted_pdf_identifier(
-    identifier: &mut RootedPdfActionIdentifier<OperationTokenRoot>,
-) -> tex_state::PdfActionIdentifier {
-    match identifier {
-        RootedPdfActionIdentifier::Name(tokens) => {
-            tex_state::PdfActionIdentifier::Name(tokens.take_prepared())
-        }
-        RootedPdfActionIdentifier::Number(number) => {
+fn allocate_pdf_identifier(
+    stores: &mut tex_state::CommandContext<'_>,
+    identifier: &tex_command::PdfActionIdentifier,
+) -> Result<tex_state::PdfActionIdentifier, ExecError> {
+    Ok(match identifier {
+        tex_command::PdfActionIdentifier::Name(tokens) => tex_state::PdfActionIdentifier::Name(
+            stores
+                .allocate_token_list(tokens)
+                .map_err(|_| ExecError::PdfObjectCapacity)?,
+        ),
+        tex_command::PdfActionIdentifier::Number(number) => {
             tex_state::PdfActionIdentifier::Number(*number)
         }
-        RootedPdfActionIdentifier::Raw(tokens) => {
-            tex_state::PdfActionIdentifier::Raw(tokens.take_prepared())
-        }
-    }
+        tex_command::PdfActionIdentifier::Raw(tokens) => tex_state::PdfActionIdentifier::Raw(
+            stores
+                .allocate_token_list(tokens)
+                .map_err(|_| ExecError::PdfObjectCapacity)?,
+        ),
+    })
 }
 
-pub(in crate::main_control) fn take_admitted_pdf_action(
-    action: &mut RootedPdfActionSpec<OperationTokenRoot>,
-) -> tex_state::PdfActionSpec {
+pub(in crate::main_control) fn allocate_pdf_action(
+    stores: &mut tex_state::CommandContext<'_>,
+    action: &tex_command::PdfActionSpec,
+) -> Result<tex_state::PdfActionSpec, ExecError> {
     fn destination(
-        destination: &mut RootedPdfActionDestination<OperationTokenRoot>,
-    ) -> tex_state::PdfActionDestination {
-        let target = match &mut destination.target {
-            RootedPdfActionTarget::Page { number, view } => tex_state::PdfActionTarget::Page {
-                number: *number,
-                view: view.take_prepared(),
-            },
-            RootedPdfActionTarget::Destination(identifier) => {
-                tex_state::PdfActionTarget::Destination(take_admitted_pdf_identifier(identifier))
+        stores: &mut tex_state::CommandContext<'_>,
+        destination: &tex_command::PdfActionDestination,
+    ) -> Result<tex_state::PdfActionDestination, ExecError> {
+        let target = match &destination.target {
+            tex_command::PdfActionTarget::Page { number, view } => {
+                tex_state::PdfActionTarget::Page {
+                    number: *number,
+                    view: stores
+                        .allocate_token_list(view)
+                        .map_err(|_| ExecError::PdfObjectCapacity)?,
+                }
+            }
+            tex_command::PdfActionTarget::Destination(identifier) => {
+                tex_state::PdfActionTarget::Destination(allocate_pdf_identifier(
+                    stores, identifier,
+                )?)
             }
         };
-        tex_state::PdfActionDestination {
-            file: destination
-                .file
-                .as_mut()
-                .map(OperationTokenRoot::take_prepared),
-            structure: destination
-                .structure
-                .as_mut()
-                .map(take_admitted_pdf_identifier),
+        let file = destination
+            .file
+            .as_deref()
+            .map(|tokens| {
+                stores
+                    .allocate_token_list(tokens)
+                    .map_err(|_| ExecError::PdfObjectCapacity)
+            })
+            .transpose()?;
+        let structure = destination
+            .structure
+            .as_ref()
+            .map(|identifier| allocate_pdf_identifier(stores, identifier))
+            .transpose()?;
+        Ok(tex_state::PdfActionDestination {
+            file,
+            structure,
             target,
             window: destination.window,
-        }
+        })
     }
 
-    match action {
-        RootedPdfActionSpec::User(tokens) => tex_state::PdfActionSpec::User(tokens.take_prepared()),
-        RootedPdfActionSpec::GoTo(value) => tex_state::PdfActionSpec::GoTo(destination(value)),
-        RootedPdfActionSpec::Thread(value) => tex_state::PdfActionSpec::Thread(destination(value)),
-    }
+    Ok(match action {
+        tex_command::PdfActionSpec::User(tokens) => tex_state::PdfActionSpec::User(
+            stores
+                .allocate_token_list(tokens)
+                .map_err(|_| ExecError::PdfObjectCapacity)?,
+        ),
+        tex_command::PdfActionSpec::GoTo(value) => {
+            tex_state::PdfActionSpec::GoTo(destination(stores, value)?)
+        }
+        tex_command::PdfActionSpec::Thread(value) => {
+            tex_state::PdfActionSpec::Thread(destination(stores, value)?)
+        }
+    })
 }
 
 pub(in crate::main_control) fn apply_pdf_navigation_request(
-    request: &mut RootedPdfNavigationRequest<OperationTokenRoot>,
+    request: &tex_command::PdfNavigationRequest,
     stores: &mut tex_state::CommandContext<'_>,
     modes: &mut ModeNest,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<ReplayStep, ExecError> {
     match request {
-        RootedPdfNavigationRequest::Annotation(request) => {
+        tex_command::PdfNavigationRequest::Annotation(request) => {
             if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
                 return Err(ExecError::PdfExtensionInDviMode("pdfannot"));
             }
             match request {
-                RootedPdfAnnotationRequest::Reserve => {
+                tex_command::PdfAnnotationRequest::Reserve => {
                     stores
                         .reserve_pdf_annotation()
                         .map_err(|_| ExecError::PdfObjectCapacity)?;
                 }
-                RootedPdfAnnotationRequest::Define {
+                tex_command::PdfAnnotationRequest::Define {
                     use_object,
                     dimensions,
                     entries,
                 } => {
                     let data = tex_state::PdfAnnotationData {
                         dimensions: *dimensions,
-                        entries: entries.tokens.take_prepared(),
+                        entries: stores
+                            .allocate_token_list(&entries.tokens)
+                            .map_err(|_| ExecError::PdfObjectCapacity)?,
                     };
                     let record = match use_object {
                         Some(object) => stores
@@ -189,7 +231,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 }
             }
         }
-        RootedPdfNavigationRequest::StartLink(RootedPdfStartLinkRequest {
+        tex_command::PdfNavigationRequest::StartLink(tex_command::PdfStartLinkRequest {
             dimensions,
             attributes,
             action,
@@ -203,9 +245,11 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
             if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
                 return Err(ExecError::PdfExtensionInDviMode("pdfstartlink"));
             }
-            let action = take_admitted_pdf_action(action);
+            let action = allocate_pdf_action(stores, action)?;
             let attributes = match attributes {
-                Some(value) => value.tokens.take_prepared(),
+                Some(value) => stores
+                    .allocate_token_list(&value.tokens)
+                    .map_err(|_| ExecError::PdfObjectCapacity)?,
                 None => stores
                     .allocate_token_list(&[])
                     .expect("empty PDF link attributes fit admitted storage"),
@@ -229,7 +273,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 },
             )?;
         }
-        RootedPdfNavigationRequest::EndLink => {
+        tex_command::PdfNavigationRequest::EndLink => {
             if matches!(
                 modes.current_mode(),
                 Mode::Vertical | Mode::InternalVertical
@@ -255,7 +299,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 },
             )?;
         }
-        RootedPdfNavigationRequest::Outline(RootedPdfOutlineRequest {
+        tex_command::PdfNavigationRequest::Outline(tex_command::PdfOutlineRequest {
             attributes,
             action,
             count,
@@ -264,24 +308,24 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
             if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
                 return Err(ExecError::PdfExtensionInDviMode("pdfoutline"));
             }
-            let action = take_admitted_pdf_action(action);
+            let action = allocate_pdf_action(stores, action)?;
             let attributes = match attributes {
-                Some(value) => value.tokens.take_prepared(),
+                Some(value) => stores
+                    .allocate_token_list(&value.tokens)
+                    .map_err(|_| ExecError::PdfObjectCapacity)?,
                 None => stores
                     .allocate_token_list(&[])
                     .expect("empty PDF outline attributes fit admitted storage"),
             };
+            let title = stores
+                .allocate_token_list(&title.tokens)
+                .map_err(|_| ExecError::PdfObjectCapacity)?;
             stores
-                .create_pdf_outline(
-                    attributes,
-                    action.clone(),
-                    *count,
-                    title.tokens.take_prepared(),
-                )
+                .create_pdf_outline(attributes, action.clone(), *count, title)
                 .map_err(|_| ExecError::PdfObjectCapacity)?;
             reserve_navigation_action_targets(stores, &action)?;
         }
-        RootedPdfNavigationRequest::Destination(RootedPdfDestinationRequest {
+        tex_command::PdfNavigationRequest::Destination(tex_command::PdfDestinationRequest {
             structure,
             identifier,
             kind,
@@ -289,7 +333,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
             if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
                 return Err(ExecError::PdfExtensionInDviMode("pdfdest"));
             }
-            let identifier = take_admitted_pdf_identifier(identifier);
+            let identifier = allocate_pdf_identifier(stores, identifier)?;
             let identity = pdf_navigation_identity(stores, &identifier);
             if stores
                 .pdf_destination(&identity, structure.is_some())
@@ -312,7 +356,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 })),
             )?;
         }
-        RootedPdfNavigationRequest::Thread(RootedPdfThreadRequest {
+        tex_command::PdfNavigationRequest::Thread(tex_command::PdfThreadRequest {
             dimensions,
             attributes,
             identifier,
@@ -326,7 +370,13 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
             if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
                 return Err(ExecError::PdfExtensionInDviMode(primitive));
             }
-            let identifier = take_admitted_pdf_identifier(identifier);
+            let identifier = allocate_pdf_identifier(stores, identifier)?;
+            let attributes = match attributes {
+                Some(value) => stores
+                    .allocate_node_token_list(&value.tokens)
+                    .map_err(|_| ExecError::PdfObjectCapacity)?,
+                None => tex_state::node::NodeTokenKey::default(),
+            };
             crate::box_runtime::append_whatsit(
                 modes,
                 stores,
@@ -335,16 +385,12 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 Whatsit::PdfThread(Box::new(tex_state::node::PdfThreadNode {
                     identifier: node_pdf_navigation_identifier(stores, identifier),
                     dimensions: *dimensions,
-                    attributes: attributes
-                        .as_ref()
-                        .map_or_else(tex_state::node::NodeTokenKey::default, |value| {
-                            stores.node_token_list(value.tokens.prepared())
-                        }),
+                    attributes,
                     running: *running,
                 })),
             )?;
         }
-        RootedPdfNavigationRequest::EndThread => {
+        tex_command::PdfNavigationRequest::EndThread => {
             if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
                 return Err(ExecError::PdfExtensionInDviMode("pdfendthread"));
             }
@@ -418,53 +464,55 @@ pub(in crate::main_control) fn pdf_action_target_identities(
 }
 
 pub(in crate::main_control) fn apply_pdf_graphics_request(
-    request: &mut RootedPdfGraphicsRequest<OperationTokenRoot>,
+    request: &tex_command::PdfGraphicsRequest,
     stores: &mut tex_state::CommandContext<'_>,
     modes: &mut ModeNest,
     command: &CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<ReplayStep, ExecError> {
-    use RootedPdfColorStackAction as Action;
+    use tex_command::PdfColorStackActionRequest as Action;
 
-    if !matches!(request, RootedPdfGraphicsRequest::SavePosition)
+    if !matches!(request, tex_command::PdfGraphicsRequest::SavePosition)
         && stores.int_param(IntParam::PDF_OUTPUT) <= 0
     {
         let primitive = match request {
-            RootedPdfGraphicsRequest::Literal { .. } => "pdfliteral",
-            RootedPdfGraphicsRequest::SetMatrix { .. } => "pdfsetmatrix",
-            RootedPdfGraphicsRequest::Save => "pdfsave",
-            RootedPdfGraphicsRequest::Restore => "pdfrestore",
-            RootedPdfGraphicsRequest::ColorStack { .. } => "pdfcolorstack",
-            RootedPdfGraphicsRequest::SavePosition => unreachable!(),
-            RootedPdfGraphicsRequest::SnapReferencePoint => "pdfsnaprefpoint",
-            RootedPdfGraphicsRequest::SnapY { .. } => "pdfsnapy",
-            RootedPdfGraphicsRequest::SnapYComp { .. } => "pdfsnapycomp",
+            tex_command::PdfGraphicsRequest::Literal { .. } => "pdfliteral",
+            tex_command::PdfGraphicsRequest::SetMatrix { .. } => "pdfsetmatrix",
+            tex_command::PdfGraphicsRequest::Save => "pdfsave",
+            tex_command::PdfGraphicsRequest::Restore => "pdfrestore",
+            tex_command::PdfGraphicsRequest::ColorStack { .. } => "pdfcolorstack",
+            tex_command::PdfGraphicsRequest::SavePosition => unreachable!(),
+            tex_command::PdfGraphicsRequest::SnapReferencePoint => "pdfsnaprefpoint",
+            tex_command::PdfGraphicsRequest::SnapY { .. } => "pdfsnapy",
+            tex_command::PdfGraphicsRequest::SnapYComp { .. } => "pdfsnapycomp",
         };
         return Err(ExecError::PdfExtensionInDviMode(primitive));
     }
 
     let whatsit = match request {
-        RootedPdfGraphicsRequest::Literal {
+        tex_command::PdfGraphicsRequest::Literal {
             mode,
             deferred: true,
             text,
         } => Whatsit::DeferredPdfLiteral {
             mode: *mode,
-            tokens: stores.node_token_list(text.tokens.prepared()),
+            tokens: stores
+                .allocate_node_token_list(&text.tokens)
+                .map_err(|_| ExecError::PdfObjectCapacity)?,
         },
-        RootedPdfGraphicsRequest::Literal { mode, text, .. } => Whatsit::PdfLiteral {
+        tex_command::PdfGraphicsRequest::Literal { mode, text, .. } => Whatsit::PdfLiteral {
             mode: *mode,
-            payload: pdf_graphics_text(text.tokens.prepared(), stores),
+            payload: pdf_graphics_text(&text.tokens, stores),
         },
-        RootedPdfGraphicsRequest::SetMatrix { text } => Whatsit::PdfSetMatrix {
-            payload: pdf_graphics_text(text.tokens.prepared(), stores),
+        tex_command::PdfGraphicsRequest::SetMatrix { text } => Whatsit::PdfSetMatrix {
+            payload: pdf_graphics_text(&text.tokens, stores),
         },
-        RootedPdfGraphicsRequest::Save => Whatsit::PdfSave,
-        RootedPdfGraphicsRequest::Restore => Whatsit::PdfRestore,
-        RootedPdfGraphicsRequest::SavePosition => Whatsit::PdfSavePos,
-        RootedPdfGraphicsRequest::SnapReferencePoint => Whatsit::PdfSnapRefPoint,
-        RootedPdfGraphicsRequest::SnapY { glue } => {
+        tex_command::PdfGraphicsRequest::Save => Whatsit::PdfSave,
+        tex_command::PdfGraphicsRequest::Restore => Whatsit::PdfRestore,
+        tex_command::PdfGraphicsRequest::SavePosition => Whatsit::PdfSavePos,
+        tex_command::PdfGraphicsRequest::SnapReferencePoint => Whatsit::PdfSnapRefPoint,
+        tex_command::PdfGraphicsRequest::SnapY { glue } => {
             if glue.width.raw() < 0 {
                 return Err(ExecError::PdfNavigation(
                     "pdfTeX error (ext1): negative snap glue",
@@ -472,8 +520,10 @@ pub(in crate::main_control) fn apply_pdf_graphics_request(
             }
             Whatsit::PdfSnapY { glue: *glue }
         }
-        RootedPdfGraphicsRequest::SnapYComp { ratio } => Whatsit::PdfSnapYComp { ratio: *ratio },
-        RootedPdfGraphicsRequest::ColorStack { id, action } => {
+        tex_command::PdfGraphicsRequest::SnapYComp { ratio } => {
+            Whatsit::PdfSnapYComp { ratio: *ratio }
+        }
+        tex_command::PdfGraphicsRequest::ColorStack { id, action } => {
             // pdftex.web's `<Implement \pdfcolorstack>` reports all three of
             // these through `print_err`/`error`, so each is a counted error
             // with a context display, not a bare note.
@@ -524,14 +574,12 @@ pub(in crate::main_control) fn apply_pdf_graphics_request(
                 return Ok(ReplayStep::Continue);
             };
             let action = match action {
-                Action::Set(text) => tex_state::PdfColorStackAction::Set(pdf_graphics_text(
-                    text.tokens.prepared(),
-                    stores,
-                )),
-                Action::Push(text) => tex_state::PdfColorStackAction::Push(pdf_graphics_text(
-                    text.tokens.prepared(),
-                    stores,
-                )),
+                Action::Set(text) => {
+                    tex_state::PdfColorStackAction::Set(pdf_graphics_text(&text.tokens, stores))
+                }
+                Action::Push(text) => {
+                    tex_state::PdfColorStackAction::Push(pdf_graphics_text(&text.tokens, stores))
+                }
                 Action::Pop => tex_state::PdfColorStackAction::Pop,
                 Action::Current => tex_state::PdfColorStackAction::Current,
             };
@@ -543,7 +591,7 @@ pub(in crate::main_control) fn apply_pdf_graphics_request(
 }
 
 pub(in crate::main_control) fn apply_pdf_object_request(
-    request: &mut RootedPdfObjectRequest<OperationTokenRoot>,
+    request: &tex_command::PdfObjectRequest,
     stores: &mut tex_state::CommandContext<'_>,
     immediate: bool,
 ) -> Result<ReplayStep, ExecError> {
@@ -551,12 +599,12 @@ pub(in crate::main_control) fn apply_pdf_object_request(
         return Err(ExecError::PdfExtensionInDviMode("pdfobj"));
     }
     match request {
-        RootedPdfObjectRequest::Reserve => {
+        tex_command::PdfObjectRequest::Reserve => {
             stores
                 .reserve_pdf_raw_object()
                 .map_err(|_| ExecError::PdfObjectCapacity)?;
         }
-        RootedPdfObjectRequest::Define {
+        tex_command::PdfObjectRequest::Define {
             use_object,
             stream,
             stream_attr,
@@ -587,15 +635,19 @@ pub(in crate::main_control) fn apply_pdf_object_request(
                         .map_err(|_| ExecError::PdfObjectCapacity)?
                 }
             };
+            let stream_attr = stream_attr
+                .as_ref()
+                .map(|text| {
+                    stores
+                        .allocate_token_list(&text.tokens)
+                        .map_err(|_| ExecError::PdfObjectCapacity)
+                })
+                .transpose()?;
+            let data = stores
+                .allocate_token_list(&data.tokens)
+                .map_err(|_| ExecError::PdfObjectCapacity)?;
             stores
-                .initialize_pdf_raw_object(
-                    id,
-                    *stream,
-                    stream_attr.as_mut().map(|text| text.tokens.take_prepared()),
-                    *file,
-                    data.tokens.take_prepared(),
-                    immediate,
-                )
+                .initialize_pdf_raw_object(id, *stream, stream_attr, *file, data, immediate)
                 .map_err(|_| ExecError::PdfReferencedObjectNotFound)?;
         }
     }
@@ -603,7 +655,7 @@ pub(in crate::main_control) fn apply_pdf_object_request(
 }
 
 pub(in crate::main_control) fn apply_pdf_form_request(
-    request: &mut RootedPdfFormRequest<OperationTokenRoot>,
+    request: &tex_command::PdfFormRequest,
     stores: &mut tex_state::CommandContext<'_>,
     modes: &mut ModeNest,
     command: &mut CommandMachine<'_, '_>,
@@ -611,13 +663,13 @@ pub(in crate::main_control) fn apply_pdf_form_request(
 ) -> Result<Option<tex_state::PdfFormRecord>, ExecError> {
     if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
         let name = match request {
-            RootedPdfFormRequest::Create { .. } => "pdfxform",
-            RootedPdfFormRequest::Reference { .. } => "pdfrefxform",
+            tex_command::PdfFormRequest::Create { .. } => "pdfxform",
+            tex_command::PdfFormRequest::Reference { .. } => "pdfrefxform",
         };
         return Err(ExecError::PdfExtensionInDviMode(name));
     }
     match request {
-        RootedPdfFormRequest::Reference { object } => {
+        tex_command::PdfFormRequest::Reference { object } => {
             let form = u32::try_from(*object)
                 .ok()
                 .and_then(|object| stores.pdf_form(object))
@@ -636,7 +688,7 @@ pub(in crate::main_control) fn apply_pdf_form_request(
             )?;
             Ok(None)
         }
-        RootedPdfFormRequest::Create {
+        tex_command::PdfFormRequest::Create {
             attr,
             resources,
             box_register,
@@ -662,15 +714,24 @@ pub(in crate::main_control) fn apply_pdf_form_request(
                     return Err(ExecError::PdfXFormVoidBox);
                 }
             };
+            let attr = attr
+                .as_ref()
+                .map(|text| {
+                    stores
+                        .allocate_token_list(&text.tokens)
+                        .map_err(|_| ExecError::PdfObjectCapacity)
+                })
+                .transpose()?;
+            let resources = resources
+                .as_ref()
+                .map(|text| {
+                    stores
+                        .allocate_token_list(&text.tokens)
+                        .map_err(|_| ExecError::PdfObjectCapacity)
+                })
+                .transpose()?;
             let form = stores
-                .initialize_pdf_form(
-                    identity,
-                    list,
-                    dimensions,
-                    attr.as_mut().map(|text| text.tokens.take_prepared()),
-                    resources.as_mut().map(|text| text.tokens.take_prepared()),
-                    immediate,
-                )
+                .initialize_pdf_form(identity, list, dimensions, attr, resources, immediate)
                 .map_err(|_| ExecError::PdfObjectCapacity)?;
             Ok(immediate.then_some(form))
         }
@@ -769,13 +830,6 @@ pub(in crate::main_control) fn replay_text(
     diagnostics.extend(pending.into_iter().map(PendingDiagnostic::Command));
     let expanded = expanded?;
     let mut text = String::new();
-    let expanded =
-        command
-            .state
-            .attempt_token_words(expanded)
-            .map_err(|_| ExecError::MissingToken {
-                context: "expanded output replay",
-            })?;
     for word in expanded {
         let token = word.semantic_token();
         match kind {
@@ -833,13 +887,7 @@ pub(in crate::main_control) fn replay_write(
         )?;
     }
     let mut text = String::new();
-    let words = command
-        .state
-        .attempt_token_words(expanded.tokens)
-        .map_err(|_| ExecError::MissingToken {
-            context: "expanded write replay",
-        })?;
-    for word in words {
+    for word in expanded.tokens {
         tex_state::token_show::append_token_string_text(&*stores, word.semantic_token(), &mut text);
     }
     let mut text = crate::diagnostics::print_text_with_newlinechar(&*stores, &text);
@@ -1078,9 +1126,9 @@ pub(in crate::main_control) fn apply_pdf_image_compatibility_policy(
 /// command-owned source scanning but before the immutable host request is
 /// exposed. This keeps `CommandProcessor` independent of `Universe` while
 /// ensuring the host sees the effective page-box identity.
-pub(in crate::main_control) fn pdf_image_page_box<T>(
+pub(in crate::main_control) fn pdf_image_page_box(
     stores: &tex_state::CommandContext<'_>,
-    request: &RootedPdfImageRequest<T>,
+    request: &tex_command::PdfImageRequest,
 ) -> tex_command::PdfImagePageBox {
     let page_box = |value| match value {
         1 => tex_command::PdfImagePageBox::Media,
@@ -1192,7 +1240,7 @@ pub(in crate::main_control) fn write_effect_channel(sink: PrintSink) -> String {
 }
 
 pub(in crate::main_control) fn applied_effect_observation(
-    scanned: &PreparedColdCommand,
+    scanned: &ColdOperation,
     stores: &tex_state::CommandContext<'_>,
 ) -> Option<EffectRecord> {
     match scanned {
@@ -1204,17 +1252,14 @@ pub(in crate::main_control) fn applied_effect_observation(
             // expansion through `\noexpand` and must retain `print_cs`'s
             // spelling and separator.
             channel: "terminal".into(),
-            value: ObservationValue::Bytes(
-                message_tokens_text(stores, tokens.prepared().clone()).into_bytes(),
-            ),
+            value: ObservationValue::Bytes(message_tokens_text(stores, tokens).into_bytes()),
             source: None,
         }),
         ColdOperation::ShowTokens { tokens } => Some(EffectRecord {
             kind: ObservationEffectKind::ShowTokens,
             channel: "showtokens".into(),
             value: ObservationValue::Tokens(
-                stores
-                    .token_list(tokens.prepared().clone())
+                tokens
                     .iter()
                     .map(|word| observed_macro_token(word.semantic_token(), stores))
                     .collect(),
@@ -1236,20 +1281,20 @@ pub(in crate::main_control) fn applied_effect_observation(
             source: None,
         }),
         ColdOperation::ShowGroups { diagnostic: None } => None,
-        ColdOperation::ImmediateExtension(RootedImmediateExtension::Write { stream, tokens }) => {
-            Some(EffectRecord {
-                kind: ObservationEffectKind::Write,
-                channel: format!("stream:{}", stream.normalized_number()),
-                value: ObservationValue::Tokens(
-                    stores
-                        .token_list(tokens.prepared().clone())
-                        .iter()
-                        .map(|word| observed_macro_token(word.semantic_token(), stores))
-                        .collect(),
-                ),
-                source: None,
-            })
-        }
+        ColdOperation::ImmediateExtension(tex_command::ImmediateExtension::Write {
+            stream,
+            tokens,
+        }) => Some(EffectRecord {
+            kind: ObservationEffectKind::Write,
+            channel: format!("stream:{}", stream.normalized_number()),
+            value: ObservationValue::Tokens(
+                tokens
+                    .iter()
+                    .map(|word| observed_macro_token(word.semantic_token(), stores))
+                    .collect(),
+            ),
+            source: None,
+        }),
         // TeX82 §1335's `final_cleanup` and §1333's
         // `close_files_and_terminate` run once `its_all_over` has returned
         // true, so the job-termination effect belongs to that step and to no
@@ -1576,13 +1621,6 @@ pub(in crate::main_control) fn shipout_replay_box(
                             sink: PrintSink,
                             tokens: tex_state::ShipoutTokenSource| {
         let mut command = command_cell.borrow_mut();
-        let child_scope =
-            command
-                .state
-                .begin_attempt_child_scope()
-                .map_err(|_| ExecError::MissingToken {
-                    context: "deferred write child scope",
-                })?;
         // TeX82 §§1374--1375 execute an open/close whatsit in `out_what`
         // before moving to the next whatsit. A following write expands only
         // after those effects have happened, so publish the committed prefix
@@ -1596,96 +1634,80 @@ pub(in crate::main_control) fn shipout_replay_box(
             );
         }
         effect_cursor.set(stores.world().effect_records().len());
-        let detached =
-            (|| {
-                let expanded = {
-                    // TeX82 §1370 temporarily sets `mode:=0` while deferred
-                    // write text expands. §299 names that value "no mode", and
-                    // §367 updates `shown_mode` if it traces an expandable
-                    // command during the scan.
-                    let mode_prefix = command.shown_mode.is_some().then(|| "no mode".to_owned());
-                    let mut context =
-                        stores
-                            .command_context()
-                            .map_err(|_| ExecError::MissingToken {
-                                context: "deferred write admission",
-                            })?;
-                    let durable = context
-                        .admit_shipout_tokens(tokens)
-                        .expect("deferred write fits admitted durable storage");
-                    let (result, command_trace_printed, diagnostics) = command
-                        .with_processor_for_modes_and_diagnostics(
-                            &mut context,
-                            modes,
-                            diagnostic_effects,
-                            |processor| {
-                                processor.set_command_trace_mode_prefix(mode_prefix);
-                                let result = processor
-                                    .expand_durable_write_text(durable)
-                                    .map_err(command_error);
-                                let command_trace_printed = processor.command_trace_printed();
-                                let diagnostics = processor
-                                    .take_semantic_diagnostics()
-                                    .into_iter()
-                                    .map(PendingDiagnostic::Command)
-                                    .collect();
-                                (result, command_trace_printed, diagnostics)
-                            },
-                        );
-                    drop(context);
-                    // TeX82 §1370 performs expansion and then writes the
-                    // resulting token list on one live `write_out` call stack.
-                    // Publish §367 traces and scanner diagnostics into the
-                    // shipout transaction now, before normalization appends the
-                    // payload's stream effect.
-                    report_pending_diagnostics(stores, diagnostic_effects, diagnostics)?;
-                    if command_trace_printed {
-                        *command.shown_mode = None;
-                    }
-                    result
-                }?;
-                let tex_command::ExpandedWriteText {
-                    tokens,
-                    unbalanced,
-                    error_context,
-                } = expanded;
-                let observing = command.observations.is_some();
-                let context = stores
-                    .command_context()
-                    .expect("deferred write observation admission");
-                let expanded_words = command.state.attempt_token_words(tokens).map_err(|_| {
-                    ExecError::MissingToken {
-                        context: "expanded deferred write",
-                    }
-                })?;
-                let observed_tokens = observing.then(|| {
-                    expanded_words
-                        .iter()
-                        .copied()
-                        .map(|word| observed_macro_token(word.semantic_token(), &context))
-                        .collect()
-                });
-                let mut text = String::new();
-                for word in expanded_words {
-                    tex_state::token_show::append_token_string_text(
-                        &context,
-                        word.semantic_token(),
-                        &mut text,
+        let detached = (|| {
+            let expanded = {
+                // TeX82 §1370 temporarily sets `mode:=0` while deferred
+                // write text expands. §299 names that value "no mode", and
+                // §367 updates `shown_mode` if it traces an expandable
+                // command during the scan.
+                let mode_prefix = command.shown_mode.is_some().then(|| "no mode".to_owned());
+                let mut context =
+                    stores
+                        .command_context()
+                        .map_err(|_| ExecError::MissingToken {
+                            context: "deferred write admission",
+                        })?;
+                let durable = context
+                    .admit_shipout_tokens(tokens)
+                    .expect("deferred write fits admitted durable storage");
+                let (result, command_trace_printed, diagnostics) = command
+                    .with_processor_for_modes_and_diagnostics(
+                        &mut context,
+                        modes,
+                        diagnostic_effects,
+                        |processor| {
+                            processor.set_command_trace_mode_prefix(mode_prefix);
+                            let result = processor
+                                .expand_durable_write_text(durable)
+                                .map_err(command_error);
+                            let command_trace_printed = processor.command_trace_printed();
+                            let diagnostics = processor
+                                .take_semantic_diagnostics()
+                                .into_iter()
+                                .map(PendingDiagnostic::Command)
+                                .collect();
+                            (result, command_trace_printed, diagnostics)
+                        },
                     );
+                drop(context);
+                // TeX82 §1370 performs expansion and then writes the
+                // resulting token list on one live `write_out` call stack.
+                // Publish §367 traces and scanner diagnostics into the
+                // shipout transaction now, before normalization appends the
+                // payload's stream effect.
+                report_pending_diagnostics(stores, diagnostic_effects, diagnostics)?;
+                if command_trace_printed {
+                    *command.shown_mode = None;
                 }
-                let text = crate::diagnostics::print_text_with_newlinechar(&context, &text);
-                Ok::<_, ExecError>((observed_tokens, unbalanced, error_context, text))
-            })();
-        // The move-only child owns only the write expansion's attempt suffix.
-        // Consume it after rendering directly from that suffix; semantic
-        // conditions and input state mutated by the completed expansion stay
-        // in the parent operation for §1335 final cleanup.
-        command
-            .state
-            .close_attempt_child_scope(child_scope)
-            .map_err(|_| ExecError::MissingToken {
-                context: "deferred write child scope close",
-            })?;
+                result
+            }?;
+            let tex_command::ExpandedWriteText {
+                tokens,
+                unbalanced,
+                error_context,
+            } = expanded;
+            let observing = command.observations.is_some();
+            let context = stores
+                .command_context()
+                .expect("deferred write observation admission");
+            let observed_tokens = observing.then(|| {
+                tokens
+                    .iter()
+                    .copied()
+                    .map(|word| observed_macro_token(word.semantic_token(), &context))
+                    .collect()
+            });
+            let mut text = String::new();
+            for word in tokens {
+                tex_state::token_show::append_token_string_text(
+                    &context,
+                    word.semantic_token(),
+                    &mut text,
+                );
+            }
+            let text = crate::diagnostics::print_text_with_newlinechar(&context, &text);
+            Ok::<_, ExecError>((observed_tokens, unbalanced, error_context, text))
+        })();
         let (observed_tokens, unbalanced, error_context, mut text) = detached?;
         if let (Some(observations), Some(observed_tokens)) =
             (command.observations.as_mut(), observed_tokens)

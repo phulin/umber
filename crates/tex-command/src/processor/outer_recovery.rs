@@ -213,22 +213,18 @@ impl CommandProcessor<'_, '_> {
                     .builders
                     .iter()
                     .find(|builder| builder.identity == context.builder.0)
-                    .and_then(|builder| {
-                        self.command
-                            .attempt
-                            .arena()
-                            .token_buffer(builder.tokens)
-                            .ok()
-                    })
-                    .map_or_else(String::new, |tokens| {
-                        tokens.iter().fold(String::new(), |mut text, token| {
-                            super::expand_render::append_token_list_token_text(
-                                self.state,
-                                token.semantic_token(),
-                                &mut text,
-                            );
-                            text
-                        })
+                    .map_or_else(String::new, |builder| {
+                        builder
+                            .tokens
+                            .iter()
+                            .fold(String::new(), |mut text, token| {
+                                super::expand_render::append_token_list_token_text(
+                                    self.state,
+                                    token.semantic_token(),
+                                    &mut text,
+                                );
+                                text
+                            })
                     }),
                 _ => String::new(),
             };

@@ -7,49 +7,48 @@ pub struct StructuredProvenance {
     pub primary: OriginId,
 }
 
-/// A balanced token list frozen through the aggregate token store.
+/// A balanced token list collected by `scan_toks`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScannedBalancedText {
-    pub tokens: AttemptTokenListId,
+    pub tokens: Vec<tex_state::token::TokenWord>,
     pub provenance: StructuredProvenance,
 }
 
-/// Attempt-local PDF action identifier. Token text remains in the sole live
-/// command attempt until the executor promotes the completed request.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+/// Scanned PDF action identifier.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum PdfActionIdentifier {
-    Name(AttemptTokenListId),
+    Name(Vec<tex_state::token::TokenWord>),
     Number(u32),
-    Raw(AttemptTokenListId),
+    Raw(Vec<tex_state::token::TokenWord>),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum PdfActionTarget {
     Page {
         number: u32,
-        view: AttemptTokenListId,
+        view: Vec<tex_state::token::TokenWord>,
     },
     Destination(PdfActionIdentifier),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct PdfActionDestination {
-    pub file: Option<AttemptTokenListId>,
+    pub file: Option<Vec<tex_state::token::TokenWord>>,
     pub structure: Option<PdfActionIdentifier>,
     pub target: PdfActionTarget,
     pub window: tex_state::PdfActionWindow,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum PdfActionSpec {
-    User(AttemptTokenListId),
+    User(Vec<tex_state::token::TokenWord>),
     GoTo(PdfActionDestination),
     Thread(PdfActionDestination),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExpandedWriteText {
-    pub tokens: AttemptTokenListId,
+    pub tokens: Vec<tex_state::token::TokenWord>,
     pub unbalanced: bool,
     /// TeX82 §1372's live §310 context, captured before recovery consumes
     /// the artificial write input episode.

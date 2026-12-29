@@ -212,21 +212,7 @@ impl MainControl {
         )
         .expect("clamped image resolution is nonnegative");
         drop(context);
-        let host_request = PdfImageRequest {
-            name: request.name.clone(),
-            width: request.width,
-            height: request.height,
-            depth: request.depth,
-            page: request.page.clone(),
-            color_space_object: request.color_space_object,
-            page_box: request.page_box,
-            page_box_explicit: request.page_box_explicit,
-            resolution: request.resolution,
-            attr: request.attr.as_ref().map(|root| {
-                root.attempt_id()
-                    .expect("PDF image resource resolution precedes root preparation")
-            }),
-        };
+        let host_request = request.clone();
         loop {
             let Some((resolved_resource, dependencies)) =
                 self.capabilities.pdf_image_with_dependencies(&host_request)

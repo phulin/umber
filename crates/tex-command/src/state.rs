@@ -29,7 +29,6 @@ use crate::profile::{
     CommandProfileMismatch,
 };
 
-mod attempt_transition;
 mod executor_publication;
 mod projection;
 
@@ -143,17 +142,10 @@ pub struct CommandState {
     /// Runtime-only source-owner incarnation allocator. Unlike semantic input
     /// identities, this counter is never rolled back, so an ordered source
     /// inverse cannot name a later occupant of the same physical stack row.
-    /// Storage for scanner, expansion, and retry coordinates in the current
-    /// operation. Checkpoints retain its bounded mark, never its payload.
-    pub(crate) attempt: crate::CommandAttempt,
     /// Current-generation reusable packed execution lanes. Macro activations
     /// and synchronous scanner calls retain only private generation-branded
     /// frame indices into this owner.
     pub(crate) scratch: crate::execution_scratch::ExecutionScratch,
-    /// One direct-operation child scope. It is consumed only by commit or
-    /// rollback; named checkpoints require this field to be empty. A resource
-    /// miss unwinds the operation and the host replays from a full checkpoint.
-    pub(crate) active_attempt_operation: Option<crate::CommandAttemptMark>,
     /// Singular persistent exceptional-delivery authority. Rich
     /// scanner/alignment values retain cold-path context but are not polled by
     /// resident input; token-local suppression and outerness arrive directly
@@ -686,40 +678,28 @@ impl CommandState {
         self.afterassignment.is_some()
     }
 
-    /// Resolves one operation-local token-list coordinate while the owning
-    /// attempt remains installed.
-    pub fn attempt_token_words(
-        &self,
-        id: crate::AttemptTokenListId,
-    ) -> Result<crate::attempt::AttemptTokenListView<'_>, crate::AttemptError> {
-        self.attempt.arena().token_words(id)
+    /// Returns the live macro-argument scratch frame depth for direct-operation rollback.
+    #[must_use]
+    pub fn scratch_macro_depth(&self) -> usize {
+        self.scratch.frame_len()
     }
 
-    /// Atomically promotes every attempt-local root exposed by one resident
-    /// destination into this generation's durable stores.
-    ///
-    /// The command attempt validates the complete request before reserving or
-    /// publishing destination rows. Successful publication writes final
-    /// owners into that same destination without an aggregate receipt.
-    pub fn promote_attempt_roots_into<D>(
-        &mut self,
-        universe: &mut tex_state::Universe,
-        destination: &mut D,
-    ) -> Result<(), crate::AttemptError>
-    where
-        D: crate::AttemptPromotionDestination,
-    {
-        self.attempt.arena_mut().promote_into(universe, destination)
+    /// Releases any macro-argument scratch frames opened above `macro_depth`.
+    pub fn rollback_scratch_to(&mut self, macro_depth: usize) {
+        while self.scratch.frame_len() > macro_depth {
+            let Some(frame) = self.scratch.active_argument_set() else {
+                break;
+            };
+            self.scratch
+                .release_argument_set(frame)
+                .expect("top scratch macro frame releases in LIFO order");
+        }
     }
 
-    /// Promotes one declared macro-definition root and its schema-owned text
-    /// into the current generation's definition arena.
-    pub fn promote_attempt_definition(
-        &mut self,
-        universe: &mut tex_state::Universe,
-        id: crate::AttemptDefinitionId,
-    ) -> Result<tex_state::DefinitionRef, crate::AttemptError> {
-        self.attempt.arena_mut().promote_definition(universe, id)
+    /// Resets transient execution scratch after a full checkpoint restore.
+    #[doc(hidden)]
+    pub fn reset_execution_scratch(&mut self) {
+        self.scratch = crate::execution_scratch::ExecutionScratch::default();
     }
 
     /// Returns the number of live TeX input levels retained by this command state.
@@ -1144,7 +1124,7 @@ impl CommandState {
             counters.source_branch_entries,
             counters.replay_domain_dispatches,
             counters.durable_domain_dispatches,
-            counters.attempt_domain_dispatches,
+            0,
             counters.macro_body_domain_dispatches,
             counters.macro_argument_branch_entries,
         )
@@ -1247,20 +1227,14 @@ impl CommandState {
     pub fn profile_push_attempt_stored_tokens(
         &mut self,
         words: impl IntoIterator<Item = tex_state::token::TracedTokenWord>,
-        len: usize,
+        _len: usize,
     ) {
-        let list = self
-            .attempt
-            .profile_allocate_token_list(words)
-            .expect("profiling attempt span admits");
-        self.push_attempt_list_level(
-            list,
-            u32::try_from(len).expect("profiling attempt span length fits u32"),
+        self.push_token_level(
+            crate::input::PackedTokenSpanHandle::transient(words),
             crate::input::TokenBehavior::Ordinary,
             crate::input::RetirementBehavior::Pop,
             crate::input::ReplayTrace::Inserted,
-        )
-        .expect("profiling attempt span extent admits");
+        );
     }
 
     /// Returns `(span selections, packed loads, cursor advances, command
@@ -1368,8 +1342,7 @@ impl CommandState {
     /// releases the command processor borrow.
     #[must_use]
     pub fn output_open_context(&self, stores: &tex_state::CommandContext<'_>) -> String {
-        self.input
-            .output_open_context(stores, self.attempt.arena(), &self.scratch)
+        self.input.output_open_context(stores, &self.scratch)
     }
 
     /// Captures the allocation-free live-input coordinate used until a real
@@ -1426,7 +1399,7 @@ impl CommandState {
         stores: &tex_state::CommandContext<'_>,
     ) -> bool {
         self.input
-            .open_context_starts_with_print_ln(stores, self.attempt.arena(), &self.scratch)
+            .open_context_starts_with_print_ln(stores, &self.scratch)
     }
 
     pub(crate) fn output_retiring_source_context(
@@ -1434,12 +1407,8 @@ impl CommandState {
         source: &crate::input::SourceLevel,
         stores: &tex_state::CommandContext<'_>,
     ) -> String {
-        self.input.output_retiring_source_context(
-            source,
-            stores,
-            self.attempt.arena(),
-            &self.scratch,
-        )
+        self.input
+            .output_retiring_source_context(source, stores, &self.scratch)
     }
 
     /// TeX82 §§1026/1028's context after the selected output list ends.
@@ -1450,8 +1419,7 @@ impl CommandState {
     /// exactly as it would after §1026's `end_token_list`.
     #[must_use]
     pub fn output_close_context(&self, stores: &tex_state::CommandContext<'_>) -> String {
-        self.input
-            .output_close_context(stores, self.attempt.arena(), &self.scratch)
+        self.input.output_close_context(stores, &self.scratch)
     }
 
     /// Whether TeX82 §1370's artificial deferred-write input is live.
@@ -2802,7 +2770,7 @@ pub(crate) struct TransientState {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct LiveTokenBuilder {
     pub(crate) identity: u64,
-    pub(crate) tokens: crate::attempt::AttemptTokenBufferId,
+    pub(crate) tokens: Vec<tex_state::token::TracedTokenWord>,
 }
 
 #[cfg(test)]

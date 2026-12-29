@@ -115,7 +115,7 @@ pub(in crate::main_control) fn commit_scalar_assignment(
 
 #[allow(clippy::too_many_arguments)] // applies the complete canonical replay state atomically
 pub(in crate::main_control) fn apply(
-    scanned: &mut PreparedColdCommand,
+    scanned: &mut ColdOperation,
     stores: &mut tex_state::CommandContext<'_>,
     modes: &mut ModeNest,
     next_alignment_identity: &mut u64,
@@ -1133,45 +1133,61 @@ pub(in crate::main_control) fn apply(
         ColdOperation::Toks {
             index,
             tokens,
+            source,
             global,
-            ..
         } => {
-            let new = tokens.as_ref().map(|tokens| tokens.prepared());
+            let durable = match (source.as_ref(), tokens.as_deref()) {
+                (Some(source), _) => Some(source.clone()),
+                (None, Some(words)) => Some(stores.allocate_token_list(words).map_err(|_| {
+                    ExecError::MissingToken {
+                        context: "token register allocation",
+                    }
+                })?),
+                (None, None) => None,
+            };
             let observed = ObservationValue::Tokens(
-                new.map(|new| {
-                    stores
-                        .token_list(new.clone())
-                        .iter()
-                        .map(|word| observed_macro_token(word.semantic_token(), stores))
-                        .collect()
-                })
-                .unwrap_or_default(),
+                durable
+                    .as_ref()
+                    .map(|new| {
+                        stores
+                            .token_list(new.clone())
+                            .iter()
+                            .map(|word| observed_macro_token(word.semantic_token(), stores))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             );
-            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects).toks(
-                *index,
-                tokens.as_mut().map(OperationTokenRoot::take_prepared),
-                observed,
-                *global,
-            );
+            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
+                .toks(*index, durable, observed, *global);
             command.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::TokParam {
             index,
             tokens,
+            source,
             global,
-            ..
         } => {
-            let new = tokens.as_ref().map(|tokens| tokens.prepared());
+            let durable = match (source.as_ref(), tokens.as_deref()) {
+                (Some(source), _) => Some(source.clone()),
+                (None, Some(words)) => Some(stores.allocate_token_list(words).map_err(|_| {
+                    ExecError::MissingToken {
+                        context: "token parameter allocation",
+                    }
+                })?),
+                (None, None) => None,
+            };
             let observed = ObservationValue::Tokens(
-                new.map(|tokens| {
-                    stores
-                        .token_list(tokens.clone())
-                        .iter()
-                        .map(|word| observed_macro_token(word.semantic_token(), stores))
-                        .collect()
-                })
-                .unwrap_or_default(),
+                durable
+                    .as_ref()
+                    .map(|tokens| {
+                        stores
+                            .token_list(tokens.clone())
+                            .iter()
+                            .map(|word| observed_macro_token(word.semantic_token(), stores))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             );
             let key = parameter_mutation_key_for_dialect(
                 command.state.profile().dialect(),
@@ -1179,13 +1195,7 @@ pub(in crate::main_control) fn apply(
                 *index,
             );
             let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
-                .token_parameter(
-                    *index,
-                    tokens.as_mut().map(OperationTokenRoot::take_prepared),
-                    observed,
-                    key,
-                    *global,
-                );
+                .token_parameter(*index, durable, observed, key, *global);
             command.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
@@ -1788,8 +1798,8 @@ pub(in crate::main_control) fn apply(
             // verbatim before the image backend contributes its dictionary.
             let attributes = request
                 .attr
-                .as_ref()
-                .map(|tokens| pdf_graphics_text(tokens.prepared(), stores))
+                .as_deref()
+                .map(|tokens| pdf_graphics_text(tokens, stores))
                 .unwrap_or_default();
             stores
                 .allocate_pdf_external_image(
@@ -1871,7 +1881,7 @@ pub(in crate::main_control) fn apply(
             if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
                 return Err(ExecError::PdfExtensionInDviMode("pdfspacefont"));
             }
-            let name = pdf_graphics_text(tokens.prepared(), stores);
+            let name = pdf_graphics_text(tokens, stores);
             stores.set_pdf_space_font_name(name);
             Ok(ReplayStep::Continue)
         }
@@ -1934,9 +1944,12 @@ pub(in crate::main_control) fn apply(
                     ));
                 return Ok(ReplayStep::Continue);
             }
-            stores.append_pdf_document_fragment(request.kind, request.text.tokens.take_prepared());
-            if let Some(action) = &mut request.open_action {
-                let action = take_admitted_pdf_action(action);
+            let fragment_tokens = stores
+                .allocate_token_list(&request.text.tokens)
+                .map_err(|_| ExecError::PdfObjectCapacity)?;
+            stores.append_pdf_document_fragment(request.kind, fragment_tokens);
+            if let Some(action) = &request.open_action {
+                let action = allocate_pdf_action(stores, action)?;
                 if stores.pdf_catalog_open_action().is_some() {
                     return Err(ExecError::PdfDuplicateOpenAction);
                 }
@@ -1972,8 +1985,8 @@ pub(in crate::main_control) fn apply(
             second,
         } => {
             let first = first
-                .as_ref()
-                .map(|tokens| pdf_graphics_text(tokens.prepared(), stores));
+                .as_deref()
+                .map(|tokens| pdf_graphics_text(tokens, stores));
             match primitive {
                 UnexpandablePrimitive::PdfFontAttr => stores.set_pdf_font_attribute(
                     font.expect("font attribute scanned a font"),
@@ -1991,9 +2004,8 @@ pub(in crate::main_control) fn apply(
                     let glyph = first.expect("glyph mapping scanned a glyph");
                     let unicode = pdf_graphics_text(
                         second
-                            .as_ref()
-                            .expect("glyph mapping scanned a Unicode value")
-                            .prepared(),
+                            .as_deref()
+                            .expect("glyph mapping scanned a Unicode value"),
                         stores,
                     );
                     match parse_glyph_to_unicode(&glyph, &unicode) {
@@ -2121,7 +2133,12 @@ pub(in crate::main_control) fn apply(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::DeferredWrite { stream, tokens } => {
-            let tokens = stores.node_token_list(tokens.prepared());
+            let tokens =
+                stores
+                    .allocate_node_token_list(tokens)
+                    .map_err(|_| ExecError::MissingToken {
+                        context: "deferred write token list",
+                    })?;
             crate::box_runtime::append_whatsit(
                 modes,
                 stores,
@@ -2138,7 +2155,12 @@ pub(in crate::main_control) fn apply(
             deferred: true,
             tokens,
         } => {
-            let tokens = stores.node_token_list(tokens.prepared());
+            let tokens =
+                stores
+                    .allocate_node_token_list(tokens)
+                    .map_err(|_| ExecError::MissingToken {
+                        context: "deferred special token list",
+                    })?;
             crate::box_runtime::append_whatsit(
                 modes,
                 stores,
@@ -2156,7 +2178,7 @@ pub(in crate::main_control) fn apply(
             tokens,
         } => {
             let mut text = String::new();
-            for word in stores.token_list(tokens.prepared().clone()) {
+            for word in tokens {
                 tex_state::token_show::append_token_string_text(
                     &**stores,
                     word.semantic_token(),
@@ -2489,7 +2511,7 @@ pub(in crate::main_control) fn apply(
             // TeX82 §1279's `issue_message` renders the scanned list through
             // `token_show` into one string and then hands it to §1280 or
             // §1283; neither branch formats or routes its own output.
-            let text = message_tokens_text(stores, tokens.prepared().clone());
+            let text = message_tokens_text(stores, tokens);
             if *error {
                 let context = command.state.output_open_context(stores);
                 issue_error_message(stores, command.diagnostic_effects, &text, context)?;
@@ -2546,7 +2568,7 @@ pub(in crate::main_control) fn apply(
             // §1297 prints `token_show(temp_head)` and takes the common
             // `\show` completion path.
             let context = command.state.output_open_context(stores);
-            let text = show_tokens_tokens_text(stores, tokens.prepared().clone());
+            let text = show_tokens_tokens_text(stores, tokens);
             // §1297 opens with §62's `print_nl(">␣")`, whose break is
             // conditional on a selected sink already having an open column.
             // An unconditional newline here left a blank line above the
@@ -2596,8 +2618,8 @@ pub(in crate::main_control) fn apply(
         }
         ColdOperation::ImmediateExtension(extension) => {
             match extension {
-                RootedImmediateExtension::Continue => {}
-                RootedImmediateExtension::PdfExtensionInDviMode(primitive) => {
+                tex_command::ImmediateExtension::Continue => {}
+                tex_command::ImmediateExtension::PdfExtensionInDviMode(primitive) => {
                     let name = match primitive {
                         UnexpandablePrimitive::PdfObject => "pdfobj",
                         UnexpandablePrimitive::PdfXForm => "pdfxform",
@@ -2606,7 +2628,7 @@ pub(in crate::main_control) fn apply(
                     };
                     return Err(ExecError::PdfExtensionInDviMode(name));
                 }
-                RootedImmediateExtension::OpenOut { stream, file_name } => {
+                tex_command::ImmediateExtension::OpenOut { stream, file_name } => {
                     let target = replay_openout_target(file_name.packed());
                     stores.open_output_stream(StreamSlot::new(*stream), target.clone().into());
                     command
@@ -2634,8 +2656,8 @@ pub(in crate::main_control) fn apply(
                         super::support::write_preframed_immediate_text(stores, command, sink, text);
                     }
                 }
-                RootedImmediateExtension::Write { stream, tokens } => {
-                    let text = write_text(tokens.prepared(), stores);
+                tex_command::ImmediateExtension::Write { stream, tokens } => {
+                    let text = write_text(tokens, stores);
                     let bytes = command
                         .state
                         .profile()
@@ -2645,25 +2667,25 @@ pub(in crate::main_control) fn apply(
                         write_immediate_encoded_text(stores, command, sink, text, bytes);
                     }
                 }
-                RootedImmediateExtension::CloseOut { stream } => {
+                tex_command::ImmediateExtension::CloseOut { stream } => {
                     if let Some(stream) = stream.stream_slot() {
                         stores.close_output_stream(stream);
                     }
                 }
-                RootedImmediateExtension::PdfObject(request) => {
-                    if matches!(request, RootedPdfObjectRequest::Reserve) {
+                tex_command::ImmediateExtension::PdfObject(request) => {
+                    if matches!(request, tex_command::PdfObjectRequest::Reserve) {
                         return Err(ExecError::PdfImmediateReservedObject);
                     }
                     apply_pdf_object_request(request, stores, true)?;
                 }
-                RootedImmediateExtension::PdfForm(request) => {
+                tex_command::ImmediateExtension::PdfForm(request) => {
                     let pending = apply_pdf_form_request(request, stores, modes, command, true)?;
                     assert!(
                         pending.is_none(),
                         "immediate form publication is intercepted before generic cold apply"
                     );
                 }
-                RootedImmediateExtension::PdfImage(_) => {
+                tex_command::ImmediateExtension::PdfImage(_) => {
                     unreachable!("immediate image requests are normalized before resolution")
                 }
             }
@@ -3097,7 +3119,12 @@ pub(in crate::main_control) fn apply(
                 command.diagnostic_effects,
                 command.fuel,
             )?;
-            let tokens = stores.node_token_list(tokens.prepared());
+            let tokens =
+                stores
+                    .allocate_node_token_list(tokens)
+                    .map_err(|_| ExecError::MissingToken {
+                        context: "mark token list",
+                    })?;
             crate::vertical::append_vertical_contribution(
                 modes,
                 stores,

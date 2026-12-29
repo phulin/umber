@@ -8,10 +8,10 @@
 use tex_state::env::banks::TokParam;
 use tex_state::interner::Symbol;
 use tex_state::meaning::{Meaning, ResolvedMeaning, UnexpandablePrimitive};
-use tex_state::token::{Catcode, OriginId, Token, TracedTokenWord};
+use tex_state::token::{Catcode, Token, TokenWord, TracedTokenWord};
 
 use crate::scan_toks::ScanToksMode;
-use crate::{AttemptTokenListId, CommandError, CommandProcessor, processor::DeliveryStatus};
+use crate::{CommandError, CommandProcessor, processor::DeliveryStatus};
 
 /// A completed TeX token-register assignment operand.
 ///
@@ -21,7 +21,7 @@ use crate::{AttemptTokenListId, CommandError, CommandProcessor, processor::Deliv
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScannedTokenRegisterAssignment {
     pub index: u16,
-    pub tokens: Option<AttemptTokenListId>,
+    pub tokens: Option<Vec<TokenWord>>,
     pub source: Option<tex_state::TokenListId>,
 }
 
@@ -32,13 +32,13 @@ pub struct ScannedTokenRegisterAssignment {
 /// list is empty, while a newly scanned empty braced list becomes null.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScannedTokenParameterAssignment {
-    pub tokens: Option<AttemptTokenListId>,
+    pub tokens: Option<Vec<TokenWord>>,
     pub source: Option<tex_state::TokenListId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ScannedTokenListRightHandSide {
-    tokens: Option<AttemptTokenListId>,
+    tokens: Option<Vec<TokenWord>>,
     source: Option<tex_state::TokenListId>,
     pointer_present: bool,
 }
@@ -72,7 +72,7 @@ impl CommandProcessor<'_, '_> {
     pub fn scan_token_register_value(
         &mut self,
         owner: Symbol,
-    ) -> Result<(Option<AttemptTokenListId>, Option<tex_state::TokenListId>), CommandError> {
+    ) -> Result<(Option<Vec<TokenWord>>, Option<tex_state::TokenListId>), CommandError> {
         self.scan_optional_equals()?;
         let value = self.scan_token_list_right_hand_side(owner, false)?;
         Ok((value.tokens, value.source))
@@ -198,14 +198,7 @@ impl CommandProcessor<'_, '_> {
                 .replacement_text
             }
         };
-        if self
-            .command
-            .attempt
-            .arena()
-            .token_words(collected)
-            .map_err(crate::scan_toks::attempt_command_error)?
-            .is_empty()
-        {
+        if collected.is_empty() {
             return Ok(ScannedTokenListRightHandSide {
                 tokens: None,
                 source: None,
@@ -214,43 +207,28 @@ impl CommandProcessor<'_, '_> {
         }
         if !enclose_collected {
             return Ok(ScannedTokenListRightHandSide {
-                tokens: Some(collected),
+                tokens: Some(
+                    collected
+                        .into_iter()
+                        .map(TracedTokenWord::token_word)
+                        .collect(),
+                ),
                 source: None,
                 pointer_present: true,
             });
         }
-        let mut tokens = Vec::new();
-        tokens.push(TracedTokenWord::pack(
-            Token::Char {
-                ch: '{',
-                cat: Catcode::BeginGroup,
-            },
-            OriginId::UNKNOWN,
-        ));
-        tokens.extend(
-            self.command
-                .attempt
-                .arena()
-                .token_words(collected)
-                .map_err(crate::scan_toks::attempt_command_error)?
-                .iter()
-                .copied(),
-        );
-        tokens.push(TracedTokenWord::pack(
-            Token::Char {
-                ch: '}',
-                cat: Catcode::EndGroup,
-            },
-            OriginId::UNKNOWN,
-        ));
+        let mut tokens = Vec::with_capacity(collected.len() + 2);
+        tokens.push(TokenWord::pack(Token::Char {
+            ch: '{',
+            cat: Catcode::BeginGroup,
+        }));
+        tokens.extend(collected.into_iter().map(TracedTokenWord::token_word));
+        tokens.push(TokenWord::pack(Token::Char {
+            ch: '}',
+            cat: Catcode::EndGroup,
+        }));
         Ok(ScannedTokenListRightHandSide {
-            tokens: Some(
-                self.command
-                    .attempt
-                    .arena_mut()
-                    .allocate_token_list(tokens)
-                    .map_err(crate::scan_toks::attempt_command_error)?,
-            ),
+            tokens: Some(tokens),
             source: None,
             pointer_present: true,
         })

@@ -1508,9 +1508,9 @@ impl MainControl {
         result
     }
 
-    fn local_glue_pointer_reassigned<T>(
+    fn local_glue_pointer_reassigned(
         context: &CommandContext<'_>,
-        scanned: &ColdOperation<T>,
+        scanned: &ColdOperation,
         skip_pointer_sources: &[GluePointerSource],
         muskip_pointer_sources: &[GluePointerSource],
     ) -> bool {
@@ -1573,9 +1573,9 @@ impl MainControl {
         canonical_source == Some(*source_identity)
     }
 
-    fn etex_redundant_local_glue_assignment<T>(
+    fn etex_redundant_local_glue_assignment(
         context: &CommandContext<'_>,
-        scanned: &ColdOperation<T>,
+        scanned: &ColdOperation,
         skip_pointer_sources: &[GluePointerSource],
         muskip_pointer_sources: &[GluePointerSource],
     ) -> bool {
@@ -1920,11 +1920,7 @@ impl MainControl {
         let root_main_source = (boundary != crate::EngineBoundary::JobStart)
             .then_some(self.root_main_source)
             .flatten();
-        // Aggregate restore has replaced the command/input roots. The
-        // discarded direct operation's scratch coordinates therefore cannot
-        // be resumed against the restored arena; clear that linear owner
-        // before the fresh replay operation begins.
-        self.command.abandon_attempt_after_checkpoint_restore();
+        self.command.reset_execution_scratch();
         // Host capabilities are the monotonic admission registry for this
         // retained run.  They intentionally live outside the checkpoint:
         // restoring the parser/runtime/output roots must not discard inputs
@@ -2311,10 +2307,7 @@ impl MainControl {
     /// admission closes. The rule is stated here once: three drivers
     /// used to spell it out inline, and a rule spelled three times is a rule
     /// two of them can be missing.
-    fn suspend_main_control_parking<T>(
-        &mut self,
-        scanned: &ColdOperation<T>,
-    ) -> MainControlParking {
+    fn suspend_main_control_parking(&mut self, scanned: &ColdOperation) -> MainControlParking {
         let parking = MainControlParking {
             character: match scanned {
                 ColdOperation::Character {
@@ -2543,7 +2536,7 @@ impl MainControl {
     /// `main_loop` entry, so all of them resume at `big_switch`.
     fn apply_host_owned_step(
         &mut self,
-        scanned: &mut PreparedColdCommand,
+        scanned: &mut ColdOperation,
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         tracked_region_is_active: bool,
@@ -2825,7 +2818,7 @@ impl MainControl {
             // host drive starts from the retained full checkpoint (or, for a
             // direct caller, from the ordinary semantic rollback point); no
             // command, scanner, expansion, or caller frame is parked here.
-            let mut operation_mark = self.begin_direct_operation(stores, None);
+            let mut operation_mark = self.begin_direct_operation(stores);
             let mut diagnostic_effects = DiagnosticEffects::new();
             self.restore_first_recoverable_after_retry(&mut diagnostic_effects);
             // A cascading §1026 page break can become ready while the prior
@@ -3735,7 +3728,7 @@ impl MainControl {
         let mut command_episode = CommandEpisode::default();
         let mut cold_operation = ColdOperationSlot::default();
         let mut host_preparation = OperationPreparation::new();
-        let operation_mark = self.begin_direct_operation(stores, None);
+        let operation_mark = self.begin_direct_operation(stores);
         let mut diagnostic_effects = DiagnosticEffects::new();
         self.restore_first_recoverable_after_retry(&mut diagnostic_effects);
         if !host_preparation.has_delivery() {
@@ -6481,9 +6474,9 @@ impl MainControl {
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, TypedOperationError> {
         let immediate_pdf_retry = match frame.unavailable_mut(cold) {
-            ColdOperation::ImmediateExtension(RootedImmediateExtension::PdfExtensionInDviMode(
-                primitive,
-            )) => Some(*primitive),
+            ColdOperation::ImmediateExtension(
+                tex_command::ImmediateExtension::PdfExtensionInDviMode(primitive),
+            ) => Some(*primitive),
             _ => None,
         };
         if let Some(primitive) = immediate_pdf_retry {
@@ -6514,7 +6507,7 @@ impl MainControl {
     fn prepare_cold_execution_episode<'operation>(
         &mut self,
         stores: &mut Universe,
-        operation: &'operation mut PreparedColdCommand,
+        operation: &'operation mut ColdOperation,
         output_start: OperationOutputStart,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ColdExecutionEpisode<'operation>, TypedOperationError> {
@@ -6543,47 +6536,42 @@ impl MainControl {
             }
             _ => None,
         };
-        let mut alignment_roots = completed_preamble
-            .as_ref()
-            .map(|(_, preamble)| {
-                let mut roots = Vec::with_capacity(preamble.columns.len() * 2);
-                for templates in &preamble.columns {
-                    roots.extend(templates.u_template.map(OperationTokenRoot::attempt));
-                    roots.push(OperationTokenRoot::attempt(templates.v_template));
-                }
-                roots
-            })
-            .unwrap_or_default();
-        if prepare_cold_operation(operation, &mut self.command, stores, &mut alignment_roots)
-            .is_err()
-        {
-            return Err(TypedOperationError::Preparation(ExecError::MissingToken {
-                context: "cold operation root preparation",
-            }));
-        }
-        let alignment_preamble = completed_preamble.map(|(alignment, preamble)| {
-            let mut promoted = alignment_roots
-                .into_iter()
-                .map(|mut root| root.take_prepared());
-            let columns = preamble
-                .columns
-                .iter()
-                .map(|templates| PreparedAlignmentCellTemplates {
-                    u_template: templates
+        let alignment_preamble = completed_preamble
+            .map(|(alignment, preamble)| -> Result<_, TypedOperationError> {
+                let mut columns = Vec::with_capacity(preamble.columns.len());
+                for templates in preamble.columns {
+                    let u_template = templates
                         .u_template
-                        .map(|_| promoted.next().expect("promoted u-template")),
-                    v_template: promoted.next().expect("promoted v-template"),
+                        .as_deref()
+                        .map(|words| stores.allocate_token_list(words))
+                        .transpose()
+                        .map_err(|_| {
+                            TypedOperationError::Preparation(ExecError::MissingToken {
+                                context: "alignment u-template allocation",
+                            })
+                        })?;
+                    let v_template =
+                        stores
+                            .allocate_token_list(&templates.v_template)
+                            .map_err(|_| {
+                                TypedOperationError::Preparation(ExecError::MissingToken {
+                                    context: "alignment v-template allocation",
+                                })
+                            })?;
+                    columns.push(PreparedAlignmentCellTemplates {
+                        u_template,
+                        v_template,
+                    });
+                }
+                Ok(PreparedAlignmentPreamble {
+                    alignment,
+                    columns,
+                    tabskips: preamble.tabskips,
+                    default_tabskip: preamble.default_tabskip,
+                    repeat_start: preamble.repeat_start,
                 })
-                .collect();
-            debug_assert!(promoted.next().is_none());
-            PreparedAlignmentPreamble {
-                alignment,
-                columns,
-                tabskips: preamble.tabskips,
-                default_tabskip: preamble.default_tabskip,
-                repeat_start: preamble.repeat_start,
-            }
-        });
+            })
+            .transpose()?;
         #[cfg(feature = "profiling")]
         tex_state::measurement::record_hot_core_materialization(
             tex_state::measurement::HotCoreMaterialization::PreparedOperation,
@@ -6604,7 +6592,7 @@ impl MainControl {
         context: &mut CommandContext<'_>,
         host_preparation: &mut OperationPreparation,
         diagnostic_effects: &mut DiagnosticEffects,
-        operation: &mut PreparedColdCommand,
+        operation: &mut ColdOperation,
     ) -> HotApplyAdmission {
         let scalar_assignment = operation.is_admitted_scalar_assignment();
         let settles = operation.settles_in_admission();
@@ -7062,7 +7050,7 @@ impl MainControl {
         };
         let (mut result, mut post_apply_facts, redundant_glue, effect) = if matches!(
             &*operation,
-            ColdOperation::ImmediateExtension(RootedImmediateExtension::PdfForm(_))
+            ColdOperation::ImmediateExtension(tex_command::ImmediateExtension::PdfForm(_))
         ) {
             // Immediate form creation crosses back to the aggregate Universe;
             // only this uncommon host boundary publishes outside the resident
@@ -7079,10 +7067,10 @@ impl MainControl {
                         })?;
                 let context = &mut admitted_context;
                 let effect = applied_effect_observation(&*operation, context);
-                let request = match &mut *operation {
-                    ColdOperation::ImmediateExtension(RootedImmediateExtension::PdfForm(
-                        request,
-                    )) => request,
+                let request = match &*operation {
+                    ColdOperation::ImmediateExtension(
+                        tex_command::ImmediateExtension::PdfForm(request),
+                    ) => request,
                     _ => unreachable!("immediate-form discriminant remains resident"),
                 };
                 let form =

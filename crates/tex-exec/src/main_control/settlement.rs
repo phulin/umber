@@ -34,7 +34,7 @@ pub(super) struct DirectFailureContext {
 pub(super) struct DirectOperationMark {
     pub(super) state: tex_state::StateOperation,
     pub(super) mode: crate::mode::ModeJournalCursor,
-    pub(super) attempt: tex_command::CommandAttemptOperation,
+    pub(super) scratch_macro_depth: usize,
     pub(super) active_box_len: usize,
 }
 
@@ -379,17 +379,13 @@ impl MainControl {
         self.advance_telemetry.commits += 1;
     }
 
-    pub(super) fn begin_direct_operation(
-        &mut self,
-        stores: &mut Universe,
-        attempt: Option<tex_command::CommandAttemptOperation>,
-    ) -> DirectOperationMark {
+    pub(super) fn begin_direct_operation(&mut self, stores: &mut Universe) -> DirectOperationMark {
         DirectOperationMark {
             state: stores
                 .begin_state_operation()
                 .expect("live generation has a state operation journal"),
             mode: self.modes.begin_journal(),
-            attempt: attempt.unwrap_or_else(|| self.command.begin_attempt_operation()),
+            scratch_macro_depth: self.command.scratch_macro_depth(),
             active_box_len: self.boxes.active_boxes.len(),
         }
     }
@@ -407,9 +403,7 @@ impl MainControl {
         self.modes
             .roll_journal(&mut mark.mode)
             .expect("direct operation owns the top mode journal frame");
-        self.command
-            .roll_attempt_operation(&mark.attempt)
-            .expect("committed operation owns a valid command-attempt scope");
+        mark.scratch_macro_depth = self.command.scratch_macro_depth();
         mark.active_box_len = self.boxes.active_boxes.len();
     }
 
@@ -420,21 +414,13 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
     ) {
         self.promote_first_recoverable(stores, diagnostic_effects);
-        let DirectOperationMark {
-            state,
-            mode,
-            attempt,
-            ..
-        } = mark;
+        let DirectOperationMark { state, mode, .. } = mark;
         stores
             .commit_state_operation(state)
             .expect("direct operation owns the active state operation");
         self.modes
             .commit_journal(mode)
             .expect("direct operation owns the top mode journal frame");
-        self.command
-            .commit_attempt_operation(attempt)
-            .expect("committed operation owns a valid command-attempt scope");
     }
 
     /// Finishes a failed prepared-resource preflight while the operation
@@ -506,9 +492,7 @@ impl MainControl {
         // owners until its own fallible completion has succeeded, hence a
         // rollback never needs to recreate an entry below this cursor.
         self.boxes.active_boxes.truncate(mark.active_box_len);
-        self.command
-            .rollback_attempt_operation(mark.attempt)
-            .expect("rollback owns valid command-attempt coordinates");
+        self.command.rollback_scratch_to(mark.scratch_macro_depth);
     }
 
     /// Closes the observed receipt before committing a direct operation that

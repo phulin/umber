@@ -412,7 +412,7 @@ pub(in crate::main_control) fn scan(
                 cold,
                 ColdOperation::Toks {
                     index: assignment.index,
-                    tokens: assignment.tokens.map(Into::into),
+                    tokens: assignment.tokens,
                     source: assignment.source,
                     global,
                 }
@@ -429,7 +429,7 @@ pub(in crate::main_control) fn scan(
                 cold,
                 ColdOperation::Toks {
                     index,
-                    tokens: tokens.map(Into::into),
+                    tokens,
                     source,
                     global,
                 }
@@ -483,7 +483,7 @@ pub(in crate::main_control) fn scan(
                 cold,
                 ColdOperation::TokParam {
                     index,
-                    tokens: tokens.tokens.map(Into::into),
+                    tokens: tokens.tokens,
                     source: tokens.source,
                     global,
                 }
@@ -591,10 +591,7 @@ pub(in crate::main_control) fn scan(
             complete_cold_scan!(
                 cold,
                 ColdOperation::PdfXImage {
-                    request: processor
-                        .scan_pdf_image_request()
-                        .map_err(command_error)?
-                        .into(),
+                    request: processor.scan_pdf_image_request().map_err(command_error)?,
                     // This placeholder is replaced after the processor borrow;
                     // it can never reach application.
                     resource: PdfImageResource::Unavailable,
@@ -644,8 +641,7 @@ pub(in crate::main_control) fn scan(
                     processor
                         .scan_balanced_text(true)
                         .map_err(command_error)?
-                        .tokens
-                        .into(),
+                        .tokens,
                 )
             )
         }
@@ -662,10 +658,7 @@ pub(in crate::main_control) fn scan(
             complete_cold_scan!(
                 cold,
                 ColdOperation::PdfObject(
-                    processor
-                        .scan_pdf_object_request()
-                        .map_err(command_error)?
-                        .into(),
+                    processor.scan_pdf_object_request().map_err(command_error)?,
                 )
             )
         }
@@ -709,8 +702,7 @@ pub(in crate::main_control) fn scan(
                 ColdOperation::PdfForm(
                     processor
                         .scan_pdf_form_request(primitive)
-                        .map_err(command_error)?
-                        .into(),
+                        .map_err(command_error)?,
                 )
             )
         }
@@ -725,8 +717,7 @@ pub(in crate::main_control) fn scan(
             ColdOperation::PdfDocumentFragment(
                 processor
                     .scan_pdf_document_fragment_request(primitive)
-                    .map_err(command_error)?
-                    .into(),
+                    .map_err(command_error)?,
             )
         ),
         Meaning::UnexpandablePrimitive(
@@ -769,8 +760,7 @@ pub(in crate::main_control) fn scan(
                     processor
                         .scan_pdf_graphics_request(primitive)
                         .map_err(command_error)?
-                        .expect("graphics primitive has a typed request")
-                        .into(),
+                        .expect("graphics primitive has a typed request"),
                 )
             )
         }
@@ -836,8 +826,7 @@ pub(in crate::main_control) fn scan(
                 ColdOperation::PdfNavigation(
                     processor
                         .scan_pdf_navigation_request(primitive)
-                        .map_err(command_error)?
-                        .into(),
+                        .map_err(command_error)?,
                 )
             )
         }
@@ -907,8 +896,8 @@ pub(in crate::main_control) fn scan(
                 ColdOperation::PdfFontAction {
                     primitive,
                     font: scanned.font,
-                    first: scanned.first.map(Into::into),
-                    second: scanned.second.map(Into::into),
+                    first: scanned.first,
+                    second: scanned.second,
                 }
             )
         }
@@ -921,13 +910,7 @@ pub(in crate::main_control) fn scan(
                 .scan_balanced_text(false)
                 .map_err(command_error)?
                 .tokens;
-            complete_cold_scan!(
-                cold,
-                ColdOperation::DeferredWrite {
-                    stream,
-                    tokens: tokens.into(),
-                }
-            )
+            complete_cold_scan!(cold, ColdOperation::DeferredWrite { stream, tokens })
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Special) => {
             let (deferred, text) = processor.scan_special().map_err(command_error)?;
@@ -935,7 +918,7 @@ pub(in crate::main_control) fn scan(
                 cold,
                 ColdOperation::DeferredSpecial {
                     deferred,
-                    tokens: text.tokens.into(),
+                    tokens: text.tokens,
                 }
             )
         }
@@ -1121,7 +1104,7 @@ pub(in crate::main_control) fn scan(
             complete_cold_scan!(
                 cold,
                 ColdOperation::Message {
-                    tokens: tokens.tokens.into(),
+                    tokens: tokens.tokens,
                     error: primitive == UnexpandablePrimitive::ErrMessage,
                 }
             )
@@ -1139,7 +1122,7 @@ pub(in crate::main_control) fn scan(
             complete_cold_scan!(
                 cold,
                 ColdOperation::ShowTokens {
-                    tokens: text.tokens.into(),
+                    tokens: text.tokens,
                 }
             )
         }
@@ -1191,12 +1174,12 @@ pub(in crate::main_control) fn scan(
                 complete_cold_scan!(
                     cold,
                     ColdOperation::PdfXImage {
-                        request: request.into(),
+                        request,
                         resource: PdfImageResource::Unavailable,
                     }
                 )
             } else {
-                complete_cold_scan!(cold, ColdOperation::ImmediateExtension(extension.into()))
+                complete_cold_scan!(cold, ColdOperation::ImmediateExtension(extension))
             }
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::HRule)
@@ -1508,8 +1491,7 @@ pub(in crate::main_control) fn scan(
                     tokens: processor
                         .scan_balanced_text(true)
                         .map_err(command_error)?
-                        .tokens
-                        .into(),
+                        .tokens,
                 }
             )
         }

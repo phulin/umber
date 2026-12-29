@@ -259,7 +259,6 @@ pub(super) fn install_chain(universe: &mut Universe) -> ChainSymbols {
     let mut capabilities = CommandHostCapabilities::default();
     let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
     let mut fuel = CommandFuelLedger::default();
-    let operation = command.begin_attempt_operation();
     let mut context = universe
         .command_context()
         .expect("chain definition context");
@@ -300,9 +299,6 @@ pub(super) fn install_chain(universe: &mut Universe) -> ChainSymbols {
         scanned_definitions.push((target, scanned.definition, expected));
     }
     drop(processor);
-    command
-        .commit_attempt_operation(operation)
-        .expect("parameterized chain definition commit");
     for (target, definition, expected) in scanned_definitions {
         assert_definition_words(&context, definition, &[Token::Param(1)], &expected);
         context
