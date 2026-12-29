@@ -766,7 +766,8 @@ struct CommandMachine<'a, 'provider> {
     capabilities: &'a mut CommandHostCapabilities,
     resource_provider: Option<&'provider mut dyn ResourceProvider>,
     declined_resource_attempt: &'a mut Option<ResourceNeed>,
-    host_facts: CommandMachineHostFacts<'a>,
+    pdf_ignore_depth: Option<tex_state::PrimitiveHandle>,
+    telemetry: &'a mut crate::EpisodeTelemetry,
     observations: &'a mut ObservationSlot,
     assignment_receipts: Option<&'a mut Vec<MutationRecord>>,
     diagnostic_effects: &'a mut DiagnosticEffects,
@@ -783,81 +784,29 @@ struct CommandMachine<'a, 'provider> {
     output_routine_active: bool,
 }
 
-enum CommandMachineHostFacts<'a> {
-    Live(ExecutorHostFacts<'a>),
-    /// Semantic application can perform source-only command operations while
-    /// mutating the mode nest. A nested expansion explicitly lends that nest
-    /// through `with_processor_for_modes`, so no stale projection is cached.
-    Detached {
-        pdf_ignore_depth: Option<tex_state::PrimitiveHandle>,
-        telemetry: &'a mut crate::EpisodeTelemetry,
-    },
-    /// Hot semantic application cannot scan or expand. Keeping that boundary
-    /// explicit lets it borrow the mode nest mutably without manufacturing a
-    /// stale projection merely to fill an unused provider.
-    Forbidden,
-}
-
-impl tex_command::CommandHostFacts for CommandMachineHostFacts<'_> {
-    fn conditional_state(&mut self) -> tex_command::ConditionalState {
-        match self {
-            Self::Live(facts) => tex_command::CommandHostFacts::conditional_state(facts),
-            Self::Detached { .. } => {
-                panic!("nested expansion must lend its live mode facts")
-            }
-            Self::Forbidden => panic!("semantic application cannot query command host facts"),
+macro_rules! command_machine {
+    ($self:expr, $diagnostic_effects:expr, $resource_provider:expr, $assignment_receipts:expr) => {
+        CommandMachine {
+            state: &mut $self.command,
+            fuel: $self.fuel.fuel_mut(),
+            capabilities: &mut $self.capabilities,
+            resource_provider: $resource_provider,
+            declined_resource_attempt: &mut $self.declined_resource_attempt,
+            pdf_ignore_depth: $self.pdf_ignore_depth,
+            telemetry: &mut $self.episode_telemetry,
+            observations: &mut $self.operation_observations,
+            assignment_receipts: $assignment_receipts,
+            diagnostic_effects: $diagnostic_effects,
+            shown_mode: &mut $self.shown_mode,
+            initex: $self.initex,
+            emit_dvi_override: $self.emit_dvi_override,
+            immediate_prints: &mut $self.immediate_prints,
+            prepared_shipout: &mut $self.prepared_shipout,
+            pending_show_completion: None,
+            pending_outer_page_build_context: None,
+            output_routine_active: $self.boxes.output_routine_active,
         }
-    }
-
-    fn space_factor(&mut self) -> Option<i32> {
-        match self {
-            Self::Live(facts) => tex_command::CommandHostFacts::space_factor(facts),
-            Self::Detached { .. } => {
-                panic!("nested expansion must lend its live mode facts")
-            }
-            Self::Forbidden => panic!("semantic application cannot query command host facts"),
-        }
-    }
-
-    fn prev_depth(&mut self, state: &CommandContext<'_>) -> Option<Scaled> {
-        match self {
-            Self::Live(facts) => tex_command::CommandHostFacts::prev_depth(facts, state),
-            Self::Detached { .. } => {
-                panic!("nested expansion must lend its live mode facts")
-            }
-            Self::Forbidden => panic!("semantic application cannot query command host facts"),
-        }
-    }
-
-    fn prev_graf(&mut self) -> Option<i32> {
-        match self {
-            Self::Live(facts) => tex_command::CommandHostFacts::prev_graf(facts),
-            Self::Detached { .. } => {
-                panic!("nested expansion must lend its live mode facts")
-            }
-            Self::Forbidden => panic!("semantic application cannot query command host facts"),
-        }
-    }
-
-    fn last_node(&mut self, state: &CommandContext<'_>) -> Option<tex_command::LastNodeItem> {
-        match self {
-            Self::Live(facts) => tex_command::CommandHostFacts::last_node(facts, state),
-            Self::Detached { .. } => {
-                panic!("nested expansion must lend its live mode facts")
-            }
-            Self::Forbidden => panic!("semantic application cannot query command host facts"),
-        }
-    }
-
-    fn last_node_type(&mut self, state: &CommandContext<'_>) -> i32 {
-        match self {
-            Self::Live(facts) => tex_command::CommandHostFacts::last_node_type(facts, state),
-            Self::Detached { .. } => {
-                panic!("nested expansion must lend its live mode facts")
-            }
-            Self::Forbidden => panic!("semantic application cannot query command host facts"),
-        }
-    }
+    };
 }
 
 struct PendingShowCompletion {
@@ -899,79 +848,21 @@ impl CommandMachine<'_, '_> {
         modes: &ModeNest,
         use_processor: impl FnOnce(&mut CommandProcessor<'_, '_>) -> R,
     ) -> R {
-        let Self {
-            state,
-            fuel,
-            capabilities,
-            resource_provider,
-            declined_resource_attempt,
-            host_facts,
-            observations,
-            diagnostic_effects,
-            output_routine_active,
-            ..
-        } = self;
-        match host_facts {
-            CommandMachineHostFacts::Live(facts) => {
-                let observer = observations
-                    .as_mut()
-                    .map(|buffer| buffer as &mut dyn CommandObserver);
-                let host = match resource_provider.as_deref_mut() {
-                    Some(provider) => CommandHostContext::with_facts_and_resource_provider(
-                        capabilities,
-                        facts,
-                        provider,
-                        declined_resource_attempt,
-                    ),
-                    None => CommandHostContext::with_facts(capabilities, facts),
-                };
-                let mut processor = open_command_processor(
-                    state,
-                    context,
-                    host,
-                    fuel,
-                    observer,
-                    diagnostic_effects,
-                );
-                processor.set_output_routine_active(*output_routine_active);
-                use_processor(&mut processor)
-            }
-            CommandMachineHostFacts::Detached {
-                pdf_ignore_depth,
-                telemetry,
-            } => {
-                let observer = observations
-                    .as_mut()
-                    .map(|buffer| buffer as &mut dyn CommandObserver);
-                let mut facts = ExecutorHostFacts {
-                    modes,
-                    pdf_ignore_depth: *pdf_ignore_depth,
-                    telemetry,
-                };
-                let host = match resource_provider.as_deref_mut() {
-                    Some(provider) => CommandHostContext::with_facts_and_resource_provider(
-                        capabilities,
-                        &mut facts,
-                        provider,
-                        declined_resource_attempt,
-                    ),
-                    None => CommandHostContext::with_facts(capabilities, &mut facts),
-                };
-                let mut processor = open_command_processor(
-                    state,
-                    context,
-                    host,
-                    fuel,
-                    observer,
-                    diagnostic_effects,
-                );
-                processor.set_output_routine_active(*output_routine_active);
-                use_processor(&mut processor)
-            }
-            CommandMachineHostFacts::Forbidden => {
-                panic!("hot semantic application cannot construct a processor")
-            }
-        }
+        with_modes_processor(
+            self.state,
+            self.fuel,
+            self.capabilities,
+            &mut self.resource_provider,
+            self.declined_resource_attempt,
+            self.pdf_ignore_depth,
+            self.telemetry,
+            self.observations,
+            self.diagnostic_effects,
+            self.output_routine_active,
+            context,
+            modes,
+            use_processor,
+        )
     }
 
     fn with_processor_for_modes_and_diagnostics<R>(
@@ -981,78 +872,21 @@ impl CommandMachine<'_, '_> {
         diagnostic_effects: &mut DiagnosticEffects,
         use_processor: impl FnOnce(&mut CommandProcessor<'_, '_>) -> R,
     ) -> R {
-        let Self {
-            state,
-            fuel,
-            capabilities,
-            resource_provider,
-            declined_resource_attempt,
-            host_facts,
-            observations,
-            output_routine_active,
-            ..
-        } = self;
-        match host_facts {
-            CommandMachineHostFacts::Live(facts) => {
-                let observer = observations
-                    .as_mut()
-                    .map(|buffer| buffer as &mut dyn CommandObserver);
-                let host = match resource_provider.as_deref_mut() {
-                    Some(provider) => CommandHostContext::with_facts_and_resource_provider(
-                        capabilities,
-                        facts,
-                        provider,
-                        declined_resource_attempt,
-                    ),
-                    None => CommandHostContext::with_facts(capabilities, facts),
-                };
-                let mut processor = open_command_processor(
-                    state,
-                    context,
-                    host,
-                    fuel,
-                    observer,
-                    diagnostic_effects,
-                );
-                processor.set_output_routine_active(*output_routine_active);
-                use_processor(&mut processor)
-            }
-            CommandMachineHostFacts::Detached {
-                pdf_ignore_depth,
-                telemetry,
-            } => {
-                let observer = observations
-                    .as_mut()
-                    .map(|buffer| buffer as &mut dyn CommandObserver);
-                let mut facts = ExecutorHostFacts {
-                    modes,
-                    pdf_ignore_depth: *pdf_ignore_depth,
-                    telemetry,
-                };
-                let host = match resource_provider.as_deref_mut() {
-                    Some(provider) => CommandHostContext::with_facts_and_resource_provider(
-                        capabilities,
-                        &mut facts,
-                        provider,
-                        declined_resource_attempt,
-                    ),
-                    None => CommandHostContext::with_facts(capabilities, &mut facts),
-                };
-                let mut processor = open_command_processor(
-                    state,
-                    context,
-                    host,
-                    fuel,
-                    observer,
-                    diagnostic_effects,
-                );
-                processor.set_output_routine_active(*output_routine_active);
-                use_processor(&mut processor)
-            }
-            CommandMachineHostFacts::Forbidden => {
-                panic!("hot semantic application cannot construct a processor")
-            }
-        }
+        with_modes_processor(
+            self.state,
+            self.fuel,
+            self.capabilities,
+            &mut self.resource_provider,
+            self.declined_resource_attempt,
+            self.pdf_ignore_depth,
+            self.telemetry,
+            self.observations,
+            diagnostic_effects,
+            self.output_routine_active,
+            context,
+            modes,
+            use_processor,
+        )
     }
 
     fn publish_named_token_list_pushes(&mut self, context: &mut tex_state::CommandContext<'_>) {
@@ -1080,19 +914,10 @@ impl CommandMachine<'_, '_> {
             .observations
             .as_mut()
             .map(|buffer| buffer as &mut dyn CommandObserver);
-        let host = match self.resource_provider.as_deref_mut() {
-            Some(provider) => CommandHostContext::with_facts_and_resource_provider(
-                self.capabilities,
-                &mut self.host_facts,
-                provider,
-                self.declined_resource_attempt,
-            ),
-            None => CommandHostContext::with_facts(self.capabilities, &mut self.host_facts),
-        };
         let mut processor = open_command_processor(
             self.state,
             context,
-            host,
+            CommandHostContext::new(self.capabilities),
             self.fuel,
             observer,
             self.diagnostic_effects,
@@ -1147,6 +972,45 @@ impl CommandMachine<'_, '_> {
     const fn observes_mutations(&self) -> bool {
         self.assignment_receipts.is_some() || self.observations.is_some()
     }
+}
+
+#[allow(clippy::too_many_arguments)] // borrows disjoint MainControl owners for a nested expansion
+fn with_modes_processor<R>(
+    state: &mut CommandState,
+    fuel: &mut tex_command::CommandFuel,
+    capabilities: &mut CommandHostCapabilities,
+    resource_provider: &mut Option<&mut dyn ResourceProvider>,
+    declined_resource_attempt: &mut Option<ResourceNeed>,
+    pdf_ignore_depth: Option<tex_state::PrimitiveHandle>,
+    telemetry: &mut crate::EpisodeTelemetry,
+    observations: &mut ObservationSlot,
+    diagnostic_effects: &mut DiagnosticEffects,
+    output_routine_active: bool,
+    context: &mut tex_state::CommandContext<'_>,
+    modes: &ModeNest,
+    use_processor: impl FnOnce(&mut CommandProcessor<'_, '_>) -> R,
+) -> R {
+    let observer = observations
+        .as_mut()
+        .map(|buffer| buffer as &mut dyn CommandObserver);
+    let mut facts = ExecutorHostFacts {
+        modes,
+        pdf_ignore_depth,
+        telemetry,
+    };
+    let host = match resource_provider.as_deref_mut() {
+        Some(provider) => CommandHostContext::with_facts_and_resource_provider(
+            capabilities,
+            &mut facts,
+            provider,
+            declined_resource_attempt,
+        ),
+        None => CommandHostContext::with_facts(capabilities, &mut facts),
+    };
+    let mut processor =
+        open_command_processor(state, context, host, fuel, observer, diagnostic_effects);
+    processor.set_output_routine_active(output_routine_active);
+    use_processor(&mut processor)
 }
 
 fn command_processor<'episode, 'admission>(
@@ -2262,41 +2126,55 @@ impl MainControl {
     /// own processor rather than being handed one. A caller that must keep
     /// another of main control's fields borrowed at the same time builds the
     /// bundle from those fields directly instead.
-    fn command_machine<'operation>(
-        &'operation mut self,
-        diagnostic_effects: &'operation mut DiagnosticEffects,
-    ) -> CommandMachine<'operation, 'operation> {
-        self.command_machine_with_resource_provider(diagnostic_effects, None)
+    fn with_live_processor<R>(
+        &mut self,
+        context: &mut CommandContext<'_>,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+        use_processor: impl FnOnce(&mut CommandProcessor<'_, '_>) -> R,
+    ) -> R {
+        with_modes_processor(
+            &mut self.command,
+            self.fuel.fuel_mut(),
+            &mut self.capabilities,
+            resource_provider,
+            &mut self.declined_resource_attempt,
+            self.pdf_ignore_depth,
+            &mut self.episode_telemetry,
+            &mut self.operation_observations,
+            diagnostic_effects,
+            self.boxes.output_routine_active,
+            context,
+            &self.modes,
+            use_processor,
+        )
     }
 
-    fn command_machine_with_resource_provider<'operation, 'provider>(
-        &'operation mut self,
-        diagnostic_effects: &'operation mut DiagnosticEffects,
-        resource_provider: Option<&'provider mut dyn ResourceProvider>,
-    ) -> CommandMachine<'operation, 'provider> {
-        CommandMachine {
-            state: &mut self.command,
-            fuel: self.fuel.fuel_mut(),
-            capabilities: &mut self.capabilities,
-            resource_provider,
-            declined_resource_attempt: &mut self.declined_resource_attempt,
-            host_facts: CommandMachineHostFacts::Live(ExecutorHostFacts {
-                modes: &self.modes,
-                pdf_ignore_depth: self.pdf_ignore_depth,
-                telemetry: &mut self.episode_telemetry,
-            }),
-            observations: &mut self.operation_observations,
-            assignment_receipts: None,
-            diagnostic_effects,
-            shown_mode: &mut self.shown_mode,
-            initex: self.initex,
-            emit_dvi_override: self.emit_dvi_override,
-            immediate_prints: &mut self.immediate_prints,
-            prepared_shipout: &mut self.prepared_shipout,
-            pending_show_completion: None,
-            pending_outer_page_build_context: None,
-            output_routine_active: self.boxes.output_routine_active,
+    pub(super) fn schedule_aftergroup_tokens(
+        &mut self,
+        context: &mut CommandContext<'_>,
+        diagnostic_effects: &mut DiagnosticEffects,
+        tokens: Vec<tex_state::token::TracedTokenWord>,
+    ) -> Result<(), ExecError> {
+        if tokens.is_empty() {
+            return Ok(());
         }
+        let observer = self
+            .operation_observations
+            .as_mut()
+            .map(|buffer| buffer as &mut dyn CommandObserver);
+        let mut processor = open_command_processor(
+            &mut self.command,
+            context,
+            CommandHostContext::new(&mut self.capabilities),
+            self.fuel.fuel_mut(),
+            observer,
+            diagnostic_effects,
+        );
+        processor.set_output_routine_active(self.boxes.output_routine_active);
+        processor
+            .back_input_aftergroup_tokens(tokens)
+            .map_err(command_error)
     }
 
     /// Takes TeX82 §1030's parking decision for the step just scanned, and
@@ -4156,29 +4034,7 @@ impl MainControl {
                     stores
                         .world_mut()
                         .publish_diagnostic_effects_preserving(diagnostic_effects);
-                    let mut command = CommandMachine {
-                        state: &mut self.command,
-                        fuel: self.fuel.fuel_mut(),
-                        capabilities: &mut self.capabilities,
-                        resource_provider: None,
-                        declined_resource_attempt: &mut self.declined_resource_attempt,
-                        host_facts: CommandMachineHostFacts::Live(ExecutorHostFacts {
-                            modes: &self.modes,
-                            pdf_ignore_depth: self.pdf_ignore_depth,
-                            telemetry: &mut self.episode_telemetry,
-                        }),
-                        observations: &mut self.operation_observations,
-                        assignment_receipts: None,
-                        diagnostic_effects,
-                        shown_mode: &mut self.shown_mode,
-                        initex: self.initex,
-                        emit_dvi_override: self.emit_dvi_override,
-                        immediate_prints: &mut self.immediate_prints,
-                        prepared_shipout: &mut self.prepared_shipout,
-                        pending_show_completion: None,
-                        pending_outer_page_build_context: None,
-                        output_routine_active: self.boxes.output_routine_active,
-                    };
+                    let mut command = command_machine!(self, diagnostic_effects, None, None);
                     let publication = shipout_replay_box(page, stores, &mut command, &self.modes)?;
                     drop(command);
                     if let Some(receipt) = publication.and_then(|publication| publication.dvi) {
@@ -5001,21 +4857,23 @@ impl MainControl {
         let mut context = stores
             .command_context()
             .expect("display-end scan requires a live generation");
-        let provider = resource_provider.take();
-        let mut machine = self.command_machine_with_resource_provider(diagnostic_effects, provider);
-        let mut processor = machine.processor(&mut context);
-        prepare_command_trace(&mut processor, mode, shown_mode);
-        let paired = processor
-            .scan_display_end_math_shift()
-            .map_err(command_error)?;
-        let command_trace_printed = processor.command_trace_printed();
-        drop(processor);
+        let (paired, command_trace_printed) = self.with_live_processor(
+            &mut context,
+            diagnostic_effects,
+            resource_provider,
+            |processor| {
+                prepare_command_trace(processor, mode, shown_mode);
+                let paired = processor
+                    .scan_display_end_math_shift()
+                    .map_err(command_error);
+                let command_trace_printed = processor.command_trace_printed();
+                (paired, command_trace_printed)
+            },
+        );
+        let paired = paired?;
         if command_trace_printed {
-            *machine.shown_mode = Some(mode);
+            self.shown_mode = Some(mode);
         }
-        let provider = machine.resource_provider.take();
-        drop(machine);
-        *resource_provider = provider;
         drop(context);
         Ok(paired)
     }
@@ -5192,11 +5050,7 @@ impl MainControl {
             context: "math shift group",
         })?;
         self.active_math_shifts.pop();
-        schedule_aftergroup(
-            &mut self.command_machine(diagnostic_effects),
-            &mut context,
-            aftergroup,
-        )?;
+        self.schedule_aftergroup_tokens(&mut context, diagnostic_effects, aftergroup)?;
         Ok(())
     }
 
@@ -5267,11 +5121,7 @@ impl MainControl {
             context: "equation number group",
         })?;
         self.active_math_shifts.pop();
-        schedule_aftergroup(
-            &mut self.command_machine(diagnostic_effects),
-            &mut context,
-            aftergroup,
-        )?;
+        self.schedule_aftergroup_tokens(&mut context, diagnostic_effects, aftergroup)?;
         Ok((eq.display.list(), finished))
     }
 
@@ -5326,11 +5176,7 @@ impl MainControl {
             context: "display alignment group",
         })?;
         self.active_math_shifts.pop();
-        schedule_aftergroup(
-            &mut self.command_machine(diagnostic_effects),
-            &mut context,
-            aftergroup,
-        )?;
+        self.schedule_aftergroup_tokens(&mut context, diagnostic_effects, aftergroup)?;
         drop(context);
         self.resume_display_inner(
             stores,
@@ -5420,11 +5266,7 @@ impl MainControl {
             context: "display math group",
         })?;
         self.active_math_shifts.pop();
-        schedule_aftergroup(
-            &mut self.command_machine(diagnostic_effects),
-            &mut context,
-            aftergroup,
-        )?;
+        self.schedule_aftergroup_tokens(&mut context, diagnostic_effects, aftergroup)?;
         drop(context);
         self.resume_display(
             stores,
@@ -5525,53 +5367,55 @@ impl MainControl {
         let mut context = stores
             .command_context()
             .expect("optional-space scan requires a live generation");
-        let provider = resource_provider.take();
-        let mut machine = self.command_machine_with_resource_provider(diagnostic_effects, provider);
-        let mut processor = machine.processor(&mut context);
-        let mut diagnostics = Vec::new();
-        // TeX82 §§299/1200: resume_after_display has already pushed the new
-        // horizontal mode when its scanner expands this token. The expansion
-        // therefore owns the same pending mode prefix as every other
-        // get_x_token boundary, including §1197's staged display-end probe.
-        prepare_command_trace(&mut processor, mode, shown_mode);
-        let mut destination = None;
-        let fetched = processor.get_x_token_into(&mut destination);
-        let command_trace_printed = processor.command_trace_printed();
-        match fetched {
-            Ok(tex_command::DeliveryStatus::Command)
-                if !matches!(
-                    destination
-                        .as_ref()
-                        .expect("command status initializes destination")
-                        .meaning(),
-                    ResolvedMeaning::Static(Meaning::CharToken {
-                        cat: Catcode::Space,
-                        ..
-                    })
-                ) =>
-            {
-                let command = destination
-                    .take()
-                    .expect("command status initializes destination");
-                processor.back_input(command).map_err(command_error)?;
-            }
-            Ok(tex_command::DeliveryStatus::End | tex_command::DeliveryStatus::Command) => {}
-            Ok(_) => unreachable!("ordinary expanded delivery returns only commands"),
-            Err(err) => return Err(command_error(err)),
-        }
-        diagnostics.extend(
-            processor
-                .take_semantic_diagnostics()
-                .into_iter()
-                .map(PendingDiagnostic::Command),
+        let (fetched, command_trace_printed, diagnostics) = self.with_live_processor(
+            &mut context,
+            diagnostic_effects,
+            resource_provider,
+            |processor| {
+                // TeX82 §§299/1200: resume_after_display has already pushed the new
+                // horizontal mode when its scanner expands this token. The expansion
+                // therefore owns the same pending mode prefix as every other
+                // get_x_token boundary, including §1197's staged display-end probe.
+                prepare_command_trace(processor, mode, shown_mode);
+                let mut destination = None;
+                let fetched = processor.get_x_token_into(&mut destination);
+                let command_trace_printed = processor.command_trace_printed();
+                let outcome = match fetched {
+                    Ok(tex_command::DeliveryStatus::Command)
+                        if !matches!(
+                            destination
+                                .as_ref()
+                                .expect("command status initializes destination")
+                                .meaning(),
+                            ResolvedMeaning::Static(Meaning::CharToken {
+                                cat: Catcode::Space,
+                                ..
+                            })
+                        ) =>
+                    {
+                        let command = destination
+                            .take()
+                            .expect("command status initializes destination");
+                        processor.back_input(command).map_err(command_error)
+                    }
+                    Ok(tex_command::DeliveryStatus::End | tex_command::DeliveryStatus::Command) => {
+                        Ok(())
+                    }
+                    Ok(_) => unreachable!("ordinary expanded delivery returns only commands"),
+                    Err(err) => Err(command_error(err)),
+                };
+                let diagnostics = processor
+                    .take_semantic_diagnostics()
+                    .into_iter()
+                    .map(PendingDiagnostic::Command)
+                    .collect::<Vec<_>>();
+                (outcome, command_trace_printed, diagnostics)
+            },
         );
-        drop(processor);
+        fetched?;
         if command_trace_printed {
-            *machine.shown_mode = Some(mode);
+            self.shown_mode = Some(mode);
         }
-        let provider = machine.resource_provider.take();
-        drop(machine);
-        *resource_provider = provider;
         drop(context);
         // §1200 performs this expanded fetch synchronously before §1125's
         // page builder. Diagnostics produced by expansion therefore belong
@@ -5644,11 +5488,7 @@ impl MainControl {
                         context: "math left group",
                     })?;
                     self.active_math_left_boundaries.pop();
-                    schedule_aftergroup(
-                        &mut self.command_machine(diagnostic_effects),
-                        &mut context,
-                        aftergroup,
-                    )?;
+                    self.schedule_aftergroup_tokens(&mut context, diagnostic_effects, aftergroup)?;
 
                     enter_group(
                         &mut context,
@@ -5725,11 +5565,7 @@ impl MainControl {
                     context: "math left group",
                 })?;
                 self.active_math_left_boundaries.pop();
-                schedule_aftergroup(
-                    &mut self.command_machine(diagnostic_effects),
-                    &mut context,
-                    aftergroup,
-                )?;
+                self.schedule_aftergroup_tokens(&mut context, diagnostic_effects, aftergroup)?;
                 let boundary = context.publish_page_nodes(vec![Node::MathNoad(MathNoad::new(
                     NoadKind::RightDelimiter {
                         delimiter: boundary.delimiter.code,
@@ -6603,25 +6439,7 @@ impl MainControl {
         let effect_count = context.effect_record_count();
         let artifact_count = context.artifact_commit_count();
         let parking = self.suspend_main_control_parking(operation);
-        let mut command = CommandMachine {
-            state: &mut self.command,
-            fuel: self.fuel.fuel_mut(),
-            capabilities: &mut self.capabilities,
-            resource_provider: None,
-            declined_resource_attempt: &mut self.declined_resource_attempt,
-            host_facts: CommandMachineHostFacts::Forbidden,
-            observations: &mut self.operation_observations,
-            assignment_receipts: None,
-            diagnostic_effects,
-            shown_mode: &mut self.shown_mode,
-            initex: self.initex,
-            emit_dvi_override: self.emit_dvi_override,
-            immediate_prints: &mut self.immediate_prints,
-            prepared_shipout: &mut self.prepared_shipout,
-            pending_show_completion: None,
-            pending_outer_page_build_context: None,
-            output_routine_active: self.boxes.output_routine_active,
-        };
+        let mut command = command_machine!(self, diagnostic_effects, None, None);
         let result = apply_cold_operation(
             operation,
             context,
@@ -7026,28 +6844,12 @@ impl MainControl {
             _ => None,
         };
         let output_routine_was_active = self.boxes.output_routine_active;
-        let mut command = CommandMachine {
-            state: &mut self.command,
-            fuel: self.fuel.fuel_mut(),
-            capabilities: &mut self.capabilities,
-            resource_provider: operation_resource_provider.take(),
-            declined_resource_attempt: &mut self.declined_resource_attempt,
-            host_facts: CommandMachineHostFacts::Detached {
-                pdf_ignore_depth: self.pdf_ignore_depth,
-                telemetry: &mut self.episode_telemetry,
-            },
-            observations: &mut self.operation_observations,
-            assignment_receipts: assignment_receipts.as_mut(),
+        let mut command = command_machine!(
+            self,
             diagnostic_effects,
-            shown_mode: &mut self.shown_mode,
-            initex: self.initex,
-            emit_dvi_override: self.emit_dvi_override,
-            immediate_prints: &mut self.immediate_prints,
-            prepared_shipout: &mut self.prepared_shipout,
-            pending_show_completion: None,
-            pending_outer_page_build_context: None,
-            output_routine_active: self.boxes.output_routine_active,
-        };
+            operation_resource_provider.take(),
+            assignment_receipts.as_mut()
+        );
         let (mut result, mut post_apply_facts, redundant_glue, effect) = if matches!(
             &*operation,
             ColdOperation::ImmediateExtension(tex_command::ImmediateExtension::PdfForm(_))

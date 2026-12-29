@@ -3223,22 +3223,11 @@ pub(in crate::main_control) fn apply(
         }
         ColdOperation::EndOutputRoutine => {
             let output_context = command.state.output_open_context(stores);
-            let unbalanced = {
-                let mut processor = command_processor(
-                    command.state,
-                    command.fuel,
-                    command.capabilities,
-                    &mut command.host_facts,
-                    command.observations,
-                    command.diagnostic_effects,
-                    stores,
-                );
-                let result = processor
+            let unbalanced = command.with_processor_for_modes(stores, modes, |processor| {
+                processor
                     .finish_selected_output_routine()
-                    .map_err(command_error);
-                drop(processor);
-                result?
-            };
+                    .map_err(command_error)
+            })?;
             if unbalanced {
                 crate::error_report::report_error(
                     stores,

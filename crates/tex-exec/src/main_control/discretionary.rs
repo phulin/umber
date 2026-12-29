@@ -126,11 +126,7 @@ impl MainControl {
             .map_err(|_| ExecError::MissingToken {
                 context: "discretionary group",
             })?;
-            schedule_aftergroup(
-                &mut self.command_machine(diagnostic_effects),
-                &mut stores,
-                aftergroup,
-            )?;
+            self.schedule_aftergroup_tokens(&mut stores, diagnostic_effects, aftergroup)?;
             (nodes, deleted, prefix_end)
         };
 
