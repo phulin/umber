@@ -869,14 +869,13 @@ pub struct LoadedFormatRun {
 pub fn ensure_format(
     cache: &FormatCacheStore,
     recipe: &FormatRecipe,
-    launcher: &crate::FormatWorkerLauncher,
 ) -> Result<FormatFixture, FormatFixtureError> {
     let identity = recipe.identity()?;
     let entry = cache.ensure_entry::<FormatFixtureError>(
         &identity,
         |bytes| decode_oracle_bundle(bytes).map(|_| ()),
         || {
-            let result = crate::format_worker::construct(Some(launcher), recipe)?;
+            let result = construct_format(recipe)?;
             Ok((result.image, result.evidence))
         },
     )?;
@@ -893,7 +892,7 @@ pub(crate) struct ConstructionResult {
     pub evidence: Vec<u8>,
 }
 
-pub(crate) fn construct_format_in_worker(
+pub(crate) fn construct_format(
     recipe: &FormatRecipe,
 ) -> Result<ConstructionResult, FormatFixtureError> {
     recipe.guards.validate()?;
@@ -983,12 +982,24 @@ impl GuardCheckpoints {
         reason = "native format-fixture guard measures host wall time independently of TeX's fixed job clock"
     )]
     fn new(guards: FormatGenerationGuards) -> Result<Self, FormatFixtureError> {
-        current_resident_bytes()?;
+        if current_resident_bytes()? > guards.resident_bytes {
+            return Err(FormatFixtureError::ResidentSetExceeded);
+        }
         Ok(Self {
             started: Instant::now(),
             guards,
             failure: Cell::new(None),
         })
+    }
+
+    fn check(&self) -> Result<(), FormatFixtureError> {
+        if self.started.elapsed() > self.guards.wall_time {
+            return Err(FormatFixtureError::WallTimeExceeded);
+        }
+        if current_resident_bytes()? > self.guards.resident_bytes {
+            return Err(FormatFixtureError::ResidentSetExceeded);
+        }
+        Ok(())
     }
 }
 
@@ -1030,7 +1041,11 @@ fn finish_guarded_run<T>(
         (Err(SessionError::CooperativeStopRequested), Some(GuardFailure::ResidentSet)) => {
             Err(FormatFixtureError::ResidentSetExceeded)
         }
-        (result, _) => result.map_err(FormatFixtureError::from),
+        (Ok(value), _) => {
+            guards.check()?;
+            Ok(value)
+        }
+        (Err(error), _) => Err(FormatFixtureError::from(error)),
     }
 }
 
@@ -1222,12 +1237,6 @@ pub enum FormatFixtureError {
     Cache(FormatCacheError),
     Session(Box<SessionError>),
     Fuel(tex_command::CommandFuelLimitError),
-    WorkerSpawn(String),
-    WorkerBootstrapUnregistered,
-    WorkerProtocol(String),
-    WorkerIdentityMismatch,
-    WorkerCrashed(Option<i32>, String),
-    Worker(String),
     ProviderProfileMismatch {
         expected: EngineMode,
         actual: EngineMode,

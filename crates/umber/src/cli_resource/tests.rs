@@ -2352,7 +2352,7 @@ fn loaded_format_replay_retains_admitted_input_bindings() {
     recipe.format_name = "du4r-probe".to_owned();
     recipe.format_ident_name = recipe.format_name.clone();
     recipe.distribution_identity = b"du4r-probe".to_vec();
-    let format = crate::format_fixture::construct_format_in_worker(&recipe)
+    let format = crate::format_fixture::construct_format(&recipe)
         .expect("probe format")
         .image;
     let format_digest = hex_digest(&format);
@@ -2517,7 +2517,7 @@ fn format_closure_prefetches_followups_after_engine_admission() {
         recipe.format_name = format!("closure-{engine:?}");
         recipe.format_ident_name = recipe.format_name.clone();
         recipe.distribution_identity = format!("closure-test-{engine:?}").into_bytes();
-        let format = crate::format_fixture::construct_format_in_worker(&recipe)
+        let format = crate::format_fixture::construct_format(&recipe)
             .expect("current format")
             .image;
         let format_digest = hex_digest(&format);

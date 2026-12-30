@@ -24,8 +24,6 @@ mod fixed_point;
 mod format_cache;
 #[cfg(not(target_arch = "wasm32"))]
 mod format_fixture;
-#[cfg(not(target_arch = "wasm32"))]
-mod format_worker;
 mod input_observation;
 mod input_search;
 mod latex_project;
@@ -67,8 +65,6 @@ pub use format_fixture::{
     LoadedFormatChannels, LoadedFormatFixture, LoadedFormatOutput, LoadedFormatProjection,
     LoadedFormatProjectionDemand, LoadedFormatResource, LoadedFormatRun, ensure_format,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use format_worker::{FormatWorkerLauncher, dispatch_format_worker, run_format_worker};
 pub use input_observation::{
     ACCEPTED_INPUT_OBSERVATION_SCHEMA_VERSION, AcceptedInputObservation,
     AcceptedInputObservationLedger, InputObservationNamespace, InputObservationOutcome,
@@ -248,34 +244,6 @@ pub fn run_retained_root(
     }
     session.run(host, &mut NoCheckpoints)
 }
-
-/// Registers the one exact Cargo-test entry used when an authenticated format
-/// worker re-executes the already-trusted current test image.
-#[cfg(target_os = "linux")]
-#[macro_export]
-macro_rules! register_format_worker_test_bootstrap {
-    () => {
-        #[must_use]
-        fn umber_format_worker_launcher() -> $crate::FormatWorkerLauncher {
-            $crate::FormatWorkerLauncher::registered_libtest("umber_format_worker_bootstrap")
-        }
-
-        #[test]
-        fn umber_format_worker_bootstrap() {
-            $crate::run_format_worker_test_bootstrap();
-        }
-    };
-}
-
-/// Internal implementation for [`register_format_worker_test_bootstrap!`].
-#[cfg(target_os = "linux")]
-#[doc(hidden)]
-pub fn run_format_worker_test_bootstrap() {
-    format_worker::run_test_bootstrap();
-}
-
-#[cfg(all(test, target_os = "linux"))]
-register_format_worker_test_bootstrap!();
 
 pub use virtual_compile::{
     AcceptedFinalization, CachedLocalTfm, CachedVirtualFont, CompileAttemptResult,

@@ -48,10 +48,7 @@ fn trip_construction_evidence_is_fresh_complete_and_canonical() {
     // process-global warm entry would authenticate old detached evidence and
     // never execute the current command engine at all.
     let cache = tempfile::tempdir().expect("isolated TRIP format cache");
-    let provider = PreparedFormatProvider::with_store(
-        FormatCacheStore::new(cache.path()),
-        super::umber_format_worker_launcher(),
-    );
+    let provider = PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()));
     let prepared = provider.prepare(&recipe).expect("focused TRIP format");
     let oracle = b"{\"schema\":3,\"manifest\":\"1111111111111111111111111111111111111111111111111111111111111111\"}\n";
     let semantic =
@@ -345,7 +342,6 @@ fn trip_and_etrip_recipes_select_typed_public_format_inputs() {
 #[test]
 fn trip_profiles_reuse_verified_provider_entries_and_fresh_jobs() {
     let cache = tempfile::tempdir().expect("scoped provider cache");
-    let launcher = super::umber_format_worker_launcher();
     let mut identities = Vec::new();
 
     for (profile, fixture_name) in [
@@ -363,17 +359,13 @@ fn trip_profiles_reuse_verified_provider_entries_and_fresh_jobs() {
             tfm.clone(),
         );
         identities.push(recipe.identity().expect("recipe identity").key());
-        let first_provider = PreparedFormatProvider::with_store(
-            FormatCacheStore::new(cache.path()),
-            launcher.clone(),
-        );
+        let first_provider =
+            PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()));
         let first = first_provider
             .prepare(&recipe)
             .expect("cold profile preparation");
-        let second_provider = PreparedFormatProvider::with_store(
-            FormatCacheStore::new(cache.path()),
-            launcher.clone(),
-        );
+        let second_provider =
+            PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()));
         let second = second_provider
             .prepare(&recipe)
             .expect("independent warm profile preparation");

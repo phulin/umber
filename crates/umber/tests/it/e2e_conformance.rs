@@ -34,7 +34,6 @@ mod etrip_official;
 
 use assets::GateAssets;
 
-use super::umber_format_worker_launcher;
 #[path = "e2e_conformance/canonical_dvi.rs"]
 mod canonical_dvi;
 #[path = "e2e_conformance/loaded_diagnostics.rs"]

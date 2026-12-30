@@ -40,7 +40,7 @@ fn compound_identity(mode: FormatEngineMode) -> FormatCacheIdentity {
 }
 
 fn format() -> Vec<u8> {
-    crate::format_fixture::construct_format_in_worker(&crate::FormatRecipe::raw_tex82())
+    crate::format_fixture::construct_format(&crate::FormatRecipe::raw_tex82())
         .expect("current format")
         .image
 }

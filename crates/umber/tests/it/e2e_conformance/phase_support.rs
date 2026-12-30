@@ -235,7 +235,7 @@ pub(super) fn run_two_phase_fixture(
         tfm.clone(),
     );
     let engine = recipe.engine;
-    let provider = PreparedFormatProvider::from_environment(super::umber_format_worker_launcher())
+    let provider = PreparedFormatProvider::from_environment()
         .unwrap_or_else(|error| {
             panic!("{fixture_name} persistent format provider failed: {error}")
         });

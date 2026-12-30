@@ -130,7 +130,7 @@ pub(super) fn plain_job_input(path: &Path) -> Result<PlainJobInput, String> {
 pub(super) fn run_file_with_plain_format(path: &Path) -> Result<InProcessRun, String> {
     let repo_root = test_support::repository_root();
     let recipe = plain_format_recipe(&repo_root)?;
-    let provider = PreparedFormatProvider::from_environment(super::umber_format_worker_launcher())
+    let provider = PreparedFormatProvider::from_environment()
         .map_err(|error| format!("Plain persistent format provider failed: {error}"))?;
     let prepared = provider
         .prepare(&recipe)
@@ -237,7 +237,7 @@ pub(super) fn run_file_with_raw_tex82_format(path: &Path) -> Result<InProcessRun
         }
     }
     let recipe = FormatRecipe::raw_tex82();
-    let provider = PreparedFormatProvider::from_environment(super::umber_format_worker_launcher())
+    let provider = PreparedFormatProvider::from_environment()
         .map_err(|error| format!("raw TeX82 persistent format provider failed: {error}"))?;
     let prepared = provider
         .prepare(&recipe)

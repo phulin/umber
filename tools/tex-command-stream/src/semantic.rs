@@ -1216,7 +1216,7 @@ fn terminal_stdin(case: &Case) -> Vec<String> {
 
 pub fn execute(source: &[u8], case: &Case) -> Result<SemanticRun, String> {
     if case.profile.execution_route() != ExecutionRoute::Fresh {
-        let provider = umber::PreparedFormatProvider::from_environment(format_worker_launcher())
+        let provider = umber::PreparedFormatProvider::from_environment()
             .map_err(|error| format!("persistent format provider: {error}"))?;
         return execute_with_provider(source, case, &provider);
     }
@@ -1495,18 +1495,6 @@ fn execute_fresh_with_completion(
         Err(format!("exceeded {MAX_STEPS} main-control steps"))
     })
     .map_err(|error| format!("fresh generation: {error:?}"))?
-}
-
-fn format_worker_launcher() -> umber::FormatWorkerLauncher {
-    if std::env::current_exe()
-        .ok()
-        .and_then(|path| path.file_name().map(|name| name.to_owned()))
-        .is_some_and(|name| name == "command-semantic-channels")
-    {
-        umber::FormatWorkerLauncher::production()
-    } else {
-        umber::FormatWorkerLauncher::registered_libtest("umber_format_worker_bootstrap")
-    }
 }
 
 fn raw_tex82_recipe() -> umber::FormatRecipe {

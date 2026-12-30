@@ -4,8 +4,6 @@
 )]
 
 use std::fs;
-use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
@@ -24,12 +22,8 @@ impl CommandObserver for Recorder {
     }
 }
 
-fn launcher() -> FormatWorkerLauncher {
-    crate::umber_format_worker_launcher()
-}
-
 fn provider(cache: &TempDir) -> PreparedFormatProvider {
-    PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()), launcher())
+    PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()))
 }
 
 fn clock(year: i32) -> JobClock {
@@ -75,17 +69,13 @@ fn job<'a>(source: &'static [u8], observer: &'a mut dyn CommandObserver) -> Prep
 fn independent_providers_share_authenticated_warm_entry_offline() {
     let cache = TempDir::new().expect("cache");
     let recipe = FormatRecipe::raw_tex82();
-    let spawns = Arc::new(AtomicUsize::new(0));
-    let counted = launcher().with_spawn_counter(Arc::clone(&spawns));
-    let first =
-        PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()), counted.clone())
-            .prepare(&recipe)
-            .expect("cold preparation from complete recipe closure");
-    let second = PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()), counted)
+    let first = PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()))
+        .prepare(&recipe)
+        .expect("cold preparation from complete recipe closure");
+    let second = PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()))
         .prepare(&recipe)
         .expect("independent warm preparation");
 
-    assert_eq!(spawns.load(Ordering::SeqCst), 1);
     assert_eq!(first.image(), second.image());
     assert_eq!(
         first.construction_evidence(),
@@ -97,15 +87,10 @@ fn independent_providers_share_authenticated_warm_entry_offline() {
 fn concurrent_providers_construct_once_and_recover_corruption() {
     let cache = TempDir::new().expect("cache");
     let recipe = Arc::new(FormatRecipe::raw_tex82());
-    let spawns = Arc::new(AtomicUsize::new(0));
-    let launcher = launcher().with_spawn_counter(Arc::clone(&spawns));
     let barrier = Arc::new(Barrier::new(5));
     let mut threads = Vec::new();
     for _ in 0..4 {
-        let provider = PreparedFormatProvider::with_store(
-            FormatCacheStore::new(cache.path()),
-            launcher.clone(),
-        );
+        let provider = PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()));
         let recipe = Arc::clone(&recipe);
         let barrier = Arc::clone(&barrier);
         threads.push(thread::spawn(move || {
@@ -118,7 +103,6 @@ fn concurrent_providers_construct_once_and_recover_corruption() {
         .into_iter()
         .map(|thread| thread.join().expect("join"))
         .collect();
-    assert_eq!(spawns.load(Ordering::SeqCst), 1);
     assert!(fixtures.windows(2).all(|pair| {
         pair[0].image() == pair[1].image()
             && pair[0].construction_evidence() == pair[1].construction_evidence()
@@ -135,11 +119,9 @@ fn concurrent_providers_construct_once_and_recover_corruption() {
         })
         .expect("published entry");
     fs::write(entry.path(), b"corrupt provider entry").expect("corrupt entry");
-    let recovered =
-        PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()), launcher)
-            .prepare(&recipe)
-            .expect("quarantine and recover");
-    assert_eq!(spawns.load(Ordering::SeqCst), 2);
+    let recovered = PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()))
+        .prepare(&recipe)
+        .expect("quarantine and recover");
     assert_eq!(recovered.image(), fixtures[0].image());
     assert_eq!(
         recovered.construction_evidence(),
@@ -147,49 +129,12 @@ fn concurrent_providers_construct_once_and_recover_corruption() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn competing_provider_processes_construct_once() {
-    let cache = TempDir::new().expect("cache");
-    let markers = TempDir::new().expect("construction markers");
-    let executable = std::env::current_exe().expect("current test executable");
-    let mut children = Vec::new();
-    for _ in 0..6 {
-        children.push(
-            Command::new(&executable)
-                .args([
-                    "--ignored",
-                    "--exact",
-                    "prepared_format::tests::process_prepared_format_worker",
-                ])
-                .env("UMBER_PREPARED_FORMAT_CACHE_ROOT", cache.path())
-                .env("UMBER_PREPARED_FORMAT_MARKER_ROOT", markers.path())
-                .spawn()
-                .expect("spawn provider process"),
-        );
-    }
-    for mut child in children {
-        assert!(child.wait().expect("wait for provider process").success());
-    }
-
-    assert_eq!(
-        fs::read_dir(markers.path())
-            .expect("construction markers")
-            .count(),
-        1,
-        "exactly one process may launch format construction"
-    );
-    provider(&cache)
-        .prepare(&FormatRecipe::raw_tex82())
-        .expect("published entry remains authenticated");
-}
-
 #[test]
 fn provider_fails_closed_for_cache_profile_backend_and_guards() {
     let unavailable = TempDir::new().expect("parent");
     let file_root = unavailable.path().join("not-a-directory");
     fs::write(&file_root, b"occupied").expect("blocking file");
-    let error = PreparedFormatProvider::with_store(FormatCacheStore::new(file_root), launcher())
+    let error = PreparedFormatProvider::with_store(FormatCacheStore::new(file_root))
         .prepare(&FormatRecipe::raw_tex82())
         .expect_err("unavailable cache must fail");
     assert!(matches!(error, FormatFixtureError::Cache(_)));
@@ -420,30 +365,4 @@ fn loaded_job_does_not_reopen_wrong_typed_recipe_resource() {
         .expect("missing font remains a bounded TeX job outcome");
 
     assert_ne!(run.result.status, crate::TexRunStatus::Success);
-}
-
-#[cfg(unix)]
-#[test]
-#[ignore = "subprocess-only helper"]
-fn process_prepared_format_worker() {
-    let (Some(cache_root), Some(marker_root)) = (
-        std::env::var_os("UMBER_PREPARED_FORMAT_CACHE_ROOT"),
-        std::env::var_os("UMBER_PREPARED_FORMAT_MARKER_ROOT"),
-    ) else {
-        return;
-    };
-    let spawns = Arc::new(AtomicUsize::new(0));
-    PreparedFormatProvider::with_store(
-        FormatCacheStore::new(cache_root),
-        launcher().with_spawn_counter(Arc::clone(&spawns)),
-    )
-    .prepare(&FormatRecipe::raw_tex82())
-    .expect("process provider preparation");
-    if spawns.load(Ordering::SeqCst) == 1 {
-        fs::write(
-            std::path::PathBuf::from(marker_root).join(std::process::id().to_string()),
-            b"constructed",
-        )
-        .expect("record construction winner");
-    }
 }

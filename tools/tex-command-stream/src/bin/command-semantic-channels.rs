@@ -76,15 +76,6 @@ use tex_command_stream::semantic::{
 use tex_oracle::{Event, ObservationStream};
 
 fn main() -> ExitCode {
-    if let Some(worker) = umber::dispatch_format_worker() {
-        return match worker {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("command-semantic-channels format worker: {error}");
-                ExitCode::from(70)
-            }
-        };
-    }
     let mut arguments = std::env::args().skip(1);
     let outcome = match arguments.next().as_deref() {
         Some("--diff") => {

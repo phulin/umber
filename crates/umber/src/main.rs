@@ -20,15 +20,6 @@ mod format_cache_cli;
 mod watch;
 
 fn main() -> ExitCode {
-    if let Some(worker) = umber::dispatch_format_worker() {
-        return match worker {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("umber format worker: {error}");
-                ExitCode::from(70)
-            }
-        };
-    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

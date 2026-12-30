@@ -15,8 +15,7 @@ use std::process::Command;
 
 use sha2::{Digest, Sha256};
 use tex_command::FatalError;
-use umber::FormatCacheStore;
-use umber::{FormatWorkerLauncher, PreparedFormatProvider};
+use umber::{FormatCacheStore, PreparedFormatProvider};
 
 use tex_command_stream::semantic::channels::compare;
 use tex_command_stream::semantic::*;
@@ -36,10 +35,7 @@ struct HermeticFormats {
 impl HermeticFormats {
     fn new() -> Self {
         let root = tempfile::TempDir::new().expect("hermetic format cache");
-        let provider = PreparedFormatProvider::with_store(
-            FormatCacheStore::new(root.path()),
-            FormatWorkerLauncher::registered_libtest("umber_format_worker_bootstrap"),
-        );
+        let provider = PreparedFormatProvider::with_store(FormatCacheStore::new(root.path()));
         Self {
             _root: root,
             provider,
@@ -84,7 +80,6 @@ fn geometry_signatures(run: &SemanticRun) -> Vec<(&'static str, i64, i64, i64, u
 #[test]
 fn declared_command_semantic_cases_match() {
     let root = tempfile::TempDir::new().expect("hermetic persistent format cache");
-    let launcher = FormatWorkerLauncher::registered_libtest("umber_format_worker_bootstrap");
     let cases =
         load_suite().unwrap_or_else(|error| panic!("invalid command-semantic corpus: {error}"));
     let selected_case = std::env::var("UMBER_COMMAND_SEMANTIC_CASE").ok();
@@ -104,10 +99,8 @@ fn declared_command_semantic_cases_match() {
                 .map_err(|error| format!("source read: {error}"))
                 .and_then(|source| {
                     // Independent providers exercise persistent format reuse.
-                    let provider = PreparedFormatProvider::with_store(
-                        FormatCacheStore::new(root.path()),
-                        launcher.clone(),
-                    );
+                    let provider =
+                        PreparedFormatProvider::with_store(FormatCacheStore::new(root.path()));
                     execute_with_provider(&source, &declared.case, &provider)
                 })
         }))
@@ -180,18 +173,12 @@ fn declared_command_semantic_cases_match() {
         .map(|route| {
             let recipe = loaded_format_recipe(route).expect("loaded recipe");
             assert_eq!(recipe, loaded_format_recipe(route).expect("stable recipe"));
-            let first = PreparedFormatProvider::with_store(
-                FormatCacheStore::new(root.path()),
-                launcher.clone(),
-            )
-            .prepare(&recipe)
-            .expect("first independent provider reuses entry");
-            let second = PreparedFormatProvider::with_store(
-                FormatCacheStore::new(root.path()),
-                launcher.clone(),
-            )
-            .prepare(&recipe)
-            .expect("second independent provider reuses entry");
+            let first = PreparedFormatProvider::with_store(FormatCacheStore::new(root.path()))
+                .prepare(&recipe)
+                .expect("first independent provider reuses entry");
+            let second = PreparedFormatProvider::with_store(FormatCacheStore::new(root.path()))
+                .prepare(&recipe)
+                .expect("second independent provider reuses entry");
             assert_eq!(first.image(), second.image());
             assert_eq!(
                 first.construction_evidence(),

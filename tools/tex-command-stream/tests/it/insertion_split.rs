@@ -9,7 +9,7 @@ use std::fs;
 
 use tex_command_stream::semantic::channels::{CapturedChannels, StreamChannel, normalize_channel};
 use tex_command_stream::semantic::{execute_with_provider, load_suite, project};
-use umber::{FormatCacheStore, FormatWorkerLauncher, PreparedFormatProvider};
+use umber::{FormatCacheStore, PreparedFormatProvider};
 
 #[test]
 fn split_insertion_survives_page_successor_and_matches_oracle_streams() {
@@ -21,10 +21,7 @@ fn split_insertion_survives_page_successor_and_matches_oracle_streams() {
         })
         .expect("split-insertion oracle fixture");
     let root = tempfile::TempDir::new().expect("hermetic format cache");
-    let provider = PreparedFormatProvider::with_store(
-        FormatCacheStore::new(root.path()),
-        FormatWorkerLauncher::registered_libtest("umber_format_worker_bootstrap"),
-    );
+    let provider = PreparedFormatProvider::with_store(FormatCacheStore::new(root.path()));
     let source =
         fs::read(declared.fixture_dir.join(&declared.case.source)).expect("fixture source");
     let run = execute_with_provider(&source, &declared.case, &provider)

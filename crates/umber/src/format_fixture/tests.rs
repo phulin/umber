@@ -1,6 +1,5 @@
 use std::fs;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
@@ -13,13 +12,6 @@ use tex_state::node::{BoxLr, BoxNode, BoxNodeFields, Node, NodeKind, Sign};
 use tex_state::scaled::{GlueSetRatio, Scaled};
 
 use super::*;
-
-fn ensure_format(
-    cache: &FormatCacheStore,
-    recipe: &FormatRecipe,
-) -> Result<FormatFixture, FormatFixtureError> {
-    super::ensure_format(cache, recipe, &crate::umber_format_worker_launcher())
-}
 
 const FRESH_LOADED_TEST_ENV: &str = "UMBER_FRESH_LOADED_TEST_PROCESS";
 const FRESH_LOADED_TEST_MARKER_ENV: &str = "UMBER_FRESH_LOADED_TEST_MARKER";
@@ -289,23 +281,19 @@ fn independent_raw_builds_are_byte_identical_and_cache_reload_is_fresh() {
 }
 
 #[test]
-fn concurrent_cache_miss_spawns_exactly_one_real_construction_worker() {
+fn concurrent_cache_miss_publishes_identical_fixture() {
     let cache_root = TempDir::new().expect("cache");
     let cache = Arc::new(FormatCacheStore::new(cache_root.path()));
     let recipe = Arc::new(FormatRecipe::raw_tex82());
-    let spawns = Arc::new(AtomicUsize::new(0));
-    let launcher =
-        Arc::new(crate::umber_format_worker_launcher().with_spawn_counter(Arc::clone(&spawns)));
     let barrier = Arc::new(Barrier::new(5));
     let mut threads = Vec::new();
     for _ in 0..4 {
         let cache = Arc::clone(&cache);
         let recipe = Arc::clone(&recipe);
-        let launcher = Arc::clone(&launcher);
         let barrier = Arc::clone(&barrier);
         threads.push(thread::spawn(move || {
             barrier.wait();
-            super::ensure_format(&cache, &recipe, &launcher).expect("concurrent ensure")
+            ensure_format(&cache, &recipe).expect("concurrent ensure")
         }));
     }
     barrier.wait();
@@ -313,7 +301,6 @@ fn concurrent_cache_miss_spawns_exactly_one_real_construction_worker() {
         .into_iter()
         .map(|thread| thread.join().expect("join"))
         .collect();
-    assert_eq!(spawns.load(Ordering::SeqCst), 1);
     assert!(fixtures.windows(2).all(|pair| {
         pair[0].image() == pair[1].image()
             && pair[0].construction_evidence() == pair[1].construction_evidence()
@@ -425,7 +412,7 @@ fn construction_failure_publishes_no_entry() {
     recipe.construction_source = b"\\end\n".to_vec();
     assert!(matches!(
         ensure_format(&cache, &recipe),
-        Err(FormatFixtureError::Worker(_))
+        Err(FormatFixtureError::ConstructionDidNotDump)
     ));
     assert!(
         cache
@@ -443,10 +430,14 @@ fn construction_fuel_interrupts_a_cyclic_macro() {
     let mut recipe = FormatRecipe::raw_tex82();
     recipe.guards.command_fuel = 32;
     recipe.construction_source = b"\\def\\loop{\\loop}\\loop".to_vec();
-    assert!(matches!(
-        ensure_format(&FormatCacheStore::new(cache_root.path()), &recipe),
-        Err(FormatFixtureError::Worker(_))
-    ));
+    let result = ensure_format(&FormatCacheStore::new(cache_root.path()), &recipe);
+    assert!(
+        matches!(
+            result,
+            Err(FormatFixtureError::Session(_) | FormatFixtureError::ConstructionDidNotDump)
+        ),
+        "unexpected fuel-guard result: {result:?}"
+    );
 }
 
 #[test]

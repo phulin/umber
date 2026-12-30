@@ -40,14 +40,11 @@ fn plain_provider_reuses_one_verified_construction_with_fresh_jobs() {
     let repo_root = test_support::repository_root();
     let recipe = plain_format_recipe(&repo_root).expect("complete Plain recipe");
     let cache = tempfile::tempdir().expect("isolated persistent Plain cache");
-    let launcher = super::umber_format_worker_launcher();
-    let first_provider =
-        PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()), launcher.clone());
+    let first_provider = PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()));
     let first = first_provider
         .prepare(&recipe)
         .expect("cold Plain preparation");
-    let second_provider =
-        PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()), launcher);
+    let second_provider = PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()));
     let second = second_provider
         .prepare(&recipe)
         .expect("independent warm Plain preparation");

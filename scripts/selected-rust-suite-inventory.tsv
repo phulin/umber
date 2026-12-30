@@ -1,6 +1,5 @@
 # mode	package	target	selector	match	feature	class	lane	command	prerequisites	status
 host-ignored	umber	lib	format_cache::tests::process_cache_worker	exact	-	test-tool-integrity	manual	cargo test -q -p umber --lib format_cache::tests::process_cache_worker -- --exact --ignored	parent-process-env	ignored-helper
-host-ignored	umber	lib	prepared_format::tests::process_prepared_format_worker	exact	-	formats-outputs	manual	cargo test -q -p umber --lib prepared_format::tests::process_prepared_format_worker -- --exact --ignored	parent-process-env	ignored-helper
 host-ignored	umber	test:it	cli::corpus::	prefix	-	reference-compatibility	manual	cargo test -q -p umber --test it cli::corpus:: -- --ignored	corpus-assets	ignored-manual
 host-ignored	umber	test:it	cli::pdf_publication::pdflatex_mode_composes_latex_compatibility_with_pdf_output	exact	-	formats-outputs	manual	cargo test -q -p umber --test it cli::pdf_publication::pdflatex_mode_composes_latex_compatibility_with_pdf_output -- --exact --ignored	latex-assets	ignored-manual
 host-ignored	umber	test:it	e2e_conformance::e2e_conformance_	prefix	-	reference-compatibility	manual	cargo test -q -p umber --test it e2e_conformance::e2e_conformance_ -- --ignored	pinned-e2e-oracles	ignored-manual

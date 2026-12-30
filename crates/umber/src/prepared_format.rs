@@ -8,8 +8,8 @@ use tex_state::{InteractionMode, JobClock, ProvenanceDemand, World};
 use crate::format_fixture::LoadedRunConfiguration;
 use crate::{
     EngineMode, FormatCacheStore, FormatFixture, FormatFixtureError, FormatGenerationGuards,
-    FormatRecipe, FormatWorkerLauncher, LoadedFormatProjectionDemand, LoadedFormatResource,
-    LoadedFormatRun, OutputCapability, ensure_format,
+    FormatRecipe, LoadedFormatProjectionDemand, LoadedFormatResource, LoadedFormatRun,
+    OutputCapability, ensure_format,
 };
 
 /// One explicit, job-local execution episode for an authenticated format.
@@ -46,16 +46,12 @@ pub struct PreparedFormatJob<'a> {
 #[derive(Clone, Debug)]
 pub struct PreparedFormatProvider {
     cache: FormatCacheStore,
-    launcher: FormatWorkerLauncher,
 }
 
 impl PreparedFormatProvider {
     /// Resolves the persistent platform cache through its established environment contract.
-    pub fn from_environment(launcher: FormatWorkerLauncher) -> Result<Self, FormatFixtureError> {
-        Ok(Self::with_store(
-            FormatCacheStore::from_environment()?,
-            launcher,
-        ))
+    pub fn from_environment() -> Result<Self, FormatFixtureError> {
+        Ok(Self::with_store(FormatCacheStore::from_environment()?))
     }
 
     /// Injects an explicit store while retaining the production provider behavior.
@@ -63,13 +59,13 @@ impl PreparedFormatProvider {
     /// This constructor supports hermetic tests and callers with an already-resolved
     /// persistent store; it does not introduce a fallback cache.
     #[must_use]
-    pub fn with_store(cache: FormatCacheStore, launcher: FormatWorkerLauncher) -> Self {
-        Self { cache, launcher }
+    pub fn with_store(cache: FormatCacheStore) -> Self {
+        Self { cache }
     }
 
     /// Authenticates or constructs the complete recipe in the persistent store.
     pub fn prepare(&self, recipe: &FormatRecipe) -> Result<FormatFixture, FormatFixtureError> {
-        ensure_format(&self.cache, recipe, &self.launcher)
+        ensure_format(&self.cache, recipe)
     }
 
     /// Runs one request in a provider-created fresh memory world.
