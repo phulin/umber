@@ -337,7 +337,7 @@ fn page_effect_interval_and_stream_open_context_survive_detachment_and_rollback(
 }
 
 #[test]
-fn repeated_checkpoint_forks_share_accepted_effect_blocks_and_isolate_suffixes() {
+fn repeated_checkpoint_forks_isolate_effect_suffixes() {
     let mut source = World::memory();
     source
         .begin_retained_session()
@@ -348,8 +348,7 @@ fn repeated_checkpoint_forks_share_accepted_effect_blocks_and_isolate_suffixes()
 
     let mut candidate = source.fork_checkpoint(&first);
     assert_eq!(source.effect_records().len(), 2);
-    assert_eq!(candidate.page_effect_prefix_len(), 1);
-    assert!(candidate.effect_records().is_empty());
+    assert_eq!(candidate.effect_records().len(), 1);
     candidate.record_special("candidate-1", vec![1]);
 
     let mut labels = Vec::new();
@@ -367,10 +366,9 @@ fn repeated_checkpoint_forks_share_accepted_effect_blocks_and_isolate_suffixes()
 
     let second = candidate.snapshot();
     let next = candidate.fork_checkpoint(&second);
-    assert_eq!(next.page_effect_prefix_len(), 2);
-    assert!(next.effect_records().is_empty());
+    assert_eq!(next.effect_records().len(), 2);
     let mut labels = Vec::new();
-    next.visit_pending_page_effects(0, |_, effect| {
+    next.visit_pending_page_effects(next.effect_records().len(), |_, effect| {
         if let EffectRecord::Special { class, .. } = effect {
             labels.push(class.clone());
         }
@@ -656,16 +654,16 @@ fn effect_counter_marks_restore_exactly_and_continue_across_a_fork() {
 
     let mut candidate = source.fork_checkpoint(&checkpoint);
     candidate.record_special("candidate", vec![3]);
-    candidate.claim_effect_publication(0..1, publication);
+    candidate.claim_effect_publication(2..3, publication);
     assert_eq!(
-        candidate.effect_publication_record_ordinals()[0],
+        candidate.effect_publication_record_ordinals()[2],
         abandoned_publication,
-        "a fork must continue accepted publication numbering without copying its map"
+        "a fork must continue publication numbering cleanly"
     );
     assert_eq!(
-        candidate.effect_semantic_record_ordinals()[0],
+        candidate.effect_semantic_record_ordinals()[2],
         abandoned_semantic,
-        "a fork must continue accepted semantic numbering without copying its map"
+        "a fork must continue semantic numbering cleanly"
     );
 }
 

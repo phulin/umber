@@ -1122,17 +1122,7 @@ pub struct EffectRootIdentity {
 impl EffectRootIdentity {
     #[must_use]
     pub fn is_mounted_in(&self, world: &World) -> bool {
-        if *self == effect_root_identity_for(&world.effects) {
-            return true;
-        }
-        let mut block = world.accepted_effects.as_deref();
-        while let Some(current) = block {
-            if *self == effect_root_identity_for(&current.effects[..current.len]) {
-                return true;
-            }
-            block = current.parent.as_deref();
-        }
-        false
+        *self == effect_root_identity_for(&world.effects)
     }
 }
 
@@ -1738,112 +1728,6 @@ impl Drop for StreamBufIdentityGuard<'_> {
     }
 }
 
-/// Immutable accepted effect blocks shared by successive revision lineages.
-///
-/// Each block owns one aligned set of publication columns and a logical
-/// prefix length. A fork adds at most one block for the selected source
-/// suffix and opens empty destination-local columns; it never concatenates or
-/// copies an older accepted prefix. Blocks are output history, not mutable
-/// revision generations, and their payload crosses into a detached artifact
-/// only through the existing shipout boundary.
-#[derive(Debug, Eq, PartialEq)]
-struct AcceptedEffectBlock {
-    parent: Option<Arc<Self>>,
-    effects: Arc<Vec<EffectRecord>>,
-    sequences: Arc<Vec<EffectSequence>>,
-    publications: Arc<Vec<Option<EffectPublicationId>>>,
-    publication_record_ordinals: Arc<Vec<Option<EffectPublicationRecordOrdinal>>>,
-    domains: Arc<Vec<EffectDomain>>,
-    semantic_record_ordinals: Arc<Vec<EffectSemanticRecordOrdinal>>,
-    placement_intra_orders: Arc<Vec<EffectPlacementIntraOrder>>,
-    stream_open_contexts: Arc<Vec<Option<String>>>,
-    len: usize,
-    total_len: usize,
-}
-
-impl AcceptedEffectBlock {
-    #[cfg(any(test, feature = "profiling"))]
-    fn extend(
-        parent: Option<Arc<Self>>,
-        source: &World,
-        snapshot: &WorldSnapshot,
-    ) -> Option<Arc<Self>> {
-        let len = snapshot.effect_len;
-        if len == 0 {
-            return parent;
-        }
-        let parent_len = parent.as_ref().map_or(0, |block| block.total_len);
-        Some(Arc::new(Self {
-            parent,
-            effects: Arc::clone(&source.effects),
-            sequences: Arc::clone(&source.effect_sequences),
-            publications: Arc::clone(&source.effect_publications),
-            publication_record_ordinals: Arc::clone(&source.effect_publication_record_ordinals),
-            domains: Arc::clone(&source.effect_domains),
-            semantic_record_ordinals: Arc::clone(&source.effect_semantic_record_ordinals),
-            placement_intra_orders: Arc::clone(&source.effect_placement_intra_orders),
-            stream_open_contexts: Arc::clone(&source.stream_open_contexts),
-            len,
-            total_len: parent_len.saturating_add(len),
-        }))
-    }
-
-    fn publication_counter(&self, key: EffectPublicationId) -> Option<u64> {
-        self.publications[..self.len]
-            .iter()
-            .zip(&self.publication_record_ordinals[..self.len])
-            .rev()
-            .find_map(|(publication, ordinal)| {
-                (*publication == Some(key)).then(|| ordinal.as_ref().map(|ordinal| ordinal.0))?
-            })
-            .or_else(|| self.parent.as_ref()?.publication_counter(key))
-    }
-
-    fn semantic_counter(&self, key: EffectDomain) -> Option<u64> {
-        self.domains[..self.len]
-            .iter()
-            .zip(&self.semantic_record_ordinals[..self.len])
-            .rev()
-            .find_map(|(domain, ordinal)| {
-                let domain = match domain {
-                    EffectDomain::World(_) => EffectDomain::World(0),
-                    domain => *domain,
-                };
-                (domain == key).then_some(ordinal.0)
-            })
-            .or_else(|| self.parent.as_ref()?.semantic_counter(key))
-    }
-
-    #[cfg(feature = "profiling")]
-    fn retained_payload_bytes(&self) -> usize {
-        self.parent
-            .as_ref()
-            .map_or(0, |parent| parent.retained_payload_bytes())
-            .saturating_add(
-                self.effects[..self.len]
-                    .iter()
-                    .map(effect_retained_bytes)
-                    .sum::<usize>(),
-            )
-            .saturating_add(
-                self.stream_open_contexts[..self.len]
-                    .iter()
-                    .filter_map(Option::as_ref)
-                    .map(String::len)
-                    .sum::<usize>(),
-            )
-            .saturating_add(self.len.saturating_mul(
-                std::mem::size_of::<EffectSequence>()
-                    + std::mem::size_of::<Option<EffectPublicationId>>()
-                    + std::mem::size_of::<Option<EffectPublicationRecordOrdinal>>()
-                    + std::mem::size_of::<EffectDomain>()
-                    + std::mem::size_of::<EffectSemanticRecordOrdinal>()
-                    + std::mem::size_of::<EffectPlacementIntraOrder>()
-                    + std::mem::size_of::<Option<String>>(),
-            ))
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum EffectCounterUndo {
     Publication {
@@ -1856,114 +1740,7 @@ enum EffectCounterUndo {
     },
 }
 
-#[derive(Debug, Eq, PartialEq)]
-struct AcceptedInputBlock {
-    parent: Option<Arc<Self>>,
-    records: Arc<Vec<InputRecord>>,
-    contents: Arc<BTreeMap<ContentHash, SharedBytes>>,
-    len: usize,
-    total_len: usize,
-}
-
-#[derive(Debug, Eq, PartialEq)]
-struct AcceptedInputDependencyBlock {
-    parent: Option<Arc<Self>>,
-    values: Arc<BTreeMap<Arc<Path>, InputDependency>>,
-    journal: Arc<Vec<(Arc<Path>, Option<InputDependency>)>>,
-    journal_len: usize,
-}
-
-impl AcceptedInputDependencyBlock {
-    fn get(&self, path: &Path) -> Option<&InputDependency> {
-        let mut value = self.values.get(path);
-        for (changed, previous) in self.journal[self.journal_len..].iter().rev() {
-            if changed.as_ref() == path {
-                value = previous.as_ref();
-            }
-        }
-        value.or_else(|| self.parent.as_ref()?.get(path))
-    }
-
-    fn merge_into(&self, merged: &mut BTreeMap<Arc<Path>, InputDependency>) {
-        if let Some(parent) = &self.parent {
-            parent.merge_into(merged);
-        }
-        for path in self.values.keys() {
-            match self.get(path) {
-                Some(value) => {
-                    merged.insert(Arc::clone(path), value.clone());
-                }
-                None => {
-                    merged.remove(path.as_ref());
-                }
-            }
-        }
-    }
-}
-
-impl AcceptedInputBlock {
-    #[cfg(any(test, feature = "profiling"))]
-    fn extend(parent: Option<Arc<Self>>, source: &World, len: usize) -> Option<Arc<Self>> {
-        if len == 0 {
-            return parent;
-        }
-        let parent_len = parent.as_ref().map_or(0, |block| block.total_len);
-        Some(Arc::new(Self {
-            parent,
-            records: Arc::clone(&source.inputs),
-            contents: Arc::clone(&source.input_contents),
-            len,
-            total_len: parent_len.saturating_add(len),
-        }))
-    }
-
-    fn record(&self, index: usize) -> Option<&InputRecord> {
-        let parent_len = self.parent.as_ref().map_or(0, |block| block.total_len);
-        if index < parent_len {
-            return self.parent.as_ref()?.record(index);
-        }
-        self.records
-            .get(index - parent_len)
-            .filter(|_| index < self.total_len)
-    }
-
-    fn content(&self, hash: ContentHash) -> Option<&[u8]> {
-        self.contents
-            .get(&hash)
-            .map(AsRef::as_ref)
-            .or_else(|| self.parent.as_ref()?.content(hash))
-    }
-
-    fn content_root(&self, hash: ContentHash) -> Option<SharedBytes> {
-        self.contents
-            .get(&hash)
-            .cloned()
-            .or_else(|| self.parent.as_ref()?.content_root(hash))
-    }
-
-    #[cfg(feature = "profiling")]
-    fn retained_payload_bytes(&self) -> usize {
-        self.parent
-            .as_ref()
-            .map_or(0, |parent| parent.retained_payload_bytes())
-            .saturating_add(
-                self.records[..self.len]
-                    .iter()
-                    .map(|record| {
-                        std::mem::size_of::<InputRecord>()
-                            .saturating_add(record.path.as_os_str().len())
-                            .saturating_add(
-                                self.contents
-                                    .get(&record.hash)
-                                    .map_or(0, |bytes| bytes.len()),
-                            )
-                    })
-                    .sum::<usize>(),
-            )
-    }
-}
-
-/// Borrowed logical view over accepted input blocks plus the current suffix.
+/// Borrowed logical view over recorded inputs.
 #[derive(Clone, Copy)]
 pub struct InputRecords<'a> {
     world: &'a World,
@@ -1972,21 +1749,17 @@ pub struct InputRecords<'a> {
 impl<'a> InputRecords<'a> {
     #[must_use]
     pub fn len(self) -> usize {
-        self.world.accepted_input_len() + self.world.inputs.len()
+        self.world.inputs.len()
     }
 
     #[must_use]
     pub fn is_empty(self) -> bool {
-        self.len() == 0
+        self.world.inputs.is_empty()
     }
 
     #[must_use]
     pub fn get(self, index: usize) -> Option<&'a InputRecord> {
-        let accepted = self.world.accepted_input_len();
-        if index < accepted {
-            return self.world.accepted_inputs.as_ref()?.record(index);
-        }
-        self.world.inputs.get(index - accepted)
+        self.world.inputs.get(index)
     }
 
     #[must_use]
@@ -2037,10 +1810,7 @@ impl ExactSizeIterator for InputRecordIter<'_> {}
 #[derive(Debug)]
 pub struct World {
     backend: WorldBackend,
-    /// Accepted effects detached from publication but still preceding every
-    /// page produced by a retained generation fork.
-    accepted_effects: Option<Arc<AcceptedEffectBlock>>,
-    /// Number of prefix-or-live effects already embedded in a committed page.
+    /// Number of effects already embedded in a committed page.
     /// This is an in-session page-staging cursor, not detached identity.
     page_effect_artifact_cursor: usize,
     effect_base: EffectPos,
@@ -2077,11 +1847,9 @@ pub struct World {
     pdf_timer_origin_micros: u64,
     job_clock: JobClock,
     shell_escape_policy: ShellEscapePolicy,
-    accepted_inputs: Option<Arc<AcceptedInputBlock>>,
     inputs: Arc<Vec<InputRecord>>,
     input_identities: IdentityAllocator,
     input_contents: Arc<BTreeMap<ContentHash, SharedBytes>>,
-    accepted_input_dependencies: Option<Arc<AcceptedInputDependencyBlock>>,
     input_dependencies: Arc<BTreeMap<Arc<Path>, InputDependency>>,
     input_dependency_journal: Arc<Vec<(Arc<Path>, Option<InputDependency>)>>,
     input_dependency_len: usize,
@@ -2488,7 +2256,6 @@ impl Clone for World {
     fn clone(&self) -> Self {
         Self {
             backend: self.backend.clone(),
-            accepted_effects: self.accepted_effects.clone(),
             page_effect_artifact_cursor: self.page_effect_artifact_cursor,
             effect_base: self.effect_base,
             effects: self.effects.clone(),
@@ -2524,11 +2291,9 @@ impl Clone for World {
             pdf_timer_origin_micros: self.pdf_timer_origin_micros,
             job_clock: self.job_clock,
             shell_escape_policy: self.shell_escape_policy,
-            accepted_inputs: self.accepted_inputs.clone(),
             inputs: self.inputs.clone(),
             input_identities: self.input_identities.fork(),
             input_contents: self.input_contents.clone(),
-            accepted_input_dependencies: self.accepted_input_dependencies.clone(),
             input_dependencies: self.input_dependencies.clone(),
             input_dependency_journal: self.input_dependency_journal.clone(),
             input_dependency_len: self.input_dependency_len,
@@ -2559,7 +2324,6 @@ impl Clone for World {
 impl PartialEq for World {
     fn eq(&self, other: &Self) -> bool {
         self.backend == other.backend
-            && self.accepted_effects == other.accepted_effects
             && self.page_effect_artifact_cursor == other.page_effect_artifact_cursor
             && self.effect_base == other.effect_base
             && self.effects == other.effects
@@ -2572,7 +2336,6 @@ impl PartialEq for World {
             && self.pdf_timer_origin_micros == other.pdf_timer_origin_micros
             && self.job_clock == other.job_clock
             && self.shell_escape_policy == other.shell_escape_policy
-            && self.accepted_inputs == other.accepted_inputs
             && self.inputs == other.inputs
             && self.input_contents == other.input_contents
             && self.input_dependency_values() == other.input_dependency_values()
@@ -2636,39 +2399,27 @@ impl World {
         self.fork_checkpoint(snapshot)
     }
 
-    /// Logical payload charged once to this World's accepted/current lineage
-    /// and committed-artifact owner by the standalone checkpoint gate.
     #[doc(hidden)]
     #[cfg(feature = "profiling")]
     pub fn profile_retained_checkpoint_bytes(&self) -> usize {
         let effects = self
-            .accepted_effects
-            .as_ref()
-            .map_or(0, |block| block.retained_payload_bytes())
-            .saturating_add(
-                self.effects
-                    .iter()
-                    .map(effect_retained_bytes)
-                    .sum::<usize>(),
-            );
+            .effects
+            .iter()
+            .map(effect_retained_bytes)
+            .sum::<usize>();
         let inputs = self
-            .accepted_inputs
-            .as_ref()
-            .map_or(0, |block| block.retained_payload_bytes())
-            .saturating_add(
-                self.inputs
-                    .iter()
-                    .map(|record| {
-                        std::mem::size_of::<InputRecord>()
-                            .saturating_add(record.path.as_os_str().len())
-                            .saturating_add(
-                                self.input_contents
-                                    .get(&record.hash)
-                                    .map_or(0, |bytes| bytes.len()),
-                            )
-                    })
-                    .sum::<usize>(),
-            );
+            .inputs
+            .iter()
+            .map(|record| {
+                std::mem::size_of::<InputRecord>()
+                    .saturating_add(record.path.as_os_str().len())
+                    .saturating_add(
+                        self.input_contents
+                            .get(&record.hash)
+                            .map_or(0, |bytes| bytes.len()),
+                    )
+            })
+            .sum::<usize>();
         effects.saturating_add(inputs).saturating_add(
             self.committed_artifacts
                 .iter()
@@ -2677,21 +2428,9 @@ impl World {
         )
     }
 
-    /// Constant-time carrier charge for the coarse World lineage retained by
-    /// an aggregate checkpoint. Variable effect/artifact bytes remain owned
-    /// by their separately accounted immutable output blocks; this charge
-    /// covers every live World row and index carrier without walking payload.
     pub(crate) fn checkpoint_retained_bytes(&self) -> usize {
-        let accepted_effects = self
-            .accepted_effects
-            .as_ref()
-            .map_or(0, |block| block.total_len);
-        let accepted_inputs = self
-            .accepted_inputs
-            .as_ref()
-            .map_or(0, |block| block.total_len);
-        let effect_rows = accepted_effects.saturating_add(self.effects.len());
-        let input_rows = accepted_inputs.saturating_add(self.inputs.len());
+        let effect_rows = self.effects.len();
+        let input_rows = self.inputs.len();
         std::mem::size_of::<Self>()
             .saturating_add(effect_rows.saturating_mul(
                 std::mem::size_of::<EffectRecord>()
@@ -2783,7 +2522,6 @@ impl World {
     ) -> Self {
         Self {
             backend,
-            accepted_effects: None,
             page_effect_artifact_cursor: 0,
             effect_base: EffectPos::default(),
             effects: Arc::new(Vec::new()),
@@ -2817,11 +2555,9 @@ impl World {
             pdf_timer_origin_micros: monotonic_micros,
             job_clock,
             shell_escape_policy,
-            accepted_inputs: None,
             inputs: Arc::new(Vec::new()),
             input_identities: IdentityAllocator::new(0),
             input_contents: Arc::new(BTreeMap::new()),
-            accepted_input_dependencies: None,
             input_dependencies: Arc::new(BTreeMap::new()),
             input_dependency_journal: Arc::new(Vec::new()),
             input_dependency_len: 0,
@@ -5079,7 +4815,7 @@ impl World {
             .expect("World input record identity capacity exhausted");
         assert_eq!(
             identity.slot() as usize,
-            self.accepted_input_len().saturating_add(self.inputs.len()),
+            self.inputs.len(),
             "World input identities and records diverged"
         );
         InputRecordId(identity)
@@ -5200,7 +4936,6 @@ impl World {
         self.next_effect_publication_record_ordinals
             .get(&key)
             .copied()
-            .or_else(|| self.accepted_effects.as_ref()?.publication_counter(key))
             .unwrap_or(0)
     }
 
@@ -5208,7 +4943,6 @@ impl World {
         self.next_effect_semantic_record_ordinals
             .get(&key)
             .copied()
-            .or_else(|| self.accepted_effects.as_ref()?.semantic_counter(key))
             .unwrap_or(0)
     }
 

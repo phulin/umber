@@ -8,12 +8,6 @@ impl World {
         InputRecords { world: self }
     }
 
-    pub(super) fn accepted_input_len(&self) -> usize {
-        self.accepted_inputs
-            .as_ref()
-            .map_or(0, |block| block.total_len)
-    }
-
     /// Records one authoritative semantic observation of a canonical path.
     ///
     /// Repeated observations are reduced by path. Required reads dominate
@@ -62,22 +56,11 @@ impl World {
     }
 
     fn input_dependency(&self, path: &Path) -> Option<&InputDependency> {
-        self.input_dependencies
-            .get(path)
-            .or_else(|| self.accepted_input_dependencies.as_ref()?.get(path))
+        self.input_dependencies.get(path)
     }
 
     pub(super) fn input_dependency_values(&self) -> Vec<InputDependency> {
-        let mut merged = BTreeMap::new();
-        if let Some(accepted) = &self.accepted_input_dependencies {
-            accepted.merge_into(&mut merged);
-        }
-        merged.extend(
-            self.input_dependencies
-                .iter()
-                .map(|(path, value)| (Arc::clone(path), value.clone())),
-        );
-        merged.into_values().collect()
+        self.input_dependencies.values().cloned().collect()
     }
 
     fn journal_input_dependency(&mut self, path: &Path) {
@@ -163,16 +146,10 @@ impl World {
     /// Returns the content-addressed bytes for a previously-read input.
     #[must_use]
     pub fn input_content(&self, hash: ContentHash) -> Option<&[u8]> {
-        self.input_contents
-            .get(&hash)
-            .map(AsRef::as_ref)
-            .or_else(|| self.accepted_inputs.as_ref()?.content(hash))
+        self.input_contents.get(&hash).map(AsRef::as_ref)
     }
 
     pub(super) fn input_content_root(&self, hash: ContentHash) -> Option<SharedBytes> {
-        self.input_contents
-            .get(&hash)
-            .cloned()
-            .or_else(|| self.accepted_inputs.as_ref()?.content_root(hash))
+        self.input_contents.get(&hash).cloned()
     }
 }
