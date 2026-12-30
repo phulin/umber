@@ -13,8 +13,6 @@ use crate::token::TokenWord;
 #[path = "durable_arena/tests.rs"]
 mod tests;
 
-const TOKEN_CHUNK_WORDS: usize = 64;
-const NO_CHUNK: u32 = u32::MAX;
 static NEXT_TOKEN_STORE_OWNER: AtomicU32 = AtomicU32::new(1);
 
 fn fresh_token_store_owner() -> u32 {
@@ -262,42 +260,11 @@ fn next_row(len: usize) -> Result<NonZeroU32, DurableAllocationError> {
         .ok_or(DurableAllocationError::CapacityOverflow)
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct TokenChunk {
-    words: [TokenWord; TOKEN_CHUNK_WORDS],
-    len: u8,
-    next: u32,
-}
-
-impl Default for TokenChunk {
-    fn default() -> Self {
-        Self {
-            words: [TokenWord::from_raw(0); TOKEN_CHUNK_WORDS],
-            len: 0,
-            next: NO_CHUNK,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct BuilderSlot {
     serial: u64,
-    head: u32,
-    tail: u32,
-    len: u32,
+    words: Vec<TokenWord>,
     live: bool,
-}
-
-impl Default for BuilderSlot {
-    fn default() -> Self {
-        Self {
-            serial: 0,
-            head: NO_CHUNK,
-            tail: NO_CHUNK,
-            len: 0,
-            live: false,
-        }
-    }
 }
 
 /// An unpublished destination-directed durable token-list construction.
@@ -495,23 +462,16 @@ impl IntoIterator for TokenListView {
 
 /// Durable token-list publisher, physically separate from definition text.
 ///
-/// Builder chunks are reusable scratch for publication. Sealing copies the
-/// words into their final shared allocation and immediately recycles the
-/// builder chain. The publisher retains one owner so node token coordinates
-/// remain valid until rollback removes their row or the generation retires.
+/// Builders accumulate words in reusable `Vec<TokenWord>` slots and seal into
+/// immutable `Rc<[TokenWord]>` rows retained by the publisher.
 pub(crate) struct TokenListArena {
     owner: u32,
     next_serial: u32,
     next_publication_serial: u32,
     published: Vec<PublishedTokenList>,
-    chunks: Vec<TokenChunk>,
     builder_slots: Vec<BuilderSlot>,
     free_builder_slots: Vec<u32>,
-    free_chunk_head: u32,
     next_builder_serial: u64,
-    /// Reusable contiguous staging for publication. A sealed list is copied
-    /// here once and then into its exact-size shared allocation.
-    staging: Vec<TokenWord>,
     accounting: MemoryAccounting,
     semantic_identity_enabled: bool,
 }
@@ -542,19 +502,15 @@ impl TokenListArena {
             next_serial: 0,
             next_publication_serial: 1,
             published: Vec::new(),
-            chunks: Vec::new(),
             builder_slots: Vec::new(),
             free_builder_slots: Vec::new(),
-            free_chunk_head: NO_CHUNK,
             next_builder_serial: 1,
-            staging: Vec::new(),
             accounting,
             semantic_identity_enabled: false,
         }
     }
 
     /// Cold/source-admission wrapper which copies once into the final owner.
-    /// Runtime scanners must use the destination-directed builder methods.
     pub(crate) fn allocate(
         &mut self,
         words: &[TokenWord],
@@ -563,10 +519,6 @@ impl TokenListArena {
     }
 
     /// Publishes one cold token list from an exact-size word stream.
-    ///
-    /// The words are final at admission, so they bypass builder chunks and
-    /// stream once through the reusable staging vector into their shared
-    /// allocation.
     pub(crate) fn allocate_from_iter<Words>(
         &mut self,
         words: Words,
@@ -578,15 +530,12 @@ impl TokenListArena {
         self.published
             .try_reserve(1)
             .map_err(|_| DurableAllocationError::AllocationFailed)?;
-        let mut staging = std::mem::take(&mut self.staging);
-        staging.clear();
-        staging
-            .try_reserve(words.len())
+        let mut collected = Vec::new();
+        collected
+            .try_reserve_exact(words.len())
             .map_err(|_| DurableAllocationError::AllocationFailed)?;
-        staging.extend(words);
-        let words = Rc::<[TokenWord]>::from(staging.as_slice());
-        self.staging = staging;
-        self.publish_words(words)
+        collected.extend(words);
+        self.publish_words(Rc::<[TokenWord]>::from(collected.into_boxed_slice()))
     }
 
     /// Installs a validated detached format prefix directly as the arena's
@@ -654,35 +603,15 @@ impl TokenListArena {
     pub(crate) fn reserve_batch(
         &mut self,
         rows: usize,
-        words: usize,
+        _words: usize,
     ) -> Result<(), DurableAllocationError> {
         (self.next_serial as usize)
             .checked_add(rows)
             .and_then(|len| u32::try_from(len).ok())
             .ok_or(DurableAllocationError::CapacityOverflow)?;
-        let chunks = rows
-            .min(words)
-            .checked_add(words / TOKEN_CHUNK_WORDS)
-            .ok_or(DurableAllocationError::CapacityOverflow)?;
-        self.chunks
-            .len()
-            .checked_add(chunks)
-            .and_then(|len| u32::try_from(len).ok())
-            .ok_or(DurableAllocationError::CapacityOverflow)?;
-        self.chunks
-            .try_reserve(chunks)
-            .map_err(|_| DurableAllocationError::AllocationFailed)?;
         self.published
             .try_reserve(rows)
             .map_err(|_| DurableAllocationError::AllocationFailed)?;
-        if self.builder_slots.is_empty() {
-            self.builder_slots
-                .try_reserve(1)
-                .map_err(|_| DurableAllocationError::AllocationFailed)?;
-            self.free_builder_slots
-                .try_reserve(1)
-                .map_err(|_| DurableAllocationError::AllocationFailed)?;
-        }
         Ok(())
     }
 
@@ -775,47 +704,29 @@ impl TokenListArena {
         };
         let serial = self.next_builder_serial;
         self.next_builder_serial = self.next_builder_serial.wrapping_add(1).max(1);
-        self.builder_slots[slot as usize] = BuilderSlot {
-            serial,
-            live: true,
-            ..BuilderSlot::default()
-        };
+        let entry = &mut self.builder_slots[slot as usize];
+        entry.serial = serial;
+        entry.words.clear();
+        entry.live = true;
         Ok(TokenListBuilder { slot, serial })
     }
 
-    /// Appends the final semantic word in O(1). Token origins deliberately do
-    /// not belong to durable token-list identity; scanner sinks extract the
-    /// token lane from `TracedTokenWord` at emission and append it here.
+    /// Appends the final semantic word in O(1).
     pub(crate) fn push_builder_word(
         &mut self,
         builder: &TokenListBuilder,
         word: TokenWord,
     ) -> Result<(), DurableAllocationError> {
-        let slot = self.builder_slot(builder)?;
-        let mut head = slot.head;
-        let mut tail = slot.tail;
-        let len = slot
-            .len
-            .checked_add(1)
-            .ok_or(DurableAllocationError::CapacityOverflow)?;
-        let needs_chunk =
-            tail == NO_CHUNK || self.chunks[tail as usize].len as usize == TOKEN_CHUNK_WORDS;
-        if needs_chunk {
-            let chunk = self.allocate_chunk()?;
-            if tail == NO_CHUNK {
-                head = chunk;
-            } else {
-                self.chunks[tail as usize].next = chunk;
-            }
-            tail = chunk;
-        }
-        let chunk = &mut self.chunks[tail as usize];
-        chunk.words[chunk.len as usize] = word;
-        chunk.len += 1;
         let slot = self.builder_slot_mut(builder)?;
-        slot.head = head;
-        slot.tail = tail;
-        slot.len = len;
+        slot.words
+            .len()
+            .checked_add(1)
+            .and_then(|len| u32::try_from(len).ok())
+            .ok_or(DurableAllocationError::CapacityOverflow)?;
+        slot.words
+            .try_reserve(1)
+            .map_err(|_| DurableAllocationError::AllocationFailed)?;
+        slot.words.push(word);
         Ok(())
     }
 
@@ -824,18 +735,15 @@ impl TokenListArena {
         builder: TokenListBuilder,
     ) -> Result<TokenListId, DurableAllocationError> {
         next_row(self.next_serial as usize)?;
-        let slot = *self.builder_slot(&builder)?;
-        let mut staging = std::mem::take(&mut self.staging);
-        staging.clear();
-        let mut chunk = slot.head;
-        while staging.len() < slot.len as usize {
-            let current = &self.chunks[chunk as usize];
-            staging.extend_from_slice(&current.words[..current.len as usize]);
-            chunk = current.next;
-        }
-        let words = Rc::<[TokenWord]>::from(staging.as_slice());
-        self.staging = staging;
-        self.release_builder_slot(builder, true)?;
+        let words = {
+            let slot = self.builder_slot_mut(&builder)?;
+            let words = Rc::<[TokenWord]>::from(slot.words.as_slice());
+            slot.words.clear();
+            slot.live = false;
+            slot.serial = 0;
+            words
+        };
+        self.free_builder_slots.push(builder.slot);
         self.publish_words(words)
     }
 
@@ -890,7 +798,12 @@ impl TokenListArena {
         &mut self,
         builder: TokenListBuilder,
     ) -> Result<(), DurableAllocationError> {
-        self.release_builder_slot(builder, true)
+        let slot = self.builder_slot_mut(&builder)?;
+        slot.words.clear();
+        slot.live = false;
+        slot.serial = 0;
+        self.free_builder_slots.push(builder.slot);
+        Ok(())
     }
 
     #[must_use]
@@ -904,16 +817,6 @@ impl TokenListArena {
         self.next_serial == 0
     }
 
-    fn builder_slot(
-        &self,
-        builder: &TokenListBuilder,
-    ) -> Result<&BuilderSlot, DurableAllocationError> {
-        self.builder_slots
-            .get(builder.slot as usize)
-            .filter(|slot| slot.live && slot.serial == builder.serial)
-            .ok_or(DurableAllocationError::CapacityOverflow)
-    }
-
     fn builder_slot_mut(
         &mut self,
         builder: &TokenListBuilder,
@@ -922,44 +825,6 @@ impl TokenListArena {
             .get_mut(builder.slot as usize)
             .filter(|slot| slot.live && slot.serial == builder.serial)
             .ok_or(DurableAllocationError::CapacityOverflow)
-    }
-
-    fn allocate_chunk(&mut self) -> Result<u32, DurableAllocationError> {
-        if self.free_chunk_head != NO_CHUNK {
-            let chunk = self.free_chunk_head;
-            self.free_chunk_head = self.chunks[chunk as usize].next;
-            self.chunks[chunk as usize] = TokenChunk::default();
-            return Ok(chunk);
-        }
-        let chunk = u32::try_from(self.chunks.len())
-            .map_err(|_| DurableAllocationError::CapacityOverflow)?;
-        self.chunks
-            .try_reserve(1)
-            .map_err(|_| DurableAllocationError::AllocationFailed)?;
-        self.chunks.push(TokenChunk::default());
-        Ok(chunk)
-    }
-
-    fn release_builder_slot(
-        &mut self,
-        builder: TokenListBuilder,
-        release_chunks: bool,
-    ) -> Result<(), DurableAllocationError> {
-        let slot = self.builder_slot_mut(&builder)?;
-        let head = slot.head;
-        let tail = slot.tail;
-        *slot = BuilderSlot::default();
-        if release_chunks && head != NO_CHUNK {
-            self.chunks[tail as usize].next = self.free_chunk_head;
-            self.free_chunk_head = head;
-        }
-        self.free_builder_slots.push(builder.slot);
-        Ok(())
-    }
-
-    #[cfg(test)]
-    const fn retained_chunk_len(&self) -> usize {
-        self.chunks.len()
     }
 
     #[cfg(test)]

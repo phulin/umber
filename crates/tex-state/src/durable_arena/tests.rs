@@ -95,7 +95,6 @@ fn nested_builders_seal_distinct_interleaved_sequences_in_place() {
             collect_words(arena.get(parent)),
             [TokenWord::from_raw(1), TokenWord::from_raw(3)]
         );
-        assert_eq!(arena.retained_chunk_len(), 2);
         assert_eq!(arena.retained_builder_slot_len(), 2);
     });
 }
@@ -119,7 +118,6 @@ fn format_rows_become_published_owners_without_retained_builder_scratch() {
             ]
         );
         assert!(collect_words(arena.get(installed[1].clone())).is_empty());
-        assert_eq!(arena.retained_chunk_len(), 0);
         assert_eq!(arena.retained_builder_slot_len(), 0);
     });
 }
@@ -130,7 +128,7 @@ fn cross_chunk_replay_restarts_and_streaming_identity_are_exact() {
     use std::collections::hash_map::DefaultHasher;
 
     with_generation(|mut generation| {
-        let expected = (0..(super::TOKEN_CHUNK_WORDS * 2 + 7))
+        let expected = (0..135)
             .map(|raw| TokenWord::from_raw(raw as u32))
             .collect::<Vec<_>>();
         let arena = generation.token_lists_mut();
@@ -166,12 +164,11 @@ fn cross_chunk_replay_restarts_and_streaming_identity_are_exact() {
             vec![id.capture_format()],
             vec![expected.iter().map(|word| word.raw()).collect::<Vec<_>>()]
         );
-        assert_eq!(arena.retained_chunk_len(), 3);
     });
 }
 
 #[test]
-fn discarded_builder_reuses_the_chunk_released_after_publication() {
+fn discarded_builder_reuses_its_slot_after_publication() {
     with_generation(|mut generation| {
         let arena = generation.token_lists_mut();
         let sealed = arena
@@ -193,7 +190,6 @@ fn discarded_builder_reuses_the_chunk_released_after_publication() {
             collect_words(arena.get(replacement)),
             [TokenWord::from_raw(9)]
         );
-        assert_eq!(arena.retained_chunk_len(), 1);
         assert_eq!(arena.retained_builder_slot_len(), 1);
     });
 }
@@ -219,7 +215,6 @@ fn warmed_alias_and_read_cycles_allocate_zero_heap() {
         assert_eq!(after.calls - before.calls, 0);
         assert_eq!(after.requested_bytes - before.requested_bytes, 0);
         assert_eq!(arena.len(), 1);
-        assert_eq!(arena.retained_chunk_len(), 0);
         assert_eq!(arena.retained_builder_slot_len(), 0);
     });
 }

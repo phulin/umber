@@ -64,12 +64,10 @@ All production mutation of live TeX state should pass through `Universe` or simi
   offset (24 bytes) for direct contiguous slice reads without chunk-boundary
   machinery. `DefinitionBuildWriter` accumulates words in a plain `Vec` and
   seals into a single `StoredDefinition` on commit.
-- `src/durable_arena.rs`: Private generation-branded non-atomic shared stored
-  token-list owners, reusable publication builders, retained immutable rows
+- `src/durable_arena.rs`: Shared `Rc<[TokenWord]>` stored token-list owners
+  with reusable `Vec<TokenWord>` builder slots, retained immutable rows
   addressed by compact node token coordinates, allocation-free owning
   views/cursors, and append-only token, glue, and provenance publication.
-  Loaded-format token rows become the initial published prefix directly, without
-  retaining scanner-builder chunks beside the immutable owners.
 - `src/env.rs`: Generation-branded eqtb-equivalent current state backed by CoW
   `Arc` banks, exact TeX local/global save semantics, group boundaries,
   non-destructive CoW checkpoint fork/restore, and demand-only semantic-root
