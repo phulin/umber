@@ -90,13 +90,13 @@ fn sample(operation: Operation, before: usize, after: usize) -> Measurement {
             Operation::Fork => {
                 let region = Region::new(GLOBAL);
                 let start = Instant::now();
-                let mut candidate = universe
+                let candidate = universe
                     .fork_runtime_checkpoint(&checkpoint)
                     .expect("fork checkpoint bank");
                 let elapsed = start.elapsed();
                 let stats = region.change();
                 let checksum = candidate.primitive_registry_len() as u64;
-                universe.reject_checkpoint_candidate(&mut candidate);
+                drop(candidate);
                 Measurement {
                     elapsed,
                     stats,
@@ -124,7 +124,7 @@ fn sample(operation: Operation, before: usize, after: usize) -> Measurement {
                 mutate_candidate(&mut candidate, 31);
                 let region = Region::new(GLOBAL);
                 let start = Instant::now();
-                universe.reject_checkpoint_candidate(&mut candidate);
+                drop(candidate);
                 let elapsed = start.elapsed();
                 let stats = region.change();
                 Measurement {
@@ -159,7 +159,7 @@ fn sample(operation: Operation, before: usize, after: usize) -> Measurement {
                 let elapsed = start.elapsed();
                 let stats = region.change();
                 let checksum = semantic_checksum(&candidate, 51);
-                universe.reject_checkpoint_candidate(&mut candidate);
+                drop(candidate);
                 Measurement {
                     elapsed,
                     stats,

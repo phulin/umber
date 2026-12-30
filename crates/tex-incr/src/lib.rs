@@ -537,9 +537,7 @@ impl RevisionTransaction {
     /// Rejects this completed candidate, dropping its current generation and
     /// returning the session's candidate slot for immediate reuse.
     pub fn reject(self) {
-        let prepared = prepare_candidate_runtime(self.generation)
-            .expect("a completed candidate retains its terminal command/mode owner");
-        prepared.reject();
+        drop(self);
     }
 
     #[must_use]
@@ -703,14 +701,12 @@ impl RevisionCandidate {
             return Ok(RevisionCandidateResult::Complete);
         }
         let mut failed_attempt_fuel = 0;
-        let generation = match self.generation.take() {
+        let mut generation = match self.generation.take() {
             Some(generation) => generation,
             None => self.new_retained_generation()?,
         };
         let mut runtime = self.runtime.take();
-        let mut generation = OwnedCandidateGeneration::new(generation);
         let (execution, discarded_fuel) = generation
-            .generation_mut()
             .with_admitted(|mut admitted| {
                 let mut attached = if runtime.is_some() {
                     match admitted.open_checkpoint_control() {
@@ -869,7 +865,7 @@ impl RevisionCandidate {
                 self.resource_restarts = self.resource_restarts.saturating_add(1);
                 self.replayed_dispatches = self.replayed_dispatches.saturating_add(1);
                 self.suspension_serial = self.suspension_serial.saturating_add(1);
-                self.generation = Some(generation.into_generation());
+                self.generation = Some(generation);
                 Ok(RevisionCandidateResult::AwaitingResources(need))
             }
             PlanExecution::Complete(completion, fuel) => {
@@ -883,7 +879,7 @@ impl RevisionCandidate {
                 // second time.
                 self.cumulative_fuel = self.cumulative_fuel.max(fuel);
                 self.completed = Some(*completion);
-                self.generation = Some(generation.into_generation());
+                self.generation = Some(generation);
                 Ok(RevisionCandidateResult::Complete)
             }
         }
@@ -1003,11 +999,7 @@ impl RevisionCandidate {
     /// Rejects this candidate, dropping any current generation and returning
     /// the session's candidate slot for immediate reuse.
     pub fn reject(mut self) {
-        if let Some(generation) = self.generation.take() {
-            let prepared = prepare_candidate_runtime(generation)
-                .expect("a live candidate retains its command/mode owner");
-            prepared.reject();
-        }
+        drop(self.generation.take());
     }
 }
 
@@ -1026,86 +1018,6 @@ thread_local! {
 #[cfg(test)]
 fn arm_candidate_owner_unwind_for_test() {
     PANIC_AFTER_CANDIDATE_OWNERS_DETACH.with(|armed| armed.set(true));
-}
-
-struct OwnedCandidateGeneration {
-    generation: Option<tex_exec::RetainedEngineGeneration>,
-}
-
-impl OwnedCandidateGeneration {
-    fn new(generation: tex_exec::RetainedEngineGeneration) -> Self {
-        Self {
-            generation: Some(generation),
-        }
-    }
-
-    fn generation_mut(&mut self) -> &mut tex_exec::RetainedEngineGeneration {
-        self.generation
-            .as_mut()
-            .expect("the aggregate candidate guard owns its generation")
-    }
-
-    fn into_generation(mut self) -> tex_exec::RetainedEngineGeneration {
-        self.generation
-            .take()
-            .expect("the aggregate candidate guard owns its generation")
-    }
-
-    fn reject(&mut self) {
-        let Some(generation) = self.generation.take() else {
-            return;
-        };
-        generation.reject_candidate();
-    }
-}
-
-impl Drop for OwnedCandidateGeneration {
-    fn drop(&mut self) {
-        self.reject();
-    }
-}
-
-struct PreparedCandidateRuntime {
-    generation: OwnedCandidateGeneration,
-}
-
-impl PreparedCandidateRuntime {
-    fn generation_mut(&mut self) -> &mut tex_exec::RetainedEngineGeneration {
-        self.generation.generation_mut()
-    }
-
-    fn into_generation(mut self) -> tex_exec::RetainedEngineGeneration {
-        self.generation
-            .generation
-            .take()
-            .expect("the prepared aggregate owns its generation")
-    }
-
-    fn reject(self) {}
-}
-
-fn prepare_candidate_runtime(
-    generation: tex_exec::RetainedEngineGeneration,
-) -> Result<PreparedCandidateRuntime, tex_exec::RetainedEngineAccessError> {
-    let mut generation = OwnedCandidateGeneration::new(generation);
-    let has_control = generation
-        .generation_mut()
-        .with_admitted(|admitted| admitted.has_checkpoint_control())?;
-    if !has_control {
-        return Ok(PreparedCandidateRuntime { generation });
-    }
-    let independent_job_start = generation
-        .generation_mut()
-        .is_independent_job_start_candidate();
-    generation.generation_mut().with_admitted(|mut admitted| {
-        let attached = admitted.open_checkpoint_control()?;
-        if independent_job_start {
-            attached.park_independent_settlement()
-        } else {
-            attached.prepare_live_settlement()
-        }
-    })??;
-    Ok(PreparedCandidateRuntime { generation })
 }
 
 struct CandidateRuntime {
@@ -2937,15 +2849,15 @@ impl Session {
             (Some(generation), inherited_boundary)
         } else {
             let metadata = self.job_start_session_metadata();
-            if let Some(prior) = self.prior_generation.as_mut() {
+            if self.prior_generation.is_some() {
                 let anchor = self
                     .job_start_anchor
                     .as_mut()
                     .ok_or(SessionError::MissingJobStartAnchor)?;
                 let image = anchor.materialize_image(metadata)?;
-                let generation = prior
-                    .generation
-                    .materialize_job_start_candidate(
+                let generation =
+                    tex_exec::RetainedEngineGeneration::from_format_owned_with_page_node_identity_demand(
+                        self.reachability_store.clone(),
                         World::memory_with_clock(self.job_clock),
                         image,
                         true,
@@ -3179,19 +3091,16 @@ impl Session {
             .prior_generation
             .as_ref()
             .map_or(0, |generation| generation.checkpoint_count);
-        let mut prepared = prepare_candidate_runtime(transaction.generation)
+        let mut generation = transaction.generation;
+        generation
+            .park_control()
             .map_err(SessionError::RetainedEngine)?;
-        if let Err(error) = prepared.generation_mut().preflight_boundary_lane() {
-            return Err(SessionError::RetainedEngine(error));
-        }
-        let checkpoint_count = prepared
-            .generation_mut()
+        generation
+            .preflight_boundary_lane()
+            .map_err(SessionError::RetainedEngine)?;
+        let checkpoint_count = generation
             .boundary_lane_checkpoint_count()
             .map_err(SessionError::RetainedEngine)?;
-        // All fallible current-generation validation and root pruning happens
-        // before either accepted metadata or the prior owner changes. The
-        // current generation was constructed independently under its own
-        // HRTB brand, so its checkpoint roots cannot contain a prior id.
         let converged =
             transaction.reuse.convergence_boundary.is_some() && self.prior_generation.is_some();
         let incoming = if converged {
@@ -3209,7 +3118,7 @@ impl Session {
                 .convergence_boundary
                 .and_then(|key| transaction.history.iter().find(|record| record.key == key))
                 .expect("convergence names the current boundary record");
-            drop(prepared);
+            drop(generation);
             let previous = self
                 .prior_generation
                 .as_mut()
@@ -3246,21 +3155,13 @@ impl Session {
                 self.converged_candidate_generations.saturating_add(1);
             None
         } else {
-            let previous = self.prior_generation.take();
-            let generation = if let Some(mut previous) = previous {
-                previous
-                    .generation
-                    .accept_candidate(prepared.generation_mut());
-                let generation = prepared.into_generation();
+            if let Some(previous) = self.prior_generation.take() {
                 previous
                     .generation
                     .retire()
                     .map_err(SessionError::Universe)?;
                 self.retired_generations = self.retired_generations.saturating_add(1);
-                generation
-            } else {
-                prepared.into_generation()
-            };
+            }
             Some(RetainedRevisionGeneration {
                 revision: transaction.revision,
                 generation,

@@ -204,12 +204,11 @@ Command operands are scanned by `tex-command` into typed request and result valu
   capture or render an input-stack error context.
 - `src/retained_resource.rs` and `src/session_api.rs`: host resource contracts, retained fulfillment, execution budgets, cancellation, and interrupts. PDF image requests are defined by `tex-command` and passed through this host boundary directly.
 - `src/retained_generation.rs`: `ReachabilityStore` (two-slot same-thread
-  session-epoch store), `RetainedEngineGeneration` (move-only slot lease with
-  direct closure-based `AdmittedEngineGeneration` episodes and single-step
-  `accept_candidate`/`reject_candidate` settlement), host-owned full-checkpoint
-  replay for resource needs, a `Vec`-backed boundary lane pairing detached
-  evidence with optional checkpoint roots, owner-relative keys, and output-pool
-  transfer between accepted and candidate generations. An attached
+  session-epoch counter), `RetainedEngineGeneration` (move-only generation
+  owner with direct closure-based `AdmittedEngineGeneration` episodes and
+  independent non-mutating checkpoint forks), host-owned full-checkpoint replay
+  for resource needs, and a `Vec`-backed boundary lane pairing detached
+  evidence with optional checkpoint roots and owner-relative keys. An attached
   checkpoint-control guard restores `MainControl` without allocation or panic
   during unwind.
 - `src/typeset_context.rs`: crate-private pure-kernel trait adapter over one
@@ -223,9 +222,6 @@ Command operands are scanned by `tex-command` into typed request and result valu
   shipout, PDF commands, list material, shared box bodies, paragraph and
   math, execution lifecycle, and episode observation. These remain one
   library test target.
-- `src/main_control/tests/tracked_region_coverage.rs`: cross-layer tracked-region
-  perturbation, omission detection, lifecycle cleanup, and recording parity
-  proof for the supported ordinary-operation region.
 - `tests/it.rs`: public-boundary, architecture, and compile-fail coverage, including the one-command-front source audit.
 - `tests/fixture_parity.rs`: active TeX82 reference-observation corpus runner;
   executes every retained source and compares its explicit ordered terminal

@@ -1,8 +1,7 @@
 use std::fmt;
 
 use tex_command::{
-    CommandRestoreError, CommandState, CommandSummary, CommandSummaryError,
-    PreparedCommandReplayRestore, PreparedCommandRestore,
+    CommandRestoreError, CommandState, CommandSummary, CommandSummaryError, PreparedCommandRestore,
 };
 use tex_state::{PreparedRuntimeCheckpointReplay, RuntimeCheckpoint, Universe, UniverseError};
 
@@ -392,7 +391,7 @@ impl CheckpointEligibility {
 ///
 /// Captures retain every owner root. Mode roots are installed before a
 /// retained runtime checkpoint truncates any page or durable suffix.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct EngineCheckpoint {
     schema_version: u32,
     boundary: EngineBoundary,
@@ -409,15 +408,10 @@ pub struct EngineCheckpoint {
 }
 
 struct PreparedCheckpointReplay {
-    command: PreparedCommandReplayRoots,
+    command: PreparedCommandRestore,
     runtime: PreparedRuntimeCheckpointReplay,
     output: crate::canonical_step::PreparedOutputReplayRestore,
     maximum_saved_depth: usize,
-}
-
-enum PreparedCommandReplayRoots {
-    Candidate(PreparedCommandReplayRestore),
-    Independent(PreparedCommandRestore),
 }
 
 /// Small owner coordinates for the earliest surviving live restart root.
@@ -527,52 +521,30 @@ impl EngineCheckpoint {
     pub(crate) fn fork_state(
         &self,
         source: &mut Universe,
-        command_owner: &mut Option<CommandState>,
-        output: &mut crate::OutputLedger,
-    ) -> Result<(Universe, MainControl), CheckpointRestoreError> {
+        command_owner: Option<&CommandState>,
+        output: &crate::OutputLedger,
+    ) -> Result<(Universe, MainControl, crate::OutputLedger), CheckpointRestoreError> {
         let output_checkpoint = self.output.ok_or(CheckpointRestoreError::Output(
             crate::canonical_step::OutputLedgerError,
         ))?;
-        if !output.can_resume(output_checkpoint) {
-            return Err(CheckpointRestoreError::Output(
-                crate::canonical_step::OutputLedgerError,
-            ));
-        }
-        let command_restore = command_owner
-            .as_ref()
-            .ok_or(CheckpointRestoreError::Command(
-                CommandRestoreError::InvalidCursor,
-            ))?
+        let forked_output = output
+            .fork_at(output_checkpoint)
+            .map_err(CheckpointRestoreError::Output)?;
+        let command_state = command_owner.ok_or(CheckpointRestoreError::Command(
+            CommandRestoreError::InvalidCursor,
+        ))?;
+        let command_restore = command_state
             .prepare_summary_restore(&self.command, source)
             .map_err(CheckpointRestoreError::Command)?;
-        let mut destination = source
+        let destination = source
             .fork_runtime_checkpoint(&self.runtime)
             .map_err(CheckpointRestoreError::Runtime)?;
-        // Capture pairs this opaque mode root with a later font watermark from
-        // the same admitted generation.  A second walk here would inspect the
-        // accepted owner's post-checkpoint suffix, not the bounded mode root.
-        let mut command = command_owner
-            .take()
-            .expect("prevalidated aggregate fork owns the command timeline")
-            .begin_checkpoint_candidate(command_restore);
-        let modes = match ModeNest::fork_checkpoint(&self.modes) {
-            Ok(modes) => modes,
-            Err(error) => {
-                command.reject_checkpoint_candidate();
-                *command_owner = Some(command);
-                source.reject_checkpoint_candidate(&mut destination);
-                return Err(CheckpointRestoreError::Mode(error));
-            }
-        };
-        if let Err(error) = output.resume(output_checkpoint) {
-            command.reject_checkpoint_candidate();
-            *command_owner = Some(command);
-            source.reject_checkpoint_candidate(&mut destination);
-            return Err(CheckpointRestoreError::Output(error));
-        }
+        let command = command_state.fork_checkpoint(command_restore);
+        let modes = ModeNest::fork_checkpoint(&self.modes).map_err(CheckpointRestoreError::Mode)?;
         Ok((
             destination,
             MainControl::from_checkpoint_fork(command, modes),
+            forked_output,
         ))
     }
 
@@ -699,8 +671,7 @@ impl EngineCheckpoint {
         self.set_output_ledger(output.checkpoint());
     }
 
-    /// Executes the production aggregate fork and rejection protocol while
-    /// returning the sole command owner to the accepted generation.
+    /// Executes the production aggregate fork and drop cycle.
     #[doc(hidden)]
     #[cfg(feature = "profiling")]
     pub fn profile_fork_and_reject(
@@ -709,14 +680,9 @@ impl EngineCheckpoint {
         command_owner: &mut Option<CommandState>,
         output: &mut crate::OutputLedger,
     ) -> Result<u64, CheckpointRestoreError> {
-        let (mut candidate, control) = self.fork_state(source, command_owner, output)?;
-        let checksum = control.command_profile().fingerprint().get();
-        let command = control.into_rejected_checkpoint_command_with_state(&candidate);
-        output.reject_checkpoint_candidate();
-        source.reject_checkpoint_candidate(&mut candidate);
-        let displaced = command_owner.replace(command);
-        debug_assert!(displaced.is_none());
-        Ok(checksum)
+        let (_candidate, control, _forked_output) =
+            self.fork_state(source, command_owner.as_ref(), output)?;
+        Ok(control.command_profile().fingerprint().get())
     }
 
     pub(crate) fn capture_checkpoint_with_identity_demand(
@@ -900,19 +866,9 @@ impl EngineCheckpoint {
         universe: &Universe,
         output: &crate::OutputLedger,
     ) -> Result<PreparedCheckpointReplay, CheckpointRestoreError> {
-        let command = if command.checkpoint_candidate_active() {
-            PreparedCommandReplayRoots::Candidate(
-                command
-                    .prepare_summary_restore_after_replay(&self.command, universe)
-                    .map_err(CheckpointRestoreError::Command)?,
-            )
-        } else {
-            PreparedCommandReplayRoots::Independent(
-                command
-                    .prepare_summary_restore(&self.command, universe)
-                    .map_err(CheckpointRestoreError::Command)?,
-            )
-        };
+        let command = command
+            .prepare_summary_restore(&self.command, universe)
+            .map_err(CheckpointRestoreError::Command)?;
         let runtime = universe
             .prepare_runtime_checkpoint_after_replay(&self.runtime)
             .map_err(CheckpointRestoreError::Runtime)?;
@@ -946,14 +902,9 @@ impl EngineCheckpoint {
         } = prepared;
         universe
             .apply_prepared_runtime_checkpoint_after_replay(&self.runtime, prepared_runtime, || {
-                match prepared_command {
-                    PreparedCommandReplayRoots::Candidate(prepared) => command
-                        .apply_prepared_replay_restore(prepared)
-                        .expect("aggregate replay preflight retained its command destination"),
-                    PreparedCommandReplayRoots::Independent(prepared) => command
-                        .apply_prepared_restore(prepared)
-                        .expect("aggregate replay preflight retained its command destination"),
-                }
+                command
+                    .apply_prepared_restore(prepared_command)
+                    .expect("aggregate replay preflight retained its command destination");
                 nest.restore_checkpoint(&self.modes)
                     .expect("aggregate replay preflight retained its mode destination");
                 // TeX's maxima are job-lifetime diagnostics, not semantic

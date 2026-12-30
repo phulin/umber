@@ -161,12 +161,12 @@ fn runtime_checkpoint_fork_moves_the_checkpoint_bank_without_new_payload_owners(
         let definition_owners = definition.semantic_owner_count();
         let token_owners = tokens.semantic_owner_count();
 
-        let mut fork = universe
+        let fork = universe
             .fork_runtime_checkpoint(&checkpoint)
             .expect("checkpoint fork");
         assert_eq!(definition.semantic_owner_count(), definition_owners);
         assert_eq!(tokens.semantic_owner_count(), token_owners);
-        universe.reject_checkpoint_candidate(&mut fork);
+        drop(fork);
 
         assert_eq!(definition.semantic_owner_count(), definition_owners);
         assert_eq!(tokens.semantic_owner_count(), token_owners);
@@ -199,7 +199,7 @@ fn rejected_runtime_fork_restores_live_string_pool_membership() {
             context.slow_make_string_pool_string("candidate-only");
         }
         universe.admit_session_epoch(fork.release_session_epoch());
-        universe.reject_checkpoint_candidate(&mut fork);
+        drop(fork);
 
         let mut context = universe.command_context().expect("restored live context");
         let restored = context.detach_engine_usage_statistics();
@@ -416,7 +416,7 @@ fn rejected_checkpoint_loan_invalidates_candidate_coordinates_before_retry() {
         candidate
             .assign_count(50_000, 91, AssignmentScope::Global)
             .expect("candidate dense suffix");
-        universe.reject_checkpoint_candidate(&mut candidate);
+        drop(candidate);
 
         let mut retry = universe
             .fork_runtime_checkpoint(&checkpoint)
@@ -444,7 +444,7 @@ fn rejected_checkpoint_loan_invalidates_candidate_coordinates_before_retry() {
         );
         assert_eq!(retry.primitive_registry_len(), 16);
         assert_eq!(retry.count(50_000).expect("restored dense sentinel"), 0);
-        universe.reject_checkpoint_candidate(&mut retry);
+        drop(retry);
     })
     .expect("universe allocation");
 }
@@ -463,7 +463,7 @@ fn runtime_checkpoint_fork_resets_newer_retained_page_bound() {
             .expect("older checkpoint fork");
         fork.runtime_checkpoint()
             .expect("candidate checkpoint stays in the current lineage");
-        universe.reject_checkpoint_candidate(&mut fork);
+        drop(fork);
     })
     .expect("universe allocation");
 }
@@ -546,7 +546,7 @@ fn runtime_checkpoint_hyphenation_restore_and_fork_isolate_mutable_state() {
                 vec![2]
             );
         }
-        universe.reject_checkpoint_candidate(&mut fork);
+        drop(fork);
         assert_eq!(
             universe
                 .command_retained
@@ -1183,7 +1183,7 @@ fn page_checkpoint_fork_isolates_candidate_and_rejection_preserves_source_head()
         let candidate_root = candidate.page.contribution();
         assert_eq!(candidate_root.len(), 1);
         candidate.page.push_contribution(Node::Penalty(3));
-        universe.reject_checkpoint_candidate(&mut candidate);
+        drop(candidate);
 
         assert_eq!(
             universe

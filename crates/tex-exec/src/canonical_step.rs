@@ -77,13 +77,6 @@ impl fmt::Display for OutputLedgerError {
 
 impl std::error::Error for OutputLedgerError {}
 
-type DetachedAcceptedPages = (
-    u64,
-    Vec<(u64, usize)>,
-    usize,
-    Vec<Arc<crate::PreparedDviPage>>,
-);
-
 /// Publication and retry state shared by cold and incremental revisions.
 ///
 /// `MainControl` owns atomic semantic rollback. This ledger owns everything
@@ -95,7 +88,6 @@ pub struct OutputLedger {
     lineage_epoch: u64,
     accepted_prefixes: Vec<(u64, usize)>,
     pages: Vec<Arc<crate::PreparedDviPage>>,
-    detached_accepted: Option<DetachedAcceptedPages>,
     job_start_committed: bool,
     suspension_serial: u64,
     terminal_step: Option<MainControlStep>,
@@ -126,7 +118,6 @@ impl fmt::Debug for OutputLedger {
         formatter
             .debug_struct("OutputLedger")
             .field("prepared_dvi_pages", &self.pages.len())
-            .field("candidate", &self.detached_accepted.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -139,7 +130,6 @@ impl OutputLedger {
             lineage_epoch: NEXT_OUTPUT_LEDGER_ID.fetch_add(1, Ordering::Relaxed),
             accepted_prefixes: Vec::new(),
             pages: Vec::new(),
-            detached_accepted: None,
             job_start_committed: false,
             suspension_serial: 0,
             terminal_step: None,
@@ -156,60 +146,41 @@ impl OutputLedger {
                 }))
     }
 
-    pub(crate) fn can_resume(&self, checkpoint: OutputLedgerCheckpoint) -> bool {
-        self.detached_accepted.is_none() && self.matches_accepted_lineage(checkpoint)
-    }
-
-    /// Rewinds this sole output owner to a retained checkpoint boundary.
-    pub(crate) fn resume(
-        &mut self,
+    /// Creates an independent forked output ledger at `checkpoint` without
+    /// mutating `self`.
+    pub(crate) fn fork_at(
+        &self,
         checkpoint: OutputLedgerCheckpoint,
-    ) -> Result<(), OutputLedgerError> {
-        if !self.can_resume(checkpoint) {
+    ) -> Result<Self, OutputLedgerError> {
+        if !self.matches_accepted_lineage(checkpoint) {
             return Err(OutputLedgerError);
         }
-        let prior_epoch = self.lineage_epoch;
-        let prior_prefixes = self.accepted_prefixes.clone();
-        let detached = self.pages.split_off(checkpoint.prepared_page_count);
-        for (_, limit) in &mut self.accepted_prefixes {
+        let mut accepted_prefixes = self.accepted_prefixes.clone();
+        for (_, limit) in &mut accepted_prefixes {
             *limit = (*limit).min(checkpoint.prepared_page_count);
         }
-        self.accepted_prefixes
-            .push((prior_epoch, checkpoint.prepared_page_count));
-        self.lineage_epoch = NEXT_OUTPUT_LEDGER_ID.fetch_add(1, Ordering::Relaxed);
-        self.detached_accepted = Some((
-            prior_epoch,
-            prior_prefixes,
-            checkpoint.prepared_page_count,
-            detached,
-        ));
-        self.job_start_committed = true;
-        self.suspension_serial = 0;
-        self.terminal_step = None;
-        self.terminal_closed = false;
-        Ok(())
+        accepted_prefixes.push((self.lineage_epoch, checkpoint.prepared_page_count));
+        Ok(Self {
+            owner: self.owner,
+            lineage_epoch: NEXT_OUTPUT_LEDGER_ID.fetch_add(1, Ordering::Relaxed),
+            accepted_prefixes,
+            pages: self.pages[..checkpoint.prepared_page_count].to_vec(),
+            job_start_committed: true,
+            suspension_serial: 0,
+            terminal_step: None,
+            terminal_closed: false,
+        })
     }
 
-    fn validates_rewind(&self, checkpoint: OutputLedgerCheckpoint) -> bool {
-        if checkpoint.owner != self.owner || checkpoint.prepared_page_count > self.pages.len() {
-            return false;
-        }
-        if let Some((_, _, base_len, _)) = &self.detached_accepted {
-            checkpoint.prepared_page_count >= *base_len && self.matches_accepted_lineage(checkpoint)
-        } else {
-            self.matches_accepted_lineage(checkpoint)
-        }
-    }
-
-    /// Rewinds the current candidate output lineage to a whole-checkpoint
-    /// mark.  A resource miss may happen after pages have been prepared, but
-    /// it must never leave those pages visible when the engine retries from a
-    /// full semantic checkpoint.
+    /// Rewinds the current output lineage to a whole-checkpoint mark. A
+    /// resource miss may happen after pages have been prepared, but it must
+    /// never leave those pages visible when the engine retries from a full
+    /// semantic checkpoint.
     pub(crate) fn rewind(
         &mut self,
         checkpoint: OutputLedgerCheckpoint,
     ) -> Result<(), OutputLedgerError> {
-        if !self.validates_rewind(checkpoint) {
+        if !self.matches_accepted_lineage(checkpoint) {
             return Err(OutputLedgerError);
         }
         self.pages.truncate(checkpoint.prepared_page_count);
@@ -227,7 +198,7 @@ impl OutputLedger {
         &self,
         checkpoint: OutputLedgerCheckpoint,
     ) -> Result<PreparedOutputReplayRestore, OutputLedgerError> {
-        if !self.validates_rewind(checkpoint) {
+        if !self.matches_accepted_lineage(checkpoint) {
             return Err(OutputLedgerError);
         }
         Ok(PreparedOutputReplayRestore {
@@ -252,23 +223,6 @@ impl OutputLedger {
             epoch: self.lineage_epoch,
             prepared_page_count: self.pages.len(),
         }
-    }
-
-    #[doc(hidden)]
-    pub fn accept_checkpoint_candidate(&mut self) {
-        self.detached_accepted = None;
-    }
-
-    #[doc(hidden)]
-    pub fn reject_checkpoint_candidate(&mut self) {
-        let Some((prior_epoch, prior_prefixes, base_len, detached)) = self.detached_accepted.take()
-        else {
-            return;
-        };
-        self.pages.truncate(base_len);
-        self.pages.extend(detached);
-        self.lineage_epoch = prior_epoch;
-        self.accepted_prefixes = prior_prefixes;
     }
 
     fn collect_prepared_pages(&mut self, control: &mut MainControl) {
@@ -559,12 +513,6 @@ impl OutputLedger {
             }
         }
         Ok(())
-    }
-}
-
-impl Drop for OutputLedger {
-    fn drop(&mut self) {
-        self.reject_checkpoint_candidate();
     }
 }
 

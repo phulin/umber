@@ -492,9 +492,8 @@ fn candidate_replay_preflight_rejects_foreign_output_without_mutation() {
         .expect("checkpoint captures");
         checkpoint.set_output_ledger(output.checkpoint());
 
-        let mut command_owner = Some(command);
-        let (mut candidate, mut control) = checkpoint
-            .fork_state(universe, &mut command_owner, &mut output)
+        let (mut candidate, mut control, mut candidate_output) = checkpoint
+            .fork_state(universe, Some(&command), &output)
             .expect("checkpoint forks");
         let mut foreign_output = OutputLedger::new();
         checkpoint.set_output_ledger(foreign_output.checkpoint());
@@ -505,9 +504,13 @@ fn candidate_replay_preflight_rejects_foreign_output_without_mutation() {
             .count(0)
             .expect("count");
         let mode_before = control.mode_nest_for_test().summary();
-        let output_before = format!("{output:?}");
+        let output_before = format!("{candidate_output:?}");
         assert!(matches!(
-            control.restore_checkpoint_after_replay(&checkpoint, &mut candidate, &mut output),
+            control.restore_checkpoint_after_replay(
+                &checkpoint,
+                &mut candidate,
+                &mut candidate_output
+            ),
             Err(CheckpointRestoreError::Output(_))
         ));
         assert_eq!(
@@ -525,16 +528,10 @@ fn candidate_replay_preflight_rejects_foreign_output_without_mutation() {
             "output preflight must precede mode mutation"
         );
         assert_eq!(
-            format!("{output:?}"),
+            format!("{candidate_output:?}"),
             output_before,
             "output preflight must leave the candidate ledger untouched"
         );
-
-        let command = control.into_rejected_checkpoint_command_with_state(&candidate);
-        output.reject_checkpoint_candidate();
-        universe.reject_checkpoint_candidate(&mut candidate);
-        command_owner = Some(command);
-        drop(command_owner);
     });
 }
 

@@ -213,16 +213,17 @@ fn source_line_replacement_and_candidate_settlement_restore_buffer_slots() {
         load_top_source_line(&mut state);
         assert_eq!(state.input.levels.occupied_source_buffer_slots(), 12);
 
-        let mut candidate = CommandState::fork_summary(state, &checkpoint, universe, universe)
+        let candidate = state
+            .fork_summary(&checkpoint, universe, universe)
             .expect("checkpoint candidate opens");
         assert_eq!(candidate.input.levels.occupied_source_buffer_slots(), 3);
-        candidate.reject_checkpoint_candidate();
-        assert_eq!(candidate.input.levels.occupied_source_buffer_slots(), 12);
+        drop(candidate);
+        assert_eq!(state.input.levels.occupied_source_buffer_slots(), 12);
 
-        candidate.input.levels.pop_project(|_, _| ());
-        assert_eq!(candidate.input.levels.occupied_source_buffer_slots(), 8);
-        candidate.input.levels.pop_project(|_, _| ());
-        assert_eq!(candidate.input.levels.occupied_source_buffer_slots(), 0);
+        state.input.levels.pop_project(|_, _| ());
+        assert_eq!(state.input.levels.occupied_source_buffer_slots(), 8);
+        state.input.levels.pop_project(|_, _| ());
+        assert_eq!(state.input.levels.occupied_source_buffer_slots(), 0);
     });
 }
 
@@ -269,16 +270,17 @@ fn firmed_line_replacement_owner_survives_candidate_rollback() {
             .expect("source remains live");
         assert_eq!(&*slot.cursor.current_backing().bytes, b"xy");
 
-        let mut candidate = CommandState::fork_summary(state, &checkpoint, universe, universe)
+        let candidate = state
+            .fork_summary(&checkpoint, universe, universe)
             .expect("checkpoint candidate opens");
         assert_eq!(candidate.input.levels.occupied_source_buffer_slots(), 0);
-        candidate.reject_checkpoint_candidate();
-        assert_eq!(candidate.input.levels.occupied_source_buffer_slots(), 4);
-        let (_, slot) = candidate
+        drop(candidate);
+        assert_eq!(state.input.levels.occupied_source_buffer_slots(), 4);
+        let (_, slot) = state
             .input
             .levels
             .top_source()
-            .expect("replacement owner is restored");
+            .expect("replacement owner is preserved");
         assert_eq!(&*slot.cursor.current_backing().bytes, b"xy");
     });
 }

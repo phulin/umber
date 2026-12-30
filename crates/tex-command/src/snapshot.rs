@@ -59,15 +59,7 @@ pub(crate) struct CommandTimeline {
     owner: u64,
     next_serial: u32,
     active_serials: Vec<u32>,
-    fork: Option<CommandTimelineFork>,
     frames_released: u64,
-}
-
-struct CommandTimelineFork {
-    prefix_serial: u32,
-    saved_roots: CommandStateRoots,
-    detached_serials: Vec<u32>,
-    candidate_serials: Vec<u32>,
 }
 
 impl Default for CommandTimeline {
@@ -76,7 +68,6 @@ impl Default for CommandTimeline {
             owner: NEXT_COMMAND_TIMELINE_OWNER.fetch_add(1, Ordering::Relaxed),
             next_serial: 0,
             active_serials: Vec::new(),
-            fork: None,
             frames_released: 0,
         }
     }
@@ -93,40 +84,18 @@ impl CommandTimeline {
         self.owner
     }
 
-    pub(crate) fn checkpoint_candidate_active(&self) -> bool {
-        self.fork.is_some()
-    }
-
     fn retain(&mut self) -> Result<CommandSnapshotCursor, CommandSummaryError> {
         let serial = self
             .next_serial
             .checked_add(1)
             .ok_or(CommandSummaryError::TimelineCapacity)?;
         self.next_serial = serial;
-        if let Some(fork) = &mut self.fork {
-            fork.candidate_serials.push(serial);
-        } else {
-            self.active_serials.push(serial);
-        }
+        self.active_serials.push(serial);
         Ok(CommandSnapshotCursor::new(serial))
     }
 
     fn is_live(&self, serial: u32) -> bool {
-        if serial == 0 {
-            return false;
-        }
-        if self.active_serials.contains(&serial) {
-            return true;
-        }
-        self.fork
-            .as_ref()
-            .is_some_and(|fork| fork.candidate_serials.contains(&serial))
-    }
-
-    fn can_restore_current(&self, serial: u32) -> bool {
-        self.fork.as_ref().is_some_and(|fork| {
-            serial == fork.prefix_serial || fork.candidate_serials.contains(&serial)
-        })
+        serial != 0 && self.active_serials.contains(&serial)
     }
 
     fn restore_roots(
@@ -135,9 +104,6 @@ impl CommandTimeline {
         snapshot_roots: &CommandStateRoots,
         roots: &mut CommandStateRoots,
     ) -> bool {
-        if self.fork.is_some() {
-            return false;
-        }
         let Some(pos) = self.active_serials.iter().position(|&s| s == serial) else {
             return false;
         };
@@ -148,86 +114,25 @@ impl CommandTimeline {
         true
     }
 
-    fn restore_current_roots(
-        &mut self,
-        serial: u32,
-        snapshot_roots: &CommandStateRoots,
-        roots: &mut CommandStateRoots,
-    ) -> bool {
-        let Some(fork) = &mut self.fork else {
-            return false;
-        };
-        if serial == fork.prefix_serial {
-            fork.candidate_serials.clear();
-        } else if let Some(pos) = fork.candidate_serials.iter().position(|&s| s == serial) {
-            fork.candidate_serials.truncate(pos + 1);
-        } else {
-            return false;
-        }
-        let restores = roots.input.levels.restores.saturating_add(1);
-        *roots = snapshot_roots.clone();
-        roots.input.levels.restores = restores;
-        true
-    }
-
     fn truncate_after_transient(&mut self, serial: u32) {
-        if let Some(fork) = &mut self.fork {
-            fork.candidate_serials.retain(|&s| s <= serial);
-        } else {
-            self.active_serials.retain(|&s| s <= serial);
-        }
+        self.active_serials.retain(|&s| s <= serial);
     }
 
-    fn begin_checkpoint_candidate(
-        &mut self,
-        serial: u32,
-        snapshot_roots: &CommandStateRoots,
-        roots: &mut CommandStateRoots,
-    ) {
-        assert!(
-            self.fork.is_none(),
-            "command timeline already owns a candidate fork"
-        );
+    fn fork_at(&self, serial: u32) -> Self {
         let pos = self
             .active_serials
             .iter()
             .position(|&s| s == serial)
-            .expect("prevalidated command mark begins the sole fork");
-        let detached_serials = self.active_serials.split_off(pos + 1);
-        let restores = roots.input.levels.restores.saturating_add(1);
-        let saved_roots = std::mem::replace(roots, snapshot_roots.clone());
-        roots.input.levels.restores = restores;
-        self.fork = Some(CommandTimelineFork {
-            prefix_serial: serial,
-            saved_roots,
-            detached_serials,
-            candidate_serials: Vec::new(),
-        });
-    }
-
-    fn reject_checkpoint_candidate(&mut self, roots: &mut CommandStateRoots) {
-        let fork = self
-            .fork
-            .take()
-            .expect("command rejection requires a candidate fork");
-        let restores = roots.input.levels.restores.saturating_add(1);
-        *roots = fork.saved_roots;
-        roots.input.levels.restores = restores;
-        self.active_serials.extend(fork.detached_serials);
-    }
-
-    fn accept_checkpoint_candidate(&mut self) {
-        let fork = self
-            .fork
-            .take()
-            .expect("command acceptance requires a candidate fork");
-        self.active_serials.extend(fork.candidate_serials);
+            .expect("prevalidated command mark begins a fork");
+        Self {
+            owner: self.owner,
+            next_serial: self.next_serial,
+            active_serials: self.active_serials[..=pos].to_vec(),
+            frames_released: self.frames_released,
+        }
     }
 
     fn release_frame(&mut self, serial: u32) -> bool {
-        if self.fork.is_some() {
-            return false;
-        }
         let Some(pos) = self.active_serials.iter().position(|&s| s == serial) else {
             return false;
         };
@@ -236,29 +141,8 @@ impl CommandTimeline {
         true
     }
 
-    pub(crate) fn rehome_fork_saved_roots(
-        &mut self,
-        accepted: &[u8],
-        bytes: std::sync::Arc<[u8]>,
-        old_start: usize,
-        old_end: usize,
-        new_end: usize,
-    ) -> Result<bool, crate::SourceRegistrationError> {
-        let Some(fork) = &mut self.fork else {
-            return Ok(false);
-        };
-        fork.saved_roots
-            .input
-            .levels
-            .rehome_generated_source(accepted, bytes, old_start, old_end, new_end)
-    }
-
     fn live_frame_count(&self) -> usize {
         self.active_serials.len()
-            + self
-                .fork
-                .as_ref()
-                .map_or(0, |fork| fork.candidate_serials.len())
     }
 
     fn frame_capacity(&self) -> usize {
@@ -685,11 +569,6 @@ pub struct PreparedCommandRestore {
     timeline_owner: u64,
     serial: u32,
     roots: Rc<CommandStateRoots>,
-}
-
-/// Fully validated command-root switch within the current checkpoint fork.
-pub struct PreparedCommandReplayRestore {
-    restore: PreparedCommandRestore,
 }
 
 #[cfg(test)]

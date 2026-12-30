@@ -638,7 +638,8 @@ fn source_owner_candidate_reject_restores_prior_and_accept_promotes_current() {
             }
         );
 
-        let mut rejected = crate::CommandState::fork_summary(command, &early, universe, universe)
+        let mut rejected = command
+            .fork_summary(&early, universe, universe)
             .expect("source prefix forks");
         assert_eq!(
             deliver!(&mut rejected),
@@ -647,10 +648,10 @@ fn source_owner_candidate_reject_restores_prior_and_accept_promotes_current() {
                 cat: Catcode::Letter,
             }
         );
-        rejected.reject_checkpoint_candidate();
-        let rejected_source = top_source_slot(&rejected);
+        drop(rejected);
+        let original_source = top_source_slot(&command);
         assert_eq!(
-            rejected_source
+            original_source
                 .cursor
                 .line
                 .as_ref()
@@ -658,14 +659,15 @@ fn source_owner_candidate_reject_restores_prior_and_accept_promotes_current() {
             Some(1)
         );
         assert_eq!(
-            deliver!(&mut rejected),
+            deliver!(&mut command),
             Token::Char {
                 ch: 'B',
                 cat: Catcode::Letter,
             }
         );
 
-        let mut accepted = crate::CommandState::fork_summary(rejected, &early, universe, universe)
+        let mut accepted = command
+            .fork_summary(&early, universe, universe)
             .expect("source prefix forks again");
         assert_eq!(
             deliver!(&mut accepted),
@@ -674,7 +676,6 @@ fn source_owner_candidate_reject_restores_prior_and_accept_promotes_current() {
                 cat: Catcode::Letter,
             }
         );
-        accepted.accept_checkpoint_candidate();
         assert_eq!(
             deliver!(&mut accepted),
             Token::Char {
@@ -746,7 +747,8 @@ fn command_fork_reject_and_accept_preserve_prefix_marks() {
             .publish_summary(universe)
             .expect("later summary publishes");
 
-        let mut rejected = crate::CommandState::fork_summary(command, &early, universe, universe)
+        let mut rejected = command
+            .fork_summary(&early, universe, universe)
             .expect("early command prefix forks");
         {
             let state = universe.command_context().expect("command context");
@@ -754,14 +756,15 @@ fn command_fork_reject_and_accept_preserve_prefix_marks() {
                 .set_afterassignment(&state, word('y'))
                 .expect("candidate suffix mutates");
         }
-        rejected.reject_checkpoint_candidate();
-        assert_eq!(rejected.timeline.owner, owner);
-        assert!(rejected.has_afterassignment());
-        rejected
+        drop(rejected);
+        assert_eq!(command.timeline.owner, owner);
+        assert!(command.has_afterassignment());
+        command
             .prepare_summary_restore(&later, universe)
-            .expect("rejected accepted suffix mark reattaches");
+            .expect("accepted suffix mark stays intact after rejected fork");
 
-        let mut accepted = crate::CommandState::fork_summary(rejected, &early, universe, universe)
+        let mut accepted = command
+            .fork_summary(&early, universe, universe)
             .expect("same prefix forks again");
         {
             let state = universe.command_context().expect("command context");
@@ -769,11 +772,10 @@ fn command_fork_reject_and_accept_preserve_prefix_marks() {
                 .set_afterassignment(&state, word('z'))
                 .expect("replacement suffix mutates");
         }
-        accepted.accept_checkpoint_candidate();
         assert_eq!(accepted.timeline.owner, owner);
         accepted
             .prepare_summary_restore(&early, universe)
-            .expect("unchanged prefix mark survives acceptance");
+            .expect("unchanged prefix mark survives fork");
         assert!(matches!(
             accepted.prepare_summary_restore(&later, universe),
             Err(CommandRestoreError::InvalidCursor)
@@ -800,9 +802,9 @@ fn far_from_head_command_fork_preserves_rejected_siblings_and_accepted_candidate
         let selected = accepted[7].clone();
         let later_sibling = accepted[47].clone();
 
-        let mut rejected =
-            crate::CommandState::fork_summary(command, &selected, universe, universe)
-                .expect("far accepted suffix detaches");
+        let mut rejected = command
+            .fork_summary(&selected, universe, universe)
+            .expect("far accepted suffix detaches");
         rejected.end_file_name();
         let rejected_candidate_mark = rejected
             .publish_summary(universe)
@@ -810,31 +812,30 @@ fn far_from_head_command_fork_preserves_rejected_siblings_and_accepted_candidate
         rejected
             .begin_file_name()
             .expect("candidate scalar mutates");
-        rejected.reject_checkpoint_candidate();
+        drop(rejected);
 
-        rejected
+        command
             .prepare_summary_restore(&later_sibling, universe)
-            .expect("later accepted sibling reattaches after rejection");
+            .expect("later accepted sibling stays intact after rejection");
         assert!(matches!(
-            rejected.prepare_summary_restore(&rejected_candidate_mark, universe),
+            command.prepare_summary_restore(&rejected_candidate_mark, universe),
             Err(CommandRestoreError::InvalidCursor)
         ));
 
-        let mut accepted_command =
-            crate::CommandState::fork_summary(rejected, &selected, universe, universe)
-                .expect("same far prefix forks after rejection");
+        let mut accepted_command = command
+            .fork_summary(&selected, universe, universe)
+            .expect("same far prefix forks after rejection");
         accepted_command.end_file_name();
         let accepted_candidate_mark = accepted_command
             .publish_summary(universe)
             .expect("replacement candidate mark publishes");
-        accepted_command.accept_checkpoint_candidate();
 
         accepted_command
             .prepare_summary_restore(&root, universe)
             .expect("unchanged prefix root remains valid");
         accepted_command
             .prepare_summary_restore(&accepted_candidate_mark, universe)
-            .expect("post-accept candidate mark remains valid");
+            .expect("post-fork candidate mark remains valid");
         assert!(matches!(
             accepted_command.prepare_summary_restore(&later_sibling, universe),
             Err(CommandRestoreError::InvalidCursor)

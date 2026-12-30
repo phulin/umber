@@ -1882,17 +1882,13 @@ impl CommandState {
         old_end: usize,
         new_end: usize,
     ) -> Result<bool, SourceRegistrationError> {
-        let rebound_live = self.input.levels.rehome_generated_source(
+        self.input.levels.rehome_generated_source(
             accepted,
-            std::sync::Arc::clone(&bytes),
+            bytes,
             old_start,
             old_end,
             new_end,
-        )?;
-        let rebound_fork = self
-            .timeline
-            .rehome_fork_saved_roots(accepted, bytes, old_start, old_end, new_end)?;
-        Ok(rebound_live || rebound_fork)
+        )
     }
 
     fn take_registered_source(

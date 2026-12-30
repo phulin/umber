@@ -160,8 +160,8 @@ pub use scanners::{
 };
 pub use snapshot::{
     CommandCheckpointReleaseReceipt, CommandGenerationOwner, CommandRestoreError,
-    CommandStateSnapshot, CommandSummary, CommandSummaryError, PreparedCommandReplayRestore,
-    PreparedCommandRestore, TransientCommandSnapshot,
+    CommandStateSnapshot, CommandSummary, CommandSummaryError, PreparedCommandRestore,
+    TransientCommandSnapshot,
 };
 pub use state::{
     CommandGroupError, CommandGroupExit, CommandReplayEpisode, CommandSemanticDiagnostic,

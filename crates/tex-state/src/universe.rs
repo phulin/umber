@@ -1024,14 +1024,6 @@ impl Universe {
     }
 
     #[doc(hidden)]
-    pub fn reject_checkpoint_candidate(&mut self, candidate: &mut Self) {
-        if let Some(mut core) = candidate.core.take() {
-            core.close_open_definition_groups();
-        }
-        candidate.command_generation_owner = None;
-    }
-
-    #[doc(hidden)]
     pub fn new_in_epoch(
         epoch: &SessionInternerEpoch,
         world: World,
@@ -1115,7 +1107,17 @@ impl Universe {
             .lease()
             .expect("retirement exclusively admits its session epoch");
         self.admit_session_epoch(interner);
-        let retired = self.retire_generation();
+        let retired = match self.retire_generation() {
+            Ok(retired) => Ok(retired),
+            Err(UniverseError::State(StateError::GenerationInUse)) => {
+                self.command_generation_owner = None;
+                self.durable_boxes = DurableBoxState::new();
+                self.durable_forms = DurableFormState::new();
+                self.core = None;
+                Ok(StateCoreRetirement::transferred())
+            }
+            Err(error) => Err(error),
+        };
         drop(self.release_session_epoch());
         let retired = retired?;
         #[cfg(feature = "profiling")]
@@ -1129,11 +1131,6 @@ impl Universe {
             journal_entries: retired.journal_entries,
             allocated_overflow_pages: retired.allocated_overflow_pages,
         })
-    }
-
-    #[doc(hidden)]
-    pub fn release_superseded_core(&mut self) {
-        self.core = None;
     }
 
     #[doc(hidden)]

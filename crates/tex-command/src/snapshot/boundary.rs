@@ -3,16 +3,11 @@
 use super::*;
 
 impl CommandState {
-    #[doc(hidden)]
-    pub fn checkpoint_candidate_active(&self) -> bool {
-        self.timeline.checkpoint_candidate_active()
-    }
-
-    /// Moves the returned command-root loan into one candidate and restores the
-    /// accepted summary's exact logical prefix.
+    /// Forks an independent command state at the accepted summary's exact
+    /// logical prefix without mutating `self`.
     #[doc(hidden)]
     pub fn fork_summary(
-        mut command: Self,
+        &self,
         summary: &CommandSummary,
         source: &Universe,
         destination: &Universe,
@@ -25,21 +20,19 @@ impl CommandState {
             .map_err(|_| CommandRestoreError::ForeignGeneration)?;
         if !summary
             .generation()
-            .addresses(&source_generation, command.timeline.owner)
+            .addresses(&source_generation, self.timeline.owner)
             || !source_generation.same_generation(&destination_generation)
         {
             return Err(CommandRestoreError::ForeignGeneration);
         }
-        let restore = command.resolve_restore(summary.generation(), summary.cursor())?;
-        command
-            .profile()
+        let restore = self.resolve_restore(summary.generation(), summary.cursor())?;
+        self.profile()
             .validate_fingerprint(
                 CommandProfileBoundary::Summary,
                 CommandProfileFingerprint::from_u64(summary.profile_fingerprint()),
             )
             .map_err(CommandRestoreError::Profile)?;
-        command.begin_prepared_candidate(restore);
-        Ok(command)
+        Ok(self.fork_checkpoint(restore))
     }
 
     /// Reports whether the live command machine can publish one named
@@ -135,30 +128,24 @@ impl CommandState {
         })
     }
 
-    fn begin_prepared_candidate(&mut self, restore: PreparedCommandRestore) {
+    /// Creates an independent forked command state at `restore` without
+    /// mutating `self`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn fork_checkpoint(&self, restore: PreparedCommandRestore) -> Self {
         debug_assert_eq!(restore.timeline_owner, self.timeline.owner);
-        self.timeline
-            .begin_checkpoint_candidate(restore.serial, &restore.roots, &mut self.roots);
-        self.synchronize_delivery_mode_roots();
-    }
-
-    /// Consumes the sole physical command owner and opens its prevalidated
-    /// candidate transaction at `restore`.
-    #[doc(hidden)]
-    pub fn begin_checkpoint_candidate(mut self, restore: PreparedCommandRestore) -> Self {
-        self.begin_prepared_candidate(restore);
-        self
-    }
-
-    #[doc(hidden)]
-    pub fn reject_checkpoint_candidate(&mut self) {
-        self.timeline.reject_checkpoint_candidate(&mut self.roots);
-        self.synchronize_delivery_mode_roots();
-    }
-
-    #[doc(hidden)]
-    pub fn accept_checkpoint_candidate(&mut self) {
-        self.timeline.accept_checkpoint_candidate();
+        let mut roots = restore.roots.as_ref().clone();
+        roots.input.levels.restores = self.roots.input.levels.restores.saturating_add(1);
+        let mut forked = Self {
+            roots,
+            timeline: self.timeline.fork_at(restore.serial),
+            stack_usage: self.stack_usage,
+            terminal_buffer_slots: self.terminal_buffer_slots,
+            diagnostic_terminal_context_owner: self.diagnostic_terminal_context_owner,
+            ..Self::default()
+        };
+        forked.synchronize_delivery_mode_roots();
+        forked
     }
 
     /// Captures one exact in-session command position.
@@ -278,38 +265,6 @@ impl CommandState {
             return Err(CommandRestoreError::ForeignGeneration);
         }
         self.resolve_restore(summary.generation(), summary.cursor())
-    }
-
-    /// Validates a retained summary against the current candidate fork.
-    pub fn prepare_summary_restore_after_replay(
-        &self,
-        summary: &CommandSummary,
-        universe: &Universe,
-    ) -> Result<PreparedCommandReplayRestore, CommandRestoreError> {
-        let restore = self.prepare_summary_restore(summary, universe)?;
-        if !self.timeline.can_restore_current(restore.serial) {
-            return Err(CommandRestoreError::InvalidCursor);
-        }
-        Ok(PreparedCommandReplayRestore { restore })
-    }
-
-    /// Applies one current-candidate replay restore after aggregate preflight.
-    pub fn apply_prepared_replay_restore(
-        &mut self,
-        prepared: PreparedCommandReplayRestore,
-    ) -> Result<(), CommandRestoreError> {
-        let restore = prepared.restore;
-        if restore.timeline_owner != self.timeline.owner {
-            return Err(CommandRestoreError::ForeignGeneration);
-        }
-        if !self
-            .timeline
-            .restore_current_roots(restore.serial, &restore.roots, &mut self.roots)
-        {
-            return Err(CommandRestoreError::InvalidCursor);
-        }
-        self.synchronize_delivery_mode_roots();
-        Ok(())
     }
 
     /// Revalidates the destination, then installs one prepared command root.
