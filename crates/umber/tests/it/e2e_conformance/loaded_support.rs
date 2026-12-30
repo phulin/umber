@@ -43,8 +43,8 @@ pub(super) fn run_loaded_trip_source_observed(source: Arc<[u8]>) -> (String, Cap
         tripos.clone(),
         tfm.clone(),
     );
-    let provider = PreparedFormatProvider::from_environment()
-        .expect("focused TRIP format provider");
+    let provider =
+        PreparedFormatProvider::from_environment().expect("focused TRIP format provider");
     let prepared = provider.prepare(&recipe).expect("focused TRIP format");
     let mut observer = CapturedObservations::default();
     let loaded = provider

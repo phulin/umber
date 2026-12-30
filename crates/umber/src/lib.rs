@@ -138,24 +138,6 @@ impl RetainedRootRequest {
         }
     }
 
-    /// Constructs an authored fragment which stops at its root EOF without
-    /// pretending that TeX scanned `\end` or running final cleanup.
-    #[must_use]
-    pub fn authored_fragment(
-        startup_name: impl Into<String>,
-        source: impl Into<Arc<[u8]>>,
-        profile: CommandProfile,
-    ) -> Self {
-        let startup_name = startup_name.into();
-        Self {
-            invocation: startup_name.clone(),
-            startup_name,
-            profile,
-            source: SourceRegistration::new(RegisteredSourceKind::Generated, source.into()),
-            completion: tex_exec::RootCompletionPolicy::StopAtRootEof,
-        }
-    }
-
     /// Retains a root already selected through the active [`World`].
     #[must_use]
     pub fn file(

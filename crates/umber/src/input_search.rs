@@ -1,6 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_arch = "wasm32"))]
 use tex_state::World;
 use tex_state::{FileContent, InputDependencyAccess, InputDependencyOutcome};
 
@@ -112,7 +113,7 @@ impl TexInputSearchPath {
         }
     }
 
-    #[cfg(any(test, not(unix)))]
+    #[cfg(all(not(target_arch = "wasm32"), any(test, not(unix))))]
     pub(crate) fn read_from_world_detailed(
         &self,
         world: &mut World,
@@ -184,6 +185,7 @@ impl TexInputSearchPath {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn candidates(&self, name: &str) -> Vec<PathBuf> {
         let name = Path::new(name);
         let requested = with_default_extension(name, "tex");
@@ -308,6 +310,7 @@ impl TexFontSearchPath {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn read_from_world_detailed(
         &self,
         world: &mut World,
@@ -335,6 +338,7 @@ impl TexFontSearchPath {
 
     /// Resolves an output font program by its exact logical map name. Unlike
     /// metric lookup this never appends `.tfm`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn read_program_from_world_detailed(
         &self,
         world: &mut World,
@@ -428,6 +432,7 @@ fn font_candidates(user_area: &Path, system_areas: &[PathBuf], requested: &Path)
     search_candidates(user_area, system_areas, requested)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_first_world_detailed(
     world: &mut World,
     candidates: Vec<PathBuf>,

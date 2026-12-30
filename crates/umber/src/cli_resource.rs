@@ -174,19 +174,6 @@ impl NativeRunError {
     }
 }
 
-pub fn run(options: &NativeRunOptions) -> Result<MemoryRunOutput, NativeRunError> {
-    let owner = NativeDistributionOwner::from_environment(options)?;
-    let store = tex_incr::new_reachability_store();
-    NativeCompileSession::new_with_owners(
-        options,
-        &FetchCancellation::new(),
-        &owner,
-        &store,
-        false,
-    )?
-    .compile(&FetchCancellation::new())
-}
-
 pub struct NativeAcceptedRun {
     output: MemoryRunOutput,
     finalization: AcceptedFinalization,
@@ -211,15 +198,6 @@ impl NativeAcceptedRun {
                 NativeRunError::Selection("input admission receipt was not requested".to_owned())
             })?
             .to_bytes(&self.used_resources)
-    }
-
-    #[must_use]
-    pub fn pdf_draft_mode(&self) -> bool {
-        self.finalization
-            .completion
-            .pdf()
-            .and_then(tex_state::DetachedPdfCompletion::output_parameters)
-            .is_some_and(|parameters| parameters.draft_mode > 0)
     }
 
     /// Publishes the accepted engine-owned PDF classic-font closure as a
@@ -1288,7 +1266,8 @@ impl DistributionResolver {
         }
         let mut required = BTreeMap::<String, SelectedDistributionRecord>::new();
         let mut fallback_files = BTreeMap::<String, Vec<FileRequest>>::new();
-        for key in self.select_required_manifest_files(keys_by_shard, cancellation, &mut required)?
+        for key in
+            self.select_required_manifest_files(keys_by_shard, cancellation, &mut required)?
         {
             let originals = original_files
                 .remove(&key)
@@ -1661,7 +1640,10 @@ impl DistributionResolver {
         Ok(selected_records(&shared.shards[&index], request_keys))
     }
 
-    fn load(&mut self, cancellation: &FetchCancellation) -> Result<LoadedDistribution, NativeRunError> {
+    fn load(
+        &mut self,
+        cancellation: &FetchCancellation,
+    ) -> Result<LoadedDistribution, NativeRunError> {
         check_cancelled(cancellation)?;
         let verified = Arc::clone(&self.verified);
         let mut state = verified
@@ -1705,8 +1687,8 @@ impl DistributionResolver {
             }
             (bytes, local_path.parent().map(Path::to_owned))
         } else {
-            let expected = expected
-                .ok_or_else(|| NativeRunError::DistributionPinRequired(source.clone()))?;
+            let expected =
+                expected.ok_or_else(|| NativeRunError::DistributionPinRequired(source.clone()))?;
             let bytes = if let Some(bytes) = self
                 .client
                 .load_manifest(&expected)

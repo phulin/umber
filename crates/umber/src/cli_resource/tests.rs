@@ -393,7 +393,11 @@ fn verified_owner_retains_touched_packed_shards_and_replays_unseen_keys_offline(
     std::fs::remove_file(objects.join(format!("ahash64-v1-{}", digests[0])))
         .expect("remove local shard after persistent verified-cache publication");
     let responses = resolver
-        .resolve_batch(&local, &needs(vec![file_request("later.sty")]), &cancellation)
+        .resolve_batch(
+            &local,
+            &needs(vec![file_request("later.sty")]),
+            &cancellation,
+        )
         .expect("unseen key probes the retained packed shard offline");
     assert!(matches!(
         responses.as_slice(),

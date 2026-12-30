@@ -864,9 +864,6 @@ impl RevisionCandidate {
             replayed_dispatches: self.replayed_dispatches,
             cumulative_fuel: self.cumulative_fuel,
             discarded_fuel: self.discarded_fuel,
-            engine_time: Duration::ZERO,
-            savepoint_capture_time: Duration::ZERO,
-            savepoint_restore_time: Duration::ZERO,
         }
     }
 

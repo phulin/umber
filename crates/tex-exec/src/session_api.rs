@@ -1,6 +1,5 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 /// Monotonic work and retry telemetry shared by canonical execution hosts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -16,9 +15,6 @@ pub struct ExecutionTelemetry {
     /// Fuel spent by attempts whose semantic state was later rewound.
     pub discarded_fuel: u64,
     pub cumulative_fuel: u64,
-    pub engine_time: Duration,
-    pub savepoint_capture_time: Duration,
-    pub savepoint_restore_time: Duration,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

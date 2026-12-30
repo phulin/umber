@@ -1,9 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
-use std::time::Duration;
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Instant;
 
 use tex_fonts::{
     AcceptedFontContainers, FontLayoutPolicy, FontLimits, FontMappingFallbackPolicy, FontPurposes,
@@ -543,15 +540,10 @@ pub struct RetentionMetrics {
     pub protected_overage_bytes: usize,
 }
 
-/// Monotonic engine and host-wait telemetry for the active logical revision.
+/// Monotonic engine telemetry for the active logical revision.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CompileTelemetry {
     pub execution: tex_exec::ExecutionTelemetry,
-    pub resource_wait_time: Duration,
-    pub request_extraction_time: Duration,
-    pub candidate_restore_time: Duration,
-    pub resolver_index_time: Duration,
-    pub vfs_stage_time: Duration,
 }
 
 /// One rendered text unit resolved against the accepted editor revision.
@@ -896,13 +888,6 @@ pub struct VirtualCompileSession {
     last_stabilization_required: bool,
     initial_revision: tex_incr::RevisionId,
     execution_telemetry: tex_exec::ExecutionTelemetry,
-    resource_wait_time: Duration,
-    request_extraction_time: Duration,
-    candidate_restore_time: Duration,
-    resolver_index_time: Duration,
-    vfs_stage_time: Duration,
-    #[cfg(not(target_arch = "wasm32"))]
-    resource_wait_started: Option<Instant>,
 }
 
 #[cfg(test)]
@@ -1200,13 +1185,6 @@ impl VirtualCompileSession {
             last_stabilization_required: false,
             initial_revision,
             execution_telemetry: tex_exec::ExecutionTelemetry::default(),
-            resource_wait_time: Duration::ZERO,
-            request_extraction_time: Duration::ZERO,
-            candidate_restore_time: Duration::ZERO,
-            resolver_index_time: Duration::ZERO,
-            vfs_stage_time: Duration::ZERO,
-            #[cfg(not(target_arch = "wasm32"))]
-            resource_wait_started: None,
         })
     }
 
@@ -1534,30 +1512,6 @@ impl VirtualCompileSession {
         generated_fingerprint(&self.resources.workspace)
     }
 
-    /// Names the generated-output transaction currently being executed.  A
-    /// generated-file negative is valid only for this revision and output
-    /// state; it must not be reused as a distribution absence after rollback.
-    pub fn generated_transaction_identity(&self) -> Result<String, CompileError> {
-        let workspace = self
-            .candidate
-            .as_ref()
-            .map_or(&self.resources.workspace, |candidate| &candidate.workspace);
-        let revision = self.pending_patch.as_ref().map_or_else(
-            || self.revision().map_or(0, |revision| revision.raw()),
-            |(revision, _)| revision.raw(),
-        );
-        let mut preimage = revision.to_le_bytes().to_vec();
-        for (path, hash) in generated_fingerprint(workspace)? {
-            preimage.extend_from_slice(path.as_str().as_bytes());
-            preimage.push(0);
-            preimage.extend_from_slice(&hash.bytes());
-        }
-        Ok(
-            umber_hash::AHash64::for_bytes(umber_hash::HashDomain::DistributionTree, &preimage)
-                .hex(),
-        )
-    }
-
     #[must_use]
     pub fn retention_metrics(&self) -> Option<RetentionMetrics> {
         let accepted = self
@@ -1695,7 +1649,6 @@ impl VirtualCompileSession {
             && self.resource_is_bound(&key)
         {
             self.response_generation = self.response_generation.saturating_add(1);
-            self.finish_resource_wait();
         }
         self.refresh_candidate_files()
     }
@@ -1781,13 +1734,11 @@ impl VirtualCompileSession {
             // Even an empty speculative response acknowledges the provider round.
             self.startup_prefetch_generation = None;
             self.response_generation = self.response_generation.saturating_add(1);
-            self.finish_resource_wait();
         } else if awaited_before
             .zip(awaited_after)
             .is_some_and(|(before, after)| after > before)
         {
             self.response_generation = self.response_generation.saturating_add(1);
-            self.finish_resource_wait();
         }
         Ok(())
     }
@@ -2141,6 +2092,7 @@ impl VirtualCompileSession {
         self.compile_attempt_inner(None)
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn compile_attempt_with_file_provider(
         &mut self,
         provider: &mut BlockingFileProvider<'_>,
@@ -2202,13 +2154,10 @@ impl VirtualCompileSession {
         }
     }
 
-    #[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
     fn run_attempt(
         &mut self,
         provider: Option<&mut BlockingFileProvider<'_>>,
     ) -> Result<CompileAttemptResult, CompileError> {
-        #[cfg(not(target_arch = "wasm32"))]
-        let candidate_restore_started = Instant::now();
         let existing_candidate = self.candidate.take();
         let mut pending_workspace = existing_candidate.as_ref().map_or_else(
             || self.resources.workspace.clone(),
@@ -2225,16 +2174,6 @@ impl VirtualCompileSession {
                 .map_err(map_user_registration)?;
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let resolver_index_started = Instant::now();
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.resolver_index_time = self
-                .resolver_index_time
-                .saturating_add(resolver_index_started.elapsed());
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        let vfs_stage_started = Instant::now();
         let candidate_workspace = pending_workspace.clone();
         let resource_ledger = pending_workspace.resource_ledger();
         let snapshot = pending_workspace.snapshot();
@@ -2343,12 +2282,6 @@ impl VirtualCompileSession {
         } else {
             unreachable!("candidate creation covers initial and accepted sessions")
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.candidate_restore_time = self
-                .candidate_restore_time
-                .saturating_add(candidate_restore_started.elapsed());
-        }
         if self.initial_prefetch_hints.is_some() {
             let prefetch_hints = self.take_prefetch_hints(&[], &[]);
             if !prefetch_hints.is_empty() {
@@ -2362,8 +2295,6 @@ impl VirtualCompileSession {
                     prefetch_hints,
                     suspension_serial,
                     true,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    None,
                 );
             }
         }
@@ -2390,20 +2321,12 @@ impl VirtualCompileSession {
                 )
             }),
         );
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.vfs_stage_time = self
-                .vfs_stage_time
-                .saturating_add(vfs_stage_started.elapsed());
-        }
         let cancellation = tex_exec::Cancellation::new();
         let drive = retained
             .execution
             .candidate_mut()
             .drive_with_resource_resolvers(&mut resolvers, &cancellation);
         self.execution_telemetry = retained.execution.candidate().execution_telemetry();
-        #[cfg(not(target_arch = "wasm32"))]
-        let request_extraction_started = Instant::now();
         let (file_misses, file_probes, font_misses, fatal, synchronous) = resolvers.finish();
 
         if !file_misses.is_empty() || !file_probes.is_empty() || !font_misses.is_empty() {
@@ -2454,8 +2377,6 @@ impl VirtualCompileSession {
                 prefetch_hints,
                 suspension_serial,
                 true,
-                #[cfg(not(target_arch = "wasm32"))]
-                Some(request_extraction_started),
             );
         }
         if let Some(fatal) = fatal {
@@ -2473,8 +2394,6 @@ impl VirtualCompileSession {
         }
         self.publish_synchronous_admissions(&mut pending_workspace, &mut retained, synchronous)?;
         if self.outputs.contains(OutputCapability::Pdf) {
-            #[cfg(not(target_arch = "wasm32"))]
-            let pdf_request_extraction_started = Instant::now();
             let completion = retained
                 .execution
                 .candidate()
@@ -2528,14 +2447,10 @@ impl VirtualCompileSession {
                     Vec::new(),
                     suspension_serial,
                     true,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    Some(pdf_request_extraction_started),
                 );
             }
         }
         if self.outputs.contains(OutputCapability::Html) {
-            #[cfg(not(target_arch = "wasm32"))]
-            let html_request_extraction_started = Instant::now();
             let pages = retained
                 .execution
                 .candidate()
@@ -2568,8 +2483,6 @@ impl VirtualCompileSession {
                     Vec::new(),
                     suspension_serial,
                     false,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    Some(html_request_extraction_started),
                 );
             }
         }
@@ -2609,7 +2522,6 @@ impl VirtualCompileSession {
         prefetch_hints: Vec<ResourceRequest>,
         suspension_serial: u64,
         expect_files: bool,
-        #[cfg(not(target_arch = "wasm32"))] extraction_started: Option<Instant>,
     ) -> Result<CompileAttemptResult, CompileError> {
         check_resource_batch_limit(
             &required,
@@ -2649,13 +2561,6 @@ impl VirtualCompileSession {
         retained.response_generation = self.response_generation;
         retained.suspension_serial = suspension_serial;
         self.candidate = Some(retained);
-        self.start_resource_wait();
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(started) = extraction_started {
-            self.request_extraction_time = self
-                .request_extraction_time
-                .saturating_add(started.elapsed());
-        }
         Ok(CompileAttemptResult::NeedResources(NeedResources {
             required,
             probes,
@@ -2840,11 +2745,6 @@ impl VirtualCompileSession {
     pub const fn compile_telemetry(&self) -> CompileTelemetry {
         CompileTelemetry {
             execution: self.execution_telemetry,
-            resource_wait_time: self.resource_wait_time,
-            request_extraction_time: self.request_extraction_time,
-            candidate_restore_time: self.candidate_restore_time,
-            resolver_index_time: self.resolver_index_time,
-            vfs_stage_time: self.vfs_stage_time,
         }
     }
 
@@ -2857,21 +2757,6 @@ impl VirtualCompileSession {
         let key = candidate.resource_replay_region_key()?;
         let discarded_work = candidate.execution_telemetry().discarded_fuel;
         Some((key.wire_key(), discarded_work))
-    }
-
-    fn finish_resource_wait(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(started) = self.resource_wait_started.take() {
-            self.resource_wait_time = self.resource_wait_time.saturating_add(started.elapsed());
-        }
-    }
-
-    #[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
-    fn start_resource_wait(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.resource_wait_started = Some(Instant::now());
-        }
     }
 
     #[cfg(test)]
