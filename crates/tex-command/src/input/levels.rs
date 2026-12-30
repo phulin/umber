@@ -1,7 +1,6 @@
 //! Dense source and token-list input-level ownership.
 
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
 use tex_state::packed_input::{InputFrameFlags, InputFrameKind};
 use tex_state::token::{OriginId, Token, TokenWord, TracedTokenWord};
 
@@ -622,433 +621,38 @@ pub(crate) enum PackedTokenOwnership {
     BackedUp,
 }
 
-const REPLAY_SEGMENT_ITEMS: usize = 256;
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct ReplayLaneMark {
-    segments: u32,
-    tail_used: u16,
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct ReplayLaneCursor {
-    segment: u32,
-    offset: u16,
-}
-
-/// Current physical replay run and segment coordinate for one resident input
-/// row. `remaining` and `segment_end` are scalar boundary coordinates, so a
-/// warm word neither rescans the run prefix nor rereads segment length.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+/// Current logical offset within one resident replay entry.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct ResidentReplayCursor {
-    run: ResidentReplayRun,
-    segment: u32,
-    remaining: u32,
-    offset: u16,
-    segment_end: u16,
+    index: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum ResidentReplayRun {
-    Empty,
-    Prefix,
-    SegmentedBody,
-    OwnedBody,
-}
-
-impl ResidentReplayCursor {
-    pub(crate) const EMPTY: Self = Self {
-        run: ResidentReplayRun::Empty,
-        segment: 0,
-        remaining: 0,
-        offset: 0,
-        segment_end: 0,
-    };
-
-    const fn empty() -> Self {
-        Self::EMPTY
-    }
-}
-
-#[derive(Debug, Eq, Hash, PartialEq)]
-struct ReplaySegment<T> {
-    values: Vec<T>,
-}
-
-impl<T> ReplaySegment<T> {
-    fn new() -> Result<Self, crate::execution_scratch::ScratchError> {
-        let mut values = Vec::new();
-        values
-            .try_reserve_exact(REPLAY_SEGMENT_ITEMS)
-            .map_err(|_| crate::execution_scratch::ScratchError::AllocationFailed)?;
-        Ok(Self { values })
-    }
-}
-
-#[derive(Debug, Eq, Hash, PartialEq)]
-struct ActiveReplaySegment<T> {
-    storage: Arc<ReplaySegment<T>>,
-    used: u16,
-}
-
-impl<T> Clone for ActiveReplaySegment<T> {
-    fn clone(&self) -> Self {
-        Self {
-            storage: Arc::clone(&self.storage),
-            used: self.used,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct SegmentedReplayLane<T> {
-    active: Vec<ActiveReplaySegment<T>>,
-    spare: Vec<Arc<ReplaySegment<T>>>,
-}
-
-impl<T> Default for SegmentedReplayLane<T> {
-    fn default() -> Self {
-        Self {
-            active: Vec::new(),
-            spare: Vec::new(),
-        }
-    }
-}
-
-impl<T> Clone for SegmentedReplayLane<T> {
-    fn clone(&self) -> Self {
-        Self {
-            active: self.active.clone(),
-            spare: Vec::new(),
-        }
-    }
-}
-
-impl<T: Eq> PartialEq for SegmentedReplayLane<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.active.len() == other.active.len()
-            && self.active.iter().zip(&other.active).all(|(left, right)| {
-                left.used == right.used
-                    && left.storage.values[..usize::from(left.used)]
-                        == right.storage.values[..usize::from(right.used)]
-            })
-    }
-}
-
-impl<T: Eq> Eq for SegmentedReplayLane<T> {}
-
-impl<T: Hash> Hash for SegmentedReplayLane<T> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.active.len().hash(state);
-        for segment in &self.active {
-            segment.used.hash(state);
-            segment.storage.values[..usize::from(segment.used)].hash(state);
-        }
-    }
-}
-
-impl<T> SegmentedReplayLane<T> {
-    fn retained_bytes(&self) -> usize {
-        let segment_bytes = self
-            .active
-            .len()
-            .saturating_add(self.spare.len())
-            .saturating_mul(
-                std::mem::size_of::<ReplaySegment<T>>()
-                    .saturating_add(REPLAY_SEGMENT_ITEMS.saturating_mul(std::mem::size_of::<T>())),
-            );
-        std::mem::size_of::<Self>()
-            .saturating_add(
-                self.active
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<ActiveReplaySegment<T>>()),
-            )
-            .saturating_add(
-                self.spare
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<Arc<ReplaySegment<T>>>()),
-            )
-            .saturating_add(segment_bytes)
-    }
-
-    fn mark(&self) -> ReplayLaneMark {
-        ReplayLaneMark {
-            segments: self.active.len() as u32,
-            tail_used: self.active.last().map_or(0, |segment| segment.used),
-        }
-    }
-
-    fn push(
-        &mut self,
-        value: T,
-    ) -> Result<ReplayLaneCursor, crate::execution_scratch::ScratchError> {
-        let needs_segment = self.active.last().is_none_or(|segment| {
-            usize::from(segment.used) == REPLAY_SEGMENT_ITEMS
-                || Arc::strong_count(&segment.storage) != 1
-        });
-        if needs_segment {
-            let high_water = self
-                .active
-                .len()
-                .checked_add(self.spare.len())
-                .and_then(|len| len.checked_add(1))
-                .ok_or(crate::execution_scratch::ScratchError::CapacityOverflow)?;
-            self.active
-                .try_reserve(high_water - self.active.len())
-                .map_err(|_| crate::execution_scratch::ScratchError::AllocationFailed)?;
-            // Retirement may transfer every active segment here at once. Grow
-            // this header vector when the segment is first admitted so the
-            // hot LIFO pop path remains allocation-free at high water.
-            self.spare
-                .try_reserve(high_water - self.spare.len())
-                .map_err(|_| crate::execution_scratch::ScratchError::AllocationFailed)?;
-            let storage = match self.spare.pop() {
-                Some(storage) if Arc::strong_count(&storage) == 1 => storage,
-                _ => Arc::new(ReplaySegment::new()?),
-            };
-            self.active.push(ActiveReplaySegment { storage, used: 0 });
-        }
-        let segment_index = self.active.len() - 1;
-        let segment = &mut self.active[segment_index];
-        let offset = segment.used;
-        let storage = Arc::get_mut(&mut segment.storage)
-            .ok_or(crate::execution_scratch::ScratchError::InvalidCoordinate)?;
-        if usize::from(offset) == storage.values.len() {
-            storage.values.push(value);
-        } else {
-            storage.values[usize::from(offset)] = value;
-        }
-        segment.used += 1;
-        Ok(ReplayLaneCursor {
-            segment: segment_index as u32,
-            offset,
-        })
-    }
-
-    fn resident_cursor(
-        &self,
-        start: ReplayLaneCursor,
-        len: u32,
-        run: ResidentReplayRun,
-    ) -> Option<ResidentReplayCursor> {
-        if len == 0 {
-            return Some(ResidentReplayCursor::empty());
-        }
-        let segment = self.active.get(start.segment as usize)?;
-        (start.offset < segment.used).then_some(ResidentReplayCursor {
-            run,
-            segment: start.segment,
-            remaining: len,
-            offset: start.offset,
-            segment_end: segment.used,
-        })
-    }
-
-    #[inline(always)]
-    fn advance_sequential(
-        &self,
-        cursor: &mut ResidentReplayCursor,
-        #[cfg(test)] segment_inspections: &mut u64,
-    ) -> Option<&T> {
-        if cursor.remaining == 0 {
-            return None;
-        }
-        debug_assert_ne!(cursor.remaining, 0);
-        if cursor.offset == cursor.segment_end {
-            self.refresh_resident_cursor(
-                cursor,
-                #[cfg(test)]
-                segment_inspections,
-            )?;
-        }
-        let segment = self.active.get(cursor.segment as usize)?;
-        let value = segment.storage.values.get(usize::from(cursor.offset))?;
-        cursor.offset = cursor.offset.checked_add(1)?;
-        cursor.remaining -= 1;
-        Some(value)
-    }
-
-    /// Crosses the uncommon exhausted-span or fixed-segment boundary.
-    #[cold]
-    #[inline(never)]
-    fn refresh_resident_cursor(
-        &self,
-        cursor: &mut ResidentReplayCursor,
-        #[cfg(test)] segment_inspections: &mut u64,
-    ) -> Option<()> {
-        debug_assert_eq!(cursor.offset, cursor.segment_end);
-        debug_assert_ne!(cursor.remaining, 0);
-        cursor.segment = cursor.segment.checked_add(1)?;
-        cursor.offset = 0;
-        let segment = self.active.get(cursor.segment as usize)?;
-        cursor.segment_end = segment.used;
-        #[cfg(test)]
-        {
-            *segment_inspections = segment_inspections.saturating_add(1);
-        }
-        Some(())
-    }
-
-    /// Cold indexed lookup for diagnostics, checkpoint projection, and test
-    /// inspection. Resident delivery must use `advance_sequential`.
-    #[cold]
-    fn indexed_get_cold(&self, start: ReplayLaneCursor, mut index: usize) -> Option<&T> {
-        let mut segment_index = start.segment as usize;
-        let mut offset = usize::from(start.offset);
-        loop {
-            let segment = self.active.get(segment_index)?;
-            let available = usize::from(segment.used).checked_sub(offset)?;
-            if index < available {
-                return segment.storage.values.get(offset + index);
-            }
-            index -= available;
-            segment_index += 1;
-            offset = 0;
-        }
-    }
-
-    fn restore(
-        &mut self,
-        mark: ReplayLaneMark,
-    ) -> Result<(), crate::execution_scratch::ScratchError> {
-        let segments = mark.segments as usize;
-        if segments > self.active.len()
-            || (segments == 0 && mark.tail_used != 0)
-            || (segments > 0
-                && usize::from(mark.tail_used) > self.active[segments - 1].storage.values.len())
-        {
-            return Err(crate::execution_scratch::ScratchError::InvalidCoordinate);
-        }
-        while self.active.len() > segments {
-            let segment = self.active.pop().expect("active replay segment");
-            self.spare.push(segment.storage);
-        }
-        if let Some(tail) = self.active.last_mut() {
-            tail.used = mark.tail_used;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug)]
 pub(crate) struct ReplayPayloadId {
     entry: u32,
 }
 
-impl Copy for ReplayPayloadId {}
-impl Clone for ReplayPayloadId {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-impl PartialEq for ReplayPayloadId {
-    fn eq(&self, other: &Self) -> bool {
-        self.entry == other.entry
-    }
-}
-impl Eq for ReplayPayloadId {}
-impl Hash for ReplayPayloadId {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.entry.hash(state);
-    }
-}
-
-/// Generation-branded mutable destination for one escaping inserted list.
-///
-/// The destination is allocated in the replay owner before scanning starts.
-/// Finishing moves its storage header into the ordered replay entries and
-/// publishes only the resulting coordinate; no attempt-local list or token
-/// promotion copy exists.
-#[derive(Debug)]
+/// Mutable destination for one escaping inserted token list.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct ReplayInputBuilderId {
     slot: u32,
 }
 
-impl Copy for ReplayInputBuilderId {}
-impl Clone for ReplayInputBuilderId {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-impl PartialEq for ReplayInputBuilderId {
-    fn eq(&self, other: &Self) -> bool {
-        self.slot == other.slot
-    }
-}
-impl Eq for ReplayInputBuilderId {}
-impl Hash for ReplayInputBuilderId {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.slot.hash(state);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct ReplaySpan {
-    start: ReplayLaneCursor,
+    start: u32,
     len: u32,
-}
-
-#[derive(Debug, Eq, Hash, PartialEq)]
-struct OwnedReplayWords {
-    lane: SegmentedReplayLane<TracedTokenWord>,
-    len: u32,
-}
-
-impl Clone for OwnedReplayWords {
-    fn clone(&self) -> Self {
-        Self {
-            lane: self.lane.clone(),
-            len: self.len,
-        }
-    }
-}
-
-impl OwnedReplayWords {
-    #[cold]
-    fn indexed_get_cold(&self, index: usize) -> Option<&TracedTokenWord> {
-        self.lane.indexed_get_cold(
-            ReplayLaneCursor {
-                segment: 0,
-                offset: 0,
-            },
-            index,
-        )
-    }
-
-    fn clear(&mut self) -> Result<(), crate::execution_scratch::ScratchError> {
-        let next_reuse = self
-            .lane
-            .active
-            .len()
-            .checked_add(self.lane.spare.len())
-            .and_then(|len| len.checked_add(1))
-            .ok_or(crate::execution_scratch::ScratchError::CapacityOverflow)?;
-        self.lane
-            .active
-            .try_reserve(next_reuse.saturating_sub(self.lane.active.len()))
-            .map_err(|_| crate::execution_scratch::ScratchError::AllocationFailed)?;
-        self.lane
-            .spare
-            .try_reserve(next_reuse.saturating_sub(self.lane.spare.len()))
-            .map_err(|_| crate::execution_scratch::ScratchError::AllocationFailed)?;
-        self.lane.restore(ReplayLaneMark {
-            segments: 0,
-            tail_used: 0,
-        })?;
-        self.len = 0;
-        Ok(())
-    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum ReplayBodyWords {
-    Segmented(ReplaySpan),
-    Owned(OwnedReplayWords),
+    Inline(ReplaySpan),
+    Owned(Vec<TracedTokenWord>),
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct ReplayEntry {
-    word_mark: ReplayLaneMark,
+    word_mark: u32,
     body_words: ReplayBodyWords,
     prefix_words: Option<ReplaySpan>,
     ownership: PackedTokenOwnership,
@@ -1058,35 +662,27 @@ struct ReplayEntry {
 impl ReplayEntry {
     fn len(&self) -> usize {
         let body = match &self.body_words {
-            ReplayBodyWords::Segmented(span) => span.len,
-            ReplayBodyWords::Owned(words) => words.len,
+            ReplayBodyWords::Inline(span) => span.len as usize,
+            ReplayBodyWords::Owned(words) => words.len(),
         };
-        self.prefix_words.map_or(0, |span| span.len as usize) + body as usize
+        self.prefix_words.map_or(0, |span| span.len as usize) + body
     }
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct ReplayLane {
     entries: Vec<ReplayEntry>,
-    input_builders: Vec<OwnedReplayWords>,
-    spare_input_builders: Vec<OwnedReplayWords>,
-    input_builder_high_water: usize,
-    words: SegmentedReplayLane<TracedTokenWord>,
+    input_builders: Vec<Vec<TracedTokenWord>>,
+    spare_input_builders: Vec<Vec<TracedTokenWord>>,
+    words: Vec<TracedTokenWord>,
 }
 
 impl Clone for ReplayLane {
     fn clone(&self) -> Self {
-        let input_builder_high_water = self
-            .entries
-            .iter()
-            .filter(|entry| matches!(&entry.body_words, ReplayBodyWords::Owned(_)))
-            .count()
-            .saturating_add(self.input_builders.len());
         Self {
             entries: self.entries.clone(),
             input_builders: self.input_builders.clone(),
-            spare_input_builders: Vec::with_capacity(input_builder_high_water),
-            input_builder_high_water,
+            spare_input_builders: Vec::new(),
             words: self.words.clone(),
         }
     }
@@ -1114,15 +710,21 @@ impl ReplayLane {
             .entries
             .iter()
             .map(|entry| match &entry.body_words {
-                ReplayBodyWords::Owned(words) => words.lane.retained_bytes(),
-                ReplayBodyWords::Segmented(_) => 0,
+                ReplayBodyWords::Owned(words) => words
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<TracedTokenWord>()),
+                ReplayBodyWords::Inline(_) => 0,
             })
             .sum::<usize>();
         let builders = self
             .input_builders
             .iter()
             .chain(self.spare_input_builders.iter())
-            .map(|words| words.lane.retained_bytes())
+            .map(|words| {
+                words
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<TracedTokenWord>())
+            })
             .sum::<usize>();
         std::mem::size_of::<Self>()
             .saturating_add(
@@ -1133,14 +735,18 @@ impl ReplayLane {
             .saturating_add(
                 self.input_builders
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<OwnedReplayWords>()),
+                    .saturating_mul(std::mem::size_of::<Vec<TracedTokenWord>>()),
             )
             .saturating_add(
                 self.spare_input_builders
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<OwnedReplayWords>()),
+                    .saturating_mul(std::mem::size_of::<Vec<TracedTokenWord>>()),
             )
-            .saturating_add(self.words.retained_bytes())
+            .saturating_add(
+                self.words
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<TracedTokenWord>()),
+            )
             .saturating_add(owned)
             .saturating_add(builders)
     }
@@ -1150,19 +756,20 @@ impl ReplayLane {
         tokens: impl IntoIterator<Item = BackedUpToken>,
         ownership: PackedTokenOwnership,
     ) -> Result<PackedTokenSpanHandle, crate::execution_scratch::ScratchError> {
-        let word_mark = self.words.mark();
-        let mut start = None;
+        let word_mark = u32::try_from(self.words.len())
+            .map_err(|_| crate::execution_scratch::ScratchError::CapacityOverflow)?;
         let mut len = 0_u32;
         for token in tokens {
-            start.get_or_insert(self.words.push(token.spelling)?);
+            u32::try_from(self.words.len() + 1)
+                .map_err(|_| crate::execution_scratch::ScratchError::CapacityOverflow)?;
+            self.words
+                .try_reserve(1)
+                .map_err(|_| crate::execution_scratch::ScratchError::AllocationFailed)?;
+            self.words.push(token.spelling);
             len = len
                 .checked_add(1)
                 .ok_or(crate::execution_scratch::ScratchError::CapacityOverflow)?;
         }
-        let empty = ReplayLaneCursor {
-            segment: word_mark.segments.saturating_sub(1),
-            offset: word_mark.tail_used,
-        };
         let entry = u32::try_from(self.entries.len())
             .map_err(|_| crate::execution_scratch::ScratchError::CapacityOverflow)?;
         self.entries
@@ -1170,8 +777,8 @@ impl ReplayLane {
             .map_err(|_| crate::execution_scratch::ScratchError::AllocationFailed)?;
         self.entries.push(ReplayEntry {
             word_mark,
-            body_words: ReplayBodyWords::Segmented(ReplaySpan {
-                start: start.unwrap_or(empty),
+            body_words: ReplayBodyWords::Inline(ReplaySpan {
+                start: word_mark,
                 len,
             }),
             prefix_words: None,
@@ -1193,23 +800,7 @@ impl ReplayLane {
         self.input_builders
             .try_reserve(1)
             .map_err(|_| crate::execution_scratch::ScratchError::AllocationFailed)?;
-        let words = match self.spare_input_builders.pop() {
-            Some(words) => words,
-            None => {
-                let next_high_water = self
-                    .input_builder_high_water
-                    .checked_add(1)
-                    .ok_or(crate::execution_scratch::ScratchError::CapacityOverflow)?;
-                self.spare_input_builders
-                    .try_reserve(next_high_water.saturating_sub(self.spare_input_builders.len()))
-                    .map_err(|_| crate::execution_scratch::ScratchError::AllocationFailed)?;
-                self.input_builder_high_water = next_high_water;
-                OwnedReplayWords {
-                    lane: SegmentedReplayLane::default(),
-                    len: 0,
-                }
-            }
-        };
+        let words = self.spare_input_builders.pop().unwrap_or_default();
         self.input_builders.push(words);
         Ok(ReplayInputBuilderId { slot })
     }
@@ -1224,11 +815,12 @@ impl ReplayLane {
             .input_builders
             .get_mut(builder.slot as usize)
             .ok_or(crate::execution_scratch::ScratchError::InvalidCoordinate)?;
-        words.lane.push(word)?;
-        words.len = words
-            .len
-            .checked_add(1)
-            .ok_or(crate::execution_scratch::ScratchError::CapacityOverflow)?;
+        u32::try_from(words.len() + 1)
+            .map_err(|_| crate::execution_scratch::ScratchError::CapacityOverflow)?;
+        words
+            .try_reserve(1)
+            .map_err(|_| crate::execution_scratch::ScratchError::AllocationFailed)?;
+        words.push(word);
         Ok(())
     }
 
@@ -1237,15 +829,13 @@ impl ReplayLane {
         builder: ReplayInputBuilderId,
         index: usize,
     ) -> Option<&TracedTokenWord> {
-        self.input_builders
-            .get(builder.slot as usize)?
-            .indexed_get_cold(index)
+        self.input_builders.get(builder.slot as usize)?.get(index)
     }
 
     pub(crate) fn input_builder_len(&self, builder: ReplayInputBuilderId) -> Option<u32> {
         self.input_builders
             .get(builder.slot as usize)
-            .map(|words| words.len)
+            .and_then(|words| u32::try_from(words.len()).ok())
     }
 
     /// Publishes an escaping list without copying its words.
@@ -1258,6 +848,8 @@ impl ReplayLane {
         }
         let entry = u32::try_from(self.entries.len())
             .map_err(|_| crate::execution_scratch::ScratchError::CapacityOverflow)?;
+        let word_mark = u32::try_from(self.words.len())
+            .map_err(|_| crate::execution_scratch::ScratchError::CapacityOverflow)?;
         self.entries
             .try_reserve(1)
             .map_err(|_| crate::execution_scratch::ScratchError::AllocationFailed)?;
@@ -1265,9 +857,10 @@ impl ReplayLane {
             .input_builders
             .pop()
             .expect("validated escaping input builder remains live");
-        let len = words.len;
+        let len = u32::try_from(words.len())
+            .map_err(|_| crate::execution_scratch::ScratchError::CapacityOverflow)?;
         self.entries.push(ReplayEntry {
-            word_mark: self.words.mark(),
+            word_mark,
             body_words: ReplayBodyWords::Owned(words),
             prefix_words: None,
             ownership: PackedTokenOwnership::Transient,
@@ -1290,39 +883,14 @@ impl ReplayLane {
             .input_builders
             .pop()
             .expect("validated escaping input builder remains live");
-        words.clear()?;
+        words.clear();
         self.spare_input_builders.push(words);
         Ok(())
     }
 
     pub(crate) fn resident_cursor(&self, replay: ReplayPayloadId) -> Option<ResidentReplayCursor> {
         let entry = self.entries.get(replay.entry as usize)?;
-        if entry.released {
-            return None;
-        }
-        if let Some(prefix) = entry.prefix_words.filter(|prefix| prefix.len != 0) {
-            return self
-                .words
-                .resident_cursor(prefix.start, prefix.len, ResidentReplayRun::Prefix);
-        }
-        self.body_resident_cursor(entry)
-    }
-
-    fn body_resident_cursor(&self, entry: &ReplayEntry) -> Option<ResidentReplayCursor> {
-        match &entry.body_words {
-            ReplayBodyWords::Segmented(words) => {
-                self.words
-                    .resident_cursor(words.start, words.len, ResidentReplayRun::SegmentedBody)
-            }
-            ReplayBodyWords::Owned(words) => words.lane.resident_cursor(
-                ReplayLaneCursor {
-                    segment: 0,
-                    offset: 0,
-                },
-                words.len,
-                ResidentReplayRun::OwnedBody,
-            ),
-        }
+        (!entry.released).then_some(ResidentReplayCursor { index: 0 })
     }
 
     #[inline(always)]
@@ -1330,100 +898,31 @@ impl ReplayLane {
         &self,
         replay: ReplayPayloadId,
         cursor: &mut ResidentReplayCursor,
-        #[cfg(test)] segment_inspections: &mut u64,
-        #[cfg(test)] run_transitions: &mut u64,
     ) -> Option<TracedTokenWord> {
-        if cursor.run == ResidentReplayRun::Prefix && cursor.remaining == 0 {
-            self.refresh_resident_run(
-                replay,
-                cursor,
-                #[cfg(test)]
-                segment_inspections,
-                #[cfg(test)]
-                run_transitions,
-            )?;
-        }
-        match cursor.run {
-            ResidentReplayRun::Empty => None,
-            ResidentReplayRun::Prefix | ResidentReplayRun::SegmentedBody => self
-                .words
-                .advance_sequential(
-                    cursor,
-                    #[cfg(test)]
-                    segment_inspections,
-                )
-                .copied(),
-            ResidentReplayRun::OwnedBody => {
-                self.entries
-                    .get(replay.entry as usize)
-                    .and_then(|entry| match &entry.body_words {
-                        ReplayBodyWords::Owned(words) if !entry.released => words
-                            .lane
-                            .advance_sequential(
-                                cursor,
-                                #[cfg(test)]
-                                segment_inspections,
-                            )
-                            .copied(),
-                        ReplayBodyWords::Segmented(_) | ReplayBodyWords::Owned(_) => None,
-                    })
-            }
-        }
+        let word = self.indexed_get_cold(replay, cursor.index as usize)?;
+        cursor.index = cursor.index.checked_add(1)?;
+        Some(word)
     }
 
-    /// Crosses the uncommon prefix-to-body boundary of a resident replay.
-    #[cold]
-    #[inline(never)]
-    fn refresh_resident_run(
-        &self,
-        replay: ReplayPayloadId,
-        cursor: &mut ResidentReplayCursor,
-        #[cfg(test)] segment_inspections: &mut u64,
-        #[cfg(test)] run_transitions: &mut u64,
-    ) -> Option<()> {
-        let entry = self.entries.get(replay.entry as usize)?;
-        if entry.released {
-            return None;
-        }
-        *cursor = self.body_resident_cursor(entry)?;
-        #[cfg(test)]
-        {
-            *run_transitions = run_transitions.saturating_add(1);
-            if cursor.run != ResidentReplayRun::Empty {
-                *segment_inspections = segment_inspections.saturating_add(1);
-            }
-        }
-        Some(())
-    }
-
-    /// Cold indexed lookup for diagnostic rendering, semantic projection, and
-    /// lifecycle probes. Ordinary resident delivery has no indexed replay API.
-    #[cold]
     pub(crate) fn indexed_get_cold(
         &self,
         replay: ReplayPayloadId,
         index: usize,
     ) -> Option<TracedTokenWord> {
         let entry = self.entries.get(replay.entry as usize)?;
-        if entry.released {
-            return None;
-        }
-        if index >= entry.len() {
+        if entry.released || index >= entry.len() {
             return None;
         }
         let prefix_len = entry.prefix_words.map_or(0, |span| span.len as usize);
         if index < prefix_len {
-            let words = entry.prefix_words?;
-            return self.words.indexed_get_cold(words.start, index).copied();
+            let span = entry.prefix_words?;
+            return self.words.get(span.start as usize + index).copied();
         }
         let local = index - prefix_len;
-        let spelling = match &entry.body_words {
-            ReplayBodyWords::Segmented(words) => {
-                *self.words.indexed_get_cold(words.start, local)?
-            }
-            ReplayBodyWords::Owned(words) => *words.indexed_get_cold(local)?,
-        };
-        Some(spelling)
+        match &entry.body_words {
+            ReplayBodyWords::Inline(span) => self.words.get(span.start as usize + local).copied(),
+            ReplayBodyWords::Owned(words) => words.get(local).copied(),
+        }
     }
 
     pub(crate) fn ownership(&self, replay: ReplayPayloadId) -> Option<PackedTokenOwnership> {
@@ -1449,16 +948,22 @@ impl ReplayLane {
         {
             return Err(crate::execution_scratch::ScratchError::InvalidCoordinate);
         }
-        let mut word_start = None;
+        let start = u32::try_from(self.words.len())
+            .map_err(|_| crate::execution_scratch::ScratchError::CapacityOverflow)?;
         let mut len = 0_u32;
         for token in prefix {
-            word_start.get_or_insert(self.words.push(token.spelling)?);
+            u32::try_from(self.words.len() + 1)
+                .map_err(|_| crate::execution_scratch::ScratchError::CapacityOverflow)?;
+            self.words
+                .try_reserve(1)
+                .map_err(|_| crate::execution_scratch::ScratchError::AllocationFailed)?;
+            self.words.push(token.spelling);
             len = len
                 .checked_add(1)
                 .ok_or(crate::execution_scratch::ScratchError::CapacityOverflow)?;
         }
         if len != 0 {
-            self.entries[expected].prefix_words = word_start.map(|start| ReplaySpan { start, len });
+            self.entries[expected].prefix_words = Some(ReplaySpan { start, len });
         }
         Ok(len)
     }
@@ -1477,54 +982,37 @@ impl ReplayLane {
             return Err(crate::execution_scratch::ScratchError::InvalidCoordinate);
         }
         self.entries[index].released = true;
-        self.reclaim_released_suffix()?;
+        self.reclaim_released_suffix();
         Ok(())
     }
 
-    fn reclaim_released_suffix(&mut self) -> Result<(), crate::execution_scratch::ScratchError> {
+    fn reclaim_released_suffix(&mut self) {
         while self.entries.last().is_some_and(|entry| entry.released) {
             let entry = self
                 .entries
                 .pop()
                 .expect("released replay suffix remains live");
-            self.words.restore(entry.word_mark)?;
+            self.words.truncate(entry.word_mark as usize);
             if let ReplayBodyWords::Owned(mut words) = entry.body_words {
-                words.clear()?;
+                words.clear();
                 self.spare_input_builders.push(words);
             }
         }
-        Ok(())
     }
 
     #[cfg(all(test, feature = "profiling"))]
-    pub(crate) fn input_builder_storage_counts(&self) -> (usize, usize, usize, usize, usize) {
+    pub(crate) fn input_builder_storage_counts(&self) -> (usize, usize, usize, usize) {
         let owned_entries = self
             .entries
             .iter()
             .filter(|entry| matches!(&entry.body_words, ReplayBodyWords::Owned(_)))
             .count();
-        let active_segments = self
-            .input_builders
-            .iter()
-            .chain(self.entries.iter().filter_map(|entry| {
-                let ReplayBodyWords::Owned(words) = &entry.body_words else {
-                    return None;
-                };
-                Some(words)
-            }))
-            .map(|words| words.lane.active.len())
-            .sum();
-        let spare_segments = self
-            .spare_input_builders
-            .iter()
-            .map(|words| words.lane.spare.len())
-            .sum();
+        let spare_capacity = self.spare_input_builders.iter().map(Vec::capacity).sum();
         (
             self.input_builders.len(),
             owned_entries,
             self.spare_input_builders.len(),
-            active_segments,
-            spare_segments,
+            spare_capacity,
         )
     }
 }

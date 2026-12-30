@@ -66,13 +66,13 @@ fn escaping_input_builder_keeps_final_ownership_across_a_snapshot() {
     );
     assert_eq!(snapshot.indexed_get_cold(snapshot_replay, 1), None);
     assert!(
-        lane.words.active.is_empty(),
+        lane.words.is_empty(),
         "escaping words are written only into their final replay entry"
     );
 }
 
 #[test]
-fn replay_lane_retires_exactly_lifo_and_reuses_its_high_water_segment() {
+fn replay_lane_retires_exactly_lifo_and_reuses_word_capacity() {
     let mut lane = ReplayLane::default();
     let first = PackedTokenSpanHandle::transient([traced('a')])
         .admit(&mut lane)
@@ -80,7 +80,6 @@ fn replay_lane_retires_exactly_lifo_and_reuses_its_high_water_segment() {
     let PackedTokenSpanHandle::Replay { replay: first, .. } = first else {
         panic!("first replay coordinate")
     };
-    let high_water = std::sync::Arc::as_ptr(&lane.words.active[0].storage);
     let second = PackedTokenSpanHandle::transient([traced('b')])
         .admit(&mut lane)
         .expect("second replay admission");
@@ -95,15 +94,14 @@ fn replay_lane_retires_exactly_lifo_and_reuses_its_high_water_segment() {
     assert_eq!(lane.indexed_get_cold(first, 0), Some(traced('a')));
     lane.release(second).expect("top replay retires");
     lane.release(first).expect("older replay retires after top");
+    assert!(lane.words.is_empty());
+    let capacity = lane.words.capacity();
+    assert!(capacity >= 2);
 
     let warmed = PackedTokenSpanHandle::transient([traced('c')])
         .admit(&mut lane)
         .expect("warmed replay admission");
-    assert_eq!(
-        std::sync::Arc::as_ptr(&lane.words.active[0].storage),
-        high_water,
-        "retired segment storage is reused"
-    );
+    assert_eq!(lane.words.capacity(), capacity);
     let PackedTokenSpanHandle::Replay { replay: warmed, .. } = warmed else {
         panic!("warmed replay coordinate")
     };
@@ -249,43 +247,7 @@ fn replay_coordinates_keep_input_frames_compact() {
 }
 
 #[test]
-fn sequential_replay_inspects_only_crossed_segment_boundaries() {
-    for segments in [1_usize, 64, 4_096] {
-        let words = segments * super::REPLAY_SEGMENT_ITEMS;
-        let mut lane = ReplayLane::default();
-        let payload = PackedTokenSpanHandle::transient(std::iter::repeat_n(traced('x'), words))
-            .admit(&mut lane)
-            .expect("adversarial replay span admits");
-        let PackedTokenSpanHandle::Replay { replay, .. } = payload else {
-            unreachable!("transient span is replay-owned")
-        };
-        let mut cursor = lane
-            .resident_cursor(replay)
-            .expect("adversarial span has a resident cursor");
-        let mut inspections = 0;
-        let mut run_transitions = 0;
-        for _ in 0..words {
-            assert_eq!(
-                lane.advance_sequential(
-                    replay,
-                    &mut cursor,
-                    &mut inspections,
-                    &mut run_transitions,
-                ),
-                Some(traced('x'))
-            );
-        }
-        assert_eq!(
-            lane.advance_sequential(replay, &mut cursor, &mut inspections, &mut run_transitions,),
-            None
-        );
-        assert_eq!(inspections, (segments - 1) as u64);
-        assert_eq!(run_transitions, 0);
-    }
-}
-
-#[test]
-fn sequential_replay_exhaustion_stops_before_a_mid_segment_read() {
+fn sequential_replay_exhaustion_stops_at_span_end() {
     let mut lane = ReplayLane::default();
     let payload = PackedTokenSpanHandle::transient(['a', 'b', 'c'].into_iter().map(traced))
         .admit(&mut lane)
@@ -295,50 +257,12 @@ fn sequential_replay_exhaustion_stops_before_a_mid_segment_read() {
     };
     PackedTokenSpanHandle::transient(['x', 'y'].into_iter().map(traced))
         .admit(&mut lane)
-        .expect("following span shares the active segment");
+        .expect("following span shares the word vector");
     let mut cursor = lane.resident_cursor(replay).expect("short resident cursor");
-    let mut inspections = 0;
-    let mut run_transitions = 0;
     for expected in ['a', 'b', 'c'].map(traced) {
-        assert_eq!(
-            lane.advance_sequential(replay, &mut cursor, &mut inspections, &mut run_transitions),
-            Some(expected)
-        );
+        assert_eq!(lane.advance_sequential(replay, &mut cursor), Some(expected));
     }
-    assert_eq!(cursor.remaining, 0);
-    assert_ne!(cursor.offset, cursor.segment_end);
-    assert_eq!(
-        lane.advance_sequential(replay, &mut cursor, &mut inspections, &mut run_transitions),
-        None
-    );
-    assert_eq!(inspections, 0);
-    assert_eq!(run_transitions, 0);
-}
-
-#[test]
-fn sequential_replay_exhaustion_guard_is_present_in_every_build() {
-    let source = include_str!("../levels.rs");
-    let body = source
-        .split_once(
-            "fn advance_sequential(\n        &self,\n        cursor: &mut ResidentReplayCursor,",
-        )
-        .expect("locate segmented resident replay advance")
-        .1
-        .split_once("/// Crosses the uncommon exhausted-span")
-        .expect("locate resident replay advance boundary")
-        .0;
-    let exhaustion = body
-        .find("if cursor.remaining == 0")
-        .expect("logical-span exhaustion check");
-    let function_body = body
-        .find(") -> Option<&T> {")
-        .map(|offset| offset + ") -> Option<&T> {".len())
-        .expect("segmented resident replay function body");
-    let read = body
-        .find("let segment = self.active.get")
-        .expect("direct segment read");
-    assert!(exhaustion < read);
-    assert!(!body[function_body..exhaustion].contains("#[cfg(test)]"));
+    assert_eq!(lane.advance_sequential(replay, &mut cursor), None);
 }
 
 #[test]
@@ -366,18 +290,12 @@ fn sequential_replay_crosses_prefix_body_and_owned_runs_exactly() {
     )
     .expect("prefix admits");
     let mut cursor = lane.resident_cursor(replay).expect("prefixed cursor");
-    let mut inspections = 0;
-    let mut run_transitions = 0;
     for expected in
         std::iter::repeat_n(traced('p'), 300).chain(std::iter::repeat_n(traced('b'), 300))
     {
-        assert_eq!(
-            lane.advance_sequential(replay, &mut cursor, &mut inspections, &mut run_transitions,),
-            Some(expected)
-        );
+        assert_eq!(lane.advance_sequential(replay, &mut cursor), Some(expected));
     }
-    assert_eq!(inspections, 3);
-    assert_eq!(run_transitions, 1);
+    assert_eq!(lane.advance_sequential(replay, &mut cursor), None);
 
     let builder = lane.begin_input_builder().expect("owned builder");
     for _ in 0..300 {
@@ -389,16 +307,13 @@ fn sequential_replay_crosses_prefix_body_and_owned_runs_exactly() {
         unreachable!("owned span is replay-owned")
     };
     let mut cursor = lane.resident_cursor(replay).expect("owned cursor");
-    let mut inspections = 0;
-    let mut run_transitions = 0;
     for _ in 0..300 {
         assert_eq!(
-            lane.advance_sequential(replay, &mut cursor, &mut inspections, &mut run_transitions,),
+            lane.advance_sequential(replay, &mut cursor),
             Some(traced('o'))
         );
     }
-    assert_eq!(inspections, 1);
-    assert_eq!(run_transitions, 0);
+    assert_eq!(lane.advance_sequential(replay, &mut cursor), None);
 }
 
 #[test]

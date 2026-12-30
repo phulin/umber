@@ -214,18 +214,7 @@ impl CommandProcessor<'_, '_> {
                                 .roots
                                 .input
                                 .replay
-                                .advance_sequential(
-                                    *replay,
-                                    cursor,
-                                    #[cfg(test)]
-                                    &mut command_state
-                                        .stored_token_advance_counters
-                                        .replay_segment_inspections,
-                                    #[cfg(test)]
-                                    &mut command_state
-                                        .stored_token_advance_counters
-                                        .replay_run_transitions,
-                                )
+                                .advance_sequential(*replay, cursor)
                                 .map(|word| (word.token_word(), word.origin()))
                         })
                     },
