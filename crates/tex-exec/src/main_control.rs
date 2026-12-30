@@ -2294,7 +2294,19 @@ impl MainControl {
                 Ok(ReplayStep::Continue)
             }
             ColdOperation::Math(request) => {
-                self.apply_math_request(*request, stores, diagnostic_effects, resource_provider)
+                let request = *request;
+                if matches!(request, MathRequest::Choice) {
+                    self.with_transient_command_snapshot(stores, |this, stores| {
+                        this.apply_math_request(
+                            request,
+                            stores,
+                            diagnostic_effects,
+                            resource_provider,
+                        )
+                    })
+                } else {
+                    self.apply_math_request(request, stores, diagnostic_effects, resource_provider)
+                }
             }
             ColdOperation::DisplayAlignmentRecovery => {
                 self.recover_display_alignment_closer(stores, diagnostic_effects, resource_provider)
@@ -2323,7 +2335,10 @@ impl MainControl {
             // between the accent code and §1124's base character, so it
             // executes whole commands of its own before it can finish.
             ColdOperation::Accent(accent) => {
-                self.apply_accent(*accent, stores, diagnostic_effects, resource_provider)
+                let accent = *accent;
+                self.with_transient_command_snapshot(stores, |this, stores| {
+                    this.apply_accent(accent, stores, diagnostic_effects, resource_provider)
+                })
             }
             ColdOperation::InputStream { request, resource } => match request {
                 tex_command::InputStreamRequest::Open {
@@ -5389,15 +5404,22 @@ impl MainControl {
         output_start: OperationOutputStart,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ColdExecutionEpisode<'operation>, TypedOperationError> {
-        let font_resource = self
-            .resolve_font_resource(operation, stores, resource_provider)
-            .map_err(TypedOperationError::Preparation)?;
-        if let Err(error) = self.resolve_input_stream_resource(operation, stores, resource_provider)
-        {
-            return Err(TypedOperationError::Preparation(error));
+        let font_resource = match &*operation {
+            ColdOperation::FontDefinition { request, .. } => Some(
+                self.resolve_font_resource(request, stores, resource_provider)
+                    .map_err(TypedOperationError::Preparation)?,
+            ),
+            _ => None,
+        };
+        if let ColdOperation::InputStream { request, resource } = operation {
+            *resource = self
+                .resolve_input_stream_resource(request, stores, resource_provider)
+                .map_err(TypedOperationError::Preparation)?;
         }
-        if let Err(error) = self.resolve_pdf_image_resource(operation, stores, resource_provider) {
-            return Err(TypedOperationError::Preparation(error));
+        if let ColdOperation::PdfXImage { request, resource } = operation {
+            *resource = self
+                .resolve_pdf_image_resource(request, stores, resource_provider)
+                .map_err(TypedOperationError::Preparation)?;
         }
         let completed_preamble = match &*operation {
             ColdOperation::AlignmentPreambleStart { alignment } => {
@@ -5539,80 +5561,22 @@ impl MainControl {
         admission: HotApplyAdmission,
         output_start: OperationOutputStart,
     ) -> Result<ReplayStep, ExecError> {
-        let HotApplyAdmission {
-            result,
-            main_loop_active,
-            settled_in_admission,
-            fires_afterassignment,
-            pending_page_output,
-        } = admission;
-        if result.is_ok()
-            && let Some(main_loop_active) = main_loop_active
-        {
-            self.main_loop_active = main_loop_active;
-        }
-        if result.is_ok() {
-            self.fire_pending_page_output(stores, diagnostic_effects, pending_page_output)?;
-        }
-        if result.is_ok() && !settled_in_admission {
-            let context = &mut *stores;
-            publish_named_token_list_pushes(
-                &mut self.command,
-                context,
-                diagnostic_effects,
-                &mut self.operation_observations,
-            );
-            let mut records = Vec::new();
-            records.extend(
-                committed_stream_effect_observations(
-                    output_start.effect_count,
-                    output_start.prepared_page_count,
-                    stores,
-                    &self.prepared_dvi_pages,
-                )
-                .into_iter()
-                .map(CommandObservation::Effect),
-            );
-            for shipout in committed_shipout_observations(output_start.artifact_count, stores) {
-                records.push(CommandObservation::Effect(shipout));
-            }
-            self.page_output_observations.append_to(&mut records);
-            self.observe_committed(records);
-        }
-        if result.is_ok() && fires_afterassignment && !settled_in_admission {
-            let context = &mut *stores;
-            let mut host_facts = ExecutorHostFacts {
-                modes: &self.modes,
-                pdf_ignore_depth: self.pdf_ignore_depth,
-                telemetry: &mut self.episode_telemetry,
-            };
-            schedule_afterassignment(
-                &mut self.command,
-                self.fuel.fuel_mut(),
-                &mut self.capabilities,
-                &mut host_facts,
-                &mut self.operation_observations,
-                diagnostic_effects,
-                context,
-            )?;
-        }
-        debug_assert!(
-            !settled_in_admission
-                || (stores.world().committed_artifacts().len() == output_start.artifact_count
-                    && stores.world().effect_records().len() == output_start.effect_count
-                    && self.prepared_dvi_pages.len() == output_start.prepared_page_count
-                    && self.page_output_observations.is_empty()),
-            "hot assignment admission cannot cross a page or host-effect publication"
-        );
-        self.page_output_observations.clear();
-        if result.is_ok() {
-            self.finish_paragraph_boundary(
-                output_start.outer_paragraph_was_active,
-                output_start.source_role,
-                stores,
-            );
-        }
-        result
+        self.finish_applied_step(
+            admission.result,
+            output_start,
+            StepSettlement {
+                main_loop_active: admission.main_loop_active,
+                pending_page_output: admission.pending_page_output,
+                fires_afterassignment: admission.fires_afterassignment,
+                settled_in_admission: admission.settled_in_admission,
+                command_effect: None,
+                effect_after_stream_effects: false,
+                extra_observations: Vec::new(),
+                only_observe_if_output_batch: false,
+            },
+            stores,
+            diagnostic_effects,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5630,16 +5594,6 @@ impl MainControl {
             font_resource,
             output_start,
         } = episode;
-        let nested_snapshot = operation
-            .executes_nested_operations()
-            .then(|| {
-                self.command
-                    .transient_snapshot(stores)
-                    .map_err(|_| ExecError::MissingToken {
-                        context: "nested operation rollback snapshot",
-                    })
-            })
-            .transpose()?;
         let parking = self.suspend_main_control_parking(operation);
         if let Some(applied) = self.apply_host_owned_step(
             operation,
@@ -5647,18 +5601,14 @@ impl MainControl {
             diagnostic_effects,
             &mut operation_resource_provider,
         ) {
-            let result =
-                self.finish_host_owned_step(applied, output_start, stores, diagnostic_effects);
-            if let Some(snapshot) = nested_snapshot {
-                let settled = if result.as_ref().is_err_and(execution_error_is_resource) {
-                    self.command.rollback_transient(snapshot, stores)
-                } else {
-                    self.command.commit_transient(snapshot, stores)
-                };
-                settled.map_err(|_| ExecError::MissingToken {
-                    context: "nested operation command settlement",
-                })?;
-            }
+            let pending = PendingPageOutputFacts::capture(stores);
+            let result = self.finish_applied_step(
+                applied,
+                output_start,
+                StepSettlement::host_owned(pending),
+                stores,
+                diagnostic_effects,
+            );
             *resource_provider = operation_resource_provider;
             return result;
         }
@@ -6027,48 +5977,6 @@ impl MainControl {
             post_apply_facts.page_output = PendingPageOutputFacts::capture(&stores);
         }
         if result.is_ok() {
-            if !command.immediate_prints.is_empty() {
-                // TeX82 §1375 performs an immediate write only after its
-                // token list has been expanded. Expansion/command traces are
-                // detached during that scan, while the resulting write is an
-                // outer World publication; commit the former first so the
-                // expanded text cannot overtake its own trace.
-                stores
-                    .world_mut()
-                    .publish_diagnostic_effects_preserving(command.diagnostic_effects);
-            }
-            for print in command.immediate_prints.drain(..) {
-                match print.encoded {
-                    Some(bytes) if print.ensure_line_start => {
-                        stores.world_mut().publish_print_nl_encoded_bytes(
-                            print.sink,
-                            &bytes,
-                            print.max_print_line,
-                        );
-                    }
-                    Some(bytes) => {
-                        stores.world_mut().publish_print_encoded_bytes(
-                            print.sink,
-                            &bytes,
-                            print.max_print_line,
-                        );
-                    }
-                    None if print.ensure_line_start => {
-                        stores.world_mut().publish_print_nl_text(
-                            print.sink,
-                            &print.text,
-                            print.max_print_line,
-                        );
-                    }
-                    None => {
-                        stores.world_mut().publish_print_text(
-                            print.sink,
-                            &print.text,
-                            print.max_print_line,
-                        );
-                    }
-                }
-            }
             if let Some(shipout) = command.prepared_shipout.take() {
                 // TeX82 §§367/1006 print the delivered command and page
                 // cost before §638 opens the shipout marker. Both reports
@@ -6093,6 +6001,9 @@ impl MainControl {
             output_routine_was_active && !self.boxes.output_routine_active;
         operation_resource_provider = command.resource_provider.take();
         drop(command);
+        if result.is_ok() {
+            self.flush_immediate_prints(stores, diagnostic_effects);
+        }
         if result.is_ok()
             && !redundant_glue
             && let Some((muskip, index, source_identity)) = glue_assignment
@@ -6155,134 +6066,80 @@ impl MainControl {
         {
             result = Ok(self.handle_root_end_of_input(stores));
         }
-        if result.is_ok()
-            && let Some(main_loop_active) = post_apply_facts.main_loop_active
-        {
-            self.main_loop_active = main_loop_active;
-        }
-        if result.is_ok() {
-            self.fire_pending_page_output(
-                stores,
-                diagnostic_effects,
-                post_apply_facts.page_output,
-            )?;
-        }
         let extra_tab_recovery = result
             .as_ref()
             .ok()
             .filter(|_| completes_alignment_cell)
             .and_then(|_| self.command.take_alignment_extra_tab_recovery_observation());
+        let mut extra_observations = Vec::new();
         if result.is_ok() {
-            // These records are produced by applying the step, after the
-            // command-processor episode's own borrow has ended. Named token
-            // pushes were already sent directly to this operation's optional
-            // commit sink while their live command context was admitted.
-            let mut records: Vec<CommandObservation> = Vec::new();
-            let effects = committed_stream_effect_observations(
-                output_start.effect_count,
-                output_start.prepared_page_count,
-                stores,
-                &self.prepared_dvi_pages,
-            );
             if suspends_alignment
                 && let Some(alignment) = self.command.alignment_suspend_observation()
             {
-                records.push(CommandObservation::Alignment(alignment));
+                extra_observations.push(CommandObservation::Alignment(alignment));
             }
             if begins_alignment && let Some(alignment) = self.command.alignment_begin_observation()
             {
-                records.push(CommandObservation::Alignment(alignment));
+                extra_observations.push(CommandObservation::Alignment(alignment));
             }
             if begins_alignment_cell
                 && let Some(alignment) = self.command.alignment_cell_begin_observation()
             {
-                records.push(CommandObservation::Alignment(alignment));
+                extra_observations.push(CommandObservation::Alignment(alignment));
             }
             if let Some(alignment) = installs_u_template
                 && let Some(input) = self
                     .command
                     .alignment_u_template_push_observation(alignment)
             {
-                records.push(CommandObservation::Input(input));
+                extra_observations.push(CommandObservation::Input(input));
                 if let Some(template) = self
                     .command
                     .alignment_u_template_push_alignment_observation(alignment)
                 {
-                    records.push(CommandObservation::Alignment(template));
+                    extra_observations.push(CommandObservation::Alignment(template));
                 }
             }
             if let Some(alignment) = installs_omit_cell
                 && let Some(omit) = self.command.alignment_omit_cell_observation(alignment)
             {
-                records.push(CommandObservation::Alignment(omit));
+                extra_observations.push(CommandObservation::Alignment(omit));
             }
             if let Some(recovery) = extra_tab_recovery {
-                records.push(CommandObservation::Alignment(recovery));
+                extra_observations.push(CommandObservation::Alignment(recovery));
             }
             if let Some(finish) = finishes_alignment_cell {
-                records.push(CommandObservation::Alignment(finish));
+                extra_observations.push(CommandObservation::Alignment(finish));
             }
             if let Some(finish) = finishes_alignment {
-                records.push(CommandObservation::Alignment(finish));
+                extra_observations.push(CommandObservation::Alignment(finish));
                 if let Some(resume) = self.command.alignment_resume_observation() {
-                    records.push(CommandObservation::Alignment(resume));
+                    extra_observations.push(CommandObservation::Alignment(resume));
                 }
             }
-            records.extend(
+            extra_observations.extend(
                 assignment_receipts
                     .into_iter()
                     .flatten()
                     .map(CommandObservation::Mutation),
             );
-            // §1378's live-file closes are part of termination and precede
-            // the replay driver's synthetic terminal marker. Other command
-            // effects retain their established command-before-host-delta
-            // ordering.
-            if end.is_some() {
-                records.extend(effects.into_iter().map(CommandObservation::Effect));
-                if let Some(effect) = effect {
-                    records.push(CommandObservation::Effect(effect));
-                }
-            } else {
-                if let Some(effect) = effect {
-                    records.push(CommandObservation::Effect(effect));
-                }
-                records.extend(effects.into_iter().map(CommandObservation::Effect));
-            }
-            for shipout in committed_shipout_observations(output_start.artifact_count, stores) {
-                records.push(CommandObservation::Effect(shipout));
-            }
-            self.page_output_observations.append_to(&mut records);
-            self.observe_committed(records);
         }
-        // TeX82 §1211 commits the assignment inside its case arm, then
-        // reaches §1269's `done:` and `back_input`. Publish the mutation
-        // before the replay-level push for that saved token.
-        if result.is_ok() && fires_afterassignment {
-            let context = &mut *stores;
-            let mut host_facts = ExecutorHostFacts {
-                modes: &self.modes,
-                pdf_ignore_depth: self.pdf_ignore_depth,
-                telemetry: &mut self.episode_telemetry,
-            };
-            schedule_afterassignment(
-                &mut self.command,
-                self.fuel.fuel_mut(),
-                &mut self.capabilities,
-                &mut host_facts,
-                &mut self.operation_observations,
-                diagnostic_effects,
-                context,
-            )?;
-        }
-        self.page_output_observations.clear();
-        if result.is_ok() {
-            self.finish_paragraph_boundary(
-                output_start.outer_paragraph_was_active,
-                output_start.source_role,
-                stores,
-            );
-        }
+        let result = self.finish_applied_step(
+            result,
+            output_start,
+            StepSettlement {
+                main_loop_active: post_apply_facts.main_loop_active,
+                pending_page_output: post_apply_facts.page_output,
+                fires_afterassignment,
+                settled_in_admission: false,
+                command_effect: effect,
+                effect_after_stream_effects: end.is_some(),
+                extra_observations,
+                only_observe_if_output_batch: false,
+            },
+            stores,
+            diagnostic_effects,
+        );
         *resource_provider = operation_resource_provider;
         result
     }

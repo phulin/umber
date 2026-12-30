@@ -170,6 +170,26 @@ pub(super) fn command_requires_transaction_from_facts(
     })
 }
 
+/// Whether a command fetched by `main_loop_lookahead` stays inside TeX82
+/// §§1034/1038's character loop rather than entering §1030's `reswitch`
+/// trace boundary.
+pub(super) fn command_continues_main_loop(
+    main_loop_active: bool,
+    command: &tex_command::CurrentCommand,
+) -> bool {
+    main_loop_active
+        && matches!(
+            command.meaning(),
+            ResolvedMeaning::Static(
+                Meaning::CharToken {
+                    cat: Catcode::Letter | Catcode::Other,
+                    ..
+                } | Meaning::CharGiven(_)
+                    | Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Char)
+            )
+        )
+}
+
 impl MainControl {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn preflight_replay_delivery(
@@ -265,20 +285,7 @@ impl MainControl {
                     }
                     let mut reported = false;
                     if diagnostics.is_empty() && status == tex_command::DeliveryStatus::Command {
-                        let continues_main_loop = self.main_loop_active
-                            && matches!(
-                                frame.current().meaning(),
-                                ResolvedMeaning::Static(
-                                    Meaning::CharToken {
-                                        cat: Catcode::Letter | Catcode::Other,
-                                        ..
-                                    } | Meaning::CharGiven(_)
-                                        | Meaning::UnexpandablePrimitive(
-                                            UnexpandablePrimitive::Char
-                                        )
-                                )
-                            );
-                        if !continues_main_loop {
+                        if !command_continues_main_loop(self.main_loop_active, frame.current()) {
                             prepare_command_trace(&mut processor, mode, self.shown_mode);
                             report_main_control_command_trace(
                                 &mut processor,
@@ -445,18 +452,7 @@ impl MainControl {
             _ => unreachable!("raw preflight delivery has no alignment event"),
         }
 
-        let continues_main_loop = self.main_loop_active
-            && matches!(
-                frame.current().meaning(),
-                ResolvedMeaning::Static(
-                    Meaning::CharToken {
-                        cat: Catcode::Letter | Catcode::Other,
-                        ..
-                    } | Meaning::CharGiven(_)
-                        | Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Char)
-                )
-            );
-        if !continues_main_loop && !trace_reported {
+        if !command_continues_main_loop(self.main_loop_active, frame.current()) && !trace_reported {
             let context = &mut *stores;
             let mut host_facts = ExecutorHostFacts {
                 modes: &self.modes,
@@ -907,18 +903,7 @@ pub(super) fn scan_alignment_delivery_step(
             // u-template/body handoff lies between the two characters. The
             // lookahead is a raw delivery owned by alignment control, but it
             // does not create a second §1030 `reswitch` trace boundary.
-            let continues_main_loop = main_loop_active
-                && matches!(
-                    command.meaning(),
-                    ResolvedMeaning::Static(
-                        Meaning::CharToken {
-                            cat: Catcode::Letter | Catcode::Other,
-                            ..
-                        } | Meaning::CharGiven(_)
-                            | Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Char)
-                    )
-                );
-            if !continues_main_loop {
+            if !command_continues_main_loop(main_loop_active, &command) {
                 report_main_control_command_trace(processor, mode, &command, boxes, shown_mode);
             }
             // TeX82 §1132 dispatches every right brace seen with an active
@@ -1135,18 +1120,7 @@ pub(super) fn scan_step(
     // it reaches neither `reswitch` nor §1030's command trace. A
     // non-character fetched by the same lookahead does go to `reswitch` and
     // must retain the ordinary trace boundary.
-    let continues_main_loop = main_loop_active
-        && matches!(
-            command.meaning(),
-            ResolvedMeaning::Static(
-                Meaning::CharToken {
-                    cat: Catcode::Letter | Catcode::Other,
-                    ..
-                } | Meaning::CharGiven(_)
-                    | Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Char)
-            )
-        );
-    if !continues_main_loop {
+    if !command_continues_main_loop(main_loop_active, &command) {
         report_main_control_command_trace(processor, mode, &command, boxes, shown_mode);
     }
     if main_loop_active

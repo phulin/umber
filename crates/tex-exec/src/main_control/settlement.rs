@@ -552,76 +552,271 @@ impl MainControl {
     }
 }
 
+/// Unified post-apply settlement parameters shared by all main-control
+/// execution paths.
+pub(super) struct StepSettlement {
+    pub(super) main_loop_active: Option<bool>,
+    pub(super) pending_page_output: PendingPageOutputFacts,
+    pub(super) fires_afterassignment: bool,
+    pub(super) settled_in_admission: bool,
+    pub(super) command_effect: Option<EffectRecord>,
+    pub(super) effect_after_stream_effects: bool,
+    pub(super) extra_observations: Vec<CommandObservation>,
+    pub(super) only_observe_if_output_batch: bool,
+}
+
+impl StepSettlement {
+    pub(super) fn host_owned(pending_page_output: PendingPageOutputFacts) -> Self {
+        Self {
+            main_loop_active: None,
+            pending_page_output,
+            fires_afterassignment: false,
+            settled_in_admission: false,
+            command_effect: None,
+            effect_after_stream_effects: false,
+            extra_observations: Vec::new(),
+            only_observe_if_output_batch: true,
+        }
+    }
+}
+
 impl MainControl {
-    pub(super) fn finish_host_owned_step(
+    /// Captures a transient command snapshot around a nested-operation body
+    /// (`\accent` assignments or `\mathchoice` branches), rolling back on a
+    /// resource suspension and committing otherwise.
+    pub(super) fn with_transient_command_snapshot<R>(
         &mut self,
-        applied: Result<ReplayStep, ExecError>,
+        stores: &mut Universe,
+        f: impl FnOnce(&mut Self, &mut Universe) -> Result<R, ExecError>,
+    ) -> Result<R, ExecError> {
+        let snapshot = self
+            .command
+            .transient_snapshot(stores)
+            .map_err(|_| ExecError::MissingToken {
+                context: "nested operation rollback snapshot",
+            })?;
+        let result = f(self, stores);
+        let settled = if result.as_ref().is_err_and(execution_error_is_resource) {
+            self.command.rollback_transient(snapshot, stores)
+        } else {
+            self.command.commit_transient(snapshot, stores)
+        };
+        settled.map_err(|_| ExecError::MissingToken {
+            context: "nested operation command settlement",
+        })?;
+        result
+    }
+
+    /// Runs a single synchronous command-processor scan closure, updating the
+    /// delivery cursor, draining and reporting semantic diagnostics, and
+    /// tagging failures as preparation errors.
+    #[allow(dead_code)] // consumed by Wave 24b–24e direct command handlers
+    pub(super) fn run_command_scan<R>(
+        &mut self,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+        cursor: &mut Option<tex_command::CommandDeliveryCursor>,
+        resume_command: Option<&tex_command::CurrentCommand>,
+        f: impl FnOnce(&mut CommandProcessor<'_>) -> Result<R, ExecError>,
+    ) -> Result<R, TypedOperationError> {
+        self.ensure_primitive_handles(stores);
+        let mut diagnostics = Vec::new();
+        let outcome = {
+            let mut host_facts = ExecutorHostFacts {
+                modes: &self.modes,
+                pdf_ignore_depth: self.pdf_ignore_depth,
+                telemetry: &mut self.episode_telemetry,
+            };
+            let mut processor = open_processor_with_provider(
+                &mut self.command,
+                self.fuel.fuel_mut(),
+                &mut self.capabilities,
+                &mut host_facts,
+                resource_provider.as_deref_mut(),
+                &mut self.declined_resource_attempt,
+                &mut self.operation_observations,
+                diagnostic_effects,
+                stores,
+            );
+            processor.set_output_routine_active(self.boxes.output_routine_active);
+            if let Some(delivery_cursor) = *cursor {
+                processor.resume_delivery_cursor(delivery_cursor);
+            }
+            if let Some(command) = resume_command {
+                processor.resume_current_command(command);
+            }
+            let result = f(&mut processor);
+            *cursor = Some(processor.delivery_cursor());
+            diagnostics.extend(
+                processor
+                    .take_semantic_diagnostics()
+                    .into_iter()
+                    .map(PendingDiagnostic::Command),
+            );
+            result
+        };
+        self.capture_first_reported_command_error_context(stores);
+        self.capture_first_causal_context(stores, &diagnostics);
+        if let Err(error) = outcome {
+            return Err(TypedOperationError::Preparation(error));
+        }
+        report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
+            .map_err(TypedOperationError::Preparation)?;
+        Ok(outcome.expect("checked Ok above"))
+    }
+
+    /// Publishes queued immediate prints (from immediate `\write`/`\openout`/
+    /// `\closeout`) after committing any preceding detached diagnostic effects.
+    pub(super) fn flush_immediate_prints(
+        &mut self,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) {
+        if self.immediate_prints.is_empty() {
+            return;
+        }
+        stores
+            .world_mut()
+            .publish_diagnostic_effects_preserving(diagnostic_effects);
+        for print in self.immediate_prints.drain(..) {
+            match print.encoded {
+                Some(bytes) if print.ensure_line_start => {
+                    stores.world_mut().publish_print_nl_encoded_bytes(
+                        print.sink,
+                        &bytes,
+                        print.max_print_line,
+                    );
+                }
+                Some(bytes) => {
+                    stores.world_mut().publish_print_encoded_bytes(
+                        print.sink,
+                        &bytes,
+                        print.max_print_line,
+                    );
+                }
+                None if print.ensure_line_start => {
+                    stores.world_mut().publish_print_nl_text(
+                        print.sink,
+                        &print.text,
+                        print.max_print_line,
+                    );
+                }
+                None => {
+                    stores.world_mut().publish_print_text(
+                        print.sink,
+                        &print.text,
+                        print.max_print_line,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Unified post-apply settlement tail for hot, host-owned, and cold
+    /// main-control steps.
+    pub(super) fn finish_applied_step(
+        &mut self,
+        result: Result<ReplayStep, ExecError>,
         output_start: OperationOutputStart,
+        settlement: StepSettlement,
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<ReplayStep, ExecError> {
-        let applied = match applied {
+        let StepSettlement {
+            main_loop_active,
+            pending_page_output,
+            fires_afterassignment,
+            settled_in_admission,
+            command_effect,
+            effect_after_stream_effects,
+            mut extra_observations,
+            only_observe_if_output_batch,
+        } = settlement;
+        let applied = match result {
             Ok(applied) => applied,
             Err(error) => {
                 self.page_output_observations.clear();
                 return Err(error);
             }
         };
-        // A host-owned application can itself run `fire_pending_page_output`
-        // before reaching this common tail. Retain that already-opened
-        // episode here instead of asking only whether another fire-up is
-        // currently pending; otherwise its observations survive into the
-        // next command step and that command's raw delivery overtakes them.
-        let pending_page_output =
-            PendingPageOutputFacts::capture(&stores);
+        if let Some(main_loop_active) = main_loop_active {
+            self.main_loop_active = main_loop_active;
+        }
         let opens_output_batch = !self.page_output_observations.is_empty()
             || (pending_page_output.fire_up.is_some() && !self.boxes.output_routine_active);
         self.fire_pending_page_output(stores, diagnostic_effects, pending_page_output)?;
-        {
-            // Host-owned transitions are still complete main-control steps.
-            // In particular, §1145's display-math `init_math` installs
-            // `every_display` here, and §323 traces that list before the next
-            // command is fetched. Leaving the push queued until an ordinary
-            // step reverses those events: the hook's final command is traced
-            // and executed before its own `begin_token_list` trace.
+        if !settled_in_admission {
             publish_named_token_list_pushes(
                 &mut self.command,
                 stores,
                 diagnostic_effects,
                 &mut self.operation_observations,
             );
-            if opens_output_batch {
-                let mut records = Vec::new();
-                // Same order as the ordinary tail: the named token-list push
-                // command state held across the transition, then the shipouts
-                // it committed, then the episode's own records.
-                records.extend(
-                    committed_shipout_observations(output_start.artifact_count, stores)
-                        .into_iter()
-                        .map(CommandObservation::Effect),
+            if !only_observe_if_output_batch || opens_output_batch {
+                let mut records = std::mem::take(&mut extra_observations);
+                let effects = committed_stream_effect_observations(
+                    output_start.effect_count,
+                    output_start.prepared_page_count,
+                    stores,
+                    &self.prepared_dvi_pages,
                 );
-                records.extend(
-                    committed_stream_effect_observations(
-                        output_start.effect_count,
-                        output_start.prepared_page_count,
-                        stores,
-                        &self.prepared_dvi_pages,
-                    )
-                    .into_iter()
-                    .map(CommandObservation::Effect),
-                );
+                let shipouts = committed_shipout_observations(output_start.artifact_count, stores);
+                if only_observe_if_output_batch {
+                    records.extend(shipouts.into_iter().map(CommandObservation::Effect));
+                    records.extend(effects.into_iter().map(CommandObservation::Effect));
+                } else {
+                    if effect_after_stream_effects {
+                        records.extend(effects.into_iter().map(CommandObservation::Effect));
+                        if let Some(effect) = command_effect {
+                            records.push(CommandObservation::Effect(effect));
+                        }
+                    } else {
+                        if let Some(effect) = command_effect {
+                            records.push(CommandObservation::Effect(effect));
+                        }
+                        records.extend(effects.into_iter().map(CommandObservation::Effect));
+                    }
+                    records.extend(shipouts.into_iter().map(CommandObservation::Effect));
+                }
                 self.page_output_observations.append_to(&mut records);
                 self.observe_committed(records);
             }
-            self.page_output_observations.clear();
         }
+        // TeX82 §1211 commits the assignment inside its case arm, then
+        // reaches §1269's `done:` and `back_input`. Publish the mutation
+        // before the replay-level push for that saved token.
+        if fires_afterassignment && !settled_in_admission {
+            let mut host_facts = ExecutorHostFacts {
+                modes: &self.modes,
+                pdf_ignore_depth: self.pdf_ignore_depth,
+                telemetry: &mut self.episode_telemetry,
+            };
+            schedule_afterassignment(
+                &mut self.command,
+                self.fuel.fuel_mut(),
+                &mut self.capabilities,
+                &mut host_facts,
+                &mut self.operation_observations,
+                diagnostic_effects,
+                stores,
+            )?;
+        }
+        debug_assert!(
+            !settled_in_admission
+                || (stores.world().committed_artifacts().len() == output_start.artifact_count
+                    && stores.world().effect_records().len() == output_start.effect_count
+                    && self.prepared_dvi_pages.len() == output_start.prepared_page_count
+                    && self.page_output_observations.is_empty()),
+            "hot assignment admission cannot cross a page or host-effect publication"
+        );
+        self.page_output_observations.clear();
         self.finish_paragraph_boundary(
             output_start.outer_paragraph_was_active,
             output_start.source_role,
             stores,
         );
-        let context = &*stores;
-        self.record_save_stack_usage(&context);
+        self.record_save_stack_usage(stores);
         Ok(applied)
     }
 

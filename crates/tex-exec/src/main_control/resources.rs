@@ -41,13 +41,10 @@ impl MainControl {
 
     pub(super) fn resolve_font_resource(
         &mut self,
-        scanned: &mut ColdOperation,
+        request: &FontLoadRequest,
         stores: &mut Universe,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Result<Option<FontResource>, ExecError> {
-        let ColdOperation::FontDefinition { request, .. } = scanned else {
-            return Ok(None);
-        };
+    ) -> Result<FontResource, ExecError> {
         let path = crate::canonical_font_resource_path(&request.name);
         loop {
             if let Some(retained) = self.capabilities.font(&path) {
@@ -72,7 +69,7 @@ impl MainControl {
                 } else {
                     Self::record_cached_input_dependencies(stores, &dependencies)?;
                 }
-                return Ok(Some(actual));
+                return Ok(actual);
             }
 
             let need = ResourceNeed::Font {
@@ -83,10 +80,10 @@ impl MainControl {
                     let ResourceFulfillment::Font { resource, .. } = fulfillment else {
                         unreachable!("font provider fulfillment was type-checked by installer")
                     };
-                    return Ok(Some(*resource));
+                    return Ok(*resource);
                 }
                 Some(ResourceInstallOutcome::Unavailable) => {
-                    return Ok(Some(FontResource::Unavailable));
+                    return Ok(FontResource::Unavailable);
                 }
                 Some(ResourceInstallOutcome::Declined) | None => {
                     return Err(ExecError::MissingFont {
@@ -102,13 +99,10 @@ impl MainControl {
 
     pub(super) fn resolve_input_stream_resource(
         &mut self,
-        scanned: &mut ColdOperation,
+        request: &mut tex_command::InputStreamRequest,
         stores: &mut Universe,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Result<(), ExecError> {
-        let ColdOperation::InputStream { request, resource } = scanned else {
-            return Ok(());
-        };
+    ) -> Result<Option<SourceRegistration>, ExecError> {
         let resolved_source = match request {
             tex_command::InputStreamRequest::Open { file_name, .. } => {
                 // tex.web §1275: `if cur_ext="" then cur_ext:=".tex";
@@ -174,28 +168,23 @@ impl MainControl {
             tex_command::InputStreamRequest::Close { .. }
             | tex_command::InputStreamRequest::Read { .. } => None,
         };
-        *resource = resolved_source;
-        Ok(())
+        Ok(resolved_source)
     }
 
     pub(super) fn resolve_pdf_image_resource(
         &mut self,
-        scanned: &mut ColdOperation,
+        request: &mut PdfImageRequest,
         stores: &mut Universe,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Result<(), ExecError> {
-        let ColdOperation::PdfXImage { request, resource } = scanned else {
-            return Ok(());
-        };
+    ) -> Result<PdfImageResource, ExecError> {
         // pdfTeX checks \pdfoutput before it enters `scan_image`; in DVI
         // mode this must be the diagnostic, not a host-resource suspension.
         let context = &mut *stores;
         if context.int_param(IntParam::PDF_OUTPUT) <= 0 {
-            *resource = PdfImageResource::Unavailable;
-            return Ok(());
+            return Ok(PdfImageResource::Unavailable);
         }
         apply_pdf_image_compatibility_policy(context);
-        request.page_box = pdf_image_page_box(&context, request);
+        request.page_box = pdf_image_page_box(context, request);
         request.resolution = u32::try_from(
             context
                 .int_param(IntParam::PDF_IMAGE_RESOLUTION)
@@ -220,16 +209,14 @@ impl MainControl {
                             unreachable!("image provider fulfillment was type-checked by installer")
                         };
                         self.refresh_pdf_image_origin(&host_request, stores)?;
-                        *resource = *active_resource;
-                        return Ok(());
+                        return Ok(*active_resource);
                     }
                     Some(ResourceInstallOutcome::Unavailable) => {
                         // pdfTeX's image scan must consume an authoritative
                         // absence so the apply phase can report the typed
                         // unavailable-image diagnostic. Declined and an
                         // absent provider answer remain retryable misses.
-                        *resource = PdfImageResource::Unavailable;
-                        return Ok(());
+                        return Ok(PdfImageResource::Unavailable);
                     }
                     Some(ResourceInstallOutcome::Declined) | None => {
                         return Err(ExecError::MissingPdfImage {
@@ -270,8 +257,7 @@ impl MainControl {
                 dependencies
             };
             Self::record_cached_input_dependencies(stores, &dependencies_for_use)?;
-            *resource = resolved_resource;
-            return Ok(());
+            return Ok(resolved_resource);
         }
     }
 

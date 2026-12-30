@@ -832,17 +832,6 @@ impl ColdOperation {
                 | Self::Arithmetic { .. }
         )
     }
-
-    /// Whether applying this resident operation enters ordinary main control
-    /// again before the enclosing command can finish.
-    ///
-    /// TeX82 §§1123--1124's accent assignment loop and §§1172--1174's
-    /// math-choice branches are the two synchronous nested command episodes.
-    /// Their resource rollback uses one generic command snapshot; the
-    /// operation variants do not own resource-specific continuation state.
-    pub(in crate::main_control) const fn executes_nested_operations(&self) -> bool {
-        matches!(self, Self::Accent(_) | Self::Math(MathRequest::Choice))
-    }
 }
 
 /// A completed assignable quantity selector.  It is intentionally a semantic
