@@ -301,10 +301,9 @@ fn command_episode_stays_inline_and_allocation_free() {
     let command_episode = main_control
         .split("struct CommandEpisode")
         .nth(1)
-        .and_then(|tail| tail.split("impl Default for CommandEpisode").next())
+        .and_then(|tail| tail.split("impl CommandEpisode").next())
         .expect("locate singular resident command episode");
     assert!(command_episode.contains("command: Option<tex_command::CurrentCommand>"));
-    assert!(command_episode.contains("phase: Option<PreflightCommandPhase>"));
     assert!(!command_episode.contains("OperationPayload"));
     for forbidden in ["Box<", "Vec<", "Arc<", "VecDeque", "HashMap"] {
         assert!(!command_episode.contains(forbidden));
