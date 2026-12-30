@@ -11,7 +11,6 @@ impl World {
             effect_len: self.effects.len(),
             effect_pos: self.effect_pos(),
             stream_bufs: self.stream_bufs.mark(),
-            rng: self.rng,
             pdf_rng: self.pdf_rng.clone(),
             pdf_time_micros: self.pdf_time_micros,
             pdf_timer_origin_micros: self.pdf_timer_origin_micros,
@@ -21,7 +20,6 @@ impl World {
             input_identities: self.input_identities.watermark(),
             input_dependency_journal_len: self.input_dependency_journal.len(),
             input_dependency_len: self.input_dependency_len,
-            shell_escape_len: self.shell_escapes.len(),
             artifact_base: self.artifact_base,
             artifact_commit_len: self.artifact_pos(),
             active_terminal_phase: self.active_terminal_phase,
@@ -39,7 +37,6 @@ impl World {
         if self.effect_pos() != EffectPos::default()
             || !self.inputs.is_empty()
             || self.artifact_pos() != 0
-            || !self.shell_escapes.is_empty()
         {
             return false;
         }
@@ -113,7 +110,6 @@ impl World {
         self.active_terminal_phase = snapshot.active_terminal_phase;
         Arc::make_mut(&mut self.stream_open_contexts).truncate(snapshot.effect_len);
         self.restore_stream_bufs(snapshot.stream_bufs);
-        self.rng = snapshot.rng;
         self.pdf_rng = snapshot.pdf_rng.clone();
         self.pdf_time_micros = snapshot.pdf_time_micros;
         self.pdf_timer_origin_micros = snapshot.pdf_timer_origin_micros;
@@ -124,7 +120,6 @@ impl World {
         }
         self.rollback_input_dependencies(snapshot.input_dependency_journal_len);
         self.input_dependency_len = snapshot.input_dependency_len;
-        self.shell_escapes.truncate(snapshot.shell_escape_len);
         if snapshot.commit_mode == WorldCommitMode::Retained {
             let retained = snapshot
                 .artifact_commit_len

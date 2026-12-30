@@ -171,13 +171,19 @@ fn artifact_identity_excludes_owned_render_presentation() {
     let first = CommittedArtifact::new(
         hash,
         bytes.clone().into(),
-        ArtifactRenderProvenance::live(vec![1], vec![source("one.tex", 0, 1)]),
+        ArtifactRenderProvenance {
+            ends: vec![1],
+            sources: vec![Some(source("one.tex", 0, 1))],
+        },
         Vec::new(),
     );
     let second = CommittedArtifact::new(
         hash,
         bytes.into(),
-        ArtifactRenderProvenance::live(vec![1], vec![source("two.tex", 2, 3)]),
+        ArtifactRenderProvenance {
+            ends: vec![1],
+            sources: vec![Some(source("two.tex", 2, 3))],
+        },
         Vec::new(),
     );
     assert_eq!(first, second);
@@ -210,7 +216,7 @@ fn reachable_future_state_identity_excludes_committed_artifact_history() {
         world.record_artifact_commit(
             hash,
             bytes.into(),
-            ArtifactRenderProvenance::live(Vec::new(), Vec::new()),
+            ArtifactRenderProvenance::default(),
             Vec::new(),
         );
     }
@@ -249,15 +255,20 @@ fn cold_render_builder_records_only_detached_sources_or_unknowns() {
         ArtifactOrigin::Detached(recipe)
     );
     assert_eq!(committed.render_origin(0, 1), ArtifactOrigin::Unknown);
-    assert!(committed.has_deferred_render_origins());
 }
 
 #[test]
 fn flat_render_ranges_preserve_empty_and_nonempty_nodes() {
     let first = source("main.tex", 0, 1);
     let second = source("main.tex", 1, 2);
-    let artifact = VerifiedArtifact::new(b"pdf".to_vec())
-        .with_flat_render_origins(vec![0, 2], vec![first.clone(), second.clone()]);
+    let mut builder = RenderProvenanceBuilder::for_demand(
+        crate::ProvenanceDemand::DIAGNOSTICS_AND_RENDERED_SOURCE,
+    )
+    .expect("test fixture is valid");
+    builder.push_source(first.clone());
+    builder.push_source(second.clone());
+    let artifact =
+        VerifiedArtifact::new(b"pdf".to_vec()).with_built_render_origins(vec![0, 2], builder);
     let origins = artifact.render_origins_for_memo();
     assert_eq!(origins.get(0), Some([].as_slice()));
     assert_eq!(origins.get(1), Some([Some(first), Some(second)].as_slice()));
@@ -288,18 +299,13 @@ fn cloned_world_preserves_seeded_input_without_aliasing_artifact_dtos() {
 }
 
 #[test]
-fn rollback_restores_effects_and_value_root_identity() {
+fn rollback_restores_effects() {
     let mut world = World::memory();
-    world.record_special("prefix", vec![1]);
+    world.write_text_unmetered(PrintSink::Log, "prefix");
     let checkpoint = world.snapshot();
-    let root = world.effect_root_identity();
-    assert!(root.is_mounted_in(&world));
-    world.record_special("suffix", vec![2]);
+    world.write_text_unmetered(PrintSink::Log, "suffix");
     world.rollback(&checkpoint);
     assert_eq!(world.effect_records().len(), 1);
-    assert!(root.is_mounted_in(&world));
-    let cloned = world.clone();
-    assert!(root.is_mounted_in(&cloned));
 }
 
 #[test]
@@ -340,19 +346,19 @@ fn repeated_checkpoint_forks_isolate_effect_suffixes() {
     source
         .begin_retained_session()
         .expect("test World becomes rollback-capable");
-    source.record_special("accepted-0", vec![0]);
+    source.write_text_unmetered(PrintSink::Log, "accepted-0");
     let first = source.snapshot();
-    source.record_special("source-only", vec![9]);
+    source.write_text_unmetered(PrintSink::Log, "source-only");
 
     let mut candidate = source.fork_checkpoint(&first);
     assert_eq!(source.effect_records().len(), 2);
     assert_eq!(candidate.effect_records().len(), 1);
-    candidate.record_special("candidate-1", vec![1]);
+    candidate.write_text_unmetered(PrintSink::Log, "candidate-1");
 
     let mut labels = Vec::new();
     candidate.visit_pending_page_effects(candidate.effect_records().len(), |_, effect| {
-        if let EffectRecord::Special { class, .. } = effect {
-            labels.push(class.clone());
+        if let EffectRecord::StreamWrite { text, .. } = effect {
+            labels.push(text.clone());
         }
     });
     assert_eq!(labels, ["accepted-0", "candidate-1"]);
@@ -367,8 +373,8 @@ fn repeated_checkpoint_forks_isolate_effect_suffixes() {
     assert_eq!(next.effect_records().len(), 2);
     let mut labels = Vec::new();
     next.visit_pending_page_effects(next.effect_records().len(), |_, effect| {
-        if let EffectRecord::Special { class, .. } = effect {
-            labels.push(class.clone());
+        if let EffectRecord::StreamWrite { text, .. } = effect {
+            labels.push(text.clone());
         }
     });
     assert_eq!(labels, ["accepted-0", "candidate-1"]);
@@ -381,10 +387,10 @@ fn pending_page_effect_visit_does_not_revisit_committed_prefixes() {
         live.begin_retained_session()
             .expect("test World becomes rollback-capable");
         for value in 0..prefix_len {
-            live.record_special("prior", value.to_le_bytes().to_vec());
+            live.write_text_unmetered(PrintSink::Log, &format!("prior-{value}"));
         }
         live.finish_page_effect_interval();
-        live.record_special("pending", vec![1]);
+        live.write_text_unmetered(PrintSink::Log, "pending");
 
         let pending = live.pending_page_effect_range(live.effect_records().len());
         let mut visited = Vec::new();
@@ -398,7 +404,7 @@ fn pending_page_effect_visit_does_not_revisit_committed_prefixes() {
         live.finish_page_effect_interval();
         let checkpoint = live.snapshot();
         let mut fork = live.fork_checkpoint(&checkpoint);
-        fork.record_special("fork-pending", vec![2]);
+        fork.write_text_unmetered(PrintSink::Log, "fork-pending");
         let pending = fork.pending_page_effect_range(fork.effect_records().len());
         let mut visited = Vec::new();
         let inspected = fork.visit_page_effect_range(pending, |index, effect| {
@@ -420,30 +426,30 @@ fn checkpoint_fork_isolates_candidate_and_accepted_world_suffix() {
     world
         .begin_retained_session()
         .expect("test World becomes rollback-capable");
-    world.record_special("root", vec![0]);
+    world.write_text_unmetered(PrintSink::Log, "root");
     let mark = world.snapshot();
-    world.record_special("accepted", vec![1]);
+    world.write_text_unmetered(PrintSink::Log, "accepted");
 
     let mut rejected = world.fork_for_candidate(&mark);
-    rejected.record_special("rejected", vec![2]);
+    rejected.write_text_unmetered(PrintSink::Log, "rejected");
     drop(rejected);
     let labels = world
         .effect_records()
         .iter()
         .filter_map(|effect| match effect {
-            EffectRecord::Special { class, .. } => Some(class.as_str()),
+            EffectRecord::StreamWrite { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(labels, ["root", "accepted"]);
 
     let mut promoted = world.fork_for_candidate(&mark);
-    promoted.record_special("promoted", vec![3]);
+    promoted.write_text_unmetered(PrintSink::Log, "promoted");
     let labels = promoted
         .effect_records()
         .iter()
         .filter_map(|effect| match effect {
-            EffectRecord::Special { class, .. } => Some(class.as_str()),
+            EffectRecord::StreamWrite { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -461,8 +467,9 @@ fn stream_checkpoints_are_fixed_marks_over_session_owned_paths() {
         world
             .set_memory_file(&input, format!("first-{raw}\nsecond-{raw}\n").into_bytes())
             .expect("stream input is seeded");
+        let content = world.read_file(&input).expect("stream input reads");
         world
-            .open_in(StreamSlot::new(raw), &input)
+            .open_in_content(StreamSlot::new(raw), &content)
             .expect("stream input opens");
         assert_eq!(
             world
@@ -565,8 +572,9 @@ fn repeated_stream_candidate_accept_and_reject_restore_positions_and_scalars() {
     world
         .set_memory_file("stream.tex", b"one\ntwo\nthree\n".to_vec())
         .expect("stream input is seeded");
+    let stream_content = world.read_file("stream.tex").expect("stream reads");
     world
-        .open_in(StreamSlot::new(0), "stream.tex")
+        .open_in_content(StreamSlot::new(0), &stream_content)
         .expect("stream opens");
     assert_eq!(
         world.read_stream_line(StreamSlot::new(0)).expect("read"),
@@ -576,7 +584,7 @@ fn repeated_stream_candidate_accept_and_reject_restore_positions_and_scalars() {
     world.write_text(PrintSink::TerminalAndLog, "accepted");
     let root = world.snapshot();
 
-    let accepted_random = world.next_random_u64();
+    let accepted_random = world.pdf_uniform_deviate(10_000);
     world.set_pdf_random_seed(91);
     world.set_pdf_time_micros(9_000);
     assert_eq!(
@@ -586,7 +594,7 @@ fn repeated_stream_candidate_accept_and_reject_restore_positions_and_scalars() {
     let accepted_head = world.snapshot();
 
     let mut candidate = world.fork_for_candidate(&root);
-    assert_eq!(candidate.next_random_u64(), accepted_random);
+    assert_eq!(candidate.pdf_uniform_deviate(10_000), accepted_random);
     assert_eq!(candidate.pdf_random_seed(), 17);
     assert_eq!(
         candidate

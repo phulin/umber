@@ -1020,16 +1020,13 @@ fn append_whatsit_effect(
                 .command_context()
                 .expect("deferred stream execution runs inside an admitted command episode")
                 .set_last_stream_open_context(output_open_context);
-            let effect_ordinal = stores
-                .world()
-                .page_effect_prefix_len()
-                .checked_add(stores.world().effect_records().len())
-                .and_then(|ordinal| u32::try_from(ordinal).ok())
-                .ok_or_else(|| {
+            let effect_ordinal = u32::try_from(stores.world().effect_records().len()).map_err(
+                |_| {
                     ExecError::InvalidShipoutArtifact(
                         "detached artifact effect ordinal overflow".to_owned(),
                     )
-                })?;
+                },
+            )?;
             open_out_occurrences.push((effects.len(), ArtifactEffectOrdinal::new(effect_ordinal)));
             // web2c's `[53.1374]` log notice, which follows `write_open[j]:=
             // true`. It has to come after the context attach above, which

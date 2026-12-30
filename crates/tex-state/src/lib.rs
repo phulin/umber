@@ -199,14 +199,13 @@ pub use universe::{
 };
 pub use world::{
     ArtifactOrigin, CommittedArtifact, ContentDomain, ContentHash, ContentIdentity,
-    DetachedEffectPublicationError, EffectPos, EffectRecord, EffectRetrySafety, EffectRootIdentity,
-    ExecutionTraceEvent, FileContent, FileModificationDate, InputDependency, InputDependencyAccess,
-    InputDependencyOutcome, InputOrigin, InputRecord, InputRecordId, JobClock,
-    MAX_INPUT_DEPENDENCIES, MemoryMaterializationCheckpoint, MemoryOutput, PrintSink, ReadTarget,
-    RenderOriginIter, RenderOrigins, RenderProvenanceBuilder, RetainedOutputOpenOutcome, RngState,
-    SharedBytes, ShellEscapePolicy, ShellEscapeRecord, StreamBufState, StreamOpenFailure,
-    StreamSlot, TerminalInputPosition, TerminalPublicationPhase, VerifiedArtifact, World,
-    WorldCommitMode, WorldError, WorldSnapshot,
+    DetachedEffectPublicationError, EffectPos, EffectRecord, EffectRetrySafety, FileContent,
+    FileModificationDate, InputDependency, InputDependencyAccess, InputDependencyOutcome,
+    InputOrigin, InputRecord, InputRecordId, JobClock, MAX_INPUT_DEPENDENCIES,
+    MemoryMaterializationCheckpoint, MemoryOutput, PrintSink, ReadTarget, RenderOriginIter,
+    RenderOrigins, RenderProvenanceBuilder, RetainedOutputOpenOutcome, SharedBytes,
+    ShellEscapePolicy, StreamBufState, StreamOpenFailure, StreamSlot, TerminalInputPosition,
+    TerminalPublicationPhase, VerifiedArtifact, World, WorldCommitMode, WorldError, WorldSnapshot,
 };
 
 #[cfg(test)]

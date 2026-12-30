@@ -8,7 +8,6 @@
 
 use crate::env::banks::IntParam;
 use crate::identity::{HandleIdentity, IdentityAllocator, IdentityMark};
-use crate::state_hash::StateHashFragment;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
@@ -106,21 +105,13 @@ pub struct CommittedArtifact {
     open_out_occurrences: Vec<(usize, ArtifactEffectOrdinal)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ArtifactRenderProvenance {
     ends: Vec<u32>,
     sources: Vec<Option<ArtifactSourceRecipe>>,
 }
 
 impl ArtifactRenderProvenance {
-    fn live(ends: Vec<u32>, origins: Vec<ArtifactSourceRecipe>) -> Self {
-        assert_valid_render_origins(&ends, origins.len());
-        Self {
-            ends,
-            sources: origins.into_iter().map(Some).collect(),
-        }
-    }
-
     fn built(ends: Vec<u32>, builder: RenderProvenanceBuilder) -> Self {
         let flat_len = ends.last().copied().unwrap_or(0) as usize;
         assert_eq!(flat_len, builder.sources.len());
@@ -128,10 +119,6 @@ impl ArtifactRenderProvenance {
             ends,
             sources: builder.sources,
         }
-    }
-
-    fn is_deferred(&self) -> bool {
-        self.sources.iter().any(Option::is_none)
     }
 }
 
@@ -261,7 +248,7 @@ impl VerifiedArtifact {
         Self {
             hash,
             bytes: bytes.into(),
-            render_provenance: ArtifactRenderProvenance::live(Vec::new(), Vec::new()),
+            render_provenance: ArtifactRenderProvenance::default(),
             open_out_occurrences: Vec::new(),
         }
     }
@@ -274,34 +261,6 @@ impl VerifiedArtifact {
         occurrences: Vec<(usize, ArtifactEffectOrdinal)>,
     ) -> Self {
         self.open_out_occurrences = occurrences;
-        self
-    }
-
-    /// Attaches diagnostic-only origins in artifact-node preorder.
-    #[must_use]
-    pub fn with_render_origins(mut self, render_origins: Vec<Vec<ArtifactSourceRecipe>>) -> Self {
-        let mut ends = Vec::with_capacity(render_origins.len());
-        let mut origins = Vec::with_capacity(render_origins.iter().map(Vec::len).sum());
-        for node_origins in render_origins {
-            origins.extend(node_origins);
-            ends.push(
-                u32::try_from(origins.len())
-                    .expect("artifact render provenance exceeds u32 entries"),
-            );
-        }
-        self.render_provenance = ArtifactRenderProvenance::live(ends, origins);
-        self
-    }
-
-    /// Attaches already-flattened diagnostic origins in artifact-node order.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_flat_render_origins(
-        mut self,
-        render_origin_ends: Vec<u32>,
-        render_origins: Vec<ArtifactSourceRecipe>,
-    ) -> Self {
-        self.render_provenance = ArtifactRenderProvenance::live(render_origin_ends, render_origins);
         self
     }
 
@@ -334,18 +293,6 @@ impl VerifiedArtifact {
             ends: &self.render_provenance.ends,
             origins: &self.render_provenance.sources,
         }
-    }
-
-    #[doc(hidden)]
-    #[must_use]
-    pub fn render_origin_ends_for_memo(&self) -> &[u32] {
-        &self.render_provenance.ends
-    }
-
-    #[doc(hidden)]
-    #[must_use]
-    pub fn has_deferred_render_origins(&self) -> bool {
-        self.render_provenance.is_deferred()
     }
 
     pub(crate) fn into_parts(
@@ -458,12 +405,6 @@ impl CommittedArtifact {
         self.render_provenance.ends.len()
     }
 
-    #[doc(hidden)]
-    #[must_use]
-    pub fn has_deferred_render_origins(&self) -> bool {
-        self.render_provenance.is_deferred()
-    }
-
     /// Returns one diagnostic source without materializing deferred origins.
     #[must_use]
     pub fn render_origin(&self, node: usize, source: usize) -> ArtifactOrigin {
@@ -523,18 +464,6 @@ impl CommittedArtifact {
             open_out_occurrences,
         }
     }
-}
-
-fn assert_valid_render_origins(ends: &[u32], origin_len: usize) {
-    assert!(
-        ends.windows(2).all(|ends| ends[0] <= ends[1]),
-        "artifact render-origin ends must be monotonic"
-    );
-    assert_eq!(
-        ends.last().copied().unwrap_or(0) as usize,
-        origin_len,
-        "artifact render-origin ends must cover the flat origin buffer"
-    );
 }
 
 impl PartialEq for CommittedArtifact {
@@ -973,18 +902,6 @@ impl StreamBufState {
     }
 
     #[must_use]
-    pub fn read_stream_path(&self, slot: StreamSlot) -> Option<&Path> {
-        self.read_streams[slot.index()]
-            .as_ref()
-            .map(ReadTarget::path)
-    }
-
-    #[must_use]
-    pub fn read_stream_target(&self, slot: StreamSlot) -> Option<&ReadTarget> {
-        self.read_streams[slot.index()].as_ref()
-    }
-
-    #[must_use]
     pub fn write_stream_target(&self, slot: StreamSlot) -> Option<&WriteTarget> {
         self.write_streams[slot.index()].as_ref()
     }
@@ -1011,23 +928,8 @@ pub struct EffectPos(u64);
 
 impl EffectPos {
     #[must_use]
-    pub(crate) const fn from_raw(raw: u64) -> Self {
-        Self(raw)
-    }
-
-    #[must_use]
     pub const fn raw(self) -> u64 {
         self.0
-    }
-
-    #[must_use]
-    pub const fn advanced_by(self, count: u64) -> Self {
-        Self(self.0.saturating_add(count))
-    }
-
-    #[must_use]
-    pub const fn retreated_by(self, count: u64) -> Self {
-        Self(self.0.saturating_sub(count))
     }
 }
 
@@ -1050,14 +952,6 @@ pub enum EffectRecord {
         sink: PrintSink,
         bytes: Vec<u8>,
     },
-    Special {
-        class: String,
-        payload: Vec<u8>,
-    },
-    PdfObjectPlaceholder {
-        label: String,
-    },
-    ShellEscape(ShellEscapeRecord),
 }
 
 impl EffectRecord {
@@ -1086,33 +980,6 @@ impl EffectRecord {
     }
 }
 
-/// Value identity of one immutable effect prefix.
-///
-/// The stamp neither owns nor upgrades a runtime root.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct EffectRootIdentity {
-    len: usize,
-    hash: u64,
-}
-
-impl EffectRootIdentity {
-    #[must_use]
-    pub fn is_mounted_in(&self, world: &World) -> bool {
-        *self == effect_root_identity_for(&world.effects)
-    }
-}
-
-fn effect_root_identity_for(records: &[EffectRecord]) -> EffectRootIdentity {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    records.hash(&mut hasher);
-    EffectRootIdentity {
-        len: records.len(),
-        hash: hasher.finish(),
-    }
-}
-
 fn stable_hash(value: &impl std::hash::Hash) -> u64 {
     use std::hash::Hasher as _;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1120,15 +987,14 @@ fn stable_hash(value: &impl std::hash::Hash) -> u64 {
     hasher.finish()
 }
 
-fn world_scalar_identities(world: &World) -> [(u64, u64); 7] {
+fn world_scalar_identities(world: &World) -> [(u64, u64); 6] {
     [
         (0, stable_hash(&world.stream_bufs)),
-        (1, stable_hash(&world.rng)),
-        (2, stable_hash(&world.pdf_rng)),
-        (3, stable_hash(&world.pdf_time_micros)),
-        (4, stable_hash(&world.pdf_timer_origin_micros)),
-        (5, stable_hash(&world.job_clock)),
-        (6, stable_hash(&world.shell_escape_policy)),
+        (1, stable_hash(&world.pdf_rng)),
+        (2, stable_hash(&world.pdf_time_micros)),
+        (3, stable_hash(&world.pdf_timer_origin_micros)),
+        (4, stable_hash(&world.job_clock)),
+        (5, stable_hash(&world.shell_escape_policy)),
     ]
 }
 
@@ -1137,49 +1003,6 @@ impl EffectRecord {
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
         effect_retained_bytes(self)
-    }
-}
-
-/// Deterministic xoshiro256** RNG state.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct RngState {
-    state: [u64; 4],
-}
-
-impl RngState {
-    #[must_use]
-    pub fn from_seed(seed: u64) -> Self {
-        let mut value = seed;
-        let mut state = [0; 4];
-        for slot in &mut state {
-            value = splitmix64(value);
-            *slot = value;
-        }
-        if state == [0; 4] {
-            state[0] = 1;
-        }
-        Self { state }
-    }
-
-    #[must_use]
-    pub fn next_u64(&mut self) -> u64 {
-        let result = self.state[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
-        let t = self.state[1] << 17;
-
-        self.state[2] ^= self.state[0];
-        self.state[3] ^= self.state[1];
-        self.state[1] ^= self.state[2];
-        self.state[0] ^= self.state[3];
-        self.state[2] ^= t;
-        self.state[3] = self.state[3].rotate_left(45);
-
-        result
-    }
-}
-
-impl Default for RngState {
-    fn default() -> Self {
-        Self::from_seed(0x9e37_79b9_7f4a_7c15)
     }
 }
 
@@ -1364,25 +1187,6 @@ pub enum ShellEscapePolicy {
     Restricted,
 }
 
-/// A recorded shell-escape request.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct ShellEscapeRecord {
-    command: String,
-    allowed: bool,
-}
-
-impl ShellEscapeRecord {
-    #[must_use]
-    pub fn command(&self) -> &str {
-        &self.command
-    }
-
-    #[must_use]
-    pub const fn allowed(&self) -> bool {
-        self.allowed
-    }
-}
-
 /// `World` error with host details erased at the capability boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorldError {
@@ -1478,25 +1282,6 @@ pub enum EffectRetrySafety {
     NotAnEffectCommit,
     Safe,
     Poisoned,
-}
-
-/// Non-semantic execution trace event captured through the host boundary.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct ExecutionTraceEvent {
-    subsystem: &'static str,
-    message: String,
-}
-
-impl ExecutionTraceEvent {
-    #[must_use]
-    pub const fn subsystem(&self) -> &'static str {
-        self.subsystem
-    }
-
-    #[must_use]
-    pub fn message(&self) -> &str {
-        &self.message
-    }
 }
 
 impl WorldError {
@@ -1605,7 +1390,6 @@ pub struct WorldSnapshot {
     effect_len: usize,
     effect_pos: EffectPos,
     stream_bufs: StreamBufMark,
-    rng: RngState,
     pdf_rng: PdfRandomState,
     pdf_time_micros: u64,
     pdf_timer_origin_micros: u64,
@@ -1615,7 +1399,6 @@ pub struct WorldSnapshot {
     input_identities: IdentityMark,
     input_dependency_journal_len: usize,
     input_dependency_len: usize,
-    shell_escape_len: usize,
     artifact_base: usize,
     artifact_commit_len: usize,
     active_terminal_phase: Option<TerminalPublicationPhase>,
@@ -1776,7 +1559,6 @@ pub struct World {
     stream_paths: Vec<Arc<Path>>,
     committed_write_streams: [Option<WriteTarget>; STREAM_SLOT_COUNT],
     committed_output_paths: BTreeSet<PathBuf>,
-    rng: RngState,
     pdf_rng: PdfRandomState,
     pdf_time_micros: u64,
     pdf_timer_origin_micros: u64,
@@ -1790,7 +1572,6 @@ pub struct World {
     input_dependency_len: usize,
     terminal_inputs: Vec<String>,
     terminal_input_owner: u64,
-    shell_escapes: Vec<ShellEscapeRecord>,
     artifact_base: usize,
     committed_artifacts: Arc<Vec<CommittedArtifact>>,
     verified_artifacts: BTreeSet<ContentHash>,
@@ -1798,8 +1579,6 @@ pub struct World {
     commit_mode: WorldCommitMode,
     error_channel: crate::print::ErrorChannel,
     file_framing: crate::file_framing::FileFraming,
-    execution_tracing: bool,
-    execution_trace: Vec<ExecutionTraceEvent>,
     unavailable_memory_outputs: BTreeSet<PathBuf>,
     stream_open_contexts: Arc<Vec<Option<String>>>,
     reachable_state_identity: Option<WorldReachableStateIdentity>,
@@ -1832,7 +1611,6 @@ impl Clone for World {
             stream_paths: self.stream_paths.clone(),
             committed_write_streams: self.committed_write_streams.clone(),
             committed_output_paths: self.committed_output_paths.clone(),
-            rng: self.rng,
             pdf_rng: self.pdf_rng.clone(),
             pdf_time_micros: self.pdf_time_micros,
             pdf_timer_origin_micros: self.pdf_timer_origin_micros,
@@ -1846,7 +1624,6 @@ impl Clone for World {
             input_dependency_len: self.input_dependency_len,
             terminal_inputs: self.terminal_inputs.clone(),
             terminal_input_owner: fresh_terminal_input_owner(),
-            shell_escapes: self.shell_escapes.clone(),
             artifact_base: self.artifact_base,
             committed_artifacts: self.committed_artifacts.clone(),
             verified_artifacts: self.verified_artifacts.clone(),
@@ -1854,8 +1631,6 @@ impl Clone for World {
             commit_mode: self.commit_mode,
             error_channel: self.error_channel.clone(),
             file_framing: self.file_framing,
-            execution_tracing: self.execution_tracing,
-            execution_trace: self.execution_trace.clone(),
             unavailable_memory_outputs: self.unavailable_memory_outputs.clone(),
             stream_open_contexts: self.stream_open_contexts.clone(),
             reachable_state_identity: self.reachable_state_identity,
@@ -1872,7 +1647,6 @@ impl PartialEq for World {
             && self.stream_bufs == other.stream_bufs
             && self.committed_write_streams == other.committed_write_streams
             && self.committed_output_paths == other.committed_output_paths
-            && self.rng == other.rng
             && self.pdf_rng == other.pdf_rng
             && self.pdf_time_micros == other.pdf_time_micros
             && self.pdf_timer_origin_micros == other.pdf_timer_origin_micros
@@ -1884,7 +1658,6 @@ impl PartialEq for World {
             && self.terminal_inputs == other.terminal_inputs
             && self.unavailable_memory_outputs == other.unavailable_memory_outputs
             && self.stream_open_contexts == other.stream_open_contexts
-            && self.shell_escapes == other.shell_escapes
             && self.artifact_base == other.artifact_base
             && self.committed_artifacts == other.committed_artifacts
             && self.effect_commit_poison == other.effect_commit_poison
@@ -1987,7 +1760,6 @@ impl World {
             stream_paths: Vec::new(),
             committed_write_streams: Default::default(),
             committed_output_paths: BTreeSet::new(),
-            rng: RngState::default(),
             pdf_rng: PdfRandomState::from_seed(random_seed),
             pdf_time_micros: monotonic_micros,
             pdf_timer_origin_micros: monotonic_micros,
@@ -2001,7 +1773,6 @@ impl World {
             input_dependency_len: 0,
             terminal_inputs: Vec::new(),
             terminal_input_owner: fresh_terminal_input_owner(),
-            shell_escapes: Vec::new(),
             artifact_base: 0,
             committed_artifacts: Arc::new(Vec::new()),
             verified_artifacts: BTreeSet::new(),
@@ -2009,8 +1780,6 @@ impl World {
             commit_mode: WorldCommitMode::Eager,
             error_channel: crate::print::ErrorChannel::default(),
             file_framing: crate::file_framing::FileFraming::default(),
-            execution_tracing: false,
-            execution_trace: Vec::new(),
             unavailable_memory_outputs: BTreeSet::new(),
             stream_open_contexts: Arc::new(Vec::new()),
             reachable_state_identity: None,
@@ -2040,30 +1809,6 @@ impl World {
     #[must_use]
     pub const fn file_framing(&self) -> &crate::file_framing::FileFraming {
         &self.file_framing
-    }
-
-    /// Enables or disables non-semantic execution tracing.
-    pub fn set_execution_tracing(&mut self, enabled: bool) {
-        self.execution_tracing = enabled;
-    }
-
-    #[must_use]
-    pub const fn execution_tracing_enabled(&self) -> bool {
-        self.execution_tracing
-    }
-
-    pub fn trace_execution(&mut self, subsystem: &'static str, message: impl Into<String>) {
-        if self.execution_tracing {
-            self.execution_trace.push(ExecutionTraceEvent {
-                subsystem,
-                message: message.into(),
-            });
-        }
-    }
-
-    #[must_use]
-    pub fn execution_trace(&self) -> &[ExecutionTraceEvent] {
-        &self.execution_trace
     }
 
     /// Adds or replaces one file in an in-memory world.
@@ -2428,11 +2173,7 @@ impl World {
                         .expect("pending output bytes were initialized")
                         .extend_from_slice(encoded);
                 }
-                EffectRecord::StreamWrite { .. }
-                | EffectRecord::StreamWriteBytes { .. }
-                | EffectRecord::Special { .. }
-                | EffectRecord::PdfObjectPlaceholder { .. }
-                | EffectRecord::ShellEscape(_) => {}
+                EffectRecord::StreamWrite { .. } | EffectRecord::StreamWriteBytes { .. } => {}
             }
         }
         Ok(bytes)
@@ -2623,17 +2364,6 @@ impl World {
         }
     }
 
-    /// Opens an input stream slot by reading and pinning its content now.
-    pub fn open_in(
-        &mut self,
-        slot: StreamSlot,
-        path: impl AsRef<Path>,
-    ) -> Result<FileContent, WorldError> {
-        let content = self.read_file(path)?;
-        self.open_in_content(slot, &content)?;
-        Ok(content)
-    }
-
     /// Opens an input stream from content already resolved and recorded by
     /// this World.
     pub fn open_in_content(
@@ -2808,20 +2538,6 @@ impl World {
             modification_date: record.modification_date,
             origin: record.origin,
         })
-    }
-
-    /// Stores committed page artifact bytes by content hash.
-    ///
-    /// This method is intended for the shipout commit barrier: callers prepare
-    /// deterministic artifact bytes first, then ask `World` to materialize the
-    /// content-addressed object in the configured artifact store. Real-world
-    /// publication is atomic for concurrent readers, but is not promised to
-    /// survive a process or machine crash: bytes are written to a unique
-    /// temporary file and renamed into place without forcing them to stable
-    /// storage.
-    #[allow(dead_code)]
-    pub(crate) fn store_artifact(&mut self, bytes: &[u8]) -> Result<ContentHash, WorldError> {
-        self.store_verified_artifact(&VerifiedArtifact::new(bytes.to_vec()))
     }
 
     pub(crate) fn store_verified_artifact(
@@ -3607,31 +3323,6 @@ impl World {
             PrintSink::Stream(_) => unreachable!("stream writes are not printable-sink writes"),
         }
     }
-    pub fn record_special(&mut self, class: impl Into<String>, payload: impl Into<Vec<u8>>) {
-        self.append_effect(EffectRecord::Special {
-            class: class.into(),
-            payload: payload.into(),
-        });
-    }
-
-    pub fn record_pdf_object_placeholder(&mut self, label: impl Into<String>) {
-        self.append_effect(EffectRecord::PdfObjectPlaceholder {
-            label: label.into(),
-        });
-    }
-
-    /// Records a shell escape request without executing it by default.
-    pub fn record_shell_escape(&mut self, command: impl Into<String>) -> bool {
-        let allowed = self.shell_escape_policy == ShellEscapePolicy::Enabled;
-        let record = ShellEscapeRecord {
-            command: command.into(),
-            allowed,
-        };
-        self.append_effect(EffectRecord::ShellEscape(record.clone()));
-        self.shell_escapes.push(record);
-        allowed
-    }
-
     /// Flushes all effect records up to `effect_pos`, in order, exactly once.
     pub(crate) fn commit_effects(&mut self, effect_pos: EffectPos) -> Result<(), WorldError> {
         if let Some(error) = &self.effect_commit_poison {
@@ -3699,21 +3390,8 @@ impl World {
             .map(|_| stable_hash(&self.shell_escape_policy));
         self.shell_escape_policy = policy;
         if let Some(old) = old {
-            self.replace_identity_scalar(6, old, stable_hash(&self.shell_escape_policy));
+            self.replace_identity_scalar(5, old, stable_hash(&self.shell_escape_policy));
         }
-    }
-
-    #[must_use]
-    pub fn next_random_u64(&mut self) -> u64 {
-        let old = self
-            .reachable_state_identity
-            .as_ref()
-            .map(|_| stable_hash(&self.rng));
-        let value = self.rng.next_u64();
-        if let Some(old) = old {
-            self.replace_identity_scalar(1, old, stable_hash(&self.rng));
-        }
-        value
     }
 
     /// Re-seeds pdfTeX's independent deterministic random stream.
@@ -3724,7 +3402,7 @@ impl World {
             .map(|_| stable_hash(&self.pdf_rng));
         self.pdf_rng = PdfRandomState::from_seed(seed);
         if let Some(old) = old {
-            self.replace_identity_scalar(2, old, stable_hash(&self.pdf_rng));
+            self.replace_identity_scalar(1, old, stable_hash(&self.pdf_rng));
         }
     }
 
@@ -3741,7 +3419,7 @@ impl World {
             .map(|_| stable_hash(&self.pdf_rng));
         let value = self.pdf_rng.uniform(bound);
         if let Some(old) = old {
-            self.replace_identity_scalar(2, old, stable_hash(&self.pdf_rng));
+            self.replace_identity_scalar(1, old, stable_hash(&self.pdf_rng));
         }
         value
     }
@@ -3754,7 +3432,7 @@ impl World {
             .map(|_| stable_hash(&self.pdf_rng));
         let value = self.pdf_rng.normal();
         if let Some(old) = old {
-            self.replace_identity_scalar(2, old, stable_hash(&self.pdf_rng));
+            self.replace_identity_scalar(1, old, stable_hash(&self.pdf_rng));
         }
         value
     }
@@ -3767,7 +3445,7 @@ impl World {
             .map(|_| stable_hash(&self.pdf_time_micros));
         self.pdf_time_micros = micros;
         if let Some(old) = old {
-            self.replace_identity_scalar(3, old, stable_hash(&self.pdf_time_micros));
+            self.replace_identity_scalar(2, old, stable_hash(&self.pdf_time_micros));
         }
     }
 
@@ -3778,7 +3456,7 @@ impl World {
             .map(|_| stable_hash(&self.pdf_timer_origin_micros));
         self.pdf_timer_origin_micros = self.pdf_time_micros;
         if let Some(old) = old {
-            self.replace_identity_scalar(4, old, stable_hash(&self.pdf_timer_origin_micros));
+            self.replace_identity_scalar(3, old, stable_hash(&self.pdf_timer_origin_micros));
         }
     }
 
@@ -3822,27 +3500,6 @@ impl World {
     #[must_use]
     pub const fn commit_mode(&self) -> WorldCommitMode {
         self.commit_mode
-    }
-
-    /// Selects the destination backend for a retained session's eventual
-    /// effects without exposing that backend during engine execution.
-    pub fn retarget_output_backend(&mut self, destination: &World) -> Result<(), WorldError> {
-        if self.commit_mode != WorldCommitMode::Retained {
-            return Err(WorldError::new(
-                "retarget output backend",
-                None,
-                "world is not an unexported retained session",
-            ));
-        }
-        if destination.effect_pos() != EffectPos::default() {
-            return Err(WorldError::new(
-                "retarget output backend",
-                None,
-                "destination world already contains effects",
-            ));
-        }
-        self.backend = destination.backend.clone();
-        Ok(())
     }
 
     /// Materializes a retained branch once, in order, and seals it against rollback.
@@ -3941,15 +3598,6 @@ impl World {
         &self.stream_bufs
     }
 
-    /// Stable request identity used for tracked input resources.
-    #[must_use]
-    pub fn input_resource_dependency_identity(path: impl AsRef<Path>) -> u64 {
-        StateHashFragment::from_exact_builder(0x776f_726c_645f_7271, |hash| {
-            hash.bytes(path.as_ref().as_os_str().as_encoded_bytes());
-        })
-        .fingerprint()
-    }
-
     fn stream_bufs_mut(&mut self) -> StreamBufIdentityGuard<'_> {
         let old = self
             .reachable_state_identity
@@ -4003,11 +3651,6 @@ impl World {
             terminal_offset: mark.terminal_offset,
             terminal_input_next: mark.terminal_input_next,
         };
-    }
-
-    #[must_use]
-    pub const fn rng_state(&self) -> RngState {
-        self.rng
     }
 
     fn allocate_input_record(&mut self) -> InputRecordId {
@@ -4067,9 +3710,6 @@ impl World {
                 *sink,
                 bytes,
             )?,
-            EffectRecord::Special { .. }
-            | EffectRecord::PdfObjectPlaceholder { .. }
-            | EffectRecord::ShellEscape(_) => {}
         }
         Ok(())
     }
@@ -4417,13 +4057,6 @@ fn normalize_terminal_line(mut line: String) -> String {
     line
 }
 
-fn splitmix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
-}
-
 fn effect_retained_bytes(effect: &EffectRecord) -> usize {
     std::mem::size_of::<EffectRecord>()
         + match effect {
@@ -4431,9 +4064,6 @@ fn effect_retained_bytes(effect: &EffectRecord) -> usize {
             EffectRecord::StreamClose { .. } => 0,
             EffectRecord::StreamWrite { text, .. } => text.len(),
             EffectRecord::StreamWriteBytes { bytes, .. } => bytes.len(),
-            EffectRecord::Special { class, payload } => class.len().saturating_add(payload.len()),
-            EffectRecord::PdfObjectPlaceholder { label } => label.len(),
-            EffectRecord::ShellEscape(record) => record.command.len(),
         }
 }
 

@@ -241,13 +241,9 @@ fn run_step(universe: &mut Universe, step: &Step) {
     match step {
         Step::Tex(step) => run_tex_chunk(universe, &step.render()),
         Step::RngTick { register } => {
-            let random = universe.world_mut().next_random_u64();
+            let random = universe.world_mut().pdf_uniform_deviate(10_000);
             universe
-                .assign_count(
-                    *register,
-                    (random % 10_000) as i32,
-                    tex_state::AssignmentScope::Global,
-                )
+                .assign_count(*register, random, tex_state::AssignmentScope::Global)
                 .expect("assign random count");
         }
     }

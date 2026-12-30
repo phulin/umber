@@ -51,13 +51,7 @@ pub(super) fn lower_effect_record(record: &EffectRecord) -> Option<PageEffect> {
             sink: lower_sink(*sink),
             text: text.clone(),
         }),
-        EffectRecord::Special { class, payload } => Some(PageEffect::Special {
-            class: class.clone(),
-            payload: payload.clone(),
-        }),
-        EffectRecord::StreamWriteBytes { .. }
-        | EffectRecord::PdfObjectPlaceholder { .. }
-        | EffectRecord::ShellEscape(_) => None,
+        EffectRecord::StreamWriteBytes { .. } => None,
     }
 }
 

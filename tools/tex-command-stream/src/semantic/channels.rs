@@ -239,11 +239,7 @@ pub(crate) fn captured_printable_text(run: &SemanticRun) -> (String, String) {
                     PrintSink::Stream(_) => {}
                 }
             }
-            EffectRecord::StreamOpen { .. }
-            | EffectRecord::StreamClose { .. }
-            | EffectRecord::Special { .. }
-            | EffectRecord::PdfObjectPlaceholder { .. }
-            | EffectRecord::ShellEscape(_) => {}
+            EffectRecord::StreamOpen { .. } | EffectRecord::StreamClose { .. } => {}
         }
     }
     (terminal, log)
