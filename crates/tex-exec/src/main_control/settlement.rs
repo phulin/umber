@@ -569,6 +569,14 @@ impl MainControl {
     }
 }
 
+/// Borrowed execution context threaded through direct command handlers.
+pub(super) struct StepEnv<'a, 'p> {
+    pub(super) stores: &'a mut Universe,
+    pub(super) diagnostic_effects: &'a mut DiagnosticEffects,
+    pub(super) resource_provider: &'a mut Option<&'p mut dyn ResourceProvider>,
+    pub(super) cursor: Option<tex_command::CommandDeliveryCursor>,
+}
+
 /// Direct execution outcome for one main-control step before settlement.
 pub(super) struct StepOutcome {
     pub(super) step: ReplayStep,
@@ -779,6 +787,46 @@ impl MainControl {
         report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
             .map_err(TypedOperationError::Scan)?;
         Ok(outcome.expect("checked Ok above"))
+    }
+
+    /// Concise [`Self::run_command_scan`] wrapper mapping [`CommandError`] to
+    /// [`ExecError`] automatically via [`StepEnv`].
+    pub(super) fn scan_cmd<R>(
+        &mut self,
+        env: &mut StepEnv<'_, '_>,
+        command: Option<&tex_command::CurrentCommand>,
+        origin: OriginId,
+        f: impl FnOnce(&mut CommandProcessor<'_>) -> Result<R, CommandError>,
+    ) -> Result<R, TypedOperationError> {
+        self.run_command_scan(
+            env.stores,
+            env.diagnostic_effects,
+            env.resource_provider,
+            &mut env.cursor,
+            command,
+            Some(origin),
+            |processor| f(processor).map_err(command_error),
+        )
+    }
+
+    /// Concise [`Self::run_command_scan`] wrapper accepting [`ExecError`] via
+    /// [`StepEnv`].
+    pub(super) fn scan_exec<R>(
+        &mut self,
+        env: &mut StepEnv<'_, '_>,
+        command: Option<&tex_command::CurrentCommand>,
+        origin: OriginId,
+        f: impl FnOnce(&mut CommandProcessor<'_>) -> Result<R, ExecError>,
+    ) -> Result<R, TypedOperationError> {
+        self.run_command_scan(
+            env.stores,
+            env.diagnostic_effects,
+            env.resource_provider,
+            &mut env.cursor,
+            command,
+            Some(origin),
+            f,
+        )
     }
 
     /// Settles one direct [`StepOutcome`] through the unified post-apply seam.

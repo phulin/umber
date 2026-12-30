@@ -16,7 +16,7 @@ use tex_command::{
     ResourceInstallOutcome, ResourceNeed, ResourceProvider, RestrictedIntegerClass, ScannedAccent,
     ScannedAccentBase, ScannedBoxConstruction, ScannedBoxKind, ScannedBoxShift,
     ScannedBoxShiftPayload, ScannedDiscretionaryOpening, ScannedDisplayDiagnostic,
-    ScannedGeneratedFontDefinition, ScannedInsertConstruction, ScannedLeaderPayload,
+    ScannedInsertConstruction, ScannedLeaderPayload,
     ScannedMathMuMaterial, ScannedPackingSpec, ScannedSetBoxPath, ScannedVSplit,
     SourceRegistration, SourceRegistrationError,
 };
@@ -84,6 +84,7 @@ mod code_table;
 mod cold;
 mod delivery;
 mod discretionary;
+mod exec_assignments;
 mod exec_pdf;
 mod executor_facts;
 mod resources;
@@ -5127,6 +5128,25 @@ impl MainControl {
             )?;
             return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
         }
+        if Self::is_assignment_command(command.meaning()) {
+            self.main_loop_active = false;
+            let mut env = StepEnv {
+                stores,
+                diagnostic_effects,
+                resource_provider,
+                cursor,
+            };
+            let outcome = self.execute_assignment_command(
+                command,
+                &mut env,
+                origin,
+                global,
+                flags,
+                mode,
+                set_box_allowed,
+            )?;
+            return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
+        }
 
         let innermost_group = stores.innermost_group_kind();
         let job_is_all_over = crate::page_output::job_is_all_over(stores);
@@ -5593,18 +5613,6 @@ impl MainControl {
         let operation = cold
             .as_mut()
             .expect("scanned step owns its operation leaf");
-        let font_resource = match &*operation {
-            ColdOperation::FontDefinition { request, .. } => Some(
-                self.resolve_font_resource(request, stores, resource_provider)
-                    .map_err(TypedOperationError::Resource)?,
-            ),
-            _ => None,
-        };
-        if let ColdOperation::InputStream { request, resource } = operation {
-            *resource = self
-                .resolve_input_stream_resource(request, stores, resource_provider)
-                .map_err(TypedOperationError::Resource)?;
-        }
         let alignment_preamble = match &*operation {
             ColdOperation::AlignmentPreambleStart { alignment } => {
                 let alignment = *alignment;
@@ -5656,7 +5664,6 @@ impl MainControl {
                 stores,
                 operation,
                 alignment_preamble,
-                font_resource,
                 output_start,
                 diagnostic_effects,
                 resource_provider,
@@ -5673,7 +5680,6 @@ impl MainControl {
         stores: &mut Universe,
         operation: &mut ColdOperation,
         alignment_preamble: Option<PreparedAlignmentPreamble>,
-        font_resource: Option<tex_command::FontResource>,
         output_start: OperationOutputStart,
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
@@ -5701,26 +5707,12 @@ impl MainControl {
             active.align_peek_pending = true;
         }
         let resident = &*operation;
-        let reports_synchronous_auxiliary_error = matches!(
+        if matches!(
             resident,
-            ColdOperation::IllegalPrevDepth { .. } | ColdOperation::IllegalSpaceFactor { .. }
-        ) || matches!(
-            resident,
-            ColdOperation::PrevGraf { value } if *value < 0
-        ) || matches!(
-            resident,
-            ColdOperation::SpaceFactor { value } if !(1..=32767).contains(value)
-        );
-        if reports_synchronous_auxiliary_error
-            || matches!(
-                resident,
-                ColdOperation::OffSave(_)
-                    | ColdOperation::AlignmentRecovery { .. }
-                    | ColdOperation::Message { .. }
-                    | ColdOperation::SetInteractionMode(_)
-                    | ColdOperation::SetInteractionModeValue { .. }
-            )
-        {
+            ColdOperation::OffSave(_)
+                | ColdOperation::AlignmentRecovery { .. }
+                | ColdOperation::Message { .. }
+        ) {
             stores
                 .world_mut()
                 .publish_diagnostic_effects_preserving(diagnostic_effects);
@@ -5766,46 +5758,6 @@ impl MainControl {
             }
             _ => None,
         };
-        let fires_afterassignment = matches!(
-            scanned,
-            ColdOperation::MacroDefinition { .. }
-                | ColdOperation::Let { .. }
-                | ColdOperation::Count { .. }
-                | ColdOperation::Dimen { .. }
-                | ColdOperation::BoxDimensionAssignment { .. }
-                | ColdOperation::Skip { .. }
-                | ColdOperation::Muskip { .. }
-                | ColdOperation::Toks { .. }
-                | ColdOperation::IntParam { .. }
-                | ColdOperation::DimenParam { .. }
-                | ColdOperation::TokParam { .. }
-                | ColdOperation::GlueParam { .. }
-                | ColdOperation::CodeTable { .. }
-                | ColdOperation::FontDimen { .. }
-                | ColdOperation::FontInteger { .. }
-                | ColdOperation::FontDefinition { .. }
-                | ColdOperation::GeneratedFontDefinition { .. }
-                | ColdOperation::InputStream {
-                    request: tex_command::InputStreamRequest::Read { .. },
-                    ..
-                }
-                | ColdOperation::Arithmetic { .. }
-                | ColdOperation::InvalidArithmeticTarget { .. }
-                | ColdOperation::CharacterDefinition { .. }
-                | ColdOperation::RegisterDefinition { .. }
-                | ColdOperation::ParagraphShape { .. }
-                | ColdOperation::PenaltyArray { .. }
-                | ColdOperation::FontSelect { .. }
-                | ColdOperation::MathFamily { .. }
-                | ColdOperation::SetBox { .. }
-                | ColdOperation::PrevDepth { .. }
-                | ColdOperation::SpaceFactor { .. }
-                | ColdOperation::PrevGraf { .. }
-                | ColdOperation::PageDimension { .. }
-                | ColdOperation::PageInteger { .. }
-                | ColdOperation::HyphenationData { .. }
-                | ColdOperation::SetInteractionMode(..)
-        );
         let end = match &scanned {
             ColdOperation::End {
                 dump,
@@ -5818,7 +5770,6 @@ impl MainControl {
             stores,
             diagnostic_effects,
             resource_provider,
-            font_resource.as_ref(),
         );
         if result.is_ok() {
             self.publish_named_token_list_pushes(stores, diagnostic_effects);
@@ -5904,7 +5855,7 @@ impl MainControl {
             StepSettlement {
                 main_loop_active: post_apply_facts.main_loop_active,
                 pending_page_output: post_apply_facts.page_output,
-                fires_afterassignment,
+                fires_afterassignment: false,
                 emit_termination_effect: end.is_some(),
                 extra_observations,
             },

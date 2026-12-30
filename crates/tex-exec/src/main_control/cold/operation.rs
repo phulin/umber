@@ -9,17 +9,6 @@ use super::super::*;
 pub(in crate::main_control) enum ColdOperation {
     Continue,
     Relax,
-    MacroDefinition {
-        target: Symbol,
-        definition: tex_state::DefinitionRef,
-        flags: MeaningFlags,
-        global: bool,
-    },
-    Let {
-        target: Symbol,
-        meaning: tex_state::meaning::ResolvedMeaning,
-        global: bool,
-    },
     EnterGroup(GroupKind),
     LeaveGroup {
         kind: GroupKind,
@@ -68,11 +57,6 @@ pub(in crate::main_control) enum ColdOperation {
     Math(MathRequest),
     DisplayAlignmentRecovery,
     MathDelimiter(MathDelimiterBoundary),
-    MathFamily {
-        family: tex_command::ScannedMathFamily,
-        font: FontId,
-        global: bool,
-    },
     EndOfInput,
     /// TeX82 §1045's `vmode+stop: if its_all_over then return` -- the only
     /// exit from `main_control`. §1335's `final_cleanup` has already unwound
@@ -106,43 +90,6 @@ pub(in crate::main_control) enum ColdOperation {
     /// §994's `build_page` runs. Whether that fires `\\output` is §1005's
     /// decision.
     EjectResidualPage,
-    Count {
-        index: u16,
-        value: i32,
-        global: bool,
-    },
-    Dimen {
-        index: u16,
-        value: Scaled,
-        global: bool,
-    },
-    /// TeX82 §1055's `assign_box_dimen: alter_box_dimen(cur_chr)` (`\wd`,
-    /// `\ht`, `\dp`): `scan_eight_bit_int`, `scan_optional_equals`, then
-    /// `scan_normal_dimen` set the given dimension on the box register's
-    /// visible node if it is not void; a void or absent register is a
-    /// documented no-op (§1055 skips the mutation entirely rather than
-    /// erroring), matched by `Universe::set_box_dimension`'s own early
-    /// return.
-    BoxDimensionAssignment {
-        index: u16,
-        dimension: tex_state::BoxDimension,
-        value: Scaled,
-        global: bool,
-    },
-    Skip {
-        index: u16,
-        value: GlueSpec,
-        source_identity: Option<tex_state::GlueId>,
-        source_register: Option<(bool, u16)>,
-        global: bool,
-    },
-    Muskip {
-        index: u16,
-        value: GlueSpec,
-        source_identity: Option<tex_state::GlueId>,
-        source_register: Option<(bool, u16)>,
-        global: bool,
-    },
     HorizontalSkip {
         value: GlueSpec,
         shared_zero_glue: bool,
@@ -172,16 +119,6 @@ pub(in crate::main_control) enum ColdOperation {
     /// primitive against the current list's tail).
     DeleteLast {
         primitive: UnexpandablePrimitive,
-        context: tex_command::DiagnosticContextCoordinate,
-    },
-    /// TeX82 §1264's `new_interaction`: `\batchmode`/`\nonstopmode`/
-    /// `\scrollmode`/`\errorstopmode` carry no operand of their own -- the
-    /// target `InteractionMode` is selected from the delivered primitive at
-    /// apply time, mirroring `DeleteLast` above.
-    SetInteractionMode(UnexpandablePrimitive),
-    /// e-TeX 2.6 etex.ch §3736's assignable `\interactionmode` primitive.
-    SetInteractionModeValue {
-        value: i32,
         context: tex_command::DiagnosticContextCoordinate,
     },
     /// TeX82 §1112's `hmode+ital_corr: append_italic_correction` (the
@@ -218,75 +155,6 @@ pub(in crate::main_control) enum ColdOperation {
     /// exactly like a letter, then always appends the plain interword glue
     /// regardless of the current space factor.
     ControlSpace,
-    /// TeX82 §1243's `set_aux` assignment (`alter_aux`) for the vertical-mode
-    /// modifier: `\prevdepth=<dimen>` sets the enclosing vertical list's
-    /// `prev_depth`, the field `append_to_vlist` (§679) reads to decide
-    /// baselineskip/lineskip insertion before the next box. Legal only in
-    /// vertical or internal-vertical mode; §1243's `report_illegal_case`
-    /// (`abs(mode)<>vmode`) otherwise leaves the value alone.
-    PrevDepth {
-        value: Scaled,
-    },
-    /// TeX82 §1243 checks `cur_chr<>abs(mode)` before calling either
-    /// `scan_optional_equals` or `scan_normal_dimen`. Thus an illegal-mode
-    /// `\prevdepth` reports `report_illegal_case` while preserving the very
-    /// next token as an ordinary main-control command.
-    IllegalPrevDepth {
-        token: Token,
-    },
-    /// TeX82 §1243's `set_aux` assignment for the horizontal-mode modifier:
-    /// `\spacefactor=<number>` sets the current horizontal list's space
-    /// factor. Legal only in horizontal or restricted-horizontal mode;
-    /// §1243's `report_illegal_case` (`abs(mode)<>hmode`) otherwise leaves
-    /// the value alone. A scanned value outside `1..32767` is a "Bad space
-    /// factor" diagnostic that likewise leaves the space factor unchanged.
-    SpaceFactor {
-        value: i32,
-    },
-    /// TeX82 §1243 checks `cur_chr<>abs(mode)` before calling either
-    /// `scan_optional_equals` or `scan_int`. Thus an illegal-mode
-    /// `\spacefactor` reports `report_illegal_case` while preserving the
-    /// very next token as an ordinary main-control command.
-    IllegalSpaceFactor {
-        token: Token,
-    },
-    /// TeX82 §1244's `set_prev_graf` (`alter_prev_graf`): `\prevgraf=<number>`
-    /// is `any_mode` and walks the mode nest up to its nearest enclosing
-    /// vertical level (`while abs(nest[p].mode_field)<>vmode do decr(p)`),
-    /// setting that level's `prev_graf` (paragraph count so far) directly --
-    /// unlike `\spacefactor`/`\prevdepth`, it never reports an illegal case. A
-    /// negative scanned value is a "Bad \prevgraf" diagnostic that leaves the
-    /// count unchanged.
-    PrevGraf {
-        value: i32,
-    },
-    /// TeX82 §1242's `set_page_dimen: alter_page_so_far`, whose body is
-    /// §1245: `c:=cur_chr; scan_optional_equals; scan_normal_dimen;
-    /// page_so_far[c]:=cur_val`. This is `\pagegoal`, `\pagetotal`,
-    /// `\pagestretch`, `\pagefilstretch`, `\pagefillstretch`,
-    /// `\pagefilllstretch`, `\pageshrink`, and `\pagedepth`.
-    ///
-    /// There is deliberately no `global` field: §1242 states outright that
-    /// "these definitions are always global", and `page_so_far` is a plain
-    /// engine array rather than an `eqtb` entry, so neither the `\global`
-    /// prefix nor `\globaldefs` can reach it and no save-stack entry is
-    /// pushed. `PrevDepth`/`SpaceFactor`/`PrevGraf` above and
-    /// `BoxDimensionAssignment` below are scoped identically for the same
-    /// reason.
-    PageDimension {
-        dimension: PageDimension,
-        value: Scaled,
-    },
-    /// TeX82 §1242's `set_page_int: alter_integer`, whose body is §1246:
-    /// `c:=cur_chr; scan_optional_equals; scan_int; if c=0 then
-    /// dead_cycles:=cur_val else insert_penalties:=cur_val`. This is
-    /// `\deadcycles` and `\insertpenalties`.
-    ///
-    /// Unscoped for the same §1242 reason as `PageDimension` above.
-    PageInteger {
-        integer: PageInteger,
-        value: i32,
-    },
     FixedHorizontalGlue {
         primitive: UnexpandablePrimitive,
     },
@@ -295,83 +163,6 @@ pub(in crate::main_control) enum ColdOperation {
     },
     ParagraphIndent {
         indent: bool,
-    },
-    ParagraphShape {
-        lines: Vec<ParagraphShapeLine>,
-        global: bool,
-    },
-    PenaltyArray {
-        kind: PenaltyArrayKind,
-        values: Vec<i32>,
-        global: bool,
-    },
-    Toks {
-        index: u16,
-        tokens: Option<Vec<tex_state::token::TokenWord>>,
-        source: Option<tex_state::TokenListId>,
-        global: bool,
-    },
-    IntParam {
-        index: u16,
-        value: i32,
-        global: bool,
-    },
-    DimenParam {
-        index: u16,
-        value: Scaled,
-        global: bool,
-    },
-    TokParam {
-        index: u16,
-        tokens: Option<Vec<tex_state::token::TokenWord>>,
-        source: Option<tex_state::TokenListId>,
-        global: bool,
-    },
-    GlueParam {
-        index: u16,
-        value: GlueSpec,
-        global: bool,
-    },
-    CodeTable {
-        primitive: UnexpandablePrimitive,
-        character: char,
-        value: i32,
-        global: bool,
-    },
-    FontSelect {
-        font: FontId,
-        _selector: Option<Symbol>,
-        global: bool,
-    },
-    FontDefinition {
-        request: FontLoadRequest,
-        global: bool,
-    },
-    GeneratedFontDefinition {
-        definition: ScannedGeneratedFontDefinition,
-        global: bool,
-    },
-    InputStream {
-        request: tex_command::InputStreamRequest,
-        resource: Option<SourceRegistration>,
-    },
-    FontDimen {
-        font: FontId,
-        /// tex.web §578's `n`, unrecovered. A number at or below zero
-        /// resolves to §578's scratch `fmem_ptr` and is reported by §579, so
-        /// the scan must carry it rather than reject it.
-        number: i32,
-        value: Scaled,
-        /// §82's `show_context` at the point §578 decided the number was
-        /// unusable -- after the font identifier, before `=<dimen>`. `None`
-        /// when §578 accepted it, which is also what says no §579 report is
-        /// due.
-        recovery_context: Option<String>,
-    },
-    FontInteger {
-        font: FontId,
-        skew: bool,
-        value: i32,
     },
     /// TeX82 §1377's `@<Implement \setlanguage@>`, reached from §1348's
     /// `do_extension` on `set_language_code` (§1344's `extension` modifier
@@ -397,61 +188,6 @@ pub(in crate::main_control) enum ColdOperation {
     IllegalSetLanguage {
         token: Token,
     },
-    Arithmetic {
-        primitive: UnexpandablePrimitive,
-        target: ArithmeticTarget,
-        operand: ArithmeticOperand,
-        global: bool,
-    },
-    /// TeX82 §1236's recoverable invalid-target return from
-    /// `do_register_command`. The target command has been consumed, but no
-    /// operand is scanned and no value is changed.
-    InvalidArithmeticTarget {
-        primitive: UnexpandablePrimitive,
-        target: tex_command::PrintCommand,
-    },
-    CharacterDefinition {
-        primitive: UnexpandablePrimitive,
-        target: Symbol,
-        /// Meaning replaced by §1224's already-applied provisional `\relax`.
-        provisional_old: tex_state::meaning::ResolvedMeaning,
-        /// `cur_val` after §434/§436's recover-to-zero.
-        value: i32,
-        global: bool,
-    },
-    /// TeX82 §1252's `hyph_data` command: `\patterns` (`chr_code=1`) installs
-    /// pattern data through §960's `new_patterns`; `\hyphenation`
-    /// (`chr_code=0`) installs exception words through §934's
-    /// `new_hyph_exceptions`. The scan carries §935's raw exception words or
-    /// §962's normalized pattern specs; the flag selects which table they
-    /// populate.
-    HyphenationData {
-        words: Vec<Vec<char>>,
-        pattern_specs: Vec<tex_state::hyphenation::PatternSpec>,
-        patterns: bool,
-        /// §82's context for whichever of the two `\patterns` rejections the
-        /// apply seam raises. Both report before the braced group is read --
-        /// §960's `trie_not_ready=false` branch before §473 discards it, and
-        /// §1252's production branch before its own `repeat get_token` flush --
-        /// so the context has to be captured at the pre-scan cursor, with
-        /// `\patterns` behind it and the group still ahead.
-        rejection_context: String,
-        /// Whether §960's trie was already built, which is the half of the
-        /// rejection test the command core can see. The other half -- whether
-        /// tex.web's `init`/`tini` split would have produced this binary at
-        /// all -- is the session's, and is applied with it.
-        trie_built: bool,
-    },
-    RegisterDefinition {
-        primitive: UnexpandablePrimitive,
-        target: Symbol,
-        /// Meaning replaced by §1224's already-applied provisional `\relax`.
-        provisional_old: tex_state::meaning::ResolvedMeaning,
-        index: u16,
-        global: bool,
-    },
-    AfterGroup(tex_state::token::TracedTokenWord),
-    AfterAssignment(tex_state::token::TracedTokenWord),
     Rule {
         width: Option<Scaled>,
         height: Option<Scaled>,
@@ -600,10 +336,6 @@ pub(in crate::main_control) enum ColdOperation {
     },
     NoAlignEndGroup {
         alignment: AlignmentIdentity,
-    },
-    SetBox {
-        target: SetBoxTarget,
-        path: ScannedSetBoxPath,
     },
     BeginBox(ScannedBoxConstruction),
     BeginLeaderBox {
