@@ -105,9 +105,5 @@ pub(crate) fn reject_invalid_math_fonts_at_outer_barrier(
     stores
         .world_mut()
         .publish_diagnostic_effects_preserving(diagnostic_effects);
-    reject_invalid_math_fonts(
-        stores,
-        diagnostic_effects,
-        context,
-    )
+    reject_invalid_math_fonts(stores, diagnostic_effects, context)
 }

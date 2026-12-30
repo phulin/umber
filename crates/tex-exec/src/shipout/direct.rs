@@ -20,8 +20,7 @@ use tex_state::page_node_arena::PageListId;
 use tex_state::token::OriginId;
 use tex_state::token::{Catcode, Token, TokenWord};
 use tex_state::{
-    EffectRecord, FontArtifactConstructionRecipe, PrintSink, Universe,
-    VerifiedArtifact,
+    EffectRecord, FontArtifactConstructionRecipe, PrintSink, Universe, VerifiedArtifact,
 };
 
 use crate::ExecError;
@@ -87,8 +86,7 @@ pub(crate) fn stage_form(
     write_expander: &mut WriteExpander<'_>,
     replay_expander: &mut ReplayTextExpander<'_>,
 ) -> Result<tex_state::PdfFormArtifact, ExecError> {
-    let color_rollback = stores
-        .pdf_form_color_rollback();
+    let color_rollback = stores.pdf_form_color_rollback();
     let result = stage_form_inner(
         form,
         stores,
@@ -97,8 +95,7 @@ pub(crate) fn stage_form(
         replay_expander,
     );
     if result.is_err() {
-        stores
-            .rollback_pdf_form_colors(color_rollback);
+        stores.rollback_pdf_form_colors(color_rollback);
     }
     result
 }
@@ -145,9 +142,7 @@ fn stage_form_inner(
         replay_expander,
         tex_state::PdfColorStackTarget::Form,
     )?;
-    let mag = stores
-        .prepare_mag()
-        .0;
+    let mag = stores.prepare_mag().0;
     let job = JobInfo {
         mag,
         banner: DEFAULT_BANNER.to_owned(),
@@ -362,8 +357,7 @@ pub(crate) fn stage_shipout(
             .last_saved_position
             .map(|position| saved_position(stores, &root, position))
             .transpose()?;
-        stores
-            .publish_pdf_traversal_positions(last_position, positioned.snap_reference);
+        stores.publish_pdf_traversal_positions(last_position, positioned.snap_reference);
     }
 
     let retained_diagnostics = std::mem::take(&mut overlay.diagnostics);
@@ -1418,11 +1412,7 @@ fn omitted_whatsit(overlay: &PageOverlay, list: &ShipoutListId, index: usize) ->
         .any(|(candidate, candidate_index)| candidate == list && *candidate_index == index)
 }
 
-fn font_resource_id(
-    stores: &Universe,
-    font: FontId,
-    emission: &mut EmissionState<'_>,
-) -> u32 {
+fn font_resource_id(stores: &Universe, font: FontId, emission: &mut EmissionState<'_>) -> u32 {
     let logical_id = register_font_resource(stores, font, emission);
     match stores.font_artifact_recipe(font).construction {
         FontArtifactConstructionRecipe::Loaded

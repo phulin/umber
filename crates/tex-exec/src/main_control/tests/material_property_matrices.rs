@@ -304,10 +304,7 @@ fn page_mark_is_none(universe: &mut Universe, mark: PageMark) -> bool {
     crate::test_harness::with_admitted(universe, |context| context.page_mark_value(mark).is_none())
 }
 
-fn page_vec_context(
-    context: &Universe,
-    root: tex_state::page_node_arena::PageListId,
-) -> Vec<Node> {
+fn page_vec_context(context: &Universe, root: tex_state::page_node_arena::PageListId) -> Vec<Node> {
     context
         .page_node_list(&root)
         .expect("test list belongs to the page arena")

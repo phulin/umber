@@ -33,7 +33,7 @@ fn replay_completion_is_published_by_its_direct_retirement() {
         let mut command = CommandState::default();
         let episode = {
             let context = &*universe;
-            command.push_discretionary_episode(&context, tokens)
+            command.push_discretionary_episode(context, tokens)
         };
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
@@ -605,9 +605,7 @@ fn scalar_and_surface_alignment_handoffs_consume_coordinate_freshness() {
             ch: '&',
             cat: Catcode::AlignmentTab,
         };
-        let empty_template = universe
-            .allocate_token_list(&[])
-            .expect("empty v-template");
+        let empty_template = universe.allocate_token_list(&[]).expect("empty v-template");
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
@@ -1233,9 +1231,7 @@ fn alignment_delimiter_does_not_commit_a_diagnostic_command_site() {
                     tex_state::env::AssignmentScope::Global,
                 )
                 .expect("alignment tab catcode");
-            let template = universe
-                .allocate_token_list(&[])
-                .expect("empty v-template");
+            let template = universe.allocate_token_list(&[]).expect("empty v-template");
             let mut command = CommandState::default();
             let alignment = AlignmentIdentity::new(1);
             command.begin_alignment(alignment);

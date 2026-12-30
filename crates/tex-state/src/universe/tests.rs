@@ -105,8 +105,7 @@ fn shipout_rollback_restores_edited_output_box_after_take_or_replacement() {
             let restored = universe.durable_boxes.metadata(255);
             assert_eq!(restored, original);
             assert_eq!(
-                universe
-                    .box_dimension(255, BoxDimension::Width),
+                universe.box_dimension(255, BoxDimension::Width),
                 Some(Scaled::from_raw(10))
             );
         })
@@ -175,11 +174,9 @@ fn runtime_checkpoint_fork_moves_the_checkpoint_bank_without_new_payload_owners(
 #[test]
 fn rejected_runtime_fork_restores_live_string_pool_membership() {
     with_universe(budget(), |universe| {
-        universe
-            .slow_make_string_pool_string("retained-prefix");
+        universe.slow_make_string_pool_string("retained-prefix");
         let checkpoint = universe.runtime_checkpoint().expect("checkpoint");
-        universe
-            .slow_make_string_pool_string("accepted-later");
+        universe.slow_make_string_pool_string("accepted-later");
 
         let mut fork = universe
             .fork_runtime_checkpoint(&checkpoint)
@@ -282,14 +279,13 @@ fn maintained_runtime_roots_change_at_each_owner_mutation_barrier() {
             .reachable_state_identity_roots();
         assert_ne!(after_world.world(), baseline.world());
 
-        universe
-            .add_hyphenation_exception_for_language(
-                3,
-                ExceptionSpec {
-                    word: "semantic".to_owned(),
-                    positions: vec![3],
-                },
-            );
+        universe.add_hyphenation_exception_for_language(
+            3,
+            ExceptionSpec {
+                word: "semantic".to_owned(),
+                positions: vec![3],
+            },
+        );
         let after_hyphenation = universe
             .runtime_checkpoint_with_page_roots_and_identity(false, true)
             .expect("hyphenation checkpoint")
@@ -311,8 +307,7 @@ fn maintained_runtime_roots_change_at_each_owner_mutation_barrier() {
             .reachable_state_identity_roots();
         assert_ne!(after_source.source(), baseline.source());
 
-        universe
-            .intern_font(test_font("identityfont"));
+        universe.intern_font(test_font("identityfont"));
         let after_font = universe
             .runtime_checkpoint_with_page_roots_and_identity(false, true)
             .expect("font checkpoint")
@@ -560,9 +555,7 @@ fn primitive_installation_observes_only_canonical_multiletter_lookups() {
         universe.register_primitive_meaning("frozenonly", Meaning::Relax);
         universe.install_primitive_meaning("x", Meaning::Relax);
         assert_eq!(
-            universe
-                .detach_engine_usage_statistics()
-                .control_sequences,
+            universe.detach_engine_usage_statistics().control_sequences,
             0,
             "frozen registry rows and single-character primitives use fixed slots"
         );
@@ -570,9 +563,7 @@ fn primitive_installation_observes_only_canonical_multiletter_lookups() {
         universe.install_primitive_meaning("visible", Meaning::Relax);
         universe.install_primitive_meaning("visible", Meaning::Relax);
         assert_eq!(
-            universe
-                .detach_engine_usage_statistics()
-                .control_sequences,
+            universe.detach_engine_usage_statistics().control_sequences,
             1,
             "§265 creation increments once and reuse preserves the ledger"
         );
@@ -593,8 +584,7 @@ fn primitive_handle_is_direct_immutable_and_registry_scoped() {
             Some(Meaning::Relax)
         );
         assert_eq!(
-            universe
-                .resolve_primitive_handle(handle),
+            universe.resolve_primitive_handle(handle),
             Some(Meaning::Relax),
         );
 
@@ -606,8 +596,7 @@ fn primitive_handle_is_direct_immutable_and_registry_scoped() {
             )
             .expect("redefine visible control sequence");
         assert_eq!(
-            universe
-                .meaning(symbol.symbol()),
+            universe.meaning(symbol.symbol()),
             ResolvedMeaning::Static(Meaning::Undefined),
             "the packed primitive handle must not cache the mutable eqtb cell"
         );
@@ -624,8 +613,7 @@ fn primitive_handle_is_direct_immutable_and_registry_scoped() {
             "extending a registry invalidates handles issued before completion"
         );
         assert_eq!(
-            universe
-                .resolve_primitive_handle(handle),
+            universe.resolve_primitive_handle(handle),
             None,
             "command admission enforces the same completed-registry extent",
         );
@@ -739,10 +727,7 @@ fn prepared_magnification_is_job_scoped_and_checkpointed() {
                 .expect("mag assignment");
         }
         let checkpoint = universe.runtime_checkpoint().expect("checkpoint");
-        assert_eq!(
-            universe.prepare_mag(),
-            (1_200, None)
-        );
+        assert_eq!(universe.prepare_mag(), (1_200, None));
         {
             let context = &mut *universe;
             context
@@ -766,11 +751,7 @@ fn prepared_magnification_is_job_scoped_and_checkpointed() {
             .expect("restore checkpoint");
         {
             let mut transaction = universe.begin_shipout();
-            assert_eq!(
-                transaction
-                    .prepare_mag(),
-                (1_200, None)
-            );
+            assert_eq!(transaction.prepare_mag(), (1_200, None));
         }
         {
             let context = &mut *universe;
@@ -786,24 +767,16 @@ fn prepared_magnification_is_job_scoped_and_checkpointed() {
 #[test]
 fn runtime_checkpoint_restores_string_pool_accounting() {
     with_universe(budget(), |universe| {
-        let initial = universe
-            .detach_engine_usage_statistics();
+        let initial = universe.detach_engine_usage_statistics();
         let checkpoint = universe.runtime_checkpoint().expect("checkpoint");
         universe.set_engine_capacity_profile(crate::EngineCapacityProfile::Texlive2026);
-        let expanded = universe
-            .detach_engine_usage_statistics();
+        let expanded = universe.detach_engine_usage_statistics();
         assert_eq!(
             (expanded.capacity_profile, expanded.memory_word_capacity),
             (crate::EngineCapacityProfile::Texlive2026, 5_000_000)
         );
-        universe
-            .make_string_pool_string("speculative");
-        assert_eq!(
-            universe
-                .detach_engine_usage_statistics()
-                .strings,
-            1
-        );
+        universe.make_string_pool_string("speculative");
+        assert_eq!(universe.detach_engine_usage_statistics().strings, 1);
         universe
             .restore_runtime_checkpoint_with_roots(&checkpoint, || {})
             .expect("restore checkpoint");
@@ -823,21 +796,16 @@ fn runtime_checkpoint_restores_string_pool_accounting() {
 fn runtime_checkpoint_restores_main_memory_extents() {
     with_universe(budget(), |universe| {
         let checkpoint = universe.runtime_checkpoint().expect("checkpoint");
-        universe
-            .observe_transient_token_words(600);
+        universe.observe_transient_token_words(600);
         assert_eq!(
-            universe
-                .detach_engine_usage_statistics()
-                .memory_words,
+            universe.detach_engine_usage_statistics().memory_words,
             1_635
         );
         universe
             .restore_runtime_checkpoint_with_roots(&checkpoint, || {})
             .expect("restore checkpoint");
         assert_eq!(
-            universe
-                .detach_engine_usage_statistics()
-                .memory_words,
+            universe.detach_engine_usage_statistics().memory_words,
             1_035
         );
     })
@@ -855,11 +823,9 @@ fn font_info_usage_joins_immutable_metrics_and_mutable_parameter_growth() {
             .expect("font prefix checkpoint");
         let loaded = test_font("usagefont").with_font_info_words(19_991);
         let duplicate = loaded.clone();
-        let font = universe
-            .intern_font(loaded);
+        let font = universe.intern_font(loaded);
         assert_eq!(
-            universe
-                .intern_font(duplicate),
+            universe.intern_font(duplicate),
             font,
             "an existing load consumes no second font-info extent"
         );
@@ -889,9 +855,7 @@ fn font_info_usage_joins_immutable_metrics_and_mutable_parameter_growth() {
             .restore_runtime_checkpoint_with_roots(&checkpoint, || {})
             .expect("restore font prefix");
         assert_eq!(
-            universe
-                .detach_engine_usage_statistics()
-                .font_info_words,
+            universe.detach_engine_usage_statistics().font_info_words,
             7,
             "rollback removes the exact immutable and mutable font suffix"
         );
@@ -932,12 +896,8 @@ fn universe_terminal_input_cursor_replays_only_its_caller_world() {
 fn font_meaning_retains_the_exact_live_timeline_coordinate() {
     with_universe(budget(), |universe| {
         let symbol = universe.intern("bodyfont").expect("intern font selector");
-        let font = universe
-            .intern_font(test_font("bodyfont"));
-        assert_eq!(
-            universe.font_name(font),
-            "bodyfont"
-        );
+        let font = universe.intern_font(test_font("bodyfont"));
+        assert_eq!(universe.font_name(font), "bodyfont");
 
         universe
             .assign_meaning(
@@ -995,9 +955,7 @@ fn rollback_never_recycles_an_interned_symbol() {
         let cursor = universe.begin_state_operation();
         let second = universe.intern("second").expect("intern second");
         assert_eq!(
-            universe
-                .detach_engine_usage_statistics()
-                .control_sequences,
+            universe.detach_engine_usage_statistics().control_sequences,
             2
         );
         universe.restore_state(cursor).expect("state rollback");
@@ -1006,9 +964,7 @@ fn rollback_never_recycles_an_interned_symbol() {
         assert_eq!(universe.resolve_symbol(second), Ok("second"));
         assert_eq!(universe.intern("second"), Ok(second));
         assert_eq!(
-            universe
-                .detach_engine_usage_statistics()
-                .control_sequences,
+            universe.detach_engine_usage_statistics().control_sequences,
             2,
             "§256 occupancy survives state rollback and repeated lookup"
         );
@@ -1065,12 +1021,7 @@ fn retained_state_checkpoint_restores_dense_roots() {
             .restore_state_checkpoint(&checkpoint)
             .expect("restore checkpoint");
 
-        assert_eq!(
-            universe
-                .count(0)
-                .expect("test fixture is valid"),
-            10
-        );
+        assert_eq!(universe.count(0).expect("test fixture is valid"), 10);
         assert_eq!(
             universe.retire(),
             Err(UniverseError::State(crate::StateError::GenerationInUse))
@@ -1084,11 +1035,9 @@ fn retained_state_checkpoint_restores_dense_roots() {
 #[test]
 fn page_checkpoint_fork_isolates_candidate_and_rejection_preserves_source_head() {
     with_universe(budget(), |universe| {
-        universe
-            .append_page_contribution(Node::Penalty(1));
+        universe.append_page_contribution(Node::Penalty(1));
         let first = universe.runtime_checkpoint().expect("first page mark");
-        universe
-            .append_page_contribution(Node::Penalty(2));
+        universe.append_page_contribution(Node::Penalty(2));
         let _head = universe.runtime_checkpoint().expect("source head mark");
 
         let mut candidate = universe
@@ -1164,21 +1113,17 @@ fn nested_shipout_engine_usage_accept_and_reject_restore_exact_membership() {
             let context = &mut *universe;
             context.slow_make_string_pool_string("retained");
         }
-        let baseline = universe
-            .detach_engine_usage_statistics();
+        let baseline = universe.detach_engine_usage_statistics();
 
         {
             let mut outer = universe.begin_shipout();
-            outer
-                .slow_make_string_pool_string("outer-speculative");
+            outer.slow_make_string_pool_string("outer-speculative");
             {
                 let mut inner = outer.begin_shipout();
-                inner
-                    .slow_make_string_pool_string("inner-accepted");
+                inner.slow_make_string_pool_string("inner-accepted");
                 inner.commit_for_test();
             }
-            let nested = outer
-                .detach_engine_usage_statistics();
+            let nested = outer.detach_engine_usage_statistics();
             assert_eq!(nested.strings, baseline.strings + 2);
         }
 
@@ -1192,12 +1137,10 @@ fn nested_shipout_engine_usage_accept_and_reject_restore_exact_membership() {
             "outer rejection removes its own and nested accepted membership suffixes"
         );
 
-        let before_accept = universe
-            .detach_engine_usage_statistics();
+        let before_accept = universe.detach_engine_usage_statistics();
         {
             let mut accepted = universe.begin_shipout();
-            accepted
-                .slow_make_string_pool_string("top-level-accepted");
+            accepted.slow_make_string_pool_string("top-level-accepted");
             accepted.commit_for_test();
         }
         let context = &mut *universe;
@@ -1316,8 +1259,7 @@ fn runtime_checkpoint_preserves_exact_font_roots_across_every_state_owner() {
             font
         };
         let checkpoint = universe.runtime_checkpoint().expect("runtime checkpoint");
-        let suffix = universe
-            .intern_font(test_font("suffixfont"));
+        let suffix = universe.intern_font(test_font("suffixfont"));
         universe
             .assign_current_font(suffix, AssignmentScope::Global)
             .expect("suffix font");
@@ -1348,8 +1290,7 @@ fn checkpoint_capture_and_restore_do_not_scan_font_bearing_roots() {
         for index in 0..24 {
             let name = format!("checkpointfont{index:03}");
             let selector = universe.intern(&name).expect("font selector");
-            let font = universe
-                .intern_font(test_font(&name));
+            let font = universe.intern_font(test_font(&name));
             {
                 let context = &mut *universe;
                 context
@@ -1377,34 +1318,33 @@ fn checkpoint_capture_and_restore_do_not_scan_font_bearing_roots() {
             origin: crate::token::OriginId::UNKNOWN,
         }]);
         for depth in 0..24 {
-            children = universe.publish_page_nodes(vec![Node::HList(BoxNode::new(BoxNodeFields {
-                width: Scaled::from_raw(depth),
-                height: Scaled::from_raw(0),
-                depth: Scaled::from_raw(0),
-                shift: Scaled::from_raw(0),
-                box_lr: BoxLr::Normal,
-                glue_set: GlueSetRatio::ZERO,
-                glue_sign: Sign::Normal,
-                glue_order: crate::glue::Order::Normal,
-                children,
-            }))]);
+            children =
+                universe.publish_page_nodes(vec![Node::HList(BoxNode::new(BoxNodeFields {
+                    width: Scaled::from_raw(depth),
+                    height: Scaled::from_raw(0),
+                    depth: Scaled::from_raw(0),
+                    shift: Scaled::from_raw(0),
+                    box_lr: BoxLr::Normal,
+                    glue_set: GlueSetRatio::ZERO,
+                    glue_sign: Sign::Normal,
+                    glue_order: crate::glue::Order::Normal,
+                    children,
+                }))]);
         }
-        universe
-            .append_page_contribution(Node::HList(BoxNode::new(BoxNodeFields {
-                width: Scaled::from_raw(0),
-                height: Scaled::from_raw(0),
-                depth: Scaled::from_raw(0),
-                shift: Scaled::from_raw(0),
-                box_lr: BoxLr::Normal,
-                glue_set: GlueSetRatio::ZERO,
-                glue_sign: Sign::Normal,
-                glue_order: crate::glue::Order::Normal,
-                children,
-            })));
+        universe.append_page_contribution(Node::HList(BoxNode::new(BoxNodeFields {
+            width: Scaled::from_raw(0),
+            height: Scaled::from_raw(0),
+            depth: Scaled::from_raw(0),
+            shift: Scaled::from_raw(0),
+            box_lr: BoxLr::Normal,
+            glue_set: GlueSetRatio::ZERO,
+            glue_sign: Sign::Normal,
+            glue_order: crate::glue::Order::Normal,
+            children,
+        })));
 
         let checkpoint = universe.runtime_checkpoint().expect("font-rich checkpoint");
-        let stale = universe
-            .intern_font(test_font("discarded-font"));
+        let stale = universe.intern_font(test_font("discarded-font"));
         universe
             .restore_runtime_checkpoint_with_roots(&checkpoint, || {})
             .expect("same-generation restore");
@@ -1415,8 +1355,7 @@ fn checkpoint_capture_and_restore_do_not_scan_font_bearing_roots() {
         );
         assert!(!universe.command_retained.fonts.contains(stale));
         assert_eq!(
-            universe
-                .font_id_for_realized_identity(source_identity),
+            universe.font_id_for_realized_identity(source_identity),
             Some(first),
             "generated-source lookup remains available from the retained prefix"
         );
@@ -1428,8 +1367,7 @@ fn checkpoint_capture_and_restore_do_not_scan_font_bearing_roots() {
 fn stale_font_root_is_rejected_at_the_publication_seam() {
     with_universe(budget(), |universe| {
         let checkpoint = universe.runtime_checkpoint().expect("checkpoint");
-        let stale = universe
-            .intern_font(test_font("stale-font"));
+        let stale = universe.intern_font(test_font("stale-font"));
         universe
             .restore_runtime_checkpoint_with_roots(&checkpoint, || {})
             .expect("discard font suffix");
@@ -1621,18 +1559,17 @@ fn dropped_shipout_restores_aggregate_roots() {
             .assign_count(0, 7, AssignmentScope::Global)
             .expect("baseline count");
         let retained_root = universe.publish_page_nodes(vec![Node::Penalty(3)]);
-        universe
-            .append_page_contribution(Node::HList(BoxNode::new(BoxNodeFields {
-                width: Scaled::from_raw(0),
-                height: Scaled::from_raw(0),
-                depth: Scaled::from_raw(0),
-                shift: Scaled::from_raw(0),
-                box_lr: BoxLr::Normal,
-                glue_set: GlueSetRatio::ZERO,
-                glue_sign: Sign::Normal,
-                glue_order: crate::glue::Order::Normal,
-                children: retained_root.clone(),
-            })));
+        universe.append_page_contribution(Node::HList(BoxNode::new(BoxNodeFields {
+            width: Scaled::from_raw(0),
+            height: Scaled::from_raw(0),
+            depth: Scaled::from_raw(0),
+            shift: Scaled::from_raw(0),
+            box_lr: BoxLr::Normal,
+            glue_set: GlueSetRatio::ZERO,
+            glue_sign: Sign::Normal,
+            glue_order: crate::glue::Order::Normal,
+            children: retained_root.clone(),
+        })));
         {
             let mut transaction = universe.begin_shipout();
             transaction
@@ -1659,12 +1596,7 @@ fn dropped_shipout_restores_aggregate_roots() {
         assert_eq!(universe.count(0).expect("count"), 7);
         assert!(universe.world().effect_records().is_empty());
         assert!(universe.page_node_list(&retained_root).is_ok());
-        assert_eq!(
-            universe
-                .page_contributions()
-                .len(),
-            1
-        );
+        assert_eq!(universe.page_contributions().len(), 1);
     })
     .expect("universe allocation");
 }

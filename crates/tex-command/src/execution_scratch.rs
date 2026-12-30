@@ -1663,7 +1663,7 @@ mod tests {
             let open = char_word('{', Catcode::BeginGroup);
             let close = char_word('}', Catcode::EndGroup);
             let admission = || {
-                ArgumentRunAdmission::with_commands(&context, None, None, 0, 1)
+                ArgumentRunAdmission::with_commands(context, None, None, 0, 1)
                     .completing_undelimited()
             };
 
@@ -1681,7 +1681,7 @@ mod tests {
             assert!(!admission().admits(char_word(' ', Catcode::Space)));
             assert!(!admission().admits(close));
 
-            let mut run = ArgumentRunAdmission::with_commands(&context, None, None, 1, 1)
+            let mut run = ArgumentRunAdmission::with_commands(context, None, None, 1, 1)
                 .completing_undelimited();
             assert!(run.admits(char_word(' ', Catcode::Space)));
             assert!(run.admits(close));

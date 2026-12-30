@@ -116,11 +116,7 @@ pub(crate) fn string_text(state: &tex_state::Universe, token: Token) -> String {
     text
 }
 
-pub(crate) fn append_string_text(
-    state: &tex_state::Universe,
-    token: Token,
-    text: &mut String,
-) {
+pub(crate) fn append_string_text(state: &tex_state::Universe, token: Token, text: &mut String) {
     match token {
         Token::Cs(symbol) => {
             let escape = state.untracked_int_param(IntParam::ESCAPE_CHAR);
@@ -179,10 +175,7 @@ pub(crate) fn append_print_cs_text(
     }
 }
 
-pub(crate) fn meaning_text(
-    state: &mut tex_state::Universe,
-    command: &CurrentCommand,
-) -> String {
+pub(crate) fn meaning_text(state: &mut tex_state::Universe, command: &CurrentCommand) -> String {
     let mut text = String::new();
     append_meaning_text_with_token_selector(state, command, false, &mut text);
     text
@@ -502,12 +495,7 @@ pub fn append_print_cmd_chr_text(
     }
 }
 
-fn append_escaped_index(
-    state: &tex_state::Universe,
-    name: &str,
-    index: u16,
-    text: &mut String,
-) {
+fn append_escaped_index(state: &tex_state::Universe, name: &str, index: u16, text: &mut String) {
     append_print_esc_text(state, name, text);
     write!(text, "{index}").expect("writing to String cannot fail");
 }
@@ -633,11 +621,7 @@ pub fn command_token_text(state: &mut tex_state::Universe, token: Token) -> Stri
 }
 
 /// Appends TeX82 §298's representation for a delivered token.
-pub fn append_command_token_text(
-    state: &mut tex_state::Universe,
-    token: Token,
-    text: &mut String,
-) {
+pub fn append_command_token_text(state: &mut tex_state::Universe, token: Token, text: &mut String) {
     match token {
         Token::Char { ch, cat } => append_character_command_text(ch, cat, text),
         Token::Param(slot) => {
@@ -664,10 +648,7 @@ pub fn append_command_token_text(
 /// character and catcode table. The returned value owns no token-list handle,
 /// so it remains stable when the host replays the enclosing command from a
 /// full checkpoint.
-pub(crate) fn token_slice_string_text(
-    state: &mut tex_state::Universe,
-    tokens: &[Token],
-) -> String {
+pub(crate) fn token_slice_string_text(state: &mut tex_state::Universe, tokens: &[Token]) -> String {
     let mut text = String::new();
     let _ = state.int_param(IntParam::ESCAPE_CHAR);
     for &token in tokens {

@@ -38,27 +38,17 @@ fn split_shrink_normalization_keeps_unaffected_nodes_and_candidate_glue() {
         let mut effects = DiagnosticEffects::new();
         let context = crate::diagnostics::ExecutionDiagnosticContext::default();
 
-        let unchanged = normalize_split_infinite_shrink(
-            stores,
-            source.clone(),
-            &[],
-            &context,
-            &mut effects,
-        )
-        .expect("no normalization needed");
+        let unchanged =
+            normalize_split_infinite_shrink(stores, source.clone(), &[], &context, &mut effects)
+                .expect("no normalization needed");
         assert_eq!(
             unchanged, source,
             "no-op normalization keeps the source coordinate"
         );
 
-        let normalized = normalize_split_infinite_shrink(
-            stores,
-            source,
-            &[1, 3, 5],
-            &context,
-            &mut effects,
-        )
-        .expect("infinite shrink can be normalized");
+        let normalized =
+            normalize_split_infinite_shrink(stores, source, &[1, 3, 5], &context, &mut effects)
+                .expect("infinite shrink can be normalized");
         let mut expected = nodes;
         expected[1] = glue(GlueSpec {
             shrink_order: Order::Normal,

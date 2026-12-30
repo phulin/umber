@@ -1,8 +1,6 @@
-//! Cold alignment lifecycle and diagnostic projection.
+//! Alignment lifecycle and diagnostic projection.
 
-use super::super::*;
-use super::apply::enter_group;
-use super::support::*;
+use super::*;
 
 impl MainControl {
     pub(in crate::main_control) fn begin_next_replay_alignment_cell(
@@ -30,8 +28,7 @@ impl MainControl {
                 self.command.output_open_context(stores),
             );
             error_context.current_line = i32::try_from(delimiter_line).unwrap_or(i32::MAX);
-            let mut geometry =
-                pack_geometry_sink(&self.command, &mut self.operation_observations);
+            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             crate::paragraph_end::end_paragraph_with_context(
                 &mut self.modes,
                 stores,
@@ -47,8 +44,7 @@ impl MainControl {
                 .checked_add(1)
                 .ok_or(ExecError::ArithmeticOverflow)?;
         } else {
-            let mut geometry =
-                pack_geometry_sink(&self.command, &mut self.operation_observations);
+            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             capture_replay_alignment_cell(
                 active,
                 &mut self.modes,
@@ -93,8 +89,7 @@ impl MainControl {
                 recovered,
                 AlignmentRequestResult::ExtraTabRecovered
             ));
-            let mut geometry =
-                pack_geometry_sink(&self.command, &mut self.operation_observations);
+            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             finish_replay_alignment_row(
                 active,
                 &mut self.modes,
@@ -108,32 +103,32 @@ impl MainControl {
             active.align_peek_pending = true;
             return Ok(());
         }
-        active.column = if next_column < active.columns.len() {
-            next_column
-        } else if let Some(repeat_start) = active.repeat_start {
-            let repeat_len = active
+        active.column =
+            if next_column < active.columns.len() {
+                next_column
+            } else if let Some(repeat_start) = active.repeat_start {
+                let repeat_len = active.columns.len().checked_sub(repeat_start).ok_or(
+                    ExecError::MissingToken {
+                        context: "alignment periodic-preamble boundary",
+                    },
+                )?;
+                if repeat_len == 0 {
+                    return Err(ExecError::MissingToken {
+                        context: "alignment periodic-preamble columns",
+                    });
+                }
+                repeat_start + (next_column - repeat_start) % repeat_len
+            } else {
+                next_column
+            };
+        let templates =
+            active
                 .columns
-                .len()
-                .checked_sub(repeat_start)
+                .get(active.column)
+                .cloned()
                 .ok_or(ExecError::MissingToken {
-                    context: "alignment periodic-preamble boundary",
+                    context: "next alignment preamble column",
                 })?;
-            if repeat_len == 0 {
-                return Err(ExecError::MissingToken {
-                    context: "alignment periodic-preamble columns",
-                });
-            }
-            repeat_start + (next_column - repeat_start) % repeat_len
-        } else {
-            next_column
-        };
-        let templates = active
-            .columns
-            .get(active.column)
-            .cloned()
-            .ok_or(ExecError::MissingToken {
-                context: "next alignment preamble column",
-            })?;
         match delimiter {
             AlignmentCellDelimiter::Row => {
                 let mut geometry =

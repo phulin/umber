@@ -15,8 +15,8 @@ use crate::glue::GlueSpec;
 use crate::hyphenation::HyphenationCheckpoint;
 use crate::hyphenation::HyphenationTable;
 use crate::interner::{
-    Interner, InternerAccessError, InternerBudget, InternerError,
-    InternerRetirement, InternerUsage, Symbol, SymbolId,
+    Interner, InternerAccessError, InternerBudget, InternerError, InternerRetirement,
+    InternerUsage, Symbol, SymbolId,
 };
 use crate::journal::{JournalCursor, StateOperation};
 use crate::meaning::{Meaning, MeaningWord};

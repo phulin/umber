@@ -830,10 +830,7 @@ fn accepted_candidate_keeps_its_published_mark_seedable() {
     });
 }
 
-fn populate_nested_candidate(
-    candidate: &mut ModeNest,
-    context: &mut tex_state::Universe,
-) {
+fn populate_nested_candidate(candidate: &mut ModeNest, context: &mut tex_state::Universe) {
     candidate
         .push_at_line(Mode::Horizontal, 17)
         .expect("horizontal candidate level");

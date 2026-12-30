@@ -101,7 +101,7 @@ fn span_width_list_orders_counts_and_keeps_maximum() {
         ];
 
         let rows = tex_state::node_view::NodeCursor::owned(&rows);
-        let requirements = collect_width_requirements(AlignmentKind::HAlign, rows, &stores)
+        let requirements = collect_width_requirements(AlignmentKind::HAlign, rows, stores)
             .expect("valid unset rows produce width requirements");
         assert_eq!(
             requirements
@@ -113,7 +113,7 @@ fn span_width_list_orders_counts_and_keeps_maximum() {
         );
 
         let resolved =
-            resolve_widths(&alignment, rows, &stores).expect("ordered span requirements resolve");
+            resolve_widths(&alignment, rows, stores).expect("ordered span requirements resolve");
         assert_eq!(resolved.columns, vec![sp(2), sp(7), sp(9)]);
     });
 }
@@ -143,7 +143,7 @@ fn resolve_alignment_widths_applies_tex82_recurrence() {
         let resolved = resolve_widths(
             &state,
             tex_state::node_view::NodeCursor::owned(&rows),
-            &stores,
+            stores,
         )
         .expect("span recurrence resolves");
 
@@ -176,7 +176,7 @@ fn resolve_alignment_widths_zeroes_null_column_tabskip() {
         let resolved = resolve_widths(
             &state,
             tex_state::node_view::NodeCursor::owned(&rows),
-            &stores,
+            stores,
         )
         .expect("null columns resolve to zero");
 
@@ -213,7 +213,7 @@ fn alignment_width_resolution_negative_zero_and_competing_span_matrix() {
         let resolved = resolve_widths(
             &alignment,
             tex_state::node_view::NodeCursor::owned(&rows),
-            &stores,
+            stores,
         )
         .expect("§802 recurrence resolves");
         assert_eq!(resolved.columns, vec![sp(10), sp(6), sp(5)]);
@@ -230,7 +230,7 @@ fn alignment_width_resolution_negative_zero_and_competing_span_matrix() {
         let resolved = resolve_widths(
             &empty_state,
             tex_state::node_view::NodeCursor::owned(&empty_rows),
-            &stores,
+            stores,
         )
         .expect("negative residual and null leading column resolve");
         assert_eq!(resolved.columns, vec![Scaled::from_raw(0), sp(-3)]);

@@ -246,7 +246,7 @@ fn empty_final_macro_keeps_replay_completion_on_an_exceptional_descendant() {
         crate::test_harness::push(&mut command, [letter('z')]);
         let episode = {
             let context = &*universe;
-            command.push_discretionary_episode(&context, replay)
+            command.push_discretionary_episode(context, replay)
         };
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
@@ -803,7 +803,7 @@ fn replay_completion_follows_nested_final_token_macro_descendants_once() {
         crate::test_harness::push(&mut command, [letter('z')]);
         let episode = {
             let context = &*universe;
-            command.push_discretionary_episode(&context, replay)
+            command.push_discretionary_episode(context, replay)
         };
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();

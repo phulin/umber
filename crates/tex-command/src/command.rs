@@ -1,7 +1,7 @@
 //! Ephemeral current-command representation.
 
-use tex_state::Universe;
 use tex_state::DefinitionRef;
+use tex_state::Universe;
 use tex_state::ids::FontId;
 use tex_state::interner::Symbol;
 use tex_state::meaning::{

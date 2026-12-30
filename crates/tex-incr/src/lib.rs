@@ -567,8 +567,7 @@ impl RevisionCandidate {
                     let (anchor_slot, attempt_fuel, replay_region) = {
                         let (_, _, _, control) = attached.parts();
                         let anchor_slot = runtime.latest_replay_anchor_slot();
-                        let replay_region =
-                            anchor_slot.map(|slot| slot.region_key(runtime, self));
+                        let replay_region = anchor_slot.map(|slot| slot.region_key(runtime, self));
                         (
                             anchor_slot,
                             control.fuel_burned().saturating_sub(fuel_before),
@@ -817,7 +816,11 @@ impl ReplayAnchorSlot {
                 return ResourceReplayRegionKey::new(0, ResourceReplayBoundary::JobStart, 0);
             }
             Self::CurrentCandidate => candidate.plan.restart_boundary,
-            Self::History(index) => runtime.history.entries.get(index).map(|entry| entry.record.key()),
+            Self::History(index) => runtime
+                .history
+                .entries
+                .get(index)
+                .map(|entry| entry.record.key()),
         };
         boundary.map_or_else(
             || ResourceReplayRegionKey::new(0, ResourceReplayBoundary::JobStart, 0),
@@ -2695,7 +2698,7 @@ impl Session {
                 previous
                     .generation
                     .retire()
-                    .map_err(|error| SessionError::Universe(error.into()))?;
+                    .map_err(SessionError::Universe)?;
                 self.retired_generations = self.retired_generations.saturating_add(1);
             }
             Some(RetainedRevisionGeneration {
@@ -3066,8 +3069,9 @@ fn lookup_page_render_origin(
     })?;
     let positioned = tex_out::positioned::lower_page(&page_artifact, page)
         .map_err(|error| SessionError::RenderSource(error.to_string()))?;
-    let Some(tex_out::positioned::PositionedEvent::TextRun(run)) =
-        usize::try_from(event).ok().and_then(|i| positioned.events.get(i))
+    let Some(tex_out::positioned::PositionedEvent::TextRun(run)) = usize::try_from(event)
+        .ok()
+        .and_then(|i| positioned.events.get(i))
     else {
         return Ok(None);
     };

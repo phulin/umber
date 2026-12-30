@@ -558,10 +558,7 @@ fn post_line_discardable(node: tex_state::node_view::DirectNodeView<'_>) -> bool
     }
 }
 
-pub(crate) fn display_line_dimensions(
-    nest: &ModeNest,
-    stores: &Universe,
-) -> LineDimensions {
+pub(crate) fn display_line_dimensions(nest: &ModeNest, stores: &Universe) -> LineDimensions {
     let params = ParagraphParams {
         left_skip: glue_parameter_value(stores, GlueParam::LEFT_SKIP),
         right_skip: glue_parameter_value(stores, GlueParam::RIGHT_SKIP),
@@ -1778,7 +1775,7 @@ use tex_state::font::PdfFontCode;
 use tex_state::glue::{GlueSpec, Order};
 use tex_state::node::{BoxNode, Direction, GlueKind, KernKind, Node};
 use tex_state::scaled::Scaled;
-use tex_state::{Universe, PenaltyArrayKind};
+use tex_state::{PenaltyArrayKind, Universe};
 use tex_typeset::PackSpec;
 use tex_typeset::linebreak::{
     LineBreakParams, LineBreakPass, LineBreakResult, LineBreakTrace, LineDimensions, LineShape,

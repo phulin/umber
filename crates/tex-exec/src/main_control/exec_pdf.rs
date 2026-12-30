@@ -103,11 +103,7 @@ impl MainControl {
                         processor.scan_pdf_image_request().map_err(command_error)
                     },
                 )?;
-                self.finish_pdf_ximage(
-                    &mut request,
-                    stores,
-                    resource_provider,
-                )?;
+                self.finish_pdf_ximage(&mut request, stores, resource_provider)?;
                 Ok(StepOutcome::done())
             }
             UnexpandablePrimitive::PdfRefXImage => {
@@ -164,7 +160,9 @@ impl MainControl {
                     Some(origin),
                     |processor| Ok(processor.scan_integer().map_err(command_error)?.value),
                 )?;
-                stores.world_mut().set_pdf_random_seed(seed.saturating_abs());
+                stores
+                    .world_mut()
+                    .set_pdf_random_seed(seed.saturating_abs());
                 Ok(StepOutcome::done())
             }
             UnexpandablePrimitive::PdfResetTimer => {
@@ -444,7 +442,7 @@ impl MainControl {
                     &request,
                     stores,
                     &mut self.modes,
-                    &mut self.command,
+                    &self.command,
                     diagnostic_effects,
                     self.fuel.fuel_mut(),
                 )
@@ -732,9 +730,7 @@ impl MainControl {
                         let trace_count = processor.command_trace_count();
                         processor.set_command_trace_mode_prefix(Some("no mode".into()));
                         let extension = processor
-                            .scan_immediate_extension(
-                                processor.int_param(IntParam::PDF_OUTPUT) > 0,
-                            )
+                            .scan_immediate_extension(processor.int_param(IntParam::PDF_OUTPUT) > 0)
                             .map_err(command_error)?;
                         if matches!(extension, ImmediateExtension::PdfExtensionInDviMode(_)) {
                             processor.back_input_saved(command).map_err(command_error)?;
@@ -763,10 +759,9 @@ impl MainControl {
                         stores.open_output_stream(StreamSlot::new(stream), target.clone().into());
                         self.capabilities
                             .invalidate_input_unavailability_for_output(&target);
-                        self.capabilities
-                            .invalidate_font_unavailability_for_output(std::path::Path::new(
-                                &target,
-                            ));
+                        self.capabilities.invalidate_font_unavailability_for_output(
+                            std::path::Path::new(&target),
+                        );
                         self.capabilities
                             .invalidate_pdf_images_for_output(std::path::Path::new(&target));
                         if self.command.engine_semantics().supports_pdftex() {
@@ -799,11 +794,10 @@ impl MainControl {
                             })]);
                         }
                         let text = write_text(&tokens, stores);
-                        let bytes = self
-                            .command
-                            .profile()
-                            .encode_output_text(&text)
-                            .expect("write text belongs to the active command character domain");
+                        let bytes =
+                            self.command.profile().encode_output_text(&text).expect(
+                                "write text belongs to the active command character domain",
+                            );
                         if let Some(sink) = immediate_write_sink(stream, stores) {
                             write_immediate_encoded_text(
                                 stores,
@@ -1015,19 +1009,15 @@ impl MainControl {
                 }));
             }
         };
-        let dimensions = pdf_image_dimensions(&source, request.width, request.height, request.depth);
+        let dimensions =
+            pdf_image_dimensions(&source, request.width, request.height, request.depth);
         let attributes = request
             .attr
             .as_deref()
             .map(|tokens| pdf_graphics_text(tokens, stores))
             .unwrap_or_default();
         stores
-            .allocate_pdf_external_image(
-                source,
-                dimensions,
-                request.color_space_object,
-                attributes,
-            )
+            .allocate_pdf_external_image(source, dimensions, request.color_space_object, attributes)
             .map_err(|_| TypedOperationError::Application(ExecError::PdfObjectCapacity))?;
         Ok(())
     }

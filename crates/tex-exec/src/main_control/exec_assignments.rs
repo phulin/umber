@@ -160,10 +160,10 @@ impl MainControl {
                     let _ = p.scan_optional_equals()?;
                     Ok((index, p.scan_dimension()?.value))
                 })?;
-                AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(
-                    None,
-                    |stores| assign_box_dimension(stores, index, dimension, value),
-                );
+                AssignmentCommitter::new(env.stores, env.diagnostic_effects)
+                    .unscoped(None, |stores| {
+                        assign_box_dimension(stores, index, dimension, value)
+                    });
                 Ok(StepOutcome::assignment())
             }
             Meaning::UnexpandablePrimitive(
@@ -276,13 +276,13 @@ impl MainControl {
                 })?;
                 let durable = match (scanned.source, scanned.tokens.as_deref()) {
                     (Some(source), _) => Some(source),
-                    (None, Some(words)) => Some(env.stores.allocate_token_list(words).map_err(
-                        |_| {
+                    (None, Some(words)) => {
+                        Some(env.stores.allocate_token_list(words).map_err(|_| {
                             TypedOperationError::Application(ExecError::MissingToken {
                                 context: "token parameter allocation",
                             })
-                        },
-                    )?),
+                        })?)
+                    }
                     (None, None) => None,
                 };
                 let observed = ObservationValue::Tokens(
@@ -327,10 +327,8 @@ impl MainControl {
                     let _ = p.scan_optional_equals()?;
                     Ok(p.scan_dimension()?.value)
                 })?;
-                AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(
-                    None,
-                    |stores| stores.set_page_dimension(dimension, value),
-                );
+                AssignmentCommitter::new(env.stores, env.diagnostic_effects)
+                    .unscoped(None, |stores| stores.set_page_dimension(dimension, value));
                 Ok(StepOutcome::assignment())
             }
             Meaning::PageInteger(integer) => {
@@ -338,10 +336,8 @@ impl MainControl {
                     let _ = p.scan_optional_equals()?;
                     Ok(p.scan_integer()?.value)
                 })?;
-                AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(
-                    None,
-                    |stores| stores.set_page_integer(integer, value),
-                );
+                AssignmentCommitter::new(env.stores, env.diagnostic_effects)
+                    .unscoped(None, |stores| stores.set_page_integer(integer, value));
                 Ok(StepOutcome::assignment())
             }
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PrevDepth) => {
@@ -350,10 +346,10 @@ impl MainControl {
                         let _ = p.scan_optional_equals()?;
                         Ok(p.scan_dimension()?.value)
                     })?;
-                    AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(
-                        None,
-                        |_| self.modes.current_list_mutation().set_prev_depth(value),
-                    );
+                    AssignmentCommitter::new(env.stores, env.diagnostic_effects)
+                        .unscoped(None, |_| {
+                            self.modes.current_list_mutation().set_prev_depth(value)
+                        });
                     Ok(StepOutcome::assignment())
                 } else {
                     env.stores
@@ -378,10 +374,10 @@ impl MainControl {
                         Ok(p.scan_integer()?.value)
                     })?;
                     if (1..=32767).contains(&value) {
-                        AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(
-                            None,
-                            |_| self.modes.current_list_mutation().set_space_factor(value),
-                        );
+                        AssignmentCommitter::new(env.stores, env.diagnostic_effects)
+                            .unscoped(None, |_| {
+                                self.modes.current_list_mutation().set_space_factor(value)
+                            });
                     } else {
                         env.stores
                             .world_mut()
@@ -433,10 +429,8 @@ impl MainControl {
                         .defer_recovery(env.diagnostic_effects)
                         .map_err(|e| TypedOperationError::Application(e.into()))?;
                 } else {
-                    AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(
-                        None,
-                        |_| self.modes.set_enclosing_vertical_prev_graf(value),
-                    );
+                    AssignmentCommitter::new(env.stores, env.diagnostic_effects)
+                        .unscoped(None, |_| self.modes.set_enclosing_vertical_prev_graf(value));
                 }
                 Ok(StepOutcome::assignment())
             }
@@ -977,9 +971,10 @@ impl MainControl {
             Meaning::UnexpandablePrimitive(
                 primitive @ (UnexpandablePrimitive::Let | UnexpandablePrimitive::FutureLet),
             ) => {
-                let (target, mut target_meaning) = self.scan_cmd(env, Some(&command), origin, |p| {
-                    p.scan_let_assignment(primitive == UnexpandablePrimitive::FutureLet)
-                })?;
+                let (target, mut target_meaning) =
+                    self.scan_cmd(env, Some(&command), origin, |p| {
+                        p.scan_let_assignment(primitive == UnexpandablePrimitive::FutureLet)
+                    })?;
                 crate::box_runtime::flush_pending_hchars_with_fuel(
                     &mut self.modes,
                     env.stores,
@@ -987,33 +982,31 @@ impl MainControl {
                     self.fuel.fuel_mut(),
                 )
                 .map_err(TypedOperationError::Application)?;
-                if global
-                    && let ResolvedMeaning::Macro { definition, .. } = &mut target_meaning
-                {
-                    *definition = env
-                        .stores
-                        .promote_definition_global(*definition)
-                        .map_err(|_| {
-                            TypedOperationError::Application(ExecError::Command(
-                                CommandError::Fatal(FatalError::overflow(
-                                    "definition arena",
-                                    i32::MAX,
-                                )),
-                            ))
-                        })?;
+                if global && let ResolvedMeaning::Macro { definition, .. } = &mut target_meaning {
+                    *definition =
+                        env.stores
+                            .promote_definition_global(*definition)
+                            .map_err(|_| {
+                                TypedOperationError::Application(ExecError::Command(
+                                    CommandError::Fatal(FatalError::overflow(
+                                        "definition arena",
+                                        i32::MAX,
+                                    )),
+                                ))
+                            })?;
                 }
-                let redundant =
-                    if !global && env.stores.int_param(IntParam::ETEX_EXTENDED_MODE) > 0 {
-                        let current = env.stores.meaning(target);
-                        crate::assignments::committer::redundant_local_assignment(
-                            true,
-                            &current,
-                            &target_meaning,
-                            false,
-                        )
-                    } else {
-                        false
-                    };
+                let redundant = if !global && env.stores.int_param(IntParam::ETEX_EXTENDED_MODE) > 0
+                {
+                    let current = env.stores.meaning(target);
+                    crate::assignments::committer::redundant_local_assignment(
+                        true,
+                        &current,
+                        &target_meaning,
+                        false,
+                    )
+                } else {
+                    false
+                };
                 let committed = !redundant;
                 assignment_tracing::trace_meaning_write(
                     env.stores,
@@ -1329,7 +1322,8 @@ impl MainControl {
             }
             UnexpandablePrimitive::UcCode => {
                 let value = checked_character_code(value, "\\uccode")
-                    .map_err(TypedOperationError::Application)? as UcCode;
+                    .map_err(TypedOperationError::Application)?
+                    as UcCode;
                 let old = env.stores.uccode(character);
                 let record = code_table_mutation("uccode", character, value as i64, global);
                 let receipt = AssignmentCommitter::new(env.stores, env.diagnostic_effects)
@@ -1502,25 +1496,20 @@ impl MainControl {
             report_font_size_recovery(env.stores, env.diagnostic_effects, recovery)
                 .map_err(TypedOperationError::Application)?;
         }
-        let bind_null_font =
-            |stores: &mut Universe, diagnostic_effects: &mut DiagnosticEffects| {
-                let record = font_definition_mutation(
-                    stores,
-                    request.target,
-                    global,
-                    observe_font_definition,
-                );
-                AssignmentCommitter::new(stores, diagnostic_effects).unscoped(record, |stores| {
-                    stores
-                        .assign_resolved_meaning(
-                            request.target,
-                            ResolvedMeaning::Static(Meaning::Font(tex_state::font::NULL_FONT)),
-                            assignment_scope(global),
-                        )
-                        .expect("font selector belongs to admitted state");
-                    stores.set_font_identifier_symbol(tex_state::font::NULL_FONT, identifier);
-                })
-            };
+        let bind_null_font = |stores: &mut Universe, diagnostic_effects: &mut DiagnosticEffects| {
+            let record =
+                font_definition_mutation(stores, request.target, global, observe_font_definition);
+            AssignmentCommitter::new(stores, diagnostic_effects).unscoped(record, |stores| {
+                stores
+                    .assign_resolved_meaning(
+                        request.target,
+                        ResolvedMeaning::Static(Meaning::Font(tex_state::font::NULL_FONT)),
+                        assignment_scope(global),
+                    )
+                    .expect("font selector belongs to admitted state");
+                stores.set_font_identifier_symbol(tex_state::font::NULL_FONT, identifier);
+            })
+        };
         if matches!(resource, FontResource::Unavailable) {
             let selector = env.stores.resolve(request.target).to_owned();
             let selector_kind = env.stores.control_sequence_kind(request.target);

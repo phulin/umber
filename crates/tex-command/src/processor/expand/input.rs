@@ -25,8 +25,7 @@ impl CommandProcessor<'_> {
         let state = &mut *self.state;
         let profile = command_state.roots.profile;
         let force_eof_requested = command_state.roots.input.force_eof;
-        let InputLevel::Source(source) =
-            &mut command_state.roots.input.levels.rows[resident_index]
+        let InputLevel::Source(source) = &mut command_state.roots.input.levels.rows[resident_index]
         else {
             return Err(CommandError::input_invariant());
         };

@@ -120,7 +120,7 @@ fn direct_tfm_failure_rolls_back_output_and_clears_reusable_work() {
         .expect_err("second TFM transition exhausts the one-unit budget");
         assert!(matches!(error, crate::ExecError::Command(_)));
         assert!(nest.current_list().pending_hchars().is_some());
-        assert!(nest.current_list().nodes(&stores).is_empty());
+        assert!(nest.current_list().nodes(stores).is_empty());
 
         let mut retry_fuel = tex_command::CommandFuelLedger::default();
         flush_pending_hchar_run_with_fuel(
@@ -133,7 +133,7 @@ fn direct_tfm_failure_rolls_back_output_and_clears_reusable_work() {
         )
         .expect("retry after rollback uses the cleared work list");
         assert!(nest.current_list().pending_hchars().is_none());
-        assert_eq!(nest.current_list().nodes(&stores).len(), 1);
+        assert_eq!(nest.current_list().nodes(stores).len(), 1);
     });
 }
 
@@ -145,7 +145,7 @@ fn physical_replacement_span_stops_before_next_glyph_but_keeps_boundary_kern() {
         for ch in ['a', 'b', 'c'] {
             let provenance = work.append_source(ch, tex_state::token::OriginId::UNKNOWN);
             let glyph = super::LigatureGlyphCell::new(
-                &stores,
+                stores,
                 tex_state::font::NULL_FONT,
                 ch,
                 provenance,

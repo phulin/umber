@@ -2,6 +2,8 @@ use ahash::RandomState;
 use smallvec::{SmallVec, smallvec};
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(test)]
+use tex_state::EngineBoundaryHasher;
 use tex_state::glue::GlueSpec;
 use tex_state::ids::FontId;
 use tex_state::math::FractionThickness;
@@ -11,8 +13,6 @@ use tex_state::page_node_arena::{PageListId, PageMaterialActiveListBuilder};
 use tex_state::scaled::Scaled;
 use tex_state::token::OriginId;
 use tex_state::{EngineMode, Universe};
-#[cfg(test)]
-use tex_state::EngineBoundaryHasher;
 
 use crate::ExecError;
 
@@ -281,11 +281,7 @@ impl ModeList {
         self.nodes = stores.append_page_nodes(prev, next);
     }
 
-    pub fn append(
-        &mut self,
-        stores: &mut Universe,
-        nodes: impl IntoIterator<Item = Node>,
-    ) {
+    pub fn append(&mut self, stores: &mut Universe, nodes: impl IntoIterator<Item = Node>) {
         let nodes = nodes.into_iter().collect::<Vec<_>>();
         if !nodes.is_empty() {
             let prev = std::mem::take(&mut self.nodes);
@@ -602,11 +598,7 @@ impl ModeListMutation<'_> {
         self.list.nodes(stores)
     }
 
-    pub(crate) fn append(
-        &mut self,
-        stores: &mut Universe,
-        nodes: impl IntoIterator<Item = Node>,
-    ) {
+    pub(crate) fn append(&mut self, stores: &mut Universe, nodes: impl IntoIterator<Item = Node>) {
         self.list.append(stores, nodes);
     }
 

@@ -216,10 +216,7 @@ fn replace_split_source(
         .expect("split remainder stays in admitted page storage");
 }
 
-fn update_split_marks(
-    stores: &mut Universe,
-    nodes: &tex_state::page_node_arena::PageListId,
-) {
+fn update_split_marks(stores: &mut Universe, nodes: &tex_state::page_node_arena::PageListId) {
     clear_split_marks(stores);
     let mut classes = BTreeMap::new();
     stores

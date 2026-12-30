@@ -180,10 +180,7 @@ pub(crate) fn pattern_capacity_error(
 /// Installs exception words the canonical live scanner already normalized, so
 /// §935's `Not a letter` was reported where §82 could still show the offending
 /// character (`tex_command::ScannedHyphenationData`).
-pub(crate) fn apply_scanned_hyphenation_exceptions(
-    stores: &mut Universe,
-    words: Vec<Vec<char>>,
-) {
+pub(crate) fn apply_scanned_hyphenation_exceptions(stores: &mut Universe, words: Vec<Vec<char>>) {
     let language = current_language(stores);
     for word in words {
         let (exception, not_letters) = parse_exception_word(stores, language, &word, false);
@@ -2157,11 +2154,11 @@ mod tests {
                 .expect("parameter");
             stores.set_font_hyphen_char(font, -1);
             let mut missing = Vec::new();
-            assert_eq!(automatic_hyphen_char(&stores, font, 7, &mut missing), None);
+            assert_eq!(automatic_hyphen_char(stores, font, 7, &mut missing), None);
             assert!(missing.is_empty());
 
             stores.set_font_hyphen_char(font, i32::from(b'?'));
-            assert_eq!(automatic_hyphen_char(&stores, font, 7, &mut missing), None);
+            assert_eq!(automatic_hyphen_char(stores, font, 7, &mut missing), None);
             assert_eq!(missing.len(), 1);
             assert_eq!(missing[0].node_index, 7);
             assert_eq!((missing[0].font, missing[0].ch), (font, '?'));

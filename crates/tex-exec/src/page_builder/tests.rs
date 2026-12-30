@@ -116,14 +116,7 @@ fn ins(
     }
 }
 
-fn ins_class(
-    stores: &mut Universe,
-    class: u16,
-    count: i32,
-    max: i32,
-    skip: i32,
-    stretch: i32,
-) {
+fn ins_class(stores: &mut Universe, class: u16, count: i32, max: i32, skip: i32, stretch: i32) {
     stores
         .assign_count(class, count, tex_state::AssignmentScope::Global)
         .expect("count");
@@ -769,8 +762,7 @@ fn page_contribution_last_items_and_max_depth_matrix() {
         ));
 
         stores.append_page_contribution(Node::Penalty(23));
-        build_page_without_error_context(stores)
-            .expect("kern and penalty contributions succeed");
+        build_page_without_error_context(stores).expect("kern and penalty contributions succeed");
         assert!(!stores.page_has_last_glue());
         assert_eq!(stores.page_last_penalty(), 23);
         assert_eq!(stores.page_last_kern(), s(0));
@@ -891,7 +883,7 @@ fn page_break_badness_cost_and_equal_champion_boundaries_match_tex82() {
         stores.set_page_dimension(PageDimension::Goal, s(100));
         stores.set_page_dimension(PageDimension::Stretch, s(100));
         assert_eq!(
-            page_badness(&stores).expect("white-box operation succeeds"),
+            page_badness(stores).expect("white-box operation succeeds"),
             100
         );
         check_break(stores, &mut DiagnosticEffects::new(), 0)
@@ -919,14 +911,14 @@ fn page_break_badness_cost_and_equal_champion_boundaries_match_tex82() {
         );
         stores.set_page_dimension(PageDimension::FilStretch, s(1));
         assert_eq!(
-            page_badness(&stores).expect("white-box operation succeeds"),
+            page_badness(stores).expect("white-box operation succeeds"),
             0
         );
         stores.set_page_dimension(PageDimension::FilStretch, s(0));
         stores.set_page_dimension(PageDimension::Total, s(110));
         stores.set_page_dimension(PageDimension::Shrink, s(10));
         assert_eq!(
-            page_badness(&stores).expect("white-box operation succeeds"),
+            page_badness(stores).expect("white-box operation succeeds"),
             100
         );
     });
@@ -983,8 +975,7 @@ fn page_break_eject_and_awful_cost_paths_fire_the_selected_champion() {
         awful.set_page_contents(PageContents::BoxThere);
         awful.set_page_dimension(PageDimension::Goal, s(10));
         awful.set_page_dimension(PageDimension::Total, s(11));
-        check_break(awful, &mut DiagnosticEffects::new(), 0)
-            .expect("white-box operation succeeds");
+        check_break(awful, &mut DiagnosticEffects::new(), 0).expect("white-box operation succeeds");
         assert_eq!(awful.least_page_cost(), AWFUL_BAD);
         assert_eq!(
             awful

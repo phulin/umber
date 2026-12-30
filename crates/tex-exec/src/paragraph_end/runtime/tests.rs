@@ -94,7 +94,7 @@ fn production_post_line_discards_an_explicit_kern_chosen_as_a_break() {
         let line_params = test_line_break_params(10);
         let source_len = source.len();
         let tape = ParagraphTape::analyze_arena_id(
-            &crate::typeset_context::TypesetContext::new(&stores),
+            &crate::typeset_context::TypesetContext::new(stores),
             source,
             &line_params,
         );

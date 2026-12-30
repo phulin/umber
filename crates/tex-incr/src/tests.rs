@@ -347,10 +347,7 @@ fn loaded_format_checkpoint_survives_rejection_and_seeds_later_revisions() {
         .set_format_image(image)
         .expect("initial format checkpoint admission");
     assert_eq!(
-        loaded
-            .job_start_image
-            .as_deref()
-            .expect("loaded anchor"),
+        loaded.job_start_image.as_deref().expect("loaded anchor"),
         image_bytes,
         "format admission retains the validated bytes exactly"
     );

@@ -1969,8 +1969,7 @@ mod tests {
     }
 
     fn hyphen_positions(stores: &mut Universe, word: &str) -> Vec<usize> {
-        stores
-            .hyphen_positions_for_language(0, word, 2, 3)
+        stores.hyphen_positions_for_language(0, word, 2, 3)
     }
 
     #[test]

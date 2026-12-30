@@ -407,10 +407,7 @@ fn physical_discretionary_projection(
     Some(stores.compose_page_node_sequences(&pieces))
 }
 
-pub(crate) fn first_box_node(
-    stores: &Universe,
-    owner: Option<PageListId>,
-) -> Option<Node> {
+pub(crate) fn first_box_node(stores: &Universe, owner: Option<PageListId>) -> Option<Node> {
     let owner = owner?;
     stores
         .page_node_list(&owner)

@@ -1,6 +1,6 @@
-use tex_state::Universe;
 #[cfg(debug_assertions)]
 use tex_state::NodeView;
+use tex_state::Universe;
 #[cfg(debug_assertions)]
 use tex_state::math::MathField;
 use tex_state::page_node_arena::PageListId;

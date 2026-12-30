@@ -4,9 +4,7 @@ use tex_state::env::banks::IntParam;
 use tex_state::env::{AssignmentScope, CodeTableKind};
 use tex_state::interner::InternerBudget;
 use tex_state::token::Catcode;
-use tex_state::{
-    GroupFrame, GroupKind, InteractionMode, StateError, Universe, World,
-};
+use tex_state::{GroupFrame, GroupKind, InteractionMode, StateError, Universe, World};
 
 /// Generation-aware vocabulary shared by executor tests.
 pub(crate) mod vocabulary {

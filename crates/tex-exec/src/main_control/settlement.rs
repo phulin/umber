@@ -180,7 +180,7 @@ impl MainControl {
         {
             let context = &*stores;
             self.first_causal_context = Some(crate::FrozenDiagnosticContext::capture(
-                &context,
+                context,
                 self.command.diagnostic_input_context(8),
                 cause_kind,
             ));
@@ -191,7 +191,7 @@ impl MainControl {
         if self.first_causal_context.is_none() && stores.world().error_channel().error_count() > 0 {
             let context = &*stores;
             self.first_causal_context = Some(crate::FrozenDiagnosticContext::capture(
-                &context,
+                context,
                 self.command.diagnostic_input_context(8),
                 "command-error",
             ));
@@ -477,9 +477,8 @@ impl MainControl {
             initial_boundaries,
             initial_effect_pos,
         } = context;
-        let error = {
-            error.freeze_diagnostic_origin(stores, self.command.diagnostic_input_context(8))
-        };
+        let error =
+            { error.freeze_diagnostic_origin(stores, self.command.diagnostic_input_context(8)) };
         // pdftex.web §32b's `pdf_error` calls TeX82 §93 `succumb`; §53's
         // shipout traversal can report that fatal after BoxEndGroup has
         // already popped the enclosing operation's pre-existing group. The
@@ -512,9 +511,7 @@ impl MainControl {
             return Err(error);
         };
         self.promote_first_recoverable(stores, &mut diagnostic_effects);
-        let context = self
-            .command
-            .output_open_context(&stores);
+        let context = self.command.output_open_context(stores);
         crate::diagnostics::report_irrecoverable_error(stores, fatal, context);
         self.captured_fatal_origin = match &error {
             ExecError::Captured { site, frozen, .. } if fatal != FatalError::TooManyErrors => {
@@ -617,7 +614,6 @@ impl StepOutcome {
         }
     }
 
-    #[allow(dead_code)] // used by direct alignment template entry in Wave 24e
     pub(super) const fn preserve_parking() -> Self {
         Self {
             step: ReplayStep::Continue,
@@ -648,12 +644,12 @@ impl MainControl {
         stores: &mut Universe,
         f: impl FnOnce(&mut Self, &mut Universe) -> Result<R, ExecError>,
     ) -> Result<R, ExecError> {
-        let snapshot = self
-            .command
-            .transient_snapshot(stores)
-            .map_err(|_| ExecError::MissingToken {
-                context: "nested operation rollback snapshot",
-            })?;
+        let snapshot =
+            self.command
+                .transient_snapshot(stores)
+                .map_err(|_| ExecError::MissingToken {
+                    context: "nested operation rollback snapshot",
+                })?;
         let result = f(self, stores);
         let settled = if result.as_ref().is_err_and(execution_error_is_resource) {
             self.command.rollback_transient(snapshot, stores)
@@ -1190,15 +1186,13 @@ impl MainControl {
             if self.first_causal_context.is_none() {
                 let context = &*stores;
                 self.first_causal_context = Some(crate::FrozenDiagnosticContext::capture(
-                    &context,
+                    context,
                     self.command.diagnostic_input_context(8),
                     "command-error",
                 ));
             }
             self.promote_first_recoverable(stores, diagnostic_effects);
-            let context = self
-                .command
-                .output_open_context(&stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::report_irrecoverable_error(stores, fatal, context);
             self.captured_fatal_origin = match &error {
                 ExecError::Captured { site, frozen, .. } if fatal != FatalError::TooManyErrors => {

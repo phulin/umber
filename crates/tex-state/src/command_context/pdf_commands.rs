@@ -54,7 +54,8 @@ impl crate::Universe {
         data: crate::PdfAnnotationData,
     ) -> Result<crate::PdfAnnotationRecord, crate::PdfAnnotationInitializeError> {
         let semantic_id = self.token_semantic_id(data.entries.clone());
-        self.command_retained.pdf
+        self.command_retained
+            .pdf
             .initialize_annotation(object, data, semantic_id)
     }
 
@@ -102,7 +103,8 @@ impl crate::Universe {
             action.fingerprint(|tokens| self.token_semantic_id(tokens)),
             self.token_semantic_id(title.clone()),
         ];
-        self.command_retained.pdf
+        self.command_retained
+            .pdf
             .create_outline(attributes, action, count, title, semantic_ids)
     }
 
@@ -120,7 +122,9 @@ impl crate::Universe {
         identity: crate::PdfDestinationIdentity,
         structure: bool,
     ) -> Result<crate::PdfDestinationRecord, crate::PdfObjectCapacityError> {
-        self.command_retained.pdf.reserve_destination(identity, structure)
+        self.command_retained
+            .pdf
+            .reserve_destination(identity, structure)
     }
 
     pub fn reserve_pdf_thread(
@@ -132,7 +136,8 @@ impl crate::Universe {
 
     #[must_use]
     pub fn pdf_raw_object(&self, object: u32) -> Option<crate::PdfRawObjectRecord> {
-        self.command_retained.pdf
+        self.command_retained
+            .pdf
             .raw_object(crate::PdfRawObjectId::from_allocated(object))
     }
 
@@ -205,7 +210,10 @@ impl crate::Universe {
 
     #[must_use]
     pub fn pdf_form_resource(&self, object: u32) -> Option<u32> {
-        self.command_retained.pdf.form(object).map(|form| form.resource())
+        self.command_retained
+            .pdf
+            .form(object)
+            .map(|form| form.resource())
     }
 
     pub fn ensure_pdf_font_resource(
@@ -220,7 +228,8 @@ impl crate::Universe {
             &recipe.name,
             recipe.opentype.map(|opentype| opentype.program_identity),
         );
-        self.command_retained.pdf
+        self.command_retained
+            .pdf
             .ensure_font_resource(font, recipe.semantic_identity, identity)
     }
 
@@ -228,7 +237,8 @@ impl crate::Universe {
         &mut self,
         raw: u32,
     ) -> Result<(), crate::PdfRawObjectInitializeError> {
-        self.command_retained.pdf
+        self.command_retained
+            .pdf
             .reference_raw_object(crate::PdfRawObjectId::from_allocated(raw))
     }
 
@@ -250,7 +260,8 @@ impl crate::Universe {
         resources: Option<TokenListId>,
         immediate: bool,
     ) -> Result<crate::PdfFormRecord, crate::PdfObjectCapacityError> {
-        let semantic_id = page_list_semantic_id(&self.command_retained.fonts, &self.core_ref(), &box_list);
+        let semantic_id =
+            page_list_semantic_id(&self.command_retained.fonts, self.core_ref(), &box_list);
         let attr = attr.map(|tokens| self.pdf_token_parameter(tokens));
         let resources = resources.map(|tokens| self.pdf_token_parameter(tokens));
         let record = self.command_retained.pdf.initialize_form(
@@ -274,7 +285,9 @@ impl crate::Universe {
         tokens: TokenListId,
     ) {
         let parameter = self.pdf_token_parameter(tokens);
-        self.command_retained.pdf.append_document_fragment(kind, parameter);
+        self.command_retained
+            .pdf
+            .append_document_fragment(kind, parameter);
     }
 
     #[must_use]
@@ -314,7 +327,8 @@ impl crate::Universe {
         identity: crate::PdfDestinationIdentity,
         structure_target: Option<u32>,
     ) -> Result<crate::PdfDestinationDefinition, crate::PdfObjectCapacityError> {
-        self.command_retained.pdf
+        self.command_retained
+            .pdf
             .define_destination(identity, structure_target)
     }
 
@@ -372,10 +386,17 @@ impl crate::Universe {
             scalars,
             |tokens| Ok(self.pdf_completion_token_bytes(tokens)),
             |font| self.command_retained.fonts.artifact_recipe(font),
-            |font, code| self.command_retained.fonts.get(font).metrics().character(code),
+            |font, code| {
+                self.command_retained
+                    .fonts
+                    .get(font)
+                    .metrics()
+                    .character(code)
+            },
             |font, number| self.font_parameter(font, number),
             |hash| {
-                self.command_retained.world
+                self.command_retained
+                    .world
                     .read_artifact(hash)
                     .map_err(|error| error.to_string())
             },
@@ -404,7 +425,8 @@ impl crate::Universe {
         slots: u32,
         matched: bool,
     ) {
-        self.command_retained.pdf
+        self.command_retained
+            .pdf
             .set_match(haystack, captures, slots, matched);
     }
 
@@ -419,7 +441,8 @@ impl crate::Universe {
         restore_at_page_start: bool,
         initial: Vec<u8>,
     ) -> Result<u32, crate::PdfColorStackCapacityError> {
-        self.command_retained.pdf
+        self.command_retained
+            .pdf
             .allocate_color_stack(mode, restore_at_page_start, initial)
     }
 
@@ -429,7 +452,9 @@ impl crate::Universe {
         target: crate::PdfColorStackTarget,
         action: &crate::PdfColorStackAction,
     ) -> Result<crate::PdfColorStackEmission, crate::PdfColorStackApplyError> {
-        self.command_retained.pdf.apply_color_stack(id, target, action)
+        self.command_retained
+            .pdf
+            .apply_color_stack(id, target, action)
     }
 
     /// Applies a color-stack whatsit through its typed shipout coordinate.
@@ -462,7 +487,9 @@ impl crate::Universe {
                         .expect("page shipout color index is live"),
                     id,
                 );
-                self.command_retained.pdf.apply_color_stack(id, target, &action)
+                self.command_retained
+                    .pdf
+                    .apply_color_stack(id, target, &action)
             }
             crate::ShipoutListId::Scratch(list) => {
                 let action = action(
@@ -474,7 +501,9 @@ impl crate::Universe {
                     ),
                     id,
                 );
-                self.command_retained.pdf.apply_color_stack(id, target, &action)
+                self.command_retained
+                    .pdf
+                    .apply_color_stack(id, target, &action)
             }
         }
     }
@@ -493,7 +522,8 @@ impl crate::Universe {
         last_position: Option<(Scaled, Scaled)>,
         snap_reference: (Scaled, Scaled),
     ) {
-        self.command_retained.pdf
+        self.command_retained
+            .pdf
             .publish_traversal_positions(last_position, snap_reference);
     }
 
@@ -506,7 +536,9 @@ impl crate::Universe {
     }
 
     pub fn set_pdf_form_artifact(&mut self, object: u32, artifact: crate::PdfFormArtifact) {
-        self.command_retained.pdf.set_form_artifact(object, artifact);
+        self.command_retained
+            .pdf
+            .set_form_artifact(object, artifact);
     }
 
     #[must_use]

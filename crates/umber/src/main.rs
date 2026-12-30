@@ -574,12 +574,7 @@ impl RunCliOptions {
 fn format_token(token: Token, stores: &Universe) -> String {
     match token {
         Token::Char { ch, cat } => format!("char:{}:{}", ch as u32, cat as u8),
-        Token::Cs(symbol) => format!(
-            "cs:{}",
-            stores
-                .resolve(symbol)
-                .expect("command token symbol belongs to the admitted engine")
-        ),
+        Token::Cs(symbol) => format!("cs:{}", stores.resolve(symbol)),
         Token::Param(slot) => format!("param:{slot}"),
         token if token.is_frozen_end_template() => "frozen:endtemplate".to_owned(),
         token if token.is_frozen_endv() => "frozen:endv".to_owned(),

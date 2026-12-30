@@ -65,8 +65,7 @@ impl MainControl {
         let Some(name) = self.command.live_file_framing_name(source) else {
             return;
         };
-        stores
-            .print_file_open(name);
+        stores.print_file_open(name);
     }
 
     /// Selects whether exhaustion of the registered root ends an authored
@@ -178,13 +177,11 @@ impl MainControl {
                 context.make_string_pool_string(&format!("{stem}.log"));
             }
         }
-        stores
-            .make_string_pool_string(requested_name);
+        stores.make_string_pool_string(requested_name);
         if let Some(resolved_name) = resolved_name
             && resolved_name != requested_name
         {
-            stores
-                .make_string_pool_string(resolved_name);
+            stores.make_string_pool_string(resolved_name);
         }
     }
 }

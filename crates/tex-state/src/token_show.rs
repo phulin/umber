@@ -6,12 +6,12 @@
 //! token -- the value scanners, `\meaning`, and §310's `show_context` -- reads
 //! one implementation.
 
+use crate::Universe;
 use crate::definition_arena::DefinitionRef;
 use crate::env::banks::IntParam;
 use crate::interner::ControlSequenceKind;
 use crate::meaning::{Meaning, MeaningFlags, ResolvedMeaning, UnexpandablePrimitive};
 use crate::token::{Catcode, Token, TokenWord};
-use crate::Universe;
 
 /// Borrow-only state needed by TeX's token-spelling routines.
 pub trait TokenDisplayState {

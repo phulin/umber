@@ -1327,10 +1327,7 @@ mod tests {
         let mut control = admitted
             .take_checkpoint_control()
             .expect("fork owns typed main control");
-        let before = admitted
-            .universe()
-            .count(0)
-            .expect("count");
+        let before = admitted.universe().count(0).expect("count");
         admitted
             .universe()
             .assign_count(0, replacement, AssignmentScope::Global)
@@ -1350,10 +1347,7 @@ mod tests {
     }
 
     fn read_count(admitted: AdmittedEngineGeneration<'_>) -> i32 {
-        admitted
-            .universe
-            .count(0)
-            .expect("count")
+        admitted.universe.count(0).expect("count")
     }
 
     fn capture_resource_input(mut admitted: AdmittedEngineGeneration<'_>) -> RetainedCheckpointKey {
@@ -1737,10 +1731,7 @@ mod tests {
                 checkpoint
                     .restore_state(&mut command, &mut modes, admitted.universe)
                     .expect("surviving checkpoint restores");
-                admitted
-                    .universe
-                    .count(0)
-                    .expect("restored count")
+                admitted.universe.count(0).expect("restored count")
             }),
             Ok(10)
         );

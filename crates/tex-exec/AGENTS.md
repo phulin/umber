@@ -28,32 +28,46 @@ Command operands are scanned by `tex-command` into typed request and result valu
   rollback/publication perturbation tests. Internal group/rollback stops are
   retired. Coverage fallback is
   structurally absent: every retained root uses this same dispatcher loop.
-- `src/main_control.rs`: generation-typed sole production interpreter and
-  execution driver. It owns the authoritative `MainControl` state, advance and
-  direct-episode loops, explicit owner loans and returns, semantic application,
-  complete-job versus fragment completion, and terminal parking. Ownership
-  transitions are direct calls into the private sibling modules below; none is
-  a facade or second command front.
-- `src/main_control/delivery.rs`: same-borrow raw fetch, classification,
-  expansion, alignment interception, and general operand scanning. Ordinary
-  scanner helpers keep their typed results local and publish only completed
-  cold leaves; a resource miss unwinds the attempt for full-checkpoint replay.
-  TeX82 code-table assignments share one selector/equal/value operand scan
-  between the hot catcode and cold table paths.
+- `src/main_control.rs`: sole production interpreter and execution driver. It
+  owns the authoritative `MainControl` state, advance and direct-episode loops,
+  explicit owner loans and returns, semantic application, complete-job versus
+  fragment completion, and terminal parking. Ownership transitions are direct
+  calls into the private sibling modules below; none is a facade or second
+  command front.
+- `src/main_control/delivery.rs`: `FetchedStep` front-end fetch, command trace
+  boundaries, transaction/resource barrier classification, and vertical-mode
+  paragraph-start recognition. A resource miss unwinds the operation for
+  full-checkpoint replay.
 - `src/main_control/code_table.rs`: the shared TeX82 code-table value bounds,
   diagnostic, and zero-substitution rule. It returns a scanned value to the
-  existing hot or cold assignment committer; it owns no command or table state.
-- `src/main_control/command_episode.rs`: the singular stationary
-  `CommandEpisode`, admitted command and delivery cursor, adjacent
-  caller-owned typed cold slot, and borrow-typed hot/cold execution episodes.
-  Resource misses unwind command processing; scanner operands are call-local,
-  with no parked expansion, scanner, or caller-resume frame retained here.
+  assignment committer; it owns no command or table state.
 - `src/main_control/settlement.rs`: direct-operation evidence ownership,
-  begin/commit/rollback, resource-need and diagnostic settlement, ordered
-  semantic/effect/artifact publication, and exact-cut main-source paragraph
-  checkpoint sealing. Shipout contributes only output-ledger evidence. Its
-  direct-operation mark retains the state, mode, scratch macro-depth, and
-  active-box rollback cursors.
+  `StepEnv` / `StepOutcome` / `StepSettlement`, begin/commit/rollback,
+  resource-need and diagnostic settlement, ordered semantic/effect/artifact
+  publication, and exact-cut main-source paragraph checkpoint sealing. Shipout
+  contributes only output-ledger evidence. Its direct-operation mark retains
+  the state, mode, scratch macro-depth, and active-box rollback cursors.
+- `src/main_control/exec_pdf.rs`: direct scan-and-apply execution for pdfTeX
+  extension and whatsit commands (`\immediate`, `\openout`, `\closeout`,
+  `\write`, `\special`, `\pdf*`).
+- `src/main_control/exec_assignments.rs`: direct scan-and-apply execution for
+  register, parameter, box-dimension, code-table, font, input-stream,
+  arithmetic, macro-definition, `\let`/`\futurelet`, `\aftergroup`,
+  `\afterassignment`, `\uppercase`/`\lowercase`, `\hyphenation`/`\patterns`,
+  and `\setbox` assignments.
+- `src/main_control/exec_boxes.rs`: direct scan-and-apply execution for boxes,
+  leaders, rules, shipout, inserts, marks, box end-group packaging, and
+  `\output` routine completion.
+- `src/main_control/exec_alignment.rs`: direct scan-and-apply execution for
+  `\halign`/`\valign` preamble, peek, `\noalign`, cell, and display-alignment
+  tail lifecycle.
+- `src/main_control/exec_commands.rs`: direct scan-and-apply execution for
+  math early gates, context-sensitive `{`/`}` brace gates, characters,
+  glue/kern/penalty/delete-last, accents, discretionaries, paragraphs, math
+  shifts, `\end`/`\dump`, diagnostics, and exhaustive fallback error recovery.
+- `src/main_control/alignment.rs`, `src/main_control/pdf.rs`, and
+  `src/main_control/support.rs`: shared alignment projection, PDF/shipout/write
+  support, and group/diagnostic/box/arithmetic semantic helpers.
 - `src/main_control/resources.rs`: typed host-resource resolution and
   installation for fonts, input streams, and PDF images. It borrows the same
   `MainControl` and `Universe` owners and preserves checkpoint-replay errors.
@@ -65,50 +79,11 @@ Command operands are scanned by `tex-command` into typed request and result valu
   owners under the sole main-control episode; operand scanning remains in
   `tex-command` and settlement remains in `settlement.rs`.
 - `src/main_control/executor_facts.rs`: the borrow-scoped live mode and
-  effective-tail provider plus the stack-branded checked-save and delivery
-  preparation. A scanner or conditional invokes only the exact fact method it
-  consumes; ordinary delivery writes no mode/tail cache and performs no
-  effective-tail traversal. The caller-owned preparation slot retains only
-  delivery and checked-save state across admitted stages; it contains
-  no command classification. No live fact or provider survives a processor
-  episode or enters a host resource-replay request.
-- The resident `CommandEpisode` owns the admitted current command, delivery
-  phase/cursor, source role, and attempt error. Scalar scanners use a local
-  call frame and return typed values synchronously; an adjacent caller-owned
-  typed cold slot owns uncommon leaves without entering the resident command
-  layout.
-  Canonical dispatch applies ordinary character, spacing, paragraph-start,
-  grouping, definition, let, and catcode results directly in one context
-  admitted for the uninterrupted ordinary run. That context settles each
-  operation's state, mode, command-attempt, and page suffix and immediately
-  delivers the next command; the outer loop regains `Universe` only at a
-  semantic or host boundary. It settles the final `AppliedDirect` without
-  reclassifying or entering `dispatch_typed_operation`. Only a retained cold branch constructs
-  a borrow-typed `ColdExecutionEpisode`; there is no generic prepare/apply
-  readiness mailbox.
-  A resource need unwinds this episode and the host later restores a full
-  checkpoint before calling ordinary delivery again. Do not recreate a nested
-  preflight command, scanner caller phase, generic operation payload,
-  readiness status, or prepare/apply handoff.
-- Executor host facts are demand-only borrows of the authoritative live mode
-  and page state. Conditional mode, auxiliary values, and effective-tail
-  quantities are sampled at their consuming scanner/primitive; scanner
-  continuations never cross a resource-need unwind. Delivery fields remain in
-  the same caller slot and no fact cache, compatibility preparation path, or
-  per-token payload exists.
-- `src/main_control/cold/`: unified scanned-operation boundary against that
-  same interpreter and semantic state. `operation.rs` owns the typed
-  borrow-barrier `ColdOperation` values directly (embedding `tex_command`
-  request DTOs and `Vec<TokenWord>` without intermediate rooted wrappers or
-  attempt promotion); `scan.rs` owns operand collection (including
-  definition, let, catcode, and ordinary group transitions) and writes
-  completed leaves directly into the borrowed caller slot while returning only
-  compact control outcomes; `apply.rs` mutably borrows the cold branch owned by
-  `ColdExecutionEpisode` (or the admitted run for rootless direct operations)
-  and consumes only its semantic leaves. Ordinary application mutates
-  `Universe` directly and returns only detached copy-small settlement facts;
-  `alignment.rs`, `pdf.rs`, and `support.rs` isolate the corresponding
-  complex families without introducing another executor.
+  effective-tail provider (`ExecutorHostFacts`). A scanner or conditional
+  invokes only the exact fact method it consumes; ordinary delivery writes no
+  mode/tail cache and performs no effective-tail traversal. No live fact or
+  provider survives a processor episode or enters a host resource-replay
+  request.
 - `src/canonical_step.rs`: shared bounded-step result protocol and the direct
   caller-owned fixed-chunk output ledger for exact-cut paragraph checkpoint
   publication, exact prior/current settlement, resource fulfillment,

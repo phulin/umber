@@ -62,11 +62,7 @@ fn short_display_skips_the_physical_discretionary_replacement_count() {
             width: Scaled::from_raw(Scaled::UNITY),
             ..GlueSpec::ZERO
         };
-        let mut nodes = vec![
-            empty_hbox(stores),
-            empty_hbox(stores),
-            empty_hbox(stores),
-        ];
+        let mut nodes = vec![empty_hbox(stores), empty_hbox(stores), empty_hbox(stores)];
         for _ in 0..3 {
             nodes.push(Node::Glue {
                 origin: tex_state::node::GlueSpecOrigin::Owned,
@@ -98,7 +94,7 @@ fn short_display_skips_the_physical_discretionary_replacement_count() {
 
         let list = stores.publish_page_nodes(nodes);
         assert_eq!(
-            ShortDisplayRenderer::new().render_list(&stores, list),
+            ShortDisplayRenderer::new().render_list(stores, list),
             "[][][] [] [] []|"
         );
     });
@@ -122,11 +118,7 @@ fn short_display_retains_rule_after_nonphysical_discretionary_replacement() {
             width: Scaled::from_raw(Scaled::UNITY),
             ..GlueSpec::ZERO
         };
-        let mut nodes = vec![
-            empty_hbox(stores),
-            empty_hbox(stores),
-            empty_hbox(stores),
-        ];
+        let mut nodes = vec![empty_hbox(stores), empty_hbox(stores), empty_hbox(stores)];
         for _ in 0..3 {
             nodes.push(Node::Glue {
                 origin: tex_state::node::GlueSpecOrigin::Owned,
@@ -153,7 +145,7 @@ fn short_display_retains_rule_after_nonphysical_discretionary_replacement() {
 
         let list = stores.publish_page_nodes(nodes);
         assert_eq!(
-            ShortDisplayRenderer::new().render_list(&stores, list),
+            ShortDisplayRenderer::new().render_list(stores, list),
             "[][][] [] [] []|"
         );
     });
@@ -188,7 +180,7 @@ fn short_display_physical_count_is_independent_of_empty_side_list() {
         ];
 
         let list = stores.publish_page_nodes(nodes.into());
-        assert_eq!(ShortDisplayRenderer::new().render_list(&stores, list), "|");
+        assert_eq!(ShortDisplayRenderer::new().render_list(stores, list), "|");
     });
 }
 
@@ -223,14 +215,11 @@ fn line_trace_hides_all_linked_replacements_when_side_list_is_shorter() {
 
         assert_eq!(
             ShortDisplayRenderer::new().render_node_range(
-                &stores,
+                stores,
                 tex_state::node_view::NodeCursor::owned(&nodes),
                 0..nodes.len(),
             ),
-            format!(
-                "{} B-BBBM",
-                crate::node_dump::font_identifier(&stores, font)
-            )
+            format!("{} B-BBBM", crate::node_dump::font_identifier(stores, font))
         );
     });
 }
@@ -266,11 +255,11 @@ fn line_trace_projection_renders_detached_replacement_content() {
 
         assert_eq!(
             ShortDisplayRenderer::new().render_list_with_layout(
-                &stores,
+                stores,
                 list,
                 DiagnosticListLayout::DetachedProjection,
             ),
-            format!("{} B-BBB", crate::node_dump::font_identifier(&stores, font))
+            format!("{} B-BBB", crate::node_dump::font_identifier(stores, font))
         );
     });
 }
@@ -308,10 +297,10 @@ fn frozen_line_diagnostic_renders_both_disc_branches_then_skips_replacement() {
         let list = stores.publish_page_nodes(nodes);
 
         assert_eq!(
-            ShortDisplayRenderer::new().render_list(&stores, list),
+            ShortDisplayRenderer::new().render_list(stores, list),
             format!(
                 "{} BB-B-BBB",
-                crate::node_dump::font_identifier(&stores, font)
+                crate::node_dump::font_identifier(stores, font)
             )
         );
     });
@@ -380,7 +369,7 @@ fn short_display_maps_all_node_classes() {
         ];
 
         assert_eq!(
-            ShortDisplayRenderer::new().render_nodes(&stores, &nodes),
+            ShortDisplayRenderer::new().render_nodes(stores, &nodes),
             "[]| []$[][]"
         );
     });
@@ -400,7 +389,7 @@ fn etex_direction_nodes_follow_short_display_subtypes_without_mutation() {
         ];
 
         assert_eq!(
-            ShortDisplayRenderer::new().render_nodes(&stores, &nodes),
+            ShortDisplayRenderer::new().render_nodes(stores, &nodes),
             "$$[][][][]"
         );
         assert_eq!(
@@ -423,17 +412,17 @@ fn short_display_renderer_retains_font_across_fragments_until_reset() {
             ch: 'A',
             origin: tex_state::token::OriginId::UNKNOWN,
         }];
-        let identifier = crate::node_dump::font_identifier(&stores, font);
+        let identifier = crate::node_dump::font_identifier(stores, font);
         let mut renderer = ShortDisplayRenderer::new();
 
         assert_eq!(
-            renderer.render_nodes(&stores, &fragment),
+            renderer.render_nodes(stores, &fragment),
             format!("{identifier} A")
         );
-        assert_eq!(renderer.render_nodes(&stores, &fragment), "A");
+        assert_eq!(renderer.render_nodes(stores, &fragment), "A");
         renderer.reset();
         assert_eq!(
-            renderer.render_nodes(&stores, &fragment),
+            renderer.render_nodes(stores, &fragment),
             format!("{identifier} A")
         );
     });
@@ -461,11 +450,8 @@ fn short_display_uses_print_ascii_for_eight_bit_character_codes() {
         ];
 
         assert_eq!(
-            ShortDisplayRenderer::new().render_nodes(&stores, &nodes),
-            format!(
-                "{} CA^^82",
-                crate::node_dump::font_identifier(&stores, font)
-            )
+            ShortDisplayRenderer::new().render_nodes(stores, &nodes),
+            format!("{} CA^^82", crate::node_dump::font_identifier(stores, font))
         );
     });
 }
@@ -492,8 +478,8 @@ fn short_display_honors_live_newline_character() {
         }];
 
         assert_eq!(
-            ShortDisplayRenderer::new().render_nodes(&stores, &nodes),
-            format!("{} \n", crate::node_dump::font_identifier(&stores, font))
+            ShortDisplayRenderer::new().render_nodes(stores, &nodes),
+            format!("{} \n", crate::node_dump::font_identifier(stores, font))
         );
 
         stores
@@ -504,8 +490,8 @@ fn short_display_honors_live_newline_character() {
             )
             .expect("parameter");
         assert_eq!(
-            ShortDisplayRenderer::new().render_nodes(&stores, &nodes),
-            format!("{} ^^J", crate::node_dump::font_identifier(&stores, font))
+            ShortDisplayRenderer::new().render_nodes(stores, &nodes),
+            format!("{} ^^J", crate::node_dump::font_identifier(stores, font))
         );
     });
 }
@@ -543,7 +529,7 @@ fn short_display_renders_byte_zero_in_a_font_identifier_through_print() {
                 tex_state::AssignmentScope::Global,
             )
             .expect("parameter");
-        let rendered = ShortDisplayRenderer::new().render_nodes(&stores, &nodes);
+        let rendered = ShortDisplayRenderer::new().render_nodes(stores, &nodes);
         assert_eq!(rendered, "\\bigtr\np -");
         assert!(!rendered.as_bytes().contains(&0));
 
@@ -554,7 +540,7 @@ fn short_display_renders_byte_zero_in_a_font_identifier_through_print() {
                 tex_state::AssignmentScope::Global,
             )
             .expect("parameter");
-        let rendered = ShortDisplayRenderer::new().render_nodes(&stores, &nodes);
+        let rendered = ShortDisplayRenderer::new().render_nodes(stores, &nodes);
         assert_eq!(rendered, "\\bigtr^^@p -");
         assert!(!rendered.as_bytes().contains(&0));
     });

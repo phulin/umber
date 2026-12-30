@@ -195,7 +195,7 @@ fn warmed_parameterless_macro_rows_copy_only_compact_definition_keys() {
                         .is_some_and(|level| level.macro_body().is_some())
                 );
                 assert_eq!(state.scratch.frame_len(), 0);
-                assert!(state.output_open_context(&context).contains("ownerprobe"));
+                assert!(state.output_open_context(context).contains("ownerprobe"));
                 state
                     .retire_exhausted_input(level)
                     .expect("empty macro body retirement");
@@ -243,16 +243,16 @@ fn nested_group_payloads_restore_exact_save_order() {
         command
             .begin_group(state, tex_state::GroupKind::Simple, 1)
             .expect("outer group");
-        command.save_aftergroup(&state, word('a')).expect("outer a");
-        command.save_aftergroup(&state, word('b')).expect("outer b");
+        command.save_aftergroup(state, word('a')).expect("outer a");
+        command.save_aftergroup(state, word('b')).expect("outer b");
         let outer_projection = command.aftergroup_save_stack_projection();
         assert_eq!(outer_projection.0, 2);
         assert!(outer_projection.1.is_some());
         command
             .begin_group(state, tex_state::GroupKind::Math, 2)
             .expect("inner group");
-        command.save_aftergroup(&state, word('c')).expect("inner c");
-        command.save_aftergroup(&state, word('d')).expect("inner d");
+        command.save_aftergroup(state, word('c')).expect("inner c");
+        command.save_aftergroup(state, word('d')).expect("inner d");
         let nested_projection = command.aftergroup_save_stack_projection();
         assert_eq!(nested_projection.0, 4);
         assert!(nested_projection.1 > outer_projection.1);
@@ -289,7 +289,7 @@ fn stale_state_group_rejection_precedes_payload_mutation() {
             .expect("bypass creates stale state");
 
         assert_eq!(
-            command.set_afterassignment(&state, word('x')),
+            command.set_afterassignment(state, word('x')),
             Err(CommandGroupError::StaleGroupState)
         );
         assert!(!command.has_afterassignment());

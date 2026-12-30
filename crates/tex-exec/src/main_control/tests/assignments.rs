@@ -2470,13 +2470,7 @@ fn math_group_collapses_only_one_undecorated_ord_nucleus() {
                     nucleus.clone(),
                 ))],
             );
-            assert_eq!(
-                collapse_singleton_math_group(
-                    &stores,
-                    list,
-                ),
-                nucleus
-            );
+            assert_eq!(collapse_singleton_math_group(stores, list,), nucleus);
         }
 
         let scripted = crate::test_harness::publish_page_nodes(
@@ -2510,10 +2504,7 @@ fn math_group_collapses_only_one_undecorated_ord_nucleus() {
         );
         for list in [scripted, non_ord, multiple] {
             assert_eq!(
-                collapse_singleton_math_group(
-                    &stores,
-                    list.clone(),
-                ),
+                collapse_singleton_math_group(stores, list.clone(),),
                 MathField::SubMlist(list)
             );
         }

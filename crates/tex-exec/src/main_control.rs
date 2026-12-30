@@ -8,17 +8,15 @@ use std::path::PathBuf;
 use tex_command::{
     AlignmentCellDelimiter, AlignmentCellOpening, AlignmentIdentity, AlignmentRequest,
     AlignmentRequestResult, CommandError, CommandHostCapabilities, CommandProcessor,
-    CommandProfile, CommandState, FatalError, FontLoadRequest, FontResource,
-    GeneratedFontKind, HyphenationDataKind, ImmediateExtension, MathDelimiterBoundary,
-    MathDelimiterBoundaryKind, MathFieldBody, MathLimitKind, MathRequest, MathScriptKind,
-    MathStyleKind, MathTextFieldKind, PdfImageRequest, PdfImageResource,
-    PreparedAlignmentCellTemplates, RegisteredSourceKind, ResourceFulfillment,
-    ResourceInstallOutcome, ResourceNeed, ResourceProvider, RestrictedIntegerClass, ScannedAccent,
-    ScannedAccentBase, ScannedBoxConstruction, ScannedBoxKind, ScannedBoxShift,
-    ScannedBoxShiftPayload, ScannedDiscretionaryOpening, ScannedDisplayDiagnostic,
-    ScannedInsertConstruction, ScannedLeaderPayload,
-    ScannedMathMuMaterial, ScannedPackingSpec, ScannedSetBoxPath,
-    SourceRegistration, SourceRegistrationError,
+    CommandProfile, CommandState, FatalError, FontLoadRequest, FontResource, GeneratedFontKind,
+    HyphenationDataKind, ImmediateExtension, MathDelimiterBoundary, MathDelimiterBoundaryKind,
+    MathFieldBody, MathLimitKind, MathRequest, MathScriptKind, MathStyleKind, MathTextFieldKind,
+    PdfImageRequest, PdfImageResource, PreparedAlignmentCellTemplates, RegisteredSourceKind,
+    ResourceFulfillment, ResourceInstallOutcome, ResourceNeed, ResourceProvider,
+    RestrictedIntegerClass, ScannedAccent, ScannedAccentBase, ScannedBoxConstruction,
+    ScannedBoxKind, ScannedBoxShift, ScannedBoxShiftPayload, ScannedDiscretionaryOpening,
+    ScannedInsertConstruction, ScannedLeaderPayload, ScannedMathMuMaterial, ScannedPackingSpec,
+    ScannedSetBoxPath, SourceRegistration, SourceRegistrationError,
 };
 use tex_command::{
     CommandObservation, CommandObserver, EffectRecord, GeometryRecord, MutationRecord,
@@ -38,13 +36,15 @@ use tex_state::math::{
 };
 use tex_state::meaning::{Meaning, MeaningFlags, ResolvedMeaning, UnexpandablePrimitive};
 use tex_state::node::{DiscKind, GlueKind, KernKind, LeaderPayload, Node, Whatsit};
-use tex_state::page::{PageDimension, PageFireUp, PageInteger};
+use tex_state::page::PageFireUp;
+#[cfg(test)]
+use tex_state::page::{PageDimension, PageInteger};
 use tex_state::scaled::Scaled;
 use tex_state::token::{Catcode, Token};
 use tex_state::token::{OriginId, TracedTokenWord};
 use tex_state::{
-    GroupKind, InputReadState, ParagraphShapeLine, PenaltyArrayKind, PrintSink,
-    StreamSlot, Universe,
+    GroupKind, InputReadState, ParagraphShapeLine, PenaltyArrayKind, PrintSink, StreamSlot,
+    Universe,
 };
 use tex_typeset::PackSpec;
 
@@ -62,43 +62,29 @@ use crate::mode::{AlignColumn, AlignState, AlignmentKind, AlignmentPackSpec};
 use crate::vertical::is_outer_vertical;
 use crate::{ExecError, Mode, ModeNest};
 
-/// Writes a completed cold leaf at its final caller-owned destination.
-macro_rules! write_cold_scan {
-    ($cold:expr, $operation:expr $(,)?) => {{
-        assert!($cold.is_none(), "one operation frame owns one cold leaf");
-        *$cold = Some($operation);
-    }};
-}
-
-/// Completes one cold scan by constructing its semantic leaf directly in the
-/// caller-owned slot. The scanner returns only success/failure control; the
-/// large operation value never crosses a helper return ABI.
-macro_rules! complete_cold_scan {
-    ($cold:expr, $operation:expr $(,)?) => {{
-        write_cold_scan!($cold, $operation);
-        Ok(())
-    }};
-}
-
+mod alignment;
 mod code_table;
-mod cold;
 mod delivery;
 mod discretionary;
 mod exec_alignment;
 mod exec_assignments;
 mod exec_boxes;
+mod exec_commands;
 mod exec_pdf;
 mod executor_facts;
+mod pdf;
 mod resources;
 mod root_source;
 mod settlement;
+mod support;
 
+use alignment::*;
 use code_table::recover_code_table_value;
-
-use cold::*;
 use delivery::*;
 use executor_facts::ExecutorHostFacts;
+use pdf::*;
 use settlement::*;
+use support::*;
 
 fn font_metrics(resource: &FontResource) -> Option<&tex_state::FileContent> {
     match resource {
@@ -1106,10 +1092,7 @@ impl MainControl {
             && !self.resource_replay_required
             && self.pending_first_recoverable_diagnostic.is_none()
             && !self.boxes.output_routine_active
-            && !PendingPageOutputFacts::capture(
-                &stores,
-            )
-            .is_pending()
+            && !PendingPageOutputFacts::capture(stores).is_pending()
     }
 
     /// TeX82 §§81, 93's fatal `jump_out` discards active procedure frames.
@@ -1763,8 +1746,7 @@ impl MainControl {
         dvi: Option<crate::DviJobOutput>,
         pdf: Option<&mut crate::PdfJobFinalizationReport>,
     ) {
-        let mut usage = stores
-            .detach_engine_usage_statistics();
+        let mut usage = stores.detach_engine_usage_statistics();
         let command_usage = self.command.stack_usage();
         usage.input_stack = command_usage.input_stack;
         usage.nest_stack = self.modes.maximum_saved_depth();
@@ -1823,8 +1805,7 @@ impl MainControl {
         stores
             .world_mut()
             .begin_terminal_publication(tex_state::TerminalPublicationPhase::Notices);
-        let group_depth = stores
-            .execution_group_depth();
+        let group_depth = stores.execution_group_depth();
         crate::job::report_unclosed_groups(stores, group_depth);
         report_incomplete_conditions(stores, incomplete_conditions);
         crate::job::print_history_note(stores);
@@ -1935,33 +1916,6 @@ impl MainControl {
         processor
             .back_input_aftergroup_tokens(tokens)
             .map_err(command_error)
-    }
-
-    /// Takes TeX82 §1030's parking decision for the step just scanned, and
-    /// clears the outgoing parking so nested episodes run from `big_switch`.
-    ///
-    /// Every step driver takes this before applying its step and settles it
-    /// through [`MainControlParking::post_apply`] before the direct command
-    /// admission closes. The rule is stated here once: three drivers
-    /// used to spell it out inline, and a rule spelled three times is a rule
-    /// two of them can be missing.
-    fn suspend_main_control_parking(&mut self, scanned: &ColdOperation) -> MainControlParking {
-        let parking = MainControlParking {
-            character: match scanned {
-                ColdOperation::Character {
-                    ch,
-                    cat: Catcode::Letter | Catcode::Other,
-                    ..
-                } => Some(*ch),
-                ColdOperation::CharacterCode { value, .. } => {
-                    u32::try_from(*value).ok().and_then(char::from_u32)
-                }
-                _ => None,
-            },
-            resumes_interrupted_fetch: false,
-        };
-        self.main_loop_active = false;
-        parking
     }
 
     /// Returns the command site retained for the most recent resource need.
@@ -2102,7 +2056,7 @@ impl MainControl {
             | AlignmentRequest::Finish(identity) => identity,
         };
         self.command
-            .apply_alignment_request(&stores, request)
+            .apply_alignment_request(stores, request)
             .map(|_| ())
             .map_err(|_| ExecError::MissingToken {
                 context: "alignment lifecycle",
@@ -2113,10 +2067,7 @@ impl MainControl {
             self.active_alignment = None;
             if let Some(outer) = self.boxes.suspended_alignments.pop() {
                 self.command
-                    .apply_alignment_request(
-                        &stores,
-                        AlignmentRequest::Resume(outer.identity),
-                    )
+                    .apply_alignment_request(stores, AlignmentRequest::Resume(outer.identity))
                     .map_err(|_| ExecError::MissingToken {
                         context: "nested alignment resumption",
                     })?;
@@ -2247,10 +2198,8 @@ impl MainControl {
                 }
                 let error = if freeze_origin {
                     let context = &mut *stores;
-                    error.freeze_diagnostic_origin(
-                        context,
-                        self.command.diagnostic_input_context(8),
-                    )
+                    error
+                        .freeze_diagnostic_origin(context, self.command.diagnostic_input_context(8))
                 } else {
                     error
                 };
@@ -2393,28 +2342,26 @@ impl MainControl {
                     .expect("forced direct step return produces progress"));
             }
 
-            let fetched = match self.fetch_next_step(
-                stores,
-                &mut diagnostic_effects,
-                &mut resource_provider,
-            ) {
-                Ok(fetched) => fetched,
-                Err(error) => {
-                    if execution_error_is_fuel(&error) {
-                        self.episode_telemetry
-                            .record_semantic_barrier(crate::SemanticEpisodeBarrier::Fuel);
+            let fetched =
+                match self.fetch_next_step(stores, &mut diagnostic_effects, &mut resource_provider)
+                {
+                    Ok(fetched) => fetched,
+                    Err(error) => {
+                        if execution_error_is_fuel(&error) {
+                            self.episode_telemetry
+                                .record_semantic_barrier(crate::SemanticEpisodeBarrier::Fuel);
+                        }
+                        return self.finish_preparation_failure(
+                            stores,
+                            mark,
+                            error,
+                            &mut diagnostic_effects,
+                            false,
+                            false,
+                            true,
+                        );
                     }
-                    return self.finish_preparation_failure(
-                        stores,
-                        mark,
-                        error,
-                        &mut diagnostic_effects,
-                        false,
-                        false,
-                        true,
-                    );
-                }
-            };
+                };
             let barrier = match &fetched {
                 FetchedStep::Command { command, .. } => {
                     canonical_command_barrier(command.meaning())
@@ -2870,10 +2817,8 @@ impl MainControl {
                     .rollback_journal(mode_mark)
                     .expect("diagnostic assignment owns the mode mark");
                 self.discard_direct_operation(stores, operation_mark);
-                Err(error.freeze_diagnostic_origin(
-                    stores,
-                    self.command.diagnostic_input_context(8),
-                ))
+                Err(error
+                    .freeze_diagnostic_origin(stores, self.command.diagnostic_input_context(8)))
             }
         }
     }
@@ -3078,7 +3023,7 @@ impl MainControl {
                     break;
                 };
                 let error_context = crate::diagnostics::ExecutionDiagnosticContext::source_free(
-                    self.command.output_open_context(&context),
+                    self.command.output_open_context(context),
                 );
                 let mut geometry =
                     pack_geometry_sink(&self.command, &mut self.operation_observations);
@@ -3184,9 +3129,7 @@ impl MainControl {
         // kind, is what identifies this group's own closing brace: a nested
         // subformula opens another `math_group`, and any brace group inside
         // the body opens a `simple_group`.
-        let enclosing_depth = stores
-            .group_frames()
-            .len();
+        let enclosing_depth = stores.group_frames().len();
         enter_group(
             stores,
             &mut self.command,
@@ -3210,11 +3153,7 @@ impl MainControl {
             .world_mut()
             .publish_diagnostic_effects_preserving(diagnostic_effects);
         self.main_loop_active = false;
-        while stores
-            .group_frames()
-            .len()
-            > enclosing_depth
-        {
+        while stores.group_frames().len() > enclosing_depth {
             let step =
                 self.execute_nested_operation(stores, None, diagnostic_effects, resource_provider)?;
             // `execute_live_math_choice_group` fuses the body into its opener's
@@ -3250,7 +3189,7 @@ impl MainControl {
             // The `\right.` applied below is exactly the closer §1065 selects
             // for `math_left_group`, so the report is §1064's `off_save`.
             let command_context = &mut *stores;
-            let context = self.command.output_open_context(&command_context);
+            let context = self.command.output_open_context(command_context);
             report_escaped_error(
                 command_context,
                 diagnostic_effects,
@@ -3320,14 +3259,9 @@ impl MainControl {
     ) -> Result<(), ExecError> {
         let field = match field.body {
             MathFieldBody::Missing => MathField::Empty,
-            MathFieldBody::Character(code) => MathField::MathChar(
-                math_char(
-                    &stores,
-                    u32::from(code),
-                    field.provenance.primary,
-                )?
-                .1,
-            ),
+            MathFieldBody::Character(code) => {
+                MathField::MathChar(math_char(stores, u32::from(code), field.provenance.primary)?.1)
+            }
             MathFieldBody::OpenGroup => {
                 // TeX82 §1153 returns to `main_control` immediately after
                 // `push_math(math_group)`. The field body is not an inner
@@ -3352,12 +3286,7 @@ impl MainControl {
                 return Ok(());
             }
         };
-        fill_math_field_target(
-            &mut self.modes,
-            stores,
-            target,
-            field,
-        );
+        fill_math_field_target(&mut self.modes, stores, target, field);
         Ok(())
     }
 
@@ -3394,7 +3323,7 @@ impl MainControl {
                 // that exact parent-list position before entering the live
                 // group, then fill it after the scan completes.
                 let context = &mut *stores;
-                let node_index = self.modes.current_list().nodes(&context).len();
+                let node_index = self.modes.current_list().nodes(context).len();
                 self.modes.current_list_mutation().push(
                     context,
                     Node::MathNoad(MathNoad::new(noad_kind_for_text(kind), MathField::Empty)),
@@ -3428,17 +3357,11 @@ impl MainControl {
                 )?;
             }
             MathRequest::Limits(kind) => {
-                if !apply_limits(
-                    self.modes.current_list_mutation(),
-                    stores,
-                    kind,
-                ) {
+                if !apply_limits(self.modes.current_list_mutation(), stores, kind) {
                     // §1159 falls through to the error only when the tail is
                     // not an `op_noad`; the switch is dropped and the job
                     // continues.
-                    let context = self
-                        .command
-                        .output_open_context(&stores);
+                    let context = self.command.output_open_context(stores);
                     let mut report = stores.print_err("Limit controls must follow a math operator");
                     report.help(&["I'm ignoring this misplaced \\limits or \\nolimits command."]);
                     report.context(context);
@@ -3447,9 +3370,7 @@ impl MainControl {
             }
             MathRequest::Fraction(fraction) => {
                 if !start_fraction(self.modes.current_list_mutation(), stores, fraction) {
-                    let context = self
-                        .command
-                        .output_open_context(&stores);
+                    let context = self.command.output_open_context(stores);
                     let mut report = stores.print_err("Ambiguous; you need another { and }");
                     report.help(&[
                         "I'm ignoring this fraction specification, since I don't",
@@ -3529,7 +3450,7 @@ impl MainControl {
             }
             MathRequest::Radical(delimiter) => {
                 let context = &mut *stores;
-                let node_index = self.modes.current_list().nodes(&context).len();
+                let node_index = self.modes.current_list().nodes(context).len();
                 self.modes.current_list_mutation().push(
                     context,
                     Node::MathNoad(MathNoad::new(
@@ -3559,9 +3480,7 @@ impl MainControl {
                     // §436's `scan_fifteen_bit_int`. In particular, §82's
                     // context must still own an exhausted token-list level
                     // whose last command was the text `\accent`.
-                    let context = self
-                        .command
-                        .output_open_context(&stores);
+                    let context = self.command.output_open_context(stores);
                     let mut report =
                         stores.print_err("Please use \\mathaccent for accents in math mode");
                     report.help(&[
@@ -3573,14 +3492,10 @@ impl MainControl {
                     self.apply_error_stop_transition(stores, diagnostic_effects)?;
                     self.command_scan_math_character(stores, diagnostic_effects, resource_provider)?
                 };
-                let accent = math_char(
-                    &stores,
-                    u32::from(accent.code),
-                    accent.provenance.primary,
-                )?
-                .1;
+                let accent =
+                    math_char(stores, u32::from(accent.code), accent.provenance.primary)?.1;
                 let context = &mut *stores;
-                let node_index = self.modes.current_list().nodes(&context).len();
+                let node_index = self.modes.current_list().nodes(context).len();
                 self.modes.current_list_mutation().push(
                     context,
                     Node::MathNoad(MathNoad::new(NoadKind::Accent { accent }, MathField::Empty)),
@@ -3638,7 +3553,7 @@ impl MainControl {
                             .known_control_sequence(primitive)
                             .expect("equation-number primitives are installed"),
                     );
-                    let context = self.command.output_open_context(&command_context);
+                    let context = self.command.output_open_context(command_context);
                     crate::diagnostics::report_illegal_case_with_context(
                         command_context,
                         diagnostic_effects,
@@ -3673,7 +3588,7 @@ impl MainControl {
                     self.active_math_shifts.push(shift);
                     self.modes
                         .current_list_mutation()
-                        .set_display_eq_no(&context, crate::mode::DisplayEqNo { side, display });
+                        .set_display_eq_no(context, crate::mode::DisplayEqNo { side, display });
                 }
             }
             MathRequest::Family(_) => {}
@@ -3700,9 +3615,7 @@ impl MainControl {
         // §1207 calls back_error before resume_after_display. The backup
         // level must already be live when §82 renders context, and ordinary
         // main control must retry the command in the resumed paragraph.
-        let context = self
-            .command
-            .output_open_context(&stores);
+        let context = self.command.output_open_context(stores);
         crate::error_report::report_error(
             stores,
             diagnostic_effects,
@@ -3750,11 +3663,7 @@ impl MainControl {
                     self.enter_display(stores, diagnostic_effects)?;
                 } else {
                     self.enter_math_level(false, stores, diagnostic_effects)?;
-                    schedule_everymath(
-                        &mut self.command,
-                        stores,
-                        false,
-                    );
+                    schedule_everymath(&mut self.command, stores, false);
                 }
             }
             Mode::Math => {
@@ -3835,9 +3744,7 @@ impl MainControl {
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
-        let math_font_context = self
-            .command
-            .output_open_context(&stores);
+        let math_font_context = self.command.output_open_context(stores);
         let rejected = crate::math::reject_invalid_math_fonts_at_outer_barrier(
             stores,
             diagnostic_effects,
@@ -3962,7 +3869,7 @@ impl MainControl {
                     .unwrap_or(i32::MAX),
                 0,
                 false,
-                self.command.output_open_context(&context),
+                self.command.output_open_context(context),
             );
             let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             let paragraph = crate::paragraph_end::interrupt_paragraph_for_display(
@@ -3973,18 +3880,19 @@ impl MainControl {
                 self.fuel.fuel_mut(),
                 error_context,
             )?;
-            let dimensions = crate::paragraph_end::display_line_dimensions(&self.modes, &context);
+            let dimensions = crate::paragraph_end::display_line_dimensions(&self.modes, context);
             let pre_display_size = paragraph
                 .last_line
                 .as_ref()
                 .map_or(Scaled::from_raw(-Scaled::MAX_DIMEN.raw()), |line| {
-                    crate::math::display::pre_display_size(&context, line)
+                    crate::math::display::pre_display_size(context, line)
                 });
             let extended = context.int_param(IntParam::ETEX_EXTENDED_MODE) > 0;
             let prototype = if extended {
-                paragraph.last_line.as_ref().map(|line| {
-                    crate::math::display::display_line_prototype(context, line.clone())
-                })
+                paragraph
+                    .last_line
+                    .as_ref()
+                    .map(|line| crate::math::display::display_line_prototype(context, line.clone()))
             } else {
                 None
             };
@@ -4021,8 +3929,8 @@ impl MainControl {
         }
         schedule_everymath(&mut self.command, context, true);
         self.modes.current_list_mutation().set_display_interrupt(
-            &context,
-            crate::mode::DisplayInterrupt::new(&context, paragraph.active_directions, prototype),
+            context,
+            crate::mode::DisplayInterrupt::new(context, paragraph.active_directions, prototype),
         );
         Ok(())
     }
@@ -4033,9 +3941,7 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<(), ExecError> {
         let mut content = take_finished_math_list(&mut self.modes, stores)?;
-        let diagnostic_text = self
-            .command
-            .output_open_context(&stores);
+        let diagnostic_text = self.command.output_open_context(stores);
         let conversion_error_context =
             crate::math::MathConversionErrorContext::new(diagnostic_text.clone());
         if crate::math::reject_invalid_math_fonts_at_outer_barrier(
@@ -4118,7 +4024,7 @@ impl MainControl {
         ExecError,
     > {
         let context = &mut *stores;
-        let diagnostic_text = self.command.output_open_context(&context);
+        let diagnostic_text = self.command.output_open_context(context);
         let conversion_error_context =
             crate::math::MathConversionErrorContext::new(diagnostic_text.clone());
         let diagnostic_context = crate::diagnostics::ExecutionDiagnosticContext::new(
@@ -4224,9 +4130,7 @@ impl MainControl {
         display_level: Option<crate::mode::ModeLevelSummary>,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<(), ExecError> {
-        let diagnostic_text = self
-            .command
-            .output_open_context(&stores);
+        let diagnostic_text = self.command.output_open_context(stores);
         let conversion_error_context =
             crate::math::MathConversionErrorContext::new(diagnostic_text.clone());
         // TeX82 §§1195--1196 converts and packs the display while the
@@ -4345,21 +4249,20 @@ impl MainControl {
         // `pack_begin_line`.
         let (language, left, right) = {
             let context = &*stores;
-            crate::box_runtime::hmode::current_hyphen_context(&context)
+            crate::box_runtime::hmode::current_hyphen_context(context)
         };
         self.modes
             .current_list_mutation()
             .begin_paragraph_hyphen_context(language, left, right);
         self.modes.current_list_mutation().set_space_factor(1000);
-        self.modes.current_list_mutation().append(
-            stores,
-            directions.into_iter().map(Node::Direction),
-        );
+        self.modes
+            .current_list_mutation()
+            .append(stores, directions.into_iter().map(Node::Direction));
         if scan_optional_space {
             self.scan_optional_space(stores, diagnostic_effects, resource_provider)?;
         }
         let context = &mut *stores;
-        let error_context = self.command.output_open_context(&context);
+        let error_context = self.command.output_open_context(context);
         crate::math::display::build_page_after_display_resume(
             &self.modes,
             context,
@@ -4538,7 +4441,7 @@ impl MainControl {
                 } else {
                     // etex.ch [48.1192] splits §1192's report by noad type.
                     let command_context = &mut *stores;
-                    let context = self.command.output_open_context(&command_context);
+                    let context = self.command.output_open_context(command_context);
                     report_escaped_error(
                         command_context,
                         diagnostic_effects,
@@ -4555,7 +4458,7 @@ impl MainControl {
                     // TeX82 §1192's `<Try to recover from mismatched \right>`
                     // in its `math_shift_group` arm.
                     let command_context = &mut *stores;
-                    let context = self.command.output_open_context(&command_context);
+                    let context = self.command.output_open_context(command_context);
                     report_escaped_error(
                         command_context,
                         diagnostic_effects,
@@ -4959,8 +4862,8 @@ impl MainControl {
             let outcome = self.execute_pending_leader_glue(command, mode, &mut env)?;
             return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
         }
-        let (command, origin, global, flags, suppress_left_boundary) =
-            match self.prepare_substantive_command(
+        let (command, origin, global, flags, suppress_left_boundary) = match self
+            .prepare_substantive_command(
                 command,
                 &mut cursor,
                 mode,
@@ -4969,62 +4872,58 @@ impl MainControl {
                 diagnostic_effects,
                 resource_provider,
             )? {
-                PreparedCommand::Ready {
-                    command,
-                    origin,
-                    global,
-                    flags,
-                    suppress_left_boundary,
-                } => (command, origin, global, flags, suppress_left_boundary),
-                PreparedCommand::Done(outcome) => {
-                    return self.finish_step_outcome(
-                        outcome,
-                        output_start,
-                        stores,
-                        diagnostic_effects,
-                    );
-                }
-                PreparedCommand::EndOfInput => {
-                    self.main_loop_active = false;
-                    return self.finish_end_of_input(output_start, stores, diagnostic_effects);
-                }
-                PreparedCommand::ReplayCompleted(episode) => {
-                    self.main_loop_active = false;
-                    self.completed_replay_episode = Some(episode);
-                    return self.finish_step_outcome(
-                        StepOutcome::done(),
-                        output_start,
-                        stores,
-                        diagnostic_effects,
-                    );
-                }
-                PreparedCommand::TemplateEntered => {
-                    let _active = self.active_alignment.as_mut().ok_or(
-                        TypedOperationError::Application(ExecError::MissingToken {
+            PreparedCommand::Ready {
+                command,
+                origin,
+                global,
+                flags,
+                suppress_left_boundary,
+            } => (command, origin, global, flags, suppress_left_boundary),
+            PreparedCommand::Done(outcome) => {
+                return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
+            }
+            PreparedCommand::EndOfInput => {
+                self.main_loop_active = false;
+                return self.finish_end_of_input(output_start, stores, diagnostic_effects);
+            }
+            PreparedCommand::ReplayCompleted(episode) => {
+                self.main_loop_active = false;
+                self.completed_replay_episode = Some(episode);
+                return self.finish_step_outcome(
+                    StepOutcome::done(),
+                    output_start,
+                    stores,
+                    diagnostic_effects,
+                );
+            }
+            PreparedCommand::TemplateEntered => {
+                let _active =
+                    self.active_alignment
+                        .as_mut()
+                        .ok_or(TypedOperationError::Application(ExecError::MissingToken {
                             context: "active replay alignment",
-                        }),
-                    )?;
-                    return self.finish_step_outcome(
-                        StepOutcome::preserve_parking(),
-                        output_start,
-                        stores,
-                        diagnostic_effects,
-                    );
-                }
-                PreparedCommand::MissingAlignmentCr => {
-                    self.main_loop_active = false;
-                    self.report_missing_alignment_cr_now(stores, diagnostic_effects)?;
-                    return self.finish_step_outcome(
-                        StepOutcome::done(),
-                        output_start,
-                        stores,
-                        diagnostic_effects,
-                    );
-                }
-            };
+                        }))?;
+                return self.finish_step_outcome(
+                    StepOutcome::preserve_parking(),
+                    output_start,
+                    stores,
+                    diagnostic_effects,
+                );
+            }
+            PreparedCommand::MissingAlignmentCr => {
+                self.main_loop_active = false;
+                self.report_missing_alignment_cr_now(stores, diagnostic_effects)?;
+                return self.finish_step_outcome(
+                    StepOutcome::done(),
+                    output_start,
+                    stores,
+                    diagnostic_effects,
+                );
+            }
+        };
 
+        self.main_loop_active = false;
         if Self::is_pdf_or_whatsit_command(command.meaning()) {
-            self.main_loop_active = false;
             let outcome = self.execute_pdf_or_whatsit_command(
                 command,
                 &mut cursor,
@@ -5036,15 +4935,15 @@ impl MainControl {
             )?;
             return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
         }
-        if Self::is_assignment_command(command.meaning()) {
-            self.main_loop_active = false;
-            let mut env = StepEnv {
-                stores,
-                diagnostic_effects,
-                resource_provider,
-                cursor,
-            };
-            let outcome = self.execute_assignment_command(
+        let innermost_group = stores.innermost_group_kind();
+        let mut env = StepEnv {
+            stores,
+            diagnostic_effects,
+            resource_provider,
+            cursor,
+        };
+        let outcome = if Self::is_assignment_command(command.meaning()) {
+            self.execute_assignment_command(
                 command,
                 &mut env,
                 origin,
@@ -5052,139 +4951,64 @@ impl MainControl {
                 flags,
                 mode,
                 set_box_allowed,
-            )?;
-            return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
-        }
-        if matches!(mode, Mode::Vertical | Mode::InternalVertical)
-            && starts_paragraph_in_vertical_mode(command.meaning())
-        {
-            self.main_loop_active = false;
-            let mut env = StepEnv {
-                stores,
-                diagnostic_effects,
-                resource_provider,
-                cursor,
-            };
-            self.scan_consuming(&mut env, command, origin, |p, cmd| {
-                p.back_input(cmd).map_err(command_error)
-            })?;
-            start_paragraph(
-                &mut self.command,
-                &mut self.modes,
-                env.stores,
-                env.diagnostic_effects,
-                true,
-            )
-            .map_err(TypedOperationError::Application)?;
-            return self.finish_step_outcome(
-                StepOutcome::done(),
-                output_start,
-                stores,
-                diagnostic_effects,
-            );
-        }
-        let innermost_group = stores.innermost_group_kind();
-        if Self::is_box_or_rule_command(command.meaning(), mode) {
-            self.main_loop_active = false;
-            let mut env = StepEnv {
-                stores,
-                diagnostic_effects,
-                resource_provider,
-                cursor,
-            };
-            let outcome =
-                self.execute_box_or_rule_command(command, &mut env, origin, mode, innermost_group)?;
-            return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
-        }
-        if Self::is_alignment_command(command.meaning()) {
-            self.main_loop_active = false;
-            let mut env = StepEnv {
-                stores,
-                diagnostic_effects,
-                resource_provider,
-                cursor,
-            };
-            let outcome =
-                self.execute_alignment_command(command, &mut env, origin, mode, innermost_group)?;
-            return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
-        }
-
-        let job_is_all_over = crate::page_output::job_is_all_over(stores);
-        let mut cold: ColdOperationSlot = None;
-        let mut diagnostics = Vec::new();
-        let scanned = {
-            let mut host_facts = ExecutorHostFacts {
-                modes: &self.modes,
-                pdf_ignore_depth: self.pdf_ignore_depth,
-                telemetry: &mut self.episode_telemetry,
-            };
-            let mut processor = open_processor_with_provider(
-                &mut self.command,
-                self.fuel.fuel_mut(),
-                &mut self.capabilities,
-                &mut host_facts,
-                resource_provider.as_deref_mut(),
-                &mut self.declined_resource_attempt,
-                &mut self.operation_observations,
-                diagnostic_effects,
-                stores,
-            );
-            processor.set_output_routine_active(self.boxes.output_routine_active);
-            if let Some(delivery_cursor) = cursor {
-                processor.resume_delivery_cursor(delivery_cursor);
-            }
-            processor.resume_current_command(&command);
-            let mut frame = ScannedCommand::new(command);
-            let result = scan_command(
-                &mut processor,
-                &mut frame,
-                &mut cold,
-                global,
-                flags,
-                mode,
-                &self.boxes,
-                innermost_group,
-                job_is_all_over,
-                display_eq_no,
-                set_box_allowed,
-                &mut self.shown_mode,
-            )
-            .map_err(|error| error.capture_command_origin(origin));
-            if result.is_ok()
-                && suppress_left_boundary
-                && let Some(
-                    ColdOperation::Character {
-                        suppress_left_boundary,
-                        ..
+            )?
+        } else {
+            match self.try_execute_math_early_command(command, origin, mode, &mut env)? {
+                Ok(outcome) => outcome,
+                Err(command) => match self.try_execute_brace_command(
+                    command,
+                    origin,
+                    mode,
+                    innermost_group,
+                    &mut env,
+                )? {
+                    Ok(outcome) => outcome,
+                    Err(command)
+                        if matches!(mode, Mode::Vertical | Mode::InternalVertical)
+                            && starts_paragraph_in_vertical_mode(command.meaning()) =>
+                    {
+                        self.scan_consuming(&mut env, command, origin, |p, cmd| {
+                            p.back_input(cmd).map_err(command_error)
+                        })?;
+                        start_paragraph(
+                            &mut self.command,
+                            &mut self.modes,
+                            env.stores,
+                            env.diagnostic_effects,
+                            true,
+                        )
+                        .map_err(TypedOperationError::Application)?;
+                        StepOutcome::done()
                     }
-                    | ColdOperation::CharacterCode {
+                    Err(command) if Self::is_box_or_rule_command(command.meaning(), mode) => self
+                        .execute_box_or_rule_command(
+                        command,
+                        &mut env,
+                        origin,
+                        mode,
+                        innermost_group,
+                    )?,
+                    Err(command) if Self::is_alignment_command(command.meaning()) => self
+                        .execute_alignment_command(
+                            command,
+                            &mut env,
+                            origin,
+                            mode,
+                            innermost_group,
+                        )?,
+                    Err(command) => self.execute_remaining_command(
+                        command,
+                        origin,
+                        mode,
+                        innermost_group,
+                        display_eq_no,
                         suppress_left_boundary,
-                        ..
-                    },
-                ) = cold.as_mut()
-            {
-                *suppress_left_boundary = true;
+                        &mut env,
+                    )?,
+                },
             }
-            diagnostics.extend(
-                processor
-                    .take_semantic_diagnostics()
-                    .into_iter()
-                    .map(PendingDiagnostic::Command),
-            );
-            result
         };
-        self.capture_first_reported_command_error_context(stores);
-        self.capture_first_causal_context(stores, &diagnostics);
-        scanned.map_err(TypedOperationError::Scan)?;
-        report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
-            .map_err(TypedOperationError::Scan)?;
-        self.finish_cold_slot(
-            &mut cold,
-            output_start,
-            stores,
-            diagnostic_effects,
-            resource_provider,
-        )
+        self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5253,242 +5077,238 @@ impl MainControl {
             }
             processor.resume_current_command(&command);
             let mut slot = Some(command);
+            let origin = slot.as_ref().expect("slot holds command").origin();
             let prepared = (|| -> Result<PreparedCommand, ExecError> {
-                let origin = slot.as_ref().expect("slot holds command").origin();
-                let res = (|| -> Result<PreparedCommand, ExecError> {
-                    let mut suppress_left_boundary = false;
+                let mut suppress_left_boundary = false;
+                loop {
+                    let mut prefixed = false;
+                    let (mut global, mut flags) = (false, MeaningFlags::EMPTY);
                     loop {
-                        let mut prefixed = false;
-                        let (mut global, mut flags) = (false, MeaningFlags::EMPTY);
-                        loop {
-                            let current = slot.as_ref().expect("slot holds command");
-                            if prefixed
-                                && !tex_command::exceeds_max_non_prefixed_command(static_meaning(
-                                    current.meaning(),
-                                ))
-                            {
-                                let printed = tex_command::PrintCommand::from_current(current);
-                                let site = processor.capture_diagnostic_site(Some(current));
-                                processor
-                                    .back_input(slot.take().expect("slot holds command"))
-                                    .map_err(command_error)?;
-                                let etex = processor.profile().capabilities().supports_etex();
-                                let site = Some(processor.complete_diagnostic_site(site));
-                                diagnostics.push(PendingDiagnostic::PrefixOnNonPrefixedCommand(
-                                    printed,
-                                    processor.error_context(),
-                                    etex,
-                                    site,
-                                ));
-                                return Ok(PreparedCommand::Done(StepOutcome::done()));
-                            }
-                            match current.meaning() {
-                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                                    UnexpandablePrimitive::Global,
-                                )) => global = true,
-                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                                    UnexpandablePrimitive::Long,
-                                )) => flags = flags | MeaningFlags::LONG,
-                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                                    UnexpandablePrimitive::Outer,
-                                )) => flags = flags | MeaningFlags::OUTER,
-                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                                    UnexpandablePrimitive::Protected,
-                                )) => flags = flags | MeaningFlags::PROTECTED,
-                                _ => break,
-                            }
-                            let mut destination = None;
-                            let next = match next_non_blank_non_relax_x_token_into(
-                                &mut processor,
-                                &mut destination,
-                            ) {
-                                Ok(tex_command::DeliveryStatus::Command) => destination
-                                    .take()
-                                    .expect("command status initializes destination"),
-                                Ok(tex_command::DeliveryStatus::End) => {
-                                    return Err(ExecError::MissingPrefixedCommand);
-                                }
-                                Ok(_) => {
-                                    unreachable!("ordinary expanded delivery returns only commands")
-                                }
-                                Err(error) => return Err(command_error(error)),
-                            };
-                            slot = Some(next);
-                            prefixed = true;
-                        }
-
                         let current = slot.as_ref().expect("slot holds command");
-                        if flags.bits() & (MeaningFlags::LONG | MeaningFlags::OUTER).bits() != 0
-                            && !matches!(
+                        if prefixed
+                            && !tex_command::exceeds_max_non_prefixed_command(static_meaning(
                                 current.meaning(),
-                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                                    UnexpandablePrimitive::Def
-                                        | UnexpandablePrimitive::Edef
-                                        | UnexpandablePrimitive::Gdef
-                                        | UnexpandablePrimitive::Xdef
-                                ))
-                            )
+                            ))
                         {
+                            let printed = tex_command::PrintCommand::from_current(current);
+                            let site = processor.capture_diagnostic_site(Some(current));
+                            processor
+                                .back_input(slot.take().expect("slot holds command"))
+                                .map_err(command_error)?;
                             let etex = processor.profile().capabilities().supports_etex();
-                            let site = Some(processor.current_diagnostic_site(Some(current)));
-                            diagnostics.push(PendingDiagnostic::IrrelevantLongOuterPrefix(
-                                tex_command::PrintCommand::from_current(current),
+                            let site = Some(processor.complete_diagnostic_site(site));
+                            diagnostics.push(PendingDiagnostic::PrefixOnNonPrefixedCommand(
+                                printed,
                                 processor.error_context(),
                                 etex,
                                 site,
                             ));
+                            return Ok(PreparedCommand::Done(StepOutcome::done()));
                         }
+                        match current.meaning() {
+                            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                UnexpandablePrimitive::Global,
+                            )) => global = true,
+                            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                UnexpandablePrimitive::Long,
+                            )) => flags = flags | MeaningFlags::LONG,
+                            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                UnexpandablePrimitive::Outer,
+                            )) => flags = flags | MeaningFlags::OUTER,
+                            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                UnexpandablePrimitive::Protected,
+                            )) => flags = flags | MeaningFlags::PROTECTED,
+                            _ => break,
+                        }
+                        let mut destination = None;
+                        let next = match next_non_blank_non_relax_x_token_into(
+                            &mut processor,
+                            &mut destination,
+                        ) {
+                            Ok(tex_command::DeliveryStatus::Command) => destination
+                                .take()
+                                .expect("command status initializes destination"),
+                            Ok(tex_command::DeliveryStatus::End) => {
+                                return Err(ExecError::MissingPrefixedCommand);
+                            }
+                            Ok(_) => {
+                                unreachable!("ordinary expanded delivery returns only commands")
+                            }
+                            Err(error) => return Err(command_error(error)),
+                        };
+                        slot = Some(next);
+                        prefixed = true;
+                    }
 
-                        if matches!(
+                    let current = slot.as_ref().expect("slot holds command");
+                    if flags.bits() & (MeaningFlags::LONG | MeaningFlags::OUTER).bits() != 0
+                        && !matches!(
                             current.meaning(),
                             ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                                UnexpandablePrimitive::IgnoreSpaces
+                                UnexpandablePrimitive::Def
+                                    | UnexpandablePrimitive::Edef
+                                    | UnexpandablePrimitive::Gdef
+                                    | UnexpandablePrimitive::Xdef
                             ))
-                        ) {
-                            let next = if let Some(alignment) = alignment {
-                                let mut destination = None;
-                                loop {
-                                    match processor
-                                        .get_x_alignment_delivery_into(false, &mut destination)
-                                        .map_err(command_error)?
-                                    {
-                                        tex_command::DeliveryStatus::End => {
-                                            return Ok(PreparedCommand::EndOfInput);
-                                        }
-                                        tex_command::DeliveryStatus::ReplayCompleted(episode) => {
-                                            return Ok(PreparedCommand::ReplayCompleted(episode));
-                                        }
-                                        tex_command::DeliveryStatus::AlignmentEndTemplate => {
-                                            let event =
-                                                tex_command::AlignmentDeliveryEvent::EndTemplate(
-                                                    destination
-                                                        .take()
-                                                        .expect("alignment status sets slot"),
-                                                );
-                                            processor
-                                                .begin_alignment_v_template(alignment, event)
-                                                .map_err(command_error)?;
-                                            return Ok(PreparedCommand::TemplateEntered);
-                                        }
-                                        tex_command::DeliveryStatus::AlignmentClosingBrace => {
-                                            let event =
-                                                tex_command::AlignmentDeliveryEvent::ClosingBrace(
-                                                    destination
-                                                        .take()
-                                                        .expect("alignment status sets slot"),
-                                                );
-                                            processor
-                                                .recover_alignment_closing_brace(event)
-                                                .map_err(command_error)?;
-                                            return Ok(PreparedCommand::MissingAlignmentCr);
-                                        }
-                                        tex_command::DeliveryStatus::Command
-                                            if matches!(
+                        )
+                    {
+                        let etex = processor.profile().capabilities().supports_etex();
+                        let site = Some(processor.current_diagnostic_site(Some(current)));
+                        diagnostics.push(PendingDiagnostic::IrrelevantLongOuterPrefix(
+                            tex_command::PrintCommand::from_current(current),
+                            processor.error_context(),
+                            etex,
+                            site,
+                        ));
+                    }
+
+                    if matches!(
+                        current.meaning(),
+                        ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                            UnexpandablePrimitive::IgnoreSpaces
+                        ))
+                    ) {
+                        let next = if let Some(alignment) = alignment {
+                            let mut destination = None;
+                            loop {
+                                match processor
+                                    .get_x_alignment_delivery_into(false, &mut destination)
+                                    .map_err(command_error)?
+                                {
+                                    tex_command::DeliveryStatus::End => {
+                                        return Ok(PreparedCommand::EndOfInput);
+                                    }
+                                    tex_command::DeliveryStatus::ReplayCompleted(episode) => {
+                                        return Ok(PreparedCommand::ReplayCompleted(episode));
+                                    }
+                                    tex_command::DeliveryStatus::AlignmentEndTemplate => {
+                                        let event =
+                                            tex_command::AlignmentDeliveryEvent::EndTemplate(
                                                 destination
-                                                    .as_ref()
-                                                    .expect("command status sets slot")
-                                                    .meaning(),
-                                                ResolvedMeaning::Static(Meaning::CharToken {
-                                                    cat: Catcode::Space,
-                                                    ..
-                                                })
-                                            ) =>
-                                        {
-                                            destination = None;
-                                        }
-                                        tex_command::DeliveryStatus::Command => {
-                                            break destination
-                                                .take()
-                                                .expect("command status sets slot");
-                                        }
-                                        tex_command::DeliveryStatus::PendingExpanded => {
-                                            unreachable!(
-                                                "alignment delivery commits terminal observations"
+                                                    .take()
+                                                    .expect("alignment status sets slot"),
                                             );
-                                        }
+                                        processor
+                                            .begin_alignment_v_template(alignment, event)
+                                            .map_err(command_error)?;
+                                        return Ok(PreparedCommand::TemplateEntered);
+                                    }
+                                    tex_command::DeliveryStatus::AlignmentClosingBrace => {
+                                        let event =
+                                            tex_command::AlignmentDeliveryEvent::ClosingBrace(
+                                                destination
+                                                    .take()
+                                                    .expect("alignment status sets slot"),
+                                            );
+                                        processor
+                                            .recover_alignment_closing_brace(event)
+                                            .map_err(command_error)?;
+                                        return Ok(PreparedCommand::MissingAlignmentCr);
+                                    }
+                                    tex_command::DeliveryStatus::Command
+                                        if matches!(
+                                            destination
+                                                .as_ref()
+                                                .expect("command status sets slot")
+                                                .meaning(),
+                                            ResolvedMeaning::Static(Meaning::CharToken {
+                                                cat: Catcode::Space,
+                                                ..
+                                            })
+                                        ) =>
+                                    {
+                                        destination = None;
+                                    }
+                                    tex_command::DeliveryStatus::Command => {
+                                        break destination
+                                            .take()
+                                            .expect("command status sets slot");
+                                    }
+                                    tex_command::DeliveryStatus::PendingExpanded => {
+                                        unreachable!(
+                                            "alignment delivery commits terminal observations"
+                                        );
                                     }
                                 }
-                            } else {
-                                let mut destination = None;
-                                if next_non_blank_x_token_into(&mut processor, &mut destination)
-                                    .map_err(command_error)?
-                                    != tex_command::DeliveryStatus::Command
-                                {
-                                    return Ok(PreparedCommand::EndOfInput);
-                                }
-                                destination.take().expect("command status sets slot")
-                            };
-                            slot = Some(next);
-                            report_command_trace(
-                                &mut processor,
-                                mode,
-                                slot.as_ref().expect("slot holds command"),
-                                &mut self.shown_mode,
-                            );
-                            continue;
-                        }
-
-                        if matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal)
-                            && matches!(
-                                current.meaning(),
-                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                                    UnexpandablePrimitive::NoBoundary
-                                ))
-                            )
-                        {
+                            }
+                        } else {
                             let mut destination = None;
-                            if processor
-                                .get_x_token_into(&mut destination)
+                            if next_non_blank_x_token_into(&mut processor, &mut destination)
                                 .map_err(command_error)?
                                 != tex_command::DeliveryStatus::Command
                             {
-                                return Ok(PreparedCommand::Done(StepOutcome::done()));
+                                return Ok(PreparedCommand::EndOfInput);
                             }
-                            let next = destination.take().expect("command status sets slot");
-                            suppress_left_boundary = matches!(
-                                next.meaning(),
-                                ResolvedMeaning::Static(
-                                    Meaning::CharToken {
-                                        cat: Catcode::Letter | Catcode::Other,
-                                        ..
-                                    } | Meaning::CharGiven(_)
-                                        | Meaning::UnexpandablePrimitive(
-                                            UnexpandablePrimitive::Char
-                                        )
-                                )
-                            );
-                            slot = Some(next);
-                            report_command_trace(
-                                &mut processor,
-                                mode,
-                                slot.as_ref().expect("slot holds command"),
-                                &mut self.shown_mode,
-                            );
-                            continue;
-                        }
-
-                        let command = slot.take().expect("slot holds command");
-                        let global = effective_global(
-                            processor.int_param(IntParam::GLOBAL_DEFS),
-                            global
-                                || matches!(
-                                    command.meaning(),
-                                    ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                                        UnexpandablePrimitive::Gdef | UnexpandablePrimitive::Xdef
-                                    ))
-                                ),
+                            destination.take().expect("command status sets slot")
+                        };
+                        slot = Some(next);
+                        report_command_trace(
+                            &mut processor,
+                            mode,
+                            slot.as_ref().expect("slot holds command"),
+                            &mut self.shown_mode,
                         );
-                        return Ok(PreparedCommand::Ready {
-                            command,
-                            origin,
-                            global,
-                            flags,
-                            suppress_left_boundary,
-                        });
+                        continue;
                     }
-                })();
-                res.map_err(|error| error.capture_command_origin(origin))
-            })();
+
+                    if matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal)
+                        && matches!(
+                            current.meaning(),
+                            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                UnexpandablePrimitive::NoBoundary
+                            ))
+                        )
+                    {
+                        let mut destination = None;
+                        if processor
+                            .get_x_token_into(&mut destination)
+                            .map_err(command_error)?
+                            != tex_command::DeliveryStatus::Command
+                        {
+                            return Ok(PreparedCommand::Done(StepOutcome::done()));
+                        }
+                        let next = destination.take().expect("command status sets slot");
+                        suppress_left_boundary = matches!(
+                            next.meaning(),
+                            ResolvedMeaning::Static(
+                                Meaning::CharToken {
+                                    cat: Catcode::Letter | Catcode::Other,
+                                    ..
+                                } | Meaning::CharGiven(_)
+                                    | Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Char)
+                            )
+                        );
+                        slot = Some(next);
+                        report_command_trace(
+                            &mut processor,
+                            mode,
+                            slot.as_ref().expect("slot holds command"),
+                            &mut self.shown_mode,
+                        );
+                        continue;
+                    }
+
+                    let command = slot.take().expect("slot holds command");
+                    let global = effective_global(
+                        processor.int_param(IntParam::GLOBAL_DEFS),
+                        global
+                            || matches!(
+                                command.meaning(),
+                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                    UnexpandablePrimitive::Gdef | UnexpandablePrimitive::Xdef
+                                ))
+                            ),
+                    );
+                    return Ok(PreparedCommand::Ready {
+                        command,
+                        origin,
+                        global,
+                        flags,
+                        suppress_left_boundary,
+                    });
+                }
+            })()
+            .map_err(|error| error.capture_command_origin(origin));
             *cursor = Some(processor.delivery_cursor());
             diagnostics.extend(
                 processor
@@ -5504,105 +5324,6 @@ impl MainControl {
         report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
             .map_err(TypedOperationError::Scan)?;
         Ok(prepared)
-    }
-
-    fn finish_cold_slot(
-        &mut self,
-        cold: &mut ColdOperationSlot,
-        output_start: OperationOutputStart,
-        stores: &mut Universe,
-        diagnostic_effects: &mut DiagnosticEffects,
-        resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Result<ReplayStep, TypedOperationError> {
-        let operation = cold
-            .as_mut()
-            .expect("scanned step owns its operation leaf");
-        let step = self
-            .execute_cold_episode(
-                stores,
-                operation,
-                output_start,
-                diagnostic_effects,
-                resource_provider,
-            )
-            .map_err(TypedOperationError::Application)?;
-        self.apply_error_stop_transition(stores, diagnostic_effects)
-            .map_err(TypedOperationError::Application)?;
-        Ok(step)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn execute_cold_episode(
-        &mut self,
-        stores: &mut Universe,
-        operation: &mut ColdOperation,
-        output_start: OperationOutputStart,
-        diagnostic_effects: &mut DiagnosticEffects,
-        resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Result<ReplayStep, ExecError> {
-        let parking = self.suspend_main_control_parking(operation);
-        if matches!(
-            &*operation,
-            ColdOperation::OffSave(_)
-                | ColdOperation::AlignmentRecovery { .. }
-                | ColdOperation::Message { .. }
-        ) {
-            stores
-                .world_mut()
-                .publish_diagnostic_effects_preserving(diagnostic_effects);
-        }
-        let end = match &*operation {
-            ColdOperation::End {
-                dump,
-                incomplete_conditions,
-            } => Some((*dump, incomplete_conditions.clone())),
-            _ => None,
-        };
-        let mut result = self.apply_cold_operation(
-            operation,
-            stores,
-            diagnostic_effects,
-            resource_provider,
-        );
-        if result.is_ok() {
-            self.publish_named_token_list_pushes(stores, diagnostic_effects);
-        }
-        let post_apply_facts =
-            PostApplyFacts::capture(parking, self.modes.current_mode(), stores);
-        if result.is_ok() && self.initex && end.as_ref().is_some_and(|(dump, _)| *dump) {
-            let receipt = crate::job::FormatDumpReceipt::new(
-                self.capabilities.job_name().to_owned(),
-                stores.int_param(IntParam::YEAR),
-                stores.int_param(IntParam::MONTH),
-                stores.int_param(IntParam::DAY),
-            );
-            stores.make_string_pool_string(&receipt.pool_string());
-            self.dumped_format = Some(receipt);
-        }
-        if let (Ok(ReplayStep::End), Some((dump, incomplete_conditions))) = (&result, end.as_ref())
-        {
-            stores
-                .world_mut()
-                .publish_diagnostic_effects_preserving(diagnostic_effects);
-            self.end_of_job_final_cleanup(stores, *dump, incomplete_conditions.clone());
-        } else if matches!(result, Ok(ReplayStep::EndOfInput))
-            && self.root_completion == RootCompletionPolicy::RequireTeXEnd
-        {
-            result = Ok(self.handle_root_end_of_input(stores));
-        }
-        self.finish_applied_step(
-            result,
-            output_start,
-            StepSettlement {
-                main_loop_active: post_apply_facts.main_loop_active,
-                pending_page_output: post_apply_facts.page_output,
-                fires_afterassignment: false,
-                emit_termination_effect: end.is_some(),
-                extra_observations: Vec::new(),
-            },
-            stores,
-            diagnostic_effects,
-        )
     }
 
     /// Scans TeX's initial terminal filename through the canonical command
@@ -5926,8 +5647,8 @@ pub(crate) fn reserve_script_target(
 ) -> Result<ScriptTarget, ExecError> {
     let context = &mut *stores;
     // `t<>empty`: the tail was eligible but already carries this script.
-    let tail_index = list.nodes(&context).len().checked_sub(1);
-    let (eligible, occupied) = match tail_index.and_then(|index| list.nodes(&context).get(index)) {
+    let tail_index = list.nodes(context).len().checked_sub(1);
+    let (eligible, occupied) = match tail_index.and_then(|index| list.nodes(context).get(index)) {
         Some(tex_state::node_view::NodeView::MathNoad(noad))
             if !matches!(
                 noad.kind,
@@ -5948,7 +5669,7 @@ pub(crate) fn reserve_script_target(
     let node_index = if eligible && !occupied {
         tail_index.expect("eligible tail has an index")
     } else {
-        let index = list.nodes(&context).len();
+        let index = list.nodes(context).len();
         list.push(
             context,
             Node::MathNoad(MathNoad::new(
@@ -6087,7 +5808,7 @@ fn start_fraction(
     let numerator = list.take_nodes();
     let context = &*stores;
     list.set_incomplete_fraction(
-        &context,
+        context,
         crate::mode::IncompleteFraction {
             numerator,
             thickness: match fraction.thickness {
@@ -6184,11 +5905,7 @@ fn take_finished_math_list(
         let mut list = modes.current_list_mutation();
         (list.take_nodes(), list.take_incomplete_fraction())
     };
-    finish_math_list(
-        nodes,
-        incomplete,
-        stores,
-    )
+    finish_math_list(nodes, incomplete, stores)
 }
 
 /// TeX82 §1064's `off_save` help, shared by all four closers §1065 selects.
@@ -6299,7 +6016,7 @@ fn report_unpaired_display_end(
     diagnostic_effects: &mut DiagnosticEffects,
     stores: &mut Universe,
 ) -> Result<(), ExecError> {
-    let context = command.output_open_context(&stores);
+    let context = command.output_open_context(stores);
     crate::error_report::report_error(
         stores,
         diagnostic_effects,
@@ -6318,10 +6035,7 @@ fn left_group_open(modes: &ModeNest, stores: &mut Universe) -> bool {
     // `math_left_group` case as `\right`.  Seeing a leading left noad is not
     // sufficient: a simple group nested inside that left/right group is an
     // invalid context and must take the `Extra \middle` recovery arm.
-    if stores
-        .innermost_group_kind()
-        != Some(GroupKind::MathLeft)
-    {
+    if stores.innermost_group_kind() != Some(GroupKind::MathLeft) {
         return false;
     }
     let starts_left_node = |node: Option<tex_state::node_view::NodeView<'_>>| {
@@ -6334,7 +6048,7 @@ fn left_group_open(modes: &ModeNest, stores: &mut Universe) -> bool {
         )
     };
     let context = &*stores;
-    starts_left_node(modes.current_list().nodes(&context).first())
+    starts_left_node(modes.current_list().nodes(context).first())
         || modes
             .current_list()
             .incomplete_fraction()
@@ -6425,22 +6139,6 @@ enum PreparedCommand {
     ReplayCompleted(tex_command::CommandReplayEpisode),
     TemplateEntered,
     MissingAlignmentCr,
-}
-
-/// The complete copy-small settlement of one admitted semantic apply.
-#[derive(Clone, Copy)]
-struct PostApplyFacts {
-    main_loop_active: Option<bool>,
-    page_output: PendingPageOutputFacts,
-}
-
-impl PostApplyFacts {
-    fn capture(parking: MainControlParking, mode: Mode, context: &Universe) -> Self {
-        Self {
-            main_loop_active: parking.post_apply(mode, context),
-            page_output: PendingPageOutputFacts::capture(context),
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

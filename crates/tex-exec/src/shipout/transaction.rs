@@ -167,10 +167,10 @@ fn report_huge_page_deleted_box(
         return;
     }
     let command = &*stores;
-    let config = crate::node_dump::DumpConfig::read(&command);
+    let config = crate::node_dump::DumpConfig::read(command);
     let dump = match source {
         direct::ShipoutRoot::Page(node) => {
-            crate::node_dump::dump_node_slice(&command, std::slice::from_ref(node), config)
+            crate::node_dump::dump_node_slice(command, std::slice::from_ref(node), config)
         }
     };
     let mut diagnostic = command.begin_diagnostic(diagnostic_effects);
@@ -237,7 +237,7 @@ fn shipout_geometry(
     Some(ShipoutGeometry {
         page_width_sp: i64::from(width.raw()),
         page_height_sp: i64::from(height.raw()) + i64::from(depth.raw()),
-        counts: direct::page_counts(&command),
+        counts: direct::page_counts(command),
     })
 }
 

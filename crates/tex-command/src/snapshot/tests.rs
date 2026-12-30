@@ -740,7 +740,7 @@ fn command_fork_reject_and_accept_preserve_prefix_marks() {
         {
             let state = &*universe;
             command
-                .set_afterassignment(&state, word('x'))
+                .set_afterassignment(state, word('x'))
                 .expect("accepted suffix mutates");
         }
         let later = command
@@ -753,7 +753,7 @@ fn command_fork_reject_and_accept_preserve_prefix_marks() {
         {
             let state = &*universe;
             rejected
-                .set_afterassignment(&state, word('y'))
+                .set_afterassignment(state, word('y'))
                 .expect("candidate suffix mutates");
         }
         drop(rejected);
@@ -769,7 +769,7 @@ fn command_fork_reject_and_accept_preserve_prefix_marks() {
         {
             let state = &*universe;
             accepted
-                .set_afterassignment(&state, word('z'))
+                .set_afterassignment(state, word('z'))
                 .expect("replacement suffix mutates");
         }
         assert_eq!(accepted.timeline.owner, owner);
@@ -872,10 +872,10 @@ fn snapshot_restores_group_and_assignment_payload_roots() {
                 .begin_group(state, tex_state::GroupKind::Simple, 7)
                 .expect("group opens");
             command
-                .save_aftergroup(&state, word('a'))
+                .save_aftergroup(state, word('a'))
                 .expect("aftergroup saved");
             command
-                .set_afterassignment(&state, word('x'))
+                .set_afterassignment(state, word('x'))
                 .expect("afterassignment saved");
         }
         let snapshot = command
@@ -884,10 +884,10 @@ fn snapshot_restores_group_and_assignment_payload_roots() {
         {
             let state = &*universe;
             command
-                .save_aftergroup(&state, word('b'))
+                .save_aftergroup(state, word('b'))
                 .expect("candidate aftergroup");
             command
-                .set_afterassignment(&state, word('y'))
+                .set_afterassignment(state, word('y'))
                 .expect("candidate afterassignment");
         }
         command
@@ -896,7 +896,7 @@ fn snapshot_restores_group_and_assignment_payload_roots() {
         {
             let state = &mut *universe;
             assert_eq!(
-                command.take_afterassignment(&state).expect("take restored"),
+                command.take_afterassignment(state).expect("take restored"),
                 Some(word('x'))
             );
             assert_eq!(
@@ -920,10 +920,10 @@ fn summary_restores_group_and_assignment_payload_roots() {
                 .begin_group(state, tex_state::GroupKind::Simple, 7)
                 .expect("group opens");
             command
-                .save_aftergroup(&state, word('a'))
+                .save_aftergroup(state, word('a'))
                 .expect("aftergroup saved");
             command
-                .set_afterassignment(&state, word('x'))
+                .set_afterassignment(state, word('x'))
                 .expect("afterassignment saved");
         }
         let summary = command
@@ -932,10 +932,10 @@ fn summary_restores_group_and_assignment_payload_roots() {
         {
             let state = &*universe;
             command
-                .save_aftergroup(&state, word('b'))
+                .save_aftergroup(state, word('b'))
                 .expect("candidate aftergroup");
             command
-                .set_afterassignment(&state, word('y'))
+                .set_afterassignment(state, word('y'))
                 .expect("candidate afterassignment");
         }
 
@@ -944,7 +944,7 @@ fn summary_restores_group_and_assignment_payload_roots() {
             .expect("summary restores payload roots");
         let state = &mut *universe;
         assert_eq!(
-            command.take_afterassignment(&state).expect("take summary"),
+            command.take_afterassignment(state).expect("take summary"),
             Some(word('x'))
         );
         assert_eq!(
@@ -969,7 +969,7 @@ fn mismatched_payload_snapshot_identity_leaves_live_payloads_unchanged() {
         {
             let state = &*universe;
             command
-                .set_afterassignment(&state, word('z'))
+                .set_afterassignment(state, word('z'))
                 .expect("live payload");
         }
 

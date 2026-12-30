@@ -1,10 +1,9 @@
-//! Cold PDF, effect, shipout, and observation helpers.
+//! PDF, effect, shipout, and observation helpers.
 //!
 //! These routines run only after typed command scanning or at a publication
 //! barrier; none owns command delivery.
 
-use super::super::*;
-use super::support::*;
+use super::*;
 
 pub(in crate::main_control) fn write_text(
     tokens: &[tex_state::token::TokenWord],
@@ -51,10 +50,7 @@ pub(in crate::main_control) fn pdf_graphics_text(
     tex_byte_text(&text)
 }
 
-fn pdf_token_list_text(
-    tokens: &tex_state::TokenListId,
-    stores: &tex_state::Universe,
-) -> Vec<u8> {
+fn pdf_token_list_text(tokens: &tex_state::TokenListId, stores: &tex_state::Universe) -> Vec<u8> {
     let mut text = String::new();
     for word in stores.token_list(tokens.clone()) {
         tex_state::token_show::append_token_string_text(stores, word.semantic_token(), &mut text);
@@ -750,11 +746,8 @@ impl MainControl {
         let form_page = stores
             .copy_pdf_form_to_page(form.object())
             .ok_or(ExecError::PdfXFormVoidBox)?;
-        let source_resolver = DetachedArtifactSourceResolver::capture_page_list(
-            form_page,
-            stores,
-            provenance_demand,
-        );
+        let source_resolver =
+            DetachedArtifactSourceResolver::capture_page_list(form_page, stores, provenance_demand);
         let mut geometry = DetachedShipoutGeometry::default();
         let state_cell = std::cell::RefCell::new((self, diagnostic_effects, resource_provider));
         let mut write = |stores: &mut Universe,
@@ -1475,7 +1468,8 @@ impl MainControl {
         stores
             .world_mut()
             .publish_diagnostic_effects_preserving(diagnostic_effects);
-        let staged = self.shipout_replay_box(node, stores, diagnostic_effects, resource_provider)?;
+        let staged =
+            self.shipout_replay_box(node, stores, diagnostic_effects, resource_provider)?;
         if let Some(receipt) = staged.and_then(|publication| publication.dvi) {
             push_prepared_dvi_page(&mut self.prepared_dvi_pages, receipt);
         }
@@ -1494,7 +1488,14 @@ impl MainControl {
         // is replayed, because replaying it is what changes them.
         let provenance_demand = stores.provenance_demand();
         let provenance_budget_bytes = stores.provenance_budgets().detached_artifact_recipe_bytes;
-        let (tracing_output, counts, memory_before, source_resolver, output_open_context, traced_dump) = {
+        let (
+            tracing_output,
+            counts,
+            memory_before,
+            source_resolver,
+            output_open_context,
+            traced_dump,
+        ) = {
             let context = &*stores;
             let tracing_output = context.int_param(IntParam::TRACING_OUTPUT);
             let tracing_stats = context.int_param(IntParam::TRACING_STATS);
@@ -1538,119 +1539,126 @@ impl MainControl {
         let replay_diagnostics = std::cell::RefCell::new(Vec::new());
         let supports_pdftex_profile = self.command.profile().capabilities().supports_pdftex();
         let uses_pdftex_semantics = self.command.engine_semantics().supports_pdftex();
-        let emit_dvi = self
-            .emit_dvi_override
-            .unwrap_or(!supports_pdftex_profile);
+        let emit_dvi = self.emit_dvi_override.unwrap_or(!supports_pdftex_profile);
         let state_cell = std::cell::RefCell::new((self, resource_provider));
-        let mut expand_write = |stores: &mut Universe,
-                                shipout_diag: &mut DiagnosticEffects,
-                                sink: PrintSink,
-                                tokens: tex_state::ShipoutTokenSource| {
-            let (this, provider) = &mut *state_cell.borrow_mut();
-            if let Some(observations) = this.operation_observations.as_mut() {
-                observations.extend(
-                    stores.world().effect_records()[effect_cursor.get()..]
-                        .iter()
-                        .filter_map(stream_effect_observation)
-                        .map(CommandObservation::Effect),
-                );
-            }
-            effect_cursor.set(stores.world().effect_records().len());
-            let detached = (|| {
-                let expanded = {
-                    let mode_prefix = this.shown_mode.is_some().then(|| "no mode".to_owned());
-                    let durable = stores
-                        .admit_shipout_tokens(tokens)
-                        .expect("deferred write fits admitted durable storage");
-                    let (result, command_trace_printed, diagnostics) = this
-                        .with_live_processor(stores, shipout_diag, provider, |processor| {
-                            processor.set_command_trace_mode_prefix(mode_prefix);
-                            let result = processor
-                                .expand_durable_write_text(durable)
-                                .map_err(command_error);
-                            let command_trace_printed = processor.command_trace_printed();
-                            let diagnostics = processor
-                                .take_semantic_diagnostics()
-                                .into_iter()
-                                .map(PendingDiagnostic::Command)
-                                .collect();
-                            (result, command_trace_printed, diagnostics)
-                        });
-                    report_pending_diagnostics(stores, shipout_diag, diagnostics)?;
-                    if command_trace_printed {
-                        this.shown_mode = None;
-                    }
-                    result
-                }?;
-                let tex_command::ExpandedWriteText {
-                    tokens,
-                    unbalanced,
-                    error_context,
-                } = expanded;
-                let observing = this.operation_observations.is_some();
-                let context = &*stores;
-                let observed_tokens = observing.then(|| {
-                    tokens
-                        .iter()
-                        .copied()
-                        .map(|word| observed_macro_token(word.semantic_token(), context))
-                        .collect()
-                });
-                let mut text = String::new();
-                for word in tokens {
-                    tex_state::token_show::append_token_string_text(
-                        context,
-                        word.semantic_token(),
-                        &mut text,
+        let mut expand_write =
+            |stores: &mut Universe,
+             shipout_diag: &mut DiagnosticEffects,
+             sink: PrintSink,
+             tokens: tex_state::ShipoutTokenSource| {
+                let (this, provider) = &mut *state_cell.borrow_mut();
+                if let Some(observations) = this.operation_observations.as_mut() {
+                    observations.extend(
+                        stores.world().effect_records()[effect_cursor.get()..]
+                            .iter()
+                            .filter_map(stream_effect_observation)
+                            .map(CommandObservation::Effect),
                     );
                 }
-                let text = crate::diagnostics::print_text_with_newlinechar(context, &text);
-                Ok::<_, ExecError>((observed_tokens, unbalanced, error_context, text))
-            })();
-            let (observed_tokens, unbalanced, error_context, mut text) = detached?;
-            if let (Some(observations), Some(observed_tokens)) =
-                (this.operation_observations.as_mut(), observed_tokens)
-            {
-                observations.committed(CommandObservation::Effect(EffectRecord {
-                    kind: ObservationEffectKind::Write,
-                    channel: write_effect_channel(sink),
-                    value: ObservationValue::Tokens(observed_tokens),
-                    source: None,
-                }));
-            }
-            if unbalanced {
-                stores
-                    .world_mut()
-                    .publish_diagnostic_effects_preserving(shipout_diag);
-                crate::error_report::report_error(
-                    stores,
-                    shipout_diag,
-                    "Unbalanced write command",
-                    &[
-                        "On this page there's a \\write with fewer real {'s than }'s.",
-                        "I can't handle that very well; good luck.",
-                    ],
-                    error_context.expect("unbalanced write retains its live input context"),
-                )?;
-            }
-            text.push('\n');
-            let bytes = encode_write_text(this.command.profile(), &text);
-            Ok(crate::shipout::ExpandedWrite::transactional_encoded(
-                text, bytes,
-            ))
-        };
-        let mut expand_replay = |stores: &mut Universe,
-                                 shipout_diag: &mut DiagnosticEffects,
-                                 kind: crate::shipout::ReplayTextKind,
-                                 tokens: tex_state::ShipoutTokenSource| {
-            let (this, provider) = &mut *state_cell.borrow_mut();
-            let mut diagnostics = Vec::new();
-            let result = this
-                .replay_text_transaction(stores, shipout_diag, provider, kind, tokens, &mut diagnostics)
-                .map(crate::shipout::ExpandedReplayText);
-            replay_diagnostics.borrow_mut().extend(diagnostics);
-            result
-        };
+                effect_cursor.set(stores.world().effect_records().len());
+                let detached = (|| {
+                    let expanded = {
+                        let mode_prefix = this.shown_mode.is_some().then(|| "no mode".to_owned());
+                        let durable = stores
+                            .admit_shipout_tokens(tokens)
+                            .expect("deferred write fits admitted durable storage");
+                        let (result, command_trace_printed, diagnostics) = this
+                            .with_live_processor(stores, shipout_diag, provider, |processor| {
+                                processor.set_command_trace_mode_prefix(mode_prefix);
+                                let result = processor
+                                    .expand_durable_write_text(durable)
+                                    .map_err(command_error);
+                                let command_trace_printed = processor.command_trace_printed();
+                                let diagnostics = processor
+                                    .take_semantic_diagnostics()
+                                    .into_iter()
+                                    .map(PendingDiagnostic::Command)
+                                    .collect();
+                                (result, command_trace_printed, diagnostics)
+                            });
+                        report_pending_diagnostics(stores, shipout_diag, diagnostics)?;
+                        if command_trace_printed {
+                            this.shown_mode = None;
+                        }
+                        result
+                    }?;
+                    let tex_command::ExpandedWriteText {
+                        tokens,
+                        unbalanced,
+                        error_context,
+                    } = expanded;
+                    let observing = this.operation_observations.is_some();
+                    let context = &*stores;
+                    let observed_tokens = observing.then(|| {
+                        tokens
+                            .iter()
+                            .copied()
+                            .map(|word| observed_macro_token(word.semantic_token(), context))
+                            .collect()
+                    });
+                    let mut text = String::new();
+                    for word in tokens {
+                        tex_state::token_show::append_token_string_text(
+                            context,
+                            word.semantic_token(),
+                            &mut text,
+                        );
+                    }
+                    let text = crate::diagnostics::print_text_with_newlinechar(context, &text);
+                    Ok::<_, ExecError>((observed_tokens, unbalanced, error_context, text))
+                })();
+                let (observed_tokens, unbalanced, error_context, mut text) = detached?;
+                if let (Some(observations), Some(observed_tokens)) =
+                    (this.operation_observations.as_mut(), observed_tokens)
+                {
+                    observations.committed(CommandObservation::Effect(EffectRecord {
+                        kind: ObservationEffectKind::Write,
+                        channel: write_effect_channel(sink),
+                        value: ObservationValue::Tokens(observed_tokens),
+                        source: None,
+                    }));
+                }
+                if unbalanced {
+                    stores
+                        .world_mut()
+                        .publish_diagnostic_effects_preserving(shipout_diag);
+                    crate::error_report::report_error(
+                        stores,
+                        shipout_diag,
+                        "Unbalanced write command",
+                        &[
+                            "On this page there's a \\write with fewer real {'s than }'s.",
+                            "I can't handle that very well; good luck.",
+                        ],
+                        error_context.expect("unbalanced write retains its live input context"),
+                    )?;
+                }
+                text.push('\n');
+                let bytes = encode_write_text(this.command.profile(), &text);
+                Ok(crate::shipout::ExpandedWrite::transactional_encoded(
+                    text, bytes,
+                ))
+            };
+        let mut expand_replay =
+            |stores: &mut Universe,
+             shipout_diag: &mut DiagnosticEffects,
+             kind: crate::shipout::ReplayTextKind,
+             tokens: tex_state::ShipoutTokenSource| {
+                let (this, provider) = &mut *state_cell.borrow_mut();
+                let mut diagnostics = Vec::new();
+                let result = this
+                    .replay_text_transaction(
+                        stores,
+                        shipout_diag,
+                        provider,
+                        kind,
+                        tokens,
+                        &mut diagnostics,
+                    )
+                    .map(crate::shipout::ExpandedReplayText);
+                replay_diagnostics.borrow_mut().extend(diagnostics);
+                result
+            };
         let mut geometry = DetachedShipoutGeometry::default();
         let mut transaction = crate::shipout::ShipoutTransaction::new(
             &mut expand_write,
@@ -1692,11 +1700,7 @@ impl MainControl {
                 .to_vec()
                 .into_boxed_slice();
         }
-        report_pending_diagnostics(
-            stores,
-            diagnostic_effects,
-            replay_diagnostics.into_inner(),
-        )?;
+        report_pending_diagnostics(stores, diagnostic_effects, replay_diagnostics.into_inner())?;
         stores
             .world_mut()
             .publish_diagnostic_effects_preserving(diagnostic_effects);

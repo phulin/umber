@@ -1,8 +1,8 @@
 //! Generation-scoped fixtures for crate-internal command tests.
 
+use tex_state::Universe;
 use tex_state::interner::InternerBudget;
 use tex_state::token::{OriginId, Token, TracedTokenWord};
-use tex_state::{Universe};
 
 use crate::input::{PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, TokenBehavior};
 use crate::{

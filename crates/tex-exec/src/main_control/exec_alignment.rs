@@ -80,9 +80,7 @@ impl MainControl {
                     resource_provider,
                     |p, shown_mode| {
                         prepare_command_trace(p, mode, shown_mode);
-                        let packing = p
-                            .scan_alignment_preamble_opening()
-                            .map_err(command_error)?;
+                        let packing = p.scan_alignment_preamble_opening().map_err(command_error)?;
                         Ok((packing, p.command_trace_printed()))
                     },
                 )?;
@@ -103,7 +101,12 @@ impl MainControl {
                     active.preamble_opening_pending = false;
                     active.preamble_start_pending = true;
                 }
-                enter_group(stores, &mut self.command, diagnostic_effects, GroupKind::Align);
+                enter_group(
+                    stores,
+                    &mut self.command,
+                    diagnostic_effects,
+                    GroupKind::Align,
+                );
                 self.finish_step_outcome(
                     StepOutcome::done(),
                     output_start,
@@ -147,13 +150,14 @@ impl MainControl {
                                 context: "alignment u-template allocation",
                             })
                         })?;
-                    let v_template = stores
-                        .allocate_token_list(&templates.v_template)
-                        .map_err(|_| {
-                            TypedOperationError::Resource(ExecError::MissingToken {
-                                context: "alignment v-template allocation",
-                            })
-                        })?;
+                    let v_template =
+                        stores
+                            .allocate_token_list(&templates.v_template)
+                            .map_err(|_| {
+                                TypedOperationError::Resource(ExecError::MissingToken {
+                                    context: "alignment v-template allocation",
+                                })
+                            })?;
                     columns.push(PreparedAlignmentCellTemplates {
                         u_template,
                         v_template,
@@ -179,7 +183,12 @@ impl MainControl {
                 active.preamble_start_pending = false;
                 active.align_peek_pending = true;
 
-                enter_group(stores, &mut self.command, diagnostic_effects, GroupKind::Align);
+                enter_group(
+                    stores,
+                    &mut self.command,
+                    diagnostic_effects,
+                    GroupKind::Align,
+                );
                 schedule_everycr(&mut self.command, stores);
                 let mut outcome = StepOutcome::done();
                 if let Some(obs) = self.command.alignment_cell_begin_observation() {
@@ -332,9 +341,12 @@ impl MainControl {
                         active.align_peek_after_noalign = true;
                         StepOutcome::done()
                     }
-                    PeekResult::Finish(current_line) => {
-                        self.apply_alignment_finish(alignment, current_line, stores, diagnostic_effects)?
-                    }
+                    PeekResult::Finish(current_line) => self.apply_alignment_finish(
+                        alignment,
+                        current_line,
+                        stores,
+                        diagnostic_effects,
+                    )?,
                     PeekResult::Cell { omit } => {
                         let active = self
                             .active_alignment
@@ -343,13 +355,11 @@ impl MainControl {
                             .ok_or(TypedOperationError::Application(ExecError::MissingToken {
                                 context: "active replay alignment",
                             }))?;
-                        let templates = active
-                            .columns
-                            .get(active.column)
-                            .cloned()
-                            .ok_or(TypedOperationError::Application(ExecError::MissingToken {
+                        let templates = active.columns.get(active.column).cloned().ok_or(
+                            TypedOperationError::Application(ExecError::MissingToken {
                                 context: "next alignment preamble column",
-                            }))?;
+                            }),
+                        )?;
                         self.command
                             .begin_prepared_alignment_cell(alignment, templates)
                             .map_err(|_| {
@@ -641,8 +651,10 @@ impl MainControl {
                                         .map_err(command_error)?;
                                     return Ok(CellFetch::MissingAlignmentCr);
                                 }
-                                if matches!(command.meaning(), ResolvedMeaning::Static(Meaning::EndV))
-                                {
+                                if matches!(
+                                    command.meaning(),
+                                    ResolvedMeaning::Static(Meaning::EndV)
+                                ) {
                                     if matches!(mode, Mode::Math | Mode::DisplayMath) {
                                         processor
                                             .recover_missing_math_shift(command)
@@ -800,7 +812,8 @@ impl MainControl {
                             )
                             .map_err(TypedOperationError::Application)?;
                         }
-                        let mut processor = self.processor_without_facts(stores, diagnostic_effects);
+                        let mut processor =
+                            self.processor_without_facts(stores, diagnostic_effects);
                         let finished = processor
                             .finish_alignment_cell(alignment)
                             .map_err(command_error);
@@ -938,8 +951,7 @@ impl MainControl {
         match primitive {
             UnexpandablePrimitive::HAlign if mode == Mode::Horizontal => {
                 self.scan_consuming(env, command, origin, |p, cmd| {
-                    p.recover_stop_for_vertical_mode(cmd)
-                        .map_err(command_error)
+                    p.recover_stop_for_vertical_mode(cmd).map_err(command_error)
                 })?;
                 Ok(StepOutcome::done())
             }
@@ -1169,7 +1181,10 @@ impl MainControl {
             if let Some(omit_obs) = self.command.alignment_omit_cell_observation(alignment) {
                 observations.push(CommandObservation::Alignment(omit_obs));
             }
-        } else if let Some(input) = self.command.alignment_u_template_push_observation(alignment) {
+        } else if let Some(input) = self
+            .command
+            .alignment_u_template_push_observation(alignment)
+        {
             observations.push(CommandObservation::Input(input));
             if let Some(template) = self
                 .command

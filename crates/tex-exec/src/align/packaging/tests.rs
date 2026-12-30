@@ -53,7 +53,7 @@ fn package_unset_cell_records_natural_extent_and_glue_orders() {
             (AlignmentKind::VAlign, UnsetKind::VBox),
         ] {
             let expected = tex_typeset::measure_unset(
-                &crate::typeset_context::TypesetContext::new(&stores),
+                &crate::typeset_context::TypesetContext::new(stores),
                 &children_ref,
                 kind,
             );

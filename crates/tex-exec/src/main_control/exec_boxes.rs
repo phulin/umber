@@ -101,11 +101,7 @@ impl MainControl {
             scan_leader_glue_from_command(processor, current, mode)
                 .map_err(|error| error.capture_command_origin(glue_origin))
         })?;
-        self.apply_leader_glue_result(
-            DirectLeaderTarget::Payload { kind, payload },
-            scanned,
-            env,
-        )?;
+        self.apply_leader_glue_result(DirectLeaderTarget::Payload { kind, payload }, scanned, env)?;
         Ok(StepOutcome::done())
     }
 
@@ -129,8 +125,7 @@ impl MainControl {
             }
             UnexpandablePrimitive::HRule if mode == Mode::Horizontal => {
                 self.scan_consuming(env, command, origin, |p, cmd| {
-                    p.recover_stop_for_vertical_mode(cmd)
-                        .map_err(command_error)
+                    p.recover_stop_for_vertical_mode(cmd).map_err(command_error)
                 })?;
                 Ok(StepOutcome::done())
             }
@@ -152,9 +147,8 @@ impl MainControl {
                 Ok(StepOutcome::done())
             }
             UnexpandablePrimitive::HRule | UnexpandablePrimitive::VRule => {
-                let spec = self.scan_cmd(env, Some(&command), origin, |p| {
-                    p.scan_rule_spec(primitive)
-                })?;
+                let spec =
+                    self.scan_cmd(env, Some(&command), origin, |p| p.scan_rule_spec(primitive))?;
                 self.apply_scanned_rule(
                     env.stores,
                     env.diagnostic_effects,
@@ -230,8 +224,7 @@ impl MainControl {
                 if mode == Mode::Horizontal =>
             {
                 self.scan_consuming(env, command, origin, |p, cmd| {
-                    p.recover_stop_for_vertical_mode(cmd)
-                        .map_err(command_error)
+                    p.recover_stop_for_vertical_mode(cmd).map_err(command_error)
                 })?;
                 Ok(StepOutcome::done())
             }
@@ -320,9 +313,8 @@ impl MainControl {
                 if matches!(mode, Mode::Vertical | Mode::InternalVertical) {
                     self.report_illegal_case_now(command.spelling().semantic_token(), env)
                 } else {
-                    let mut shift = self.scan_cmd(env, Some(&command), origin, |p| {
-                        p.scan_box_shift(primitive)
-                    })?;
+                    let mut shift = self
+                        .scan_cmd(env, Some(&command), origin, |p| p.scan_box_shift(primitive))?;
                     self.apply_box_shift(&mut shift, env.stores, env.diagnostic_effects)
                         .map_err(TypedOperationError::Application)?;
                     Ok(StepOutcome::done())
@@ -330,9 +322,8 @@ impl MainControl {
             }
             UnexpandablePrimitive::MoveLeft | UnexpandablePrimitive::MoveRight => {
                 if matches!(mode, Mode::Vertical | Mode::InternalVertical) {
-                    let mut shift = self.scan_cmd(env, Some(&command), origin, |p| {
-                        p.scan_box_shift(primitive)
-                    })?;
+                    let mut shift = self
+                        .scan_cmd(env, Some(&command), origin, |p| p.scan_box_shift(primitive))?;
                     self.apply_box_shift(&mut shift, env.stores, env.diagnostic_effects)
                         .map_err(TypedOperationError::Application)?;
                     Ok(StepOutcome::done())
@@ -377,7 +368,7 @@ impl MainControl {
                 })?;
                 match scanned {
                     ScannedLeaders::Missing => {
-                        report_missing_box(&mut self.command, env.diagnostic_effects, env.stores)
+                        report_missing_box(&self.command, env.diagnostic_effects, env.stores)
                             .map_err(TypedOperationError::Application)?;
                     }
                     ScannedLeaders::BeginBox(construction, leader_kind) => {
@@ -539,7 +530,7 @@ impl MainControl {
                     &self.modes,
                     env.stores,
                     env.diagnostic_effects,
-                    &mut self.command,
+                    &self.command,
                 )
                 .map_err(TypedOperationError::Application)?;
             }
@@ -562,7 +553,7 @@ impl MainControl {
                         &self.modes,
                         env.stores,
                         env.diagnostic_effects,
-                        &mut self.command,
+                        &self.command,
                     )
                     .map_err(TypedOperationError::Application)?;
                 }
@@ -625,12 +616,12 @@ impl MainControl {
             env.diagnostic_effects,
             self.fuel.fuel_mut(),
         )?;
-        let tokens = env
-            .stores
-            .allocate_node_token_list(tokens)
-            .map_err(|_| ExecError::MissingToken {
-                context: "mark token list",
-            })?;
+        let tokens =
+            env.stores
+                .allocate_node_token_list(tokens)
+                .map_err(|_| ExecError::MissingToken {
+                    context: "mark token list",
+                })?;
         crate::vertical::append_vertical_contribution(
             &mut self.modes,
             env.stores,
@@ -729,4 +720,272 @@ fn scan_leader_glue_from_command(
         glue,
         shared_zero_glue: false,
     }))
+}
+
+impl MainControl {
+    /// TeX82 §§1068/1085/1086/1168: closes the active box/insert/vcenter group.
+    pub(super) fn execute_box_end_group(
+        &mut self,
+        ships_out: bool,
+        current_line: i32,
+        env: &mut StepEnv<'_, '_>,
+    ) -> Result<StepOutcome, TypedOperationError> {
+        let stores = &mut *env.stores;
+        let diagnostic_effects = &mut *env.diagnostic_effects;
+        let resource_provider = &mut *env.resource_provider;
+        let (box_kind, group_kind, packing, leader_kind, shift, has_target) = self
+            .boxes
+            .active_boxes
+            .last()
+            .map(|box_state| {
+                (
+                    box_state.kind,
+                    box_state.group_kind,
+                    box_state.packing,
+                    box_state.leader_kind,
+                    box_state.shift,
+                    box_state.target.is_some(),
+                )
+            })
+            .ok_or(TypedOperationError::Application(ExecError::MissingToken {
+                context: "box group",
+            }))?;
+        if let ReplayBoxKind::Insert(class, pre) = box_kind {
+            let step = self
+                .finish_insert_or_adjust_group(class, pre, stores, diagnostic_effects)
+                .map_err(TypedOperationError::Application)?;
+            self.boxes
+                .active_boxes
+                .pop()
+                .expect("successful insert completion retains its active owner");
+            return Ok(StepOutcome::step(step));
+        }
+        if !box_kind.horizontal() {
+            let mut diagnostic_context =
+                command_diagnostic_context(&self.command, self.boxes.output_routine_active);
+            diagnostic_context.current_line = current_line;
+            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
+            crate::paragraph_end::end_paragraph_with_fuel(
+                &mut self.modes,
+                stores,
+                diagnostic_effects,
+                &mut geometry,
+                diagnostic_context,
+                self.fuel.fuel_mut(),
+            )
+            .map_err(TypedOperationError::Application)?;
+        }
+        let mut level = crate::box_runtime::commit_current_list(
+            &mut self.modes,
+            stores,
+            diagnostic_effects,
+            self.fuel.fuel_mut(),
+        )
+        .map_err(TypedOperationError::Application)?;
+        let children = level.list_mutation().take_nodes();
+        let box_max_depth = stores.dimen_param(DimenParam::BOX_MAX_DEPTH);
+        self.warn_cross_file_group_close(stores, diagnostic_effects);
+        let aftergroup =
+            leave_group_payloads(stores, &mut self.command, diagnostic_effects, group_kind)
+                .map_err(|_| {
+                    TypedOperationError::Application(ExecError::MissingToken {
+                        context: "box group",
+                    })
+                })?;
+        self.schedule_aftergroup_tokens(stores, diagnostic_effects, aftergroup)
+            .map_err(TypedOperationError::Application)?;
+        let node = if box_kind.horizontal() {
+            let diagnostic_context = self.pack_context();
+            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
+            Node::HList(crate::box_runtime::hpack_with_overfull_rule(
+                stores,
+                diagnostic_effects,
+                &mut geometry,
+                &diagnostic_context,
+                children,
+                packing,
+            ))
+        } else {
+            Node::VList(match box_kind {
+                ReplayBoxKind::VBox | ReplayBoxKind::VCenter => {
+                    let diagnostic_context = self.pack_context();
+                    let mut params = crate::packing_params::vpack_params(stores);
+                    params.box_max_depth = box_max_depth;
+                    let mut geometry =
+                        pack_geometry_sink(&self.command, &mut self.operation_observations);
+                    crate::packing_params::vpack(
+                        stores,
+                        diagnostic_effects,
+                        &mut geometry,
+                        &diagnostic_context,
+                        children,
+                        packing,
+                        params,
+                    )
+                    .node
+                }
+                ReplayBoxKind::VTop => {
+                    let diagnostic_context = self.pack_context();
+                    let mut params = crate::packing_params::vpack_params(stores);
+                    params.box_max_depth = box_max_depth;
+                    let mut geometry =
+                        pack_geometry_sink(&self.command, &mut self.operation_observations);
+                    crate::packing_params::vtop(
+                        stores,
+                        diagnostic_effects,
+                        &mut geometry,
+                        &diagnostic_context,
+                        children,
+                        packing,
+                        params,
+                    )
+                    .node
+                }
+                ReplayBoxKind::HBox => unreachable!("horizontal box was handled above"),
+                ReplayBoxKind::Insert(_, _) => unreachable!(
+                    "insert/adjust bodies return through finish_insert_or_adjust_group above"
+                ),
+            })
+        };
+        if box_kind == ReplayBoxKind::VCenter {
+            let boxed = stores.publish_page_nodes(vec![node]);
+            self.modes.current_list_mutation().push(
+                stores,
+                Node::MathNoad(MathNoad::new(NoadKind::VCenter, MathField::SubBox(boxed))),
+            );
+            self.boxes
+                .active_boxes
+                .pop()
+                .expect("successful vcenter completion retains its active owner");
+            return Ok(StepOutcome::done());
+        }
+        if let Some(kind) = leader_kind {
+            let payload = crate::box_runtime::payload_from_node(node).ok_or(
+                TypedOperationError::Application(ExecError::MissingToken {
+                    context: "leader box payload",
+                }),
+            )?;
+            self.boxes.pending_leader = Some((kind, payload));
+            self.boxes
+                .active_boxes
+                .pop()
+                .expect("successful leader completion retains its active owner");
+        } else if ships_out {
+            self.boxes
+                .active_boxes
+                .pop()
+                .expect("successful shipout packaging retains its active owner");
+            self.shipout_node_now(node, stores, diagnostic_effects, resource_provider)
+                .map_err(TypedOperationError::Application)?;
+        } else if has_target {
+            let target = self
+                .boxes
+                .active_boxes
+                .pop()
+                .expect("successful setbox packaging retains its active owner")
+                .target
+                .expect("setbox completion retains its target");
+            let boxed = stores.publish_page_nodes(vec![node]);
+            self.commit_set_box_target(target, Some(boxed), stores, diagnostic_effects);
+        } else {
+            let mut node = node;
+            if let Some(shift) = shift {
+                crate::box_runtime::apply_box_shift_delta(&mut node, shift.delta)
+                    .map_err(TypedOperationError::Application)?;
+            }
+            self.boxes
+                .active_boxes
+                .pop()
+                .expect("successful box append retains its active owner");
+            crate::box_runtime::append_box_node_to_current_list(
+                &mut self.modes,
+                stores,
+                diagnostic_effects,
+                node,
+                self.fuel.fuel_mut(),
+            )
+            .map_err(TypedOperationError::Application)?;
+            crate::vertical::build_page_if_outer_vertical(
+                &self.modes,
+                stores,
+                diagnostic_effects,
+                &self.command,
+            )
+            .map_err(TypedOperationError::Application)?;
+        }
+        Ok(StepOutcome::done())
+    }
+
+    /// TeX82 §1026: closes the live `\output` routine group and resumes page building.
+    pub(super) fn execute_end_output_routine(
+        &mut self,
+        env: &mut StepEnv<'_, '_>,
+    ) -> Result<StepOutcome, TypedOperationError> {
+        let stores = &mut *env.stores;
+        let diagnostic_effects = &mut *env.diagnostic_effects;
+        let resource_provider = &mut *env.resource_provider;
+        let output_context = self.command.output_open_context(stores);
+        let unbalanced = self
+            .with_live_processor(stores, diagnostic_effects, resource_provider, |processor| {
+                processor
+                    .finish_selected_output_routine()
+                    .map_err(command_error)
+            })
+            .map_err(TypedOperationError::Application)?;
+        if unbalanced {
+            crate::error_report::report_error(
+                stores,
+                diagnostic_effects,
+                "Unbalanced output routine",
+                &[
+                    "Your sneaky output routine has problematic {'s and/or }'s.",
+                    "I can't handle that very well; good luck.",
+                ],
+                output_context,
+            )
+            .map_err(TypedOperationError::Application)?;
+        }
+        let context = self.command.output_close_context(stores);
+        let diagnostic_context =
+            command_diagnostic_context(&self.command, self.boxes.output_routine_active);
+        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
+        crate::paragraph_end::end_paragraph_with_fuel(
+            &mut self.modes,
+            stores,
+            diagnostic_effects,
+            &mut geometry,
+            diagnostic_context,
+            self.fuel.fuel_mut(),
+        )
+        .map_err(TypedOperationError::Application)?;
+        let mut output_level = crate::box_runtime::commit_current_list(
+            &mut self.modes,
+            stores,
+            diagnostic_effects,
+            self.fuel.fuel_mut(),
+        )
+        .map_err(TypedOperationError::Application)?;
+        let aftergroup = leave_group_payloads(
+            stores,
+            &mut self.command,
+            diagnostic_effects,
+            GroupKind::Output,
+        )
+        .map_err(|_| {
+            TypedOperationError::Application(ExecError::MissingToken {
+                context: "output routine group",
+            })
+        })?;
+        self.schedule_aftergroup_tokens(stores, diagnostic_effects, aftergroup)
+            .map_err(TypedOperationError::Application)?;
+        self.boxes.output_routine_active = false;
+        crate::page_output::resume_page_builder_after_output(
+            stores,
+            diagnostic_effects,
+            output_level.list_mutation().take_nodes(),
+            crate::diagnostics::ExecutionDiagnosticContext::source_free(context),
+        )
+        .map_err(TypedOperationError::Application)?;
+        Ok(StepOutcome::done())
+    }
 }

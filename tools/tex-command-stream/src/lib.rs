@@ -1102,9 +1102,7 @@ fn hidden_difference_excerpt(expected: &dyn fmt::Debug, actual: &dyn fmt::Debug)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tex_command::{
-        CommandHostCapabilities, CommandProcessor, CommandState,
-    };
+    use tex_command::{CommandHostCapabilities, CommandProcessor, CommandState};
     use tex_oracle::{
         CanonicalCommand, CanonicalValue, CommandDelivery, CommandEvent, Event, InputEvent,
         InputReason, MacroEvent, NormalizedEvent, ScannerEvent, SourceLocation,
@@ -1527,10 +1525,10 @@ mod tests {
             fuel: &mut tex_command::CommandFuelLedger,
             diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
         ) -> Vec<(char, u64)> {
-            let mut context = universe;
+            let context = universe;
             let mut processor = CommandProcessor::new(
                 command,
-                &mut context,
+                context,
                 capabilities,
                 fuel.fuel_mut(),
                 None,

@@ -41,7 +41,7 @@ fn packed_meaning_resolution_stays_hot_until_materialization() {
             false,
             None,
             false,
-            &context,
+            context,
         );
         assert_eq!(hot.command_word().class(), CommandClass::Macro);
         assert_eq!(hot.command_word().flags(), MeaningFlags::LONG);
@@ -117,7 +117,7 @@ fn resolved(universe: &mut tex_state::Universe, token: Token) -> CurrentCommand 
         None,
         false,
         None,
-        &universe,
+        universe,
     )
 }
 
@@ -193,7 +193,7 @@ fn packed_input_resolution_materializes_only_at_execution() {
             false,
             None,
             false,
-            &context,
+            context,
         );
         assert!(!resolution.meaning_lookup());
         assert_eq!(resolution.literal_catcode(), Some(Catcode::Letter));
@@ -252,7 +252,7 @@ fn dense_control_sequence_row_writes_the_actual_command_slot_once() {
             false,
             None,
             false,
-            &context,
+            context,
         );
 
         assert_eq!(core::ptr::from_ref(&command), slot);
@@ -301,9 +301,7 @@ fn macro_delivery_carries_a_generation_typed_definition_coordinate() {
         };
         assert_eq!(*flags, MeaningFlags::LONG);
         assert_eq!(
-            universe
-                .definition(*delivered)
-                .replacement_word(0),
+            universe.definition(*delivered).replacement_word(0),
             Some(replacement)
         );
         assert_eq!(
@@ -346,7 +344,7 @@ fn packed_input_resolution_copies_only_the_definition_key() {
             false,
             None,
             false,
-            &context,
+            context,
         );
         assert_eq!(definition.semantic_owner_count(), baseline);
 
@@ -362,7 +360,7 @@ fn packed_input_resolution_copies_only_the_definition_key() {
             false,
             None,
             false,
-            &context,
+            context,
         );
         // The next destination-directed write replaces the sole prior owner;
         // no intermediate resolved carrier acquires another one.
@@ -590,9 +588,7 @@ fn direct_delivery_preserves_table_meaning_families_and_active_namespace() {
         assert_eq!(undefined_active.control_sequence(), None);
         assert_eq!(undefined_active.meaning_ref(), &Meaning::Undefined);
         assert_eq!(
-            universe
-                .definition(definition)
-                .replacement_word(0),
+            universe.definition(definition).replacement_word(0),
             Some(TokenWord::pack(Token::Char {
                 ch: 'm',
                 cat: Catcode::Letter,

@@ -13,7 +13,7 @@ use tex_state::interner::Symbol;
 use tex_state::meaning::{Meaning, ResolvedMeaning};
 use tex_state::scaled::Scaled;
 use tex_state::token::Token;
-use tex_state::{Universe, GlueId, TokenListId};
+use tex_state::{GlueId, TokenListId, Universe};
 
 use super::tracing;
 

@@ -670,13 +670,17 @@ impl CommandState {
     /// body.
     #[must_use]
     pub fn active_macro_origin(&self) -> Option<tex_state::token::OriginId> {
-        self.input.levels.iter().rev().find_map(|level| match level {
-            crate::input::InputLevel::Resident(crate::input::ResidentTokenRow {
-                storage: crate::input::ResidentTokenStorage::MacroBody(body),
-                ..
-            }) => Some(body.invocation),
-            _ => None,
-        })
+        self.input
+            .levels
+            .iter()
+            .rev()
+            .find_map(|level| match level {
+                crate::input::InputLevel::Resident(crate::input::ResidentTokenRow {
+                    storage: crate::input::ResidentTokenStorage::MacroBody(body),
+                    ..
+                }) => Some(body.invocation),
+                _ => None,
+            })
     }
 
     /// Returns the bottom physical source row while command input still owns
@@ -769,10 +773,7 @@ impl CommandState {
             .expect("terminal context owner identity exhausted");
     }
 
-    pub(crate) fn open_context_starts_with_print_ln(
-        &self,
-        stores: &tex_state::Universe,
-    ) -> bool {
+    pub(crate) fn open_context_starts_with_print_ln(&self, stores: &tex_state::Universe) -> bool {
         self.input
             .open_context_starts_with_print_ln(stores, &self.scratch)
     }
@@ -914,11 +915,7 @@ impl CommandState {
     /// completed TeX82's `new_graf` state transition.  Source ownership stays
     /// entirely inside command state; executor control never fabricates an
     /// input stack for token-list replay.
-    pub fn push_everypar(
-        &mut self,
-        stores: &tex_state::Universe,
-        tokens: tex_state::TokenListId,
-    ) {
+    pub fn push_everypar(&mut self, stores: &tex_state::Universe, tokens: tex_state::TokenListId) {
         self.push_named_token_list(stores, tokens, StoredReplayReason::EveryPar);
     }
 
@@ -965,11 +962,7 @@ impl CommandState {
     /// `init_align`'s and §799 `fin_row`'s shared
     /// `if every_cr<>null then begin_token_list(every_cr,every_cr_text)`,
     /// which both run immediately before `align_peek`.
-    pub fn push_everycr(
-        &mut self,
-        stores: &tex_state::Universe,
-        tokens: tex_state::TokenListId,
-    ) {
+    pub fn push_everycr(&mut self, stores: &tex_state::Universe, tokens: tex_state::TokenListId) {
         self.push_named_token_list(stores, tokens, StoredReplayReason::EveryCr);
     }
 
@@ -977,11 +970,7 @@ impl CommandState {
     /// `main_control`'s prologue,
     /// `if every_job<>null then begin_token_list(every_job,every_job_text)`,
     /// which runs once before the first `big_switch` fetch.
-    pub fn push_everyjob(
-        &mut self,
-        stores: &tex_state::Universe,
-        tokens: tex_state::TokenListId,
-    ) {
+    pub fn push_everyjob(&mut self, stores: &tex_state::Universe, tokens: tex_state::TokenListId) {
         self.push_named_token_list(stores, tokens, StoredReplayReason::EveryJob);
     }
 

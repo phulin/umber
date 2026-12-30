@@ -5,7 +5,7 @@ use tex_state::WorldError;
 use tex_state::meaning::ExpandablePrimitive;
 use tex_state::meaning::UnexpandablePrimitive;
 use tex_state::token::{OriginId, Token, TracedTokenWord};
-use tex_state::{ColdProvenanceDemand, Universe, DiagnosticOriginRequest};
+use tex_state::{ColdProvenanceDemand, DiagnosticOriginRequest, Universe};
 
 use crate::Mode;
 

@@ -48,8 +48,7 @@ fn format_registration_preserves_a_present_nullfont_identifier() {
 
         register_tex82_unexpandable_primitives(universe).expect("valid format activation");
         assert_eq!(
-            universe
-                .font_identifier_symbol(tex_state::font::NULL_FONT),
+            universe.font_identifier_symbol(tex_state::font::NULL_FONT),
             Some(frozen),
             "re-registration keeps the initialized identity"
         );
@@ -62,8 +61,7 @@ fn format_registration_preserves_a_present_nullfont_identifier() {
         };
         register_tex82_unexpandable_primitives(universe).expect("valid format activation");
         assert_eq!(
-            universe
-                .font_identifier_symbol(tex_state::font::NULL_FONT),
+            universe.font_identifier_symbol(tex_state::font::NULL_FONT),
             Some(selected),
             "a nonempty serialized identifier must be preserved"
         );
@@ -115,8 +113,7 @@ fn incomplete_format_is_rejected_before_primitive_registration() {
     // It is not a valid production TeX format until the nullfont id is present.
     let image = crate::test_harness::with_universe(|universe| {
         assert_eq!(
-            universe
-                .font_identifier_symbol(tex_state::font::NULL_FONT),
+            universe.font_identifier_symbol(tex_state::font::NULL_FONT),
             None
         );
         universe
@@ -131,8 +128,7 @@ fn incomplete_format_is_rejected_before_primitive_registration() {
         image,
         |universe| {
             assert_eq!(
-                universe
-                    .font_identifier_symbol(tex_state::font::NULL_FONT),
+                universe.font_identifier_symbol(tex_state::font::NULL_FONT),
                 None
             );
             assert_eq!(universe.primitive_meaning("relax"), None);

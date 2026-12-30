@@ -33,8 +33,7 @@ impl JobOutput {
             let initial = derived_name(job_name, ".dvi");
             let opened = open_with_retry(stores, initial, ".dvi", false)?;
             // TeX82 §§525/532 retain `b_make_name_string(dvi_file)`.
-            stores
-                .make_string_pool_string(&opened);
+            stores.make_string_pool_string(&opened);
             self.dvi_name = Some(opened);
         }
         Ok(self.dvi_name.as_deref().expect("DVI name was initialized"))
@@ -97,9 +96,7 @@ fn open_with_retry(
                 .print(&candidate)
                 .print("'.");
         }
-        if !stores
-            .interaction_permits_terminal_input()
-        {
+        if !stores.interaction_permits_terminal_input() {
             return Err(JobOutputOpenError::NonInteractive);
         }
         Printer::new(stores, Selector::TermOnly)

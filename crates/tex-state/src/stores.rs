@@ -412,7 +412,10 @@ impl StateCore {
     }
 
     pub(crate) fn end_definition_group(&mut self) {
-        self.generation.generation_mut().definitions_mut().end_group();
+        self.generation
+            .generation_mut()
+            .definitions_mut()
+            .end_group();
     }
 
     pub(crate) fn allocate_token_list(

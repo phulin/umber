@@ -41,7 +41,7 @@ pub fn expand_dump(path: &str) -> Result<(), ExpandDumpError> {
                             path,
                             &root_bytes,
                             source_provenance,
-                            control_sequence.and_then(|symbol| session.stores().resolve(symbol)),
+                            control_sequence.map(|symbol| session.stores().resolve(symbol)),
                         )));
                     }
                     if matches!(semantic, Token::Frozen(_)) {

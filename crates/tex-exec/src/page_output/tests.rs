@@ -310,7 +310,7 @@ fn job_is_all_over_only_when_page_and_contributions_are_empty() {
     // ending the job, which is what makes the end-job trio reachable.
     crate::test_harness::with_nonstop_universe(|universe| {
         let stores = &mut *universe;
-        assert!(job_is_all_over(&stores));
+        assert!(job_is_all_over(stores));
 
         let residual = Node::HList(BoxNode::new(BoxNodeFields {
             width: Scaled::from_raw(17),
@@ -324,9 +324,9 @@ fn job_is_all_over_only_when_page_and_contributions_are_empty() {
             children: tex_state::page_node_arena::PageListId::empty(),
         }));
         stores.append_page_contribution(residual);
-        assert!(!job_is_all_over(&stores));
+        assert!(!job_is_all_over(stores));
         let stores = &mut *universe;
         stores.set_page_integer(PageInteger::DeadCycles, 1);
-        assert!(!job_is_all_over(&stores));
+        assert!(!job_is_all_over(stores));
     });
 }

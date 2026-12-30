@@ -35,11 +35,7 @@ fn output_routine_dimension_edit_and_box255_transfer_succeed() {
         );
         run_to_end(&mut control, stores);
         assert_eq!(stores.world().committed_artifacts().len(), 1);
-        assert!(
-            stores
-                .box_register(0)
-                .is_some()
-        );
+        assert!(stores.box_register(0).is_some());
     });
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = MainControl::tex82_initex(stores);
@@ -593,17 +589,15 @@ fn post_apply_facts_preserve_character_font_and_page_output_decisions() {
         context.record_best_page_break(0, Scaled::from_raw(0), 0);
         context.record_page_fire_up(0);
 
-        let present = PostApplyFacts::capture(
-            MainControlParking {
-                character: Some('A'),
-                resumes_interrupted_fetch: false,
-            },
-            Mode::Horizontal,
-            &context,
-        );
-        assert_eq!(present.main_loop_active, Some(true));
-        assert!(present.page_output.fire_up.is_some());
-        assert!(!present.page_output.resume_after_output);
+        let present_main_loop = MainControlParking {
+            character: Some('A'),
+            resumes_interrupted_fetch: false,
+        }
+        .post_apply(Mode::Horizontal, context);
+        let page_output = PendingPageOutputFacts::capture(context);
+        assert_eq!(present_main_loop, Some(true));
+        assert!(page_output.fire_up.is_some());
+        assert!(!page_output.resume_after_output);
 
         context
             .assign_current_font(
@@ -615,13 +609,13 @@ fn post_apply_facts_preserve_character_font_and_page_output_decisions() {
             character: Some('A'),
             resumes_interrupted_fetch: false,
         }
-        .post_apply(Mode::Horizontal, &context);
+        .post_apply(Mode::Horizontal, context);
         assert_eq!(missing, Some(false));
         let preserved = MainControlParking {
             character: None,
             resumes_interrupted_fetch: true,
         }
-        .post_apply(Mode::Vertical, &context);
+        .post_apply(Mode::Vertical, context);
         assert_eq!(preserved, None);
     });
 }

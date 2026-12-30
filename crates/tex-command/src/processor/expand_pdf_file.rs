@@ -134,7 +134,10 @@ impl CommandProcessor<'_> {
         loop {
             let mut provider_fulfillment = None;
             let mut provider_settled = false;
-            if self.capabilities.input_probe_resource(&request.name).is_none()
+            if self
+                .capabilities
+                .input_probe_resource(&request.name)
+                .is_none()
                 && !self.capabilities.input_probe_is_unavailable(&request.name)
             {
                 let need = crate::ResourceNeed::InputProbe {
@@ -178,7 +181,8 @@ impl CommandProcessor<'_> {
                 .with_input_read_state(|input| retained.actual_use(input))
                 .map_err(|_| CommandError::input_invariant())?;
             let Some(actual) = actual else {
-                self.capabilities.invalidate_input_probe_resource(&request.name);
+                self.capabilities
+                    .invalidate_input_probe_resource(&request.name);
                 continue;
             };
             if !provider_settled {

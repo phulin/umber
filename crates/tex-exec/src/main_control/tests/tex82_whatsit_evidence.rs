@@ -37,11 +37,7 @@ fn last_artifact(universe: &Universe) -> PageArtifact {
     PageArtifact::from_bytes(committed.bytes()).expect("committed artifact parses")
 }
 
-fn state_box(
-    context: &mut tex_state::Universe,
-    children: &[Node],
-    vertical: bool,
-) -> Node {
+fn state_box(context: &mut tex_state::Universe, children: &[Node], vertical: bool) -> Node {
     let children = context.publish_page_nodes(children.to_vec());
     let boxed = BoxNode::new(BoxNodeFields {
         width: Scaled::from_raw(1_000),

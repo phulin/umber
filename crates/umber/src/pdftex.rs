@@ -73,10 +73,7 @@ mod tests {
     }
 
     impl PdftexTestStores<'_> {
-        fn context<R>(
-            &mut self,
-            use_context: impl FnOnce(&mut tex_state::Universe) -> R,
-        ) -> R {
+        fn context<R>(&mut self, use_context: impl FnOnce(&mut tex_state::Universe) -> R) -> R {
             let context = &mut self.0;
             use_context(context)
         }

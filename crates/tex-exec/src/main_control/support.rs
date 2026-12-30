@@ -1,8 +1,107 @@
-//! Shared cold semantic helpers for boxes, arithmetic, diagnostics, and hooks.
+//! Shared semantic helpers for boxes, arithmetic, diagnostics, and hooks.
 
-use super::super::*;
-use super::apply::enter_group;
-use super::operation::*;
+use super::*;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::main_control) enum MathShiftPairing {
+    Unpaired,
+    Paired,
+    ProbeDisplayEnd,
+}
+
+/// A completed assignable quantity selector.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::main_control) enum ArithmeticTarget {
+    IntegerRegister(u16),
+    DimensionRegister(u16),
+    GlueRegister { index: u16, mu: bool },
+    IntegerParameter(u16),
+    DimensionParameter(u16),
+    GlueParameter { index: u16, mu: bool },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::main_control) enum ArithmeticOperand {
+    Integer(i32),
+    Dimension(Scaled),
+    Glue(GlueSpec),
+}
+
+pub(in crate::main_control) fn enter_group(
+    stores: &mut tex_state::Universe,
+    command: &mut tex_command::CommandState,
+    diagnostic_effects: &mut DiagnosticEffects,
+    kind: GroupKind,
+) {
+    let entered_line = command.current_file_line_number();
+    let frame = command
+        .begin_group(stores, kind, entered_line)
+        .expect("executor and command group stacks remain synchronized");
+    let level = u32::try_from(stores.execution_group_depth()).unwrap_or(u32::MAX);
+    stores.trace_group_enter(diagnostic_effects, frame.kind(), level, entered_line);
+}
+
+pub(in crate::main_control) fn leave_group_payloads(
+    stores: &mut tex_state::Universe,
+    command: &mut tex_command::CommandState,
+    diagnostic_effects: &mut DiagnosticEffects,
+    kind: GroupKind,
+) -> Result<Vec<tex_state::token::TracedTokenWord>, tex_command::CommandGroupError> {
+    let frame = stores
+        .group_frames()
+        .last()
+        .copied()
+        .ok_or(tex_command::CommandGroupError::NoOpenGroup)?;
+    let level = u32::try_from(stores.execution_group_depth()).unwrap_or(u32::MAX);
+    let closed = command.end_group(stores, kind)?;
+    // e-TeX [19.282--283]: each trace observes the already restored/retained
+    // live word, and all of them precede §282's `\aftergroup` backups.
+    crate::assignments::tracing::trace_group_restorations(
+        stores,
+        diagnostic_effects,
+        closed.restorations(),
+    );
+    stores.trace_group_leave(
+        diagnostic_effects,
+        frame.kind(),
+        level,
+        frame.entered_line(),
+    );
+    Ok(closed.into_aftergroup())
+}
+
+/// Web2C/pdfTeX `partoken.ch` replaces selected direct `end_graf` calls with
+/// an inserted `\par` replay only while unrestricted horizontal mode is
+/// current. Context one covers vertical boxes; context two adds insertion,
+/// output, alignment-item, and no-align boundaries.
+pub(in crate::main_control) fn partoken_context_replays(
+    processor: &mut CommandProcessor<'_>,
+    mode: Mode,
+    threshold: i32,
+) -> bool {
+    mode == Mode::Horizontal && processor.int_param(IntParam::PAR_TOKEN_CONTEXT) >= threshold
+}
+
+/// TeX82 §1335 reports and frees unfinished conditionals innermost-first.
+pub(in crate::main_control) fn report_incomplete_conditions(
+    stores: &mut Universe,
+    incomplete: impl IntoIterator<Item = tex_command::IncompleteCondition>,
+) {
+    let mut printer = stores.printer();
+    for condition in incomplete {
+        printer
+            .print_nl("(")
+            .print_esc("end occurred ")
+            .print("when ")
+            .print_esc(condition.kind_name());
+        if condition.source_line() != 0 {
+            printer
+                .print(" on line ")
+                .print_int(i32::try_from(condition.source_line()).unwrap_or(i32::MAX));
+        }
+        printer.print(" was incomplete)");
+    }
+}
 
 pub(in crate::main_control) const fn assignment_scope(
     global: bool,
@@ -559,15 +658,14 @@ impl MainControl {
         stores: &mut tex_state::Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) {
-        let record =
-            (!stores.penalty_array(PenaltyArrayKind::InterLine).is_empty()).then(|| {
-                MutationRecord {
-                    target: MutationTarget::Register,
-                    key: ObservationValue::Name("toks:256".into()),
-                    value: ObservationValue::Tokens(Vec::new()),
-                    global: false,
-                }
-            });
+        let record = (!stores.penalty_array(PenaltyArrayKind::InterLine).is_empty()).then(|| {
+            MutationRecord {
+                target: MutationTarget::Register,
+                key: ObservationValue::Name("toks:256".into()),
+                value: ObservationValue::Tokens(Vec::new()),
+                global: false,
+            }
+        });
         let receipt = AssignmentCommitter::new(stores, diagnostic_effects).unscoped_with_effects(
             record,
             |stores, diagnostic_effects| {

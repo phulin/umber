@@ -111,12 +111,7 @@ fn test_font(
     font
 }
 
-fn hyphenated_nodes(
-    stores: &mut Universe,
-    font: FontId,
-    first: Node,
-    word: &str,
-) -> Vec<Node> {
+fn hyphenated_nodes(stores: &mut Universe, font: FontId, first: Node, word: &str) -> Vec<Node> {
     let mut nodes = vec![
         Node::Glue {
             origin: GlueSpecOrigin::Owned,

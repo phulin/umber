@@ -32,8 +32,8 @@ use tex_state::scaled::Scaled;
 use tex_state::token::{Catcode, Token};
 use tex_state::token_show::TokenDisplayState;
 use tex_state::{
-    Universe, GroupRestorationCell, GroupRestorationOutcome, GroupRestorationValue,
-    GroupRestorations, PenaltyArrayKind, TokenListId,
+    GroupRestorationCell, GroupRestorationOutcome, GroupRestorationValue, GroupRestorations,
+    PenaltyArrayKind, TokenListId, Universe,
 };
 
 use super::primitives::{dimen_param_name, glue_param_name, int_param_name, tok_param_name};
@@ -766,11 +766,7 @@ fn tokens_text(stores: &mut Universe, tokens: Option<TokenListId>) -> String {
     )
 }
 
-fn tokens_text_at(
-    stores: &Universe,
-    tokens: Option<TokenListId>,
-    escape_char: i32,
-) -> String {
+fn tokens_text_at(stores: &Universe, tokens: Option<TokenListId>, escape_char: i32) -> String {
     let display = RestorationTokenDisplay {
         stores,
         escape_char,
@@ -946,11 +942,7 @@ pub(crate) fn trace_completed_provisional_meaning_write(
 }
 
 /// TeX82 §252's bounded `show_eqtb` value for a detached meaning pre-image.
-fn meaning_value_text_at(
-    stores: &Universe,
-    meaning: ResolvedMeaning,
-    escape_char: i32,
-) -> String {
+fn meaning_value_text_at(stores: &Universe, meaning: ResolvedMeaning, escape_char: i32) -> String {
     let escaped = |name: &str| escaped_at(escape_char, name);
     let display = RestorationTokenDisplay {
         stores,

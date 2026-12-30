@@ -103,7 +103,7 @@ fn set_alignment_list_extends_running_rules_and_offsets_display_rules() {
             &diagnostic_context,
         )
         .expect("running horizontal rules resolve");
-        let horizontal = resolved_nodes(&stores, horizontal);
+        let horizontal = resolved_nodes(stores, horizontal);
         assert!(matches!(
             horizontal.as_slice(),
             [
@@ -143,7 +143,7 @@ fn set_alignment_list_extends_running_rules_and_offsets_display_rules() {
             &diagnostic_context,
         )
         .expect("running vertical rules resolve");
-        let vertical = resolved_nodes(&stores, vertical);
+        let vertical = resolved_nodes(stores, vertical);
         assert!(matches!(
             vertical.as_slice(),
             [Node::Rule {
@@ -182,7 +182,7 @@ fn set_alignment_list_extends_running_rules_and_offsets_display_rules() {
             &diagnostic_context,
         )
         .expect("display running rules resolve");
-        let shifted = resolved_nodes(&stores, shifted);
+        let shifted = resolved_nodes(stores, shifted);
         let [Node::HList(wrapper)] = shifted.as_slice() else {
             panic!("a display alignment rule must be wrapped in a shifted hbox");
         };
@@ -279,7 +279,7 @@ fn materialize_spanned_cell_adds_tabskip_and_empty_boxes() {
             &diagnostic_context,
         )
         .expect("spanned row sets");
-        let set = resolved_nodes(&stores, set);
+        let set = resolved_nodes(stores, set);
         let [Node::HList(row)] = set.as_slice() else {
             panic!("unset row must become one hlist");
         };
@@ -407,7 +407,7 @@ fn set_alignment_preserves_final_node_order_and_running_rules() {
             .page_node_list(&set_row.children)
             .expect("set row children belong to the page arena");
         assert_eq!(set_children.len(), 3);
-        let set = resolved_nodes(&stores, set);
+        let set = resolved_nodes(stores, set);
         assert!(
             matches!(set.as_slice(), [Node::Penalty(731), Node::Rule { width: Some(width), .. }, Node::HList(_), Node::Penalty(731)] if *width == sp(9))
         );

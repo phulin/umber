@@ -787,8 +787,7 @@ mod primitive_mode_tests {
         }
 
         fn meaning(&mut self, symbol: SymbolId) -> ResolvedMeaning {
-            self.0
-                .meaning(symbol.symbol())
+            self.0.meaning(symbol.symbol())
         }
 
         fn set_meaning(&mut self, symbol: SymbolId, meaning: Meaning) {
@@ -830,9 +829,7 @@ mod primitive_mode_tests {
         let initialized_count = |mode: EngineMode| {
             with_stores(|stores| {
                 mode.prepare_initex(stores);
-                stores
-                    .detach_engine_usage_statistics()
-                    .control_sequences
+                stores.detach_engine_usage_statistics().control_sequences
             })
         };
         let tex82 = initialized_count(EngineMode::Tex82);
@@ -845,16 +842,12 @@ mod primitive_mode_tests {
 
         with_stores(|stores| {
             EngineMode::Tex82.prepare_initex(stores);
-            let initialized = stores
-                .detach_engine_usage_statistics()
-                .control_sequences;
+            let initialized = stores.detach_engine_usage_statistics().control_sequences;
             EngineMode::Tex82
                 .install_after_format(stores)
                 .expect("valid format activation");
             assert_eq!(
-                stores
-                    .detach_engine_usage_statistics()
-                    .control_sequences,
+                stores.detach_engine_usage_statistics().control_sequences,
                 initialized,
                 "loaded-format registry reconstruction observes no new hash lookup"
             );

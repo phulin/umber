@@ -26,13 +26,7 @@ fn extended_missing_character_forces_online_routing_inside_admission() {
             .expect("set tracinglostchars");
         let font = universe.current_font();
         let mut diagnostic_effects = DiagnosticEffects::new();
-        super::report_missing_character_warning(
-            universe,
-            &mut diagnostic_effects,
-            font,
-            '?',
-            true,
-        );
+        super::report_missing_character_warning(universe, &mut diagnostic_effects, font, '?', true);
         assert_eq!(universe.int_param(IntParam::TRACING_LOST_CHARS), 2);
         universe
             .world_mut()
@@ -105,12 +99,8 @@ fn infinite_shrink_report_uses_only_detached_output_context() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let context =
             ExecutionDiagnosticContext::new(41, 37, true, "\nl.41 detached diagnostic context\n");
-        super::report_page_infinite_shrinkage(
-            universe,
-            &mut DiagnosticEffects::new(),
-            &context,
-        )
-        .expect("nonstop mode recovers from the diagnostic");
+        super::report_page_infinite_shrinkage(universe, &mut DiagnosticEffects::new(), &context)
+            .expect("nonstop mode recovers from the diagnostic");
 
         let text = writes(universe)
             .into_iter()

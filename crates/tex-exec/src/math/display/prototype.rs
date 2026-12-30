@@ -18,10 +18,7 @@ enum PrototypeBoundary {
 /// a nonempty paragraph. Only the two skip boundaries and the finalized last
 /// line's box setting survive until `app_display`; the paragraph material
 /// itself remains owned by the vertical list.
-pub(crate) fn display_line_prototype(
-    stores: &mut Universe,
-    last_line: BoxNode,
-) -> BoxNode {
+pub(crate) fn display_line_prototype(stores: &mut Universe, last_line: BoxNode) -> BoxNode {
     let boundary = |stores: &Universe, parameter, kind| {
         let spec = stores
             .glue_param(parameter)

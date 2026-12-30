@@ -1,6 +1,6 @@
 use tex_command::{
-    CommandHostCapabilities, CommandObservation, CommandObserver,
-    CommandProcessor, CommandProfile, CommandRestoreError, CommandState,
+    CommandHostCapabilities, CommandObservation, CommandObserver, CommandProcessor, CommandProfile,
+    CommandRestoreError, CommandState,
 };
 use tex_state::env::AssignmentScope;
 use tex_state::interner::InternerBudget;
@@ -73,12 +73,11 @@ fn inspect_and_reject_mode_fork(
             .push_current_node(context, tex_state::node::Node::Penalty(penalty));
     }
     let penalties = {
-        let context = admitted
-            .universe();
+        let context = admitted.universe();
         control
             .mode_nest_for_test()
             .current_list()
-            .nodes(&context)
+            .nodes(context)
             .iter()
             .filter_map(|node| match node {
                 tex_state::NodeView::Penalty(penalty) => Some(penalty),
@@ -93,10 +92,7 @@ fn inspect_and_reject_mode_fork(
 }
 
 fn page_contribution_count(mut admitted: AdmittedEngineGeneration<'_>) -> usize {
-    admitted
-        .universe()
-        .page_contributions()
-        .len()
+    admitted.universe().page_contributions().len()
 }
 
 #[test]
@@ -304,10 +300,7 @@ fn retained_checkpoint_restores_command_tokens_and_scalar_mode_state() {
             .expect("command root");
         let mut command = CommandState::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        command.push_everypar(
-            &universe,
-            command_root,
-        );
+        command.push_everypar(universe, command_root);
         let mut observations = ObservationRecorder::default();
         command.publish_named_token_list_pushes(
             universe,
@@ -336,15 +329,8 @@ fn retained_checkpoint_restores_command_tokens_and_scalar_mode_state() {
                 cat: Catcode::Other,
             })])
             .expect("later command root");
-        command.push_everypar(
-            &universe,
-            later_command_root,
-        );
-        command.publish_named_token_list_pushes(
-            universe,
-            &mut diagnostic_effects,
-            None,
-        );
+        command.push_everypar(universe, later_command_root);
+        command.publish_named_token_list_pushes(universe, &mut diagnostic_effects, None);
         modes.current_list_mutation().set_prev_graf(9);
         checkpoint
             .restore_state(&mut command, &mut modes, universe)
@@ -414,9 +400,7 @@ fn retained_checkpoint_rejects_a_fresh_command_timeline_before_mutation() {
             "foreign-timeline validation must precede mode mutation"
         );
         assert_eq!(
-            universe
-                .count(0)
-                .expect("count"),
+            universe.count(0).expect("count"),
             20,
             "foreign-timeline validation must precede runtime mutation"
         );
@@ -449,9 +433,7 @@ fn command_validation_failure_leaves_runtime_and_mode_unchanged() {
         ));
         assert_eq!(command.profile(), CommandProfile::PDFTEX14029);
         assert_eq!(
-            universe
-                .count(0)
-                .expect("count"),
+            universe.count(0).expect("count"),
             20,
             "command validation must precede runtime mutation"
         );
@@ -480,9 +462,7 @@ fn candidate_replay_preflight_rejects_foreign_output_without_mutation() {
         let mut foreign_output = OutputLedger::new();
         checkpoint.set_output_ledger(foreign_output.checkpoint());
 
-        let count_before = candidate
-            .count(0)
-            .expect("count");
+        let count_before = candidate.count(0).expect("count");
         let mode_before = control.mode_nest_for_test().summary();
         let output_before = format!("{candidate_output:?}");
         assert!(matches!(
@@ -494,9 +474,7 @@ fn candidate_replay_preflight_rejects_foreign_output_without_mutation() {
             Err(CheckpointRestoreError::Output(_))
         ));
         assert_eq!(
-            candidate
-                .count(0)
-                .expect("count"),
+            candidate.count(0).expect("count"),
             count_before,
             "output preflight must precede runtime mutation"
         );

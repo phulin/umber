@@ -175,7 +175,7 @@ fn alignment_prototype_diagnostic_retains_unset_columns() {
                 .cloned()
                 .collect::<Vec<_>>();
             let dump = crate::node_dump::dump_node_slice(
-                &stores,
+                stores,
                 &prototype_nodes,
                 crate::node_dump::DumpConfig {
                     breadth: 10,

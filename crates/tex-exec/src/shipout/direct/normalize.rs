@@ -53,8 +53,7 @@ pub(super) fn normalize_page(
     } = pending;
     let mut effects = effects;
     let snap_reference = if color_target == tex_state::PdfColorStackTarget::Page {
-        stores
-            .pdf_snap_reference()
+        stores.pdf_snap_reference()
     } else {
         (
             tex_state::scaled::Scaled::from_raw(0),
@@ -73,8 +72,7 @@ pub(super) fn normalize_page(
         });
     }
     if color_target == tex_state::PdfColorStackTarget::Page {
-        let restorations = stores
-            .pdf_page_color_stack_restorations();
+        let restorations = stores.pdf_page_color_stack_restorations();
         for restoration in restorations {
             effects.push(PageEffect::PdfColorStack {
                 mode: lower_color_stack_mode(restoration.mode),
@@ -923,8 +921,7 @@ fn append_whatsit_effect(
             );
         }
         PreparedWhatsit::PdfColorStack { id, source } => {
-            let emission = stores
-                .apply_shipout_pdf_color_stack(source, id, overlay.color_target);
+            let emission = stores.apply_shipout_pdf_color_stack(source, id, overlay.color_target);
             match emission {
                 Ok(emission) => overlay.effects.push(PageEffect::PdfColorStack {
                     mode: lower_color_stack_mode(emission.mode),
@@ -988,27 +985,23 @@ fn append_whatsit_effect(
             let output_open_context = overlay.output_open_context.clone();
             // TeX82 §1374 closes the old stream before it attempts the
             // replacement, even when every subsequent open attempt fails.
-            stores
-                .close_output_stream(slot);
+            stores.close_output_stream(slot);
             let path = retry_openout_target(stores, path, &output_open_context)?;
-            stores
-                .open_output_stream(slot, path.clone().into());
-            stores
-                .set_last_stream_open_context(output_open_context);
-            let effect_ordinal = u32::try_from(stores.world().effect_records().len()).map_err(
-                |_| {
+            stores.open_output_stream(slot, path.clone().into());
+            stores.set_last_stream_open_context(output_open_context);
+            let effect_ordinal =
+                u32::try_from(stores.world().effect_records().len()).map_err(|_| {
                     ExecError::InvalidShipoutArtifact(
                         "detached artifact effect ordinal overflow".to_owned(),
                     )
-                },
-            )?;
+                })?;
             open_out_occurrences.push((effects.len(), ArtifactEffectOrdinal::new(effect_ordinal)));
             // web2c's `[53.1374]` log notice, which follows `write_open[j]:=
             // true`. It has to come after the context attach above, which
             // requires the `StreamOpen` record to still be the last effect.
             if announce_openout {
-                let tracing_online = stores
-                    .int_param(tex_state::env::banks::IntParam::TRACING_ONLINE);
+                let tracing_online =
+                    stores.int_param(tex_state::env::banks::IntParam::TRACING_ONLINE);
                 let (terminal_line_is_open, log_line_is_open) =
                     stores.world().printable_lines_are_open();
                 overlay.diagnostics.push(crate::diagnostics::report_openout(
@@ -1026,8 +1019,7 @@ fn append_whatsit_effect(
         }
         Whatsit::CloseOut { slot } if !suppress_deferred_streams => {
             if let Some(slot) = slot {
-                stores
-                    .close_output_stream(slot);
+                stores.close_output_stream(slot);
                 effects.push(PageEffect::CloseOut { stream: slot.raw() });
             }
         }
@@ -1151,8 +1143,7 @@ fn append_whatsit_effect(
             height,
             depth,
         } => {
-            let artifact = stores
-                .pdf_form_artifact(object);
+            let artifact = stores.pdf_form_artifact(object);
             if artifact.is_none() {
                 let form = stores
                     .pdf_form(object)

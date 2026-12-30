@@ -3905,8 +3905,7 @@ fn virtual_initex_installs_the_canonical_profile_registry() {
             engine.prepare_initex(stores);
 
             let iftrue = stores.intern("iftrue").expect("iftrue symbol");
-            let iftrue_meaning = stores
-                .meaning(iftrue.symbol());
+            let iftrue_meaning = stores.meaning(iftrue.symbol());
             assert_eq!(
                 iftrue_meaning,
                 Meaning::ExpandablePrimitive(ExpandablePrimitive::IfTrue),
@@ -3992,8 +3991,7 @@ fn virtual_format_registry_preserves_live_meanings_and_profile_distinctions() {
 
             for name in names {
                 let symbol = stores.intern(name).expect("restored symbol");
-                let meaning = stores
-                    .meaning(symbol.symbol());
+                let meaning = stores.meaning(symbol.symbol());
                 assert_eq!(
                     meaning,
                     Meaning::Relax,
@@ -4109,17 +4107,16 @@ fn formatted_session_starts_with_fresh_clock_everyjob_and_checkpoint_state() {
 fn modern_policy_rejects_classic_preloaded_format_fonts_before_execution() {
     let format = crate::with_engine_world(World::memory(), |stores| {
         EngineMode::Tex82.prepare_initex(stores);
-        let font = stores
-            .intern_font(tex_fonts::LoadedFont::new(
-                "classic-format-font",
-                "classic-format-font.tfm",
-                [1; 8],
-                0,
-                tex_state::scaled::Scaled::from_raw(10 << 16),
-                tex_state::scaled::Scaled::from_raw(10 << 16),
-                vec![tex_state::scaled::Scaled::from_raw(0); 7],
-                tex_fonts::FontMetrics::default(),
-            ));
+        let font = stores.intern_font(tex_fonts::LoadedFont::new(
+            "classic-format-font",
+            "classic-format-font.tfm",
+            [1; 8],
+            0,
+            tex_state::scaled::Scaled::from_raw(10 << 16),
+            tex_state::scaled::Scaled::from_raw(10 << 16),
+            vec![tex_state::scaled::Scaled::from_raw(0); 7],
+            tex_fonts::FontMetrics::default(),
+        ));
         stores
             .assign_current_font(font, tex_state::AssignmentScope::Global)
             .expect("retain classic format font");

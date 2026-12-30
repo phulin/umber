@@ -23,7 +23,8 @@ impl crate::Universe {
             self.assert_live_node_font_roots(node);
         }
         let list = PageListId::from_vec(nodes, self.page.identity_enabled());
-        self.command_retained.engine_usage
+        self.command_retained
+            .engine_usage
             .observe_transient_memory(words.0, words.1);
         list
     }
@@ -55,7 +56,8 @@ impl crate::Universe {
         self.assert_live_node_font_roots(&node);
         let etex_node_sizes = self.command_retained.engine_usage.uses_etex_node_sizes();
         let words = node.tex_memory_words(etex_node_sizes);
-        self.command_retained.engine_usage
+        self.command_retained
+            .engine_usage
             .observe_transient_memory(words.0, words.1);
         builder.push(node);
     }
@@ -264,7 +266,8 @@ impl crate::Universe {
                 let key = identifier(tokens.clone(), source.field)
                     .or_else(|| payload(tokens, source.field))
                     .expect("shipout token field belongs to its page source");
-                self.core_ref().node_token_words(key)
+                self.core_ref()
+                    .node_token_words(key)
                     .expect("page shipout token key belongs to the admitted generation")
                     .iter()
                     .copied()
@@ -280,7 +283,8 @@ impl crate::Universe {
                 let key = identifier(node.clone(), source.field)
                     .or_else(|| payload(node, source.field))
                     .expect("shipout token field belongs to its scratch source");
-                self.core_ref().node_token_words(key)
+                self.core_ref()
+                    .node_token_words(key)
                     .expect("scratch shipout token key belongs to the admitted generation")
                     .iter()
                     .copied()
@@ -324,7 +328,10 @@ impl crate::Universe {
                     ) => tokens,
                     _ => panic!("page shipout token field matches its source node"),
                 };
-                self.core_mut().generation_mut().token_lists_mut().append_node_words_to_builder(&builder, tokens)?;
+                self.core_mut()
+                    .generation_mut()
+                    .token_lists_mut()
+                    .append_node_words_to_builder(&builder, tokens)?;
             }
             crate::ShipoutListId::Scratch(list) => {
                 let node = self
@@ -356,7 +363,10 @@ impl crate::Universe {
                     ) => tokens,
                     _ => panic!("scratch shipout token field matches its source node"),
                 };
-                self.core_mut().generation_mut().token_lists_mut().append_node_words_to_builder(&builder, tokens)?;
+                self.core_mut()
+                    .generation_mut()
+                    .token_lists_mut()
+                    .append_node_words_to_builder(&builder, tokens)?;
             }
         }
         self.seal_token_list_builder(builder)

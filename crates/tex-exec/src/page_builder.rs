@@ -17,9 +17,7 @@ use tex_typeset::{INF_BAD, VerticalBreakError, badness, vert_break};
 use crate::{ExecError, diagnostics};
 
 #[cfg(test)]
-pub(crate) fn build_page_without_error_context(
-    stores: &mut Universe,
-) -> Result<(), ExecError> {
+pub(crate) fn build_page_without_error_context(stores: &mut Universe) -> Result<(), ExecError> {
     let mut diagnostic_effects = DiagnosticEffects::new();
     build_page_impl(
         stores,

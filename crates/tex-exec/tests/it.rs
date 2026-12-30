@@ -86,9 +86,7 @@ fn observed_etex(source: &[u8]) -> (i32, Vec<CommandObservation>) {
                 StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
             }
         }
-        let count = stores
-            .count(0)
-            .expect("count register");
+        let count = stores.count(0).expect("count register");
         (count, observer.0)
     })
 }

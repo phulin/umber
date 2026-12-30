@@ -1918,11 +1918,7 @@ fn run_tfm_ligature_machine_with_work_mode(
     Ok(())
 }
 
-fn auto_kern_values(
-    stores: &Universe,
-    font: FontId,
-    code: Option<u8>,
-) -> (Scaled, Scaled) {
+fn auto_kern_values(stores: &Universe, font: FontId, code: Option<u8>) -> (Scaled, Scaled) {
     let configuration = stores.pdf_font_configuration();
     let leading = if configuration.prepends_kerns() {
         code.map_or(Scaled::from_raw(0), |code| {
@@ -2049,10 +2045,7 @@ pub(crate) fn next_space_factor(current: i32, stores: &Universe, ch: char) -> i3
     }
 }
 
-pub(crate) fn interword_glue(
-    stores: &Universe,
-    space_factor: i32,
-) -> (GlueSpec, GlueKind) {
+pub(crate) fn interword_glue(stores: &Universe, space_factor: i32) -> (GlueSpec, GlueKind) {
     let xspace = stores
         .glue_param(GlueParam::XSPACE_SKIP)
         .map_or(GlueSpec::ZERO, |id| stores.glue(id));

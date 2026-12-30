@@ -50,11 +50,7 @@ impl DumpConfig {
     }
 }
 
-pub(crate) fn dump_page_list(
-    stores: &Universe,
-    owner: PageListId,
-    config: DumpConfig,
-) -> String {
+pub(crate) fn dump_page_list(stores: &Universe, owner: PageListId, config: DumpConfig) -> String {
     let mut out = String::new();
     let list = stores
         .page_node_list(&owner)
@@ -72,11 +68,7 @@ pub(crate) fn dump_page_list(
     out
 }
 
-pub(crate) fn dump_node_slice(
-    stores: &Universe,
-    nodes: &[Node],
-    config: DumpConfig,
-) -> String {
+pub(crate) fn dump_node_slice(stores: &Universe, nodes: &[Node], config: DumpConfig) -> String {
     let mut out = String::new();
     dump_nodes::<_, _, _, PageDumpStorage>(
         stores,
@@ -1046,10 +1038,7 @@ pub(crate) fn font_identifier(stores: &Universe, font: tex_state::ids::FontId) -
 
 /// Unrendered §267 font identifier for a caller whose enclosing diagnostic
 /// will still send the completed message through `print`.
-pub(crate) fn font_identifier_raw(
-    stores: &Universe,
-    font: tex_state::ids::FontId,
-) -> String {
+pub(crate) fn font_identifier_raw(stores: &Universe, font: tex_state::ids::FontId) -> String {
     let recipe = stores.font_artifact_recipe(font);
     let (identifier_font, expansion_ratio) = match recipe.construction {
         tex_state::FontArtifactConstructionRecipe::Expanded {

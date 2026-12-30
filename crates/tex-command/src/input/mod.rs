@@ -884,11 +884,7 @@ impl InputState {
             stores.append_selector_string_text(raw, rendered);
         }
 
-        fn render_selector_text(
-            stores: &tex_state::Universe,
-            text: &str,
-            rendered: &mut String,
-        ) {
+        fn render_selector_text(stores: &tex_state::Universe, text: &str, rendered: &mut String) {
             rendered.clear();
             stores.append_selector_string_text(text, rendered);
         }

@@ -417,8 +417,7 @@ pub(crate) fn begin_job_with_terminal_banner(
         // TeX82 §§525/536 retain `a_make_name_string(log_file)` for the
         // loaded job. INITEX construction accounting is sealed separately
         // into the format baseline.
-        stores
-            .make_string_pool_string(&log_name);
+        stores.make_string_pool_string(&log_name);
     } else if initex {
         // TeX82 §§534--537 retain the opened transcript name before INITEX
         // reaches §1328's format dump. The scanned job-name component was

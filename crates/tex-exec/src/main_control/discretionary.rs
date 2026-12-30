@@ -91,7 +91,7 @@ impl MainControl {
         // this discretionary part while `show_box(p)` reports and flushes the
         // entire suffix beginning at the offending node.
         let (nodes, deleted, prefix_end) = {
-            let part_nodes = level.list().nodes(&stores);
+            let part_nodes = level.list().nodes(stores);
             let part_len = part_nodes.len();
             let first_forbidden = match part_nodes.try_for_each_range(0..part_len, |index, node| {
                 if matches!(
@@ -143,11 +143,11 @@ impl MainControl {
             (part_count, replacement_too_long)
         };
         if let Some(deleted) = deleted {
-            let context = self.command.output_open_context(&stores);
+            let context = self.command.output_open_context(stores);
             report_improper_discretionary(stores, diagnostic_effects, deleted, context)?;
         }
         if replacement_too_long {
-            let context = self.command.output_open_context(&stores);
+            let context = self.command.output_open_context(stores);
             crate::error_report::report_ordered_error(
                 stores,
                 diagnostic_effects,
@@ -200,7 +200,7 @@ impl MainControl {
             // TeX82 §1120 diagnoses and deletes only a nonempty third part
             // in math mode; the discretionary and its first two parts survive.
             let command_context = &mut *stores;
-            let context = self.command.output_open_context(&command_context);
+            let context = self.command.output_open_context(command_context);
             // Section 1120 calls `unsave` before diagnosing a forbidden
             // nonempty replacement in math mode. Publish that completed
             // restoration program before the synchronous error dialogue.

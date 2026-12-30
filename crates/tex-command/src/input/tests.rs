@@ -59,7 +59,7 @@ fn macro_context_uses_the_resident_owner_after_its_defining_group_retires() {
             .end_group(tex_state::GroupKind::Simple)
             .expect("defining group retires");
         let stores = &*universe;
-        let rendered = command.output_open_context(&stores);
+        let rendered = command.output_open_context(stores);
 
         assert!(rendered.contains("residentcontext"), "{rendered:?}");
         assert!(rendered.contains("#1->"), "{rendered:?}");
@@ -78,17 +78,17 @@ fn diagnostic_coordinate_allocates_only_when_published_and_rejects_stale_input()
 
         let stores = &*universe;
         assert_eq!(
-            command.render_diagnostic_context(foreign, &stores),
+            command.render_diagnostic_context(foreign, stores),
             Err(crate::StaleDiagnosticContext)
         );
         let rendered = command
-            .render_diagnostic_context(coordinate, &stores)
+            .render_diagnostic_context(coordinate, stores)
             .expect("live coordinate renders");
         assert!(rendered.contains("allocation-free coordinate"));
 
         command.set_terminal_context_line("replacement context");
         assert_eq!(
-            command.render_diagnostic_context(coordinate, &stores),
+            command.render_diagnostic_context(coordinate, stores),
             Err(crate::StaleDiagnosticContext)
         );
     });
@@ -127,7 +127,7 @@ fn stored_token_advance_invalidates_a_diagnostic_coordinate() {
         drop(processor);
         let stores = &*universe;
         assert_eq!(
-            command.render_diagnostic_context(coordinate, &stores),
+            command.render_diagnostic_context(coordinate, stores),
             Err(crate::StaleDiagnosticContext)
         );
     });
@@ -162,7 +162,7 @@ fn source_advance_invalidates_a_diagnostic_coordinate() {
         drop(processor);
         let stores = &*universe;
         assert_eq!(
-            command.render_diagnostic_context(coordinate, &stores),
+            command.render_diagnostic_context(coordinate, stores),
             Err(crate::StaleDiagnosticContext)
         );
     });
@@ -207,21 +207,21 @@ fn push_pop_aba_and_context_scalars_reject_old_coordinates() {
         drop(processor);
         let stores = &*universe;
         assert_eq!(
-            command.render_diagnostic_context(before_push, &stores),
+            command.render_diagnostic_context(before_push, stores),
             Err(crate::StaleDiagnosticContext)
         );
 
         let before_scalar = command.diagnostic_context_coordinate();
         command.set_retained_file_line_number(42);
         assert_eq!(
-            command.render_diagnostic_context(before_scalar, &stores),
+            command.render_diagnostic_context(before_scalar, stores),
             Err(crate::StaleDiagnosticContext)
         );
 
         let before_force = command.diagnostic_context_coordinate();
         command.input.force_eof = true;
         assert_eq!(
-            command.render_diagnostic_context(before_force, &stores),
+            command.render_diagnostic_context(before_force, stores),
             Err(crate::StaleDiagnosticContext)
         );
 
@@ -233,7 +233,7 @@ fn push_pop_aba_and_context_scalars_reject_old_coordinates() {
             ))
             .expect("pending source registration");
         assert_eq!(
-            command.render_diagnostic_context(before_pending, &stores),
+            command.render_diagnostic_context(before_pending, stores),
             Err(crate::StaleDiagnosticContext)
         );
     });
