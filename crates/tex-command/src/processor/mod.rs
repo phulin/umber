@@ -605,7 +605,6 @@ impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
         observer: Option<&'episode mut dyn CommandObserver>,
         diagnostic_effects: &'episode mut tex_state::diagnostic::DiagnosticEffects,
     ) -> Self {
-        command.observe_tracked_dependencies(state);
         command.delivery_mode.begin_episode(
             observer.is_some(),
             state.int_param(tex_state::env::banks::IntParam::TRACING_COMMANDS) > 1,

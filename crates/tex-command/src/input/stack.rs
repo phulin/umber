@@ -155,11 +155,6 @@ impl CommandState {
         let _ = self.input.levels.mutate_top_source_lex(|_, slot| {
             register_pending_source_backings(state, &mut slot.cursor)
         });
-        if state.tracked_region_is_active()
-            && let Some((source, slot)) = self.input.levels.top_source()
-        {
-            super::observe_immutable_source(state, source, slot);
-        }
         let physical = {
             let mut queries = LiveSourceQueries {
                 state,
@@ -175,11 +170,6 @@ impl CommandState {
         let _ = self.input.levels.mutate_top_source_lex(|_, slot| {
             register_pending_source_backings(state, &mut slot.cursor)
         });
-        if state.tracked_region_is_active()
-            && let Some((source, slot)) = self.input.levels.top_source()
-        {
-            super::observe_immutable_source(state, source, slot);
-        }
         Ok(physical)
     }
 

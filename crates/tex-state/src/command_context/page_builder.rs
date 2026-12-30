@@ -309,28 +309,10 @@ impl<'a> CommandContext<'a> {
 
     pub fn set_page_mark(&mut self, mark: crate::page::PageMark, value: crate::node::NodeTokenKey) {
         self.page.set_mark(mark, value);
-        self.resident
-            .dependencies
-            .mark_changed(DependencyKey::PageMark(mark.index()));
-        self.resident
-            .dependencies
-            .mark_changed(DependencyKey::PageMarkClass {
-                mark: mark.index(),
-                class: 0,
-            });
     }
 
     pub fn clear_page_mark(&mut self, mark: crate::page::PageMark) {
         self.page.clear_mark(mark);
-        self.resident
-            .dependencies
-            .mark_changed(DependencyKey::PageMark(mark.index()));
-        self.resident
-            .dependencies
-            .mark_changed(DependencyKey::PageMarkClass {
-                mark: mark.index(),
-                class: 0,
-            });
     }
 
     pub fn set_page_mark_class(
@@ -340,32 +322,10 @@ impl<'a> CommandContext<'a> {
         value: crate::node::NodeTokenKey,
     ) {
         self.page.set_mark_class(mark, class, value);
-        self.resident
-            .dependencies
-            .mark_changed(DependencyKey::PageMarkClass {
-                mark: mark.index(),
-                class,
-            });
-        if class == 0 {
-            self.resident
-                .dependencies
-                .mark_changed(DependencyKey::PageMark(mark.index()));
-        }
     }
 
     pub fn clear_page_mark_class(&mut self, mark: crate::page::PageMark, class: u16) {
         self.page.clear_mark_class(mark, class);
-        self.resident
-            .dependencies
-            .mark_changed(DependencyKey::PageMarkClass {
-                mark: mark.index(),
-                class,
-            });
-        if class == 0 {
-            self.resident
-                .dependencies
-                .mark_changed(DependencyKey::PageMark(mark.index()));
-        }
     }
 
     pub fn page_mark_classes(&self) -> impl Iterator<Item = u16> + '_ {

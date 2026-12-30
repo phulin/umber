@@ -171,11 +171,44 @@ fn hanging_applies(line_no: usize, hang_after: i32) -> bool {
     }
 }
 
-pub use tex_state::{
-    PureBreakDecision as BreakDecision, PureBreakMemoryEvent as BreakMemoryEvent,
-    PureBreakMemoryOwner as BreakMemoryOwner, PureBreakMemoryPlan as BreakMemoryPlan,
-    PureBreakPlan as BreakPlan,
-};
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BreakDecision {
+    pub position: usize,
+    pub penalty: i32,
+    pub hyphenated: bool,
+}
+
+/// A line-break scratch owner in TeX's variable-size `mem` arena.
+///
+/// These identities are local to one [`BreakPlan`] and deliberately do
+/// not participate in semantic identity or format serialization.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BreakMemoryOwner {
+    Active(u32),
+    Passive(u32),
+}
+
+/// One ordered §§126--127 allocation event from the pure line breaker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BreakMemoryEvent {
+    Allocate { owner: BreakMemoryOwner, words: u8 },
+    Free(BreakMemoryOwner),
+}
+
+/// Allocator-only evidence split around §880's `post_line_break` call.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BreakMemoryPlan {
+    pub search: Vec<BreakMemoryEvent>,
+    pub cleanup: Vec<BreakMemoryEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BreakPlan {
+    pub breaks: Vec<BreakDecision>,
+    pub demerits: i32,
+    pub last_line_fill: Option<GlueSpec>,
+    pub memory: BreakMemoryPlan,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineBreakResult {

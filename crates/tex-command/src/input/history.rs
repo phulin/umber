@@ -83,9 +83,6 @@ impl ResidentSourceTop<'_> {
         create_control_sequences: bool,
     ) -> Result<ResidentSourceAdvance, ()> {
         record_source_lex_slot_borrow();
-        if state.tracked_region_is_active() {
-            super::observe_immutable_source(state, self.source, &self.source.slot);
-        }
         let identity = self.source.identity();
         let step = {
             let mut queries = super::stack::LiveSourceQueries {

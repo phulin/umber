@@ -10,7 +10,9 @@ use tex_state::node_view::NodeCursor;
 use tex_state::page_node_arena::{PageListId, PageMaterialActiveListBuilder};
 use tex_state::scaled::Scaled;
 use tex_state::token::OriginId;
-use tex_state::{CommandContext, EngineBoundaryHasher, EngineMode, Universe};
+#[cfg(test)]
+use tex_state::{EngineBoundaryHasher, Universe};
+use tex_state::{CommandContext, EngineMode};
 
 use crate::ExecError;
 
@@ -1286,6 +1288,7 @@ impl Clone for ModeNestSummary {
     }
 }
 
+#[cfg(test)]
 fn semantic_fingerprint_levels(levels: &[ModeLevelSummary], universe: &Universe) -> u64 {
     #[cfg(test)]
     SEMANTIC_FINGERPRINT_CALLS.with(|calls| calls.set(calls.get() + 1));
@@ -1319,6 +1322,7 @@ pub(crate) fn mode_identity_capture_calls_for_test() -> u64 {
     MODE_IDENTITY_CAPTURE_CALLS.with(std::cell::Cell::get)
 }
 
+#[cfg(test)]
 fn hash_mode(mode: Mode, projection: &mut EngineBoundaryHasher<'_>) {
     projection.u8(match mode {
         Mode::Vertical => 0,
@@ -1330,6 +1334,7 @@ fn hash_mode(mode: Mode, projection: &mut EngineBoundaryHasher<'_>) {
     });
 }
 
+#[cfg(test)]
 fn hash_mode_list(list: &ModeList, universe: &Universe, projection: &mut EngineBoundaryHasher<'_>) {
     projection.nodes_iter(list.nodes.cursor().iter());
     projection.bool(false);
@@ -1430,6 +1435,7 @@ fn hash_mode_list(list: &ModeList, universe: &Universe, projection: &mut EngineB
     projection.u8(list.initial_hyphen_context.2);
 }
 
+#[cfg(test)]
 fn hash_optional_u32(value: Option<u32>, projection: &mut EngineBoundaryHasher<'_>) {
     match value {
         Some(value) => {
@@ -1813,10 +1819,6 @@ impl ModeNest {
 
     pub(crate) fn levels(&self) -> &[ModeLevelSummary] {
         &self.storage.levels
-    }
-
-    pub(crate) fn semantic_fingerprint(&self, universe: &Universe) -> u64 {
-        semantic_fingerprint_levels(&self.storage.levels, universe)
     }
 
     #[doc(hidden)]

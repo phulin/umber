@@ -50,8 +50,6 @@ All production mutation of live TeX state should pass through `Universe` or simi
   projections of that command borrow.
 - `src/command_context/page_builder.rs`: Page-builder dimensions, contributions,
   discard lists, insertions, and marks of that same borrow.
-- `src/dependency.rs`: Region-scoped dependency keys with scope-free `CellId` environment identity, typed recorder lifecycle and first-reason poison barrier, detached observations, changed-at validation, conservative page/PDF family clocks, registered World-backed mutation keys, semantic backdating, and opaque cross-Universe memo validation stamps.
-- `src/dependency/tests.rs`: Dependency mutation matrix, generic tracked-region lifecycle and journal-write records, deterministic ordering, rollback failure closure, and handle-independent observation tests.
 - `src/diagnostic.rs`: tex.web §245's shared `begin_diagnostic`/`end_diagnostic` print channel, which every `\tracing*` parameter's text is routed through.
 - `src/diagnostic/tests.rs`: Destination-selection, admitted forced-online
   routing without eqtb assignment, `print_nl` line-break, and scalar-formatting
@@ -179,11 +177,6 @@ All production mutation of live TeX state should pass through `Universe` or simi
 - `src/memory_accounting.rs`: Generation-local constant-time TeX main-memory
   totals updated by immutable payload publication/final release and node-arena
   publication/release; it contains no root registry or liveness index.
-- `src/memo.rs`: Opaque schema-versioned detached memo envelopes, handle-free
-  transition/effect/result DTOs, explicit validation staging, and
-  generation-local token/glue/macro publication.
-- `src/memo/tests.rs`: Cross-generation spelling/value import, corruption,
-  bounds, staging-before-publication, and semantic round-trip tests.
 - `profiling-allocator/`: isolated profiling-only `GlobalAlloc` forwarding
   shim used by executable profiling builds to attribute allocation calls and
   requested bytes to nested hot-core owner scopes.
@@ -239,12 +232,8 @@ All production mutation of live TeX state should pass through `Universe` or simi
   live storage and ownership are deliberately absent pending the final arenas.
   It also defines the demand-only physical source-range projection resolved
   from a compact token origin by `CommandContext`.
-- `src/pure_memo.rs`: Optional entry/byte-bounded pure-query caches for pretolerance, page-breaking, and shipout results, bounded eviction telemetry, and explicit cache release.
 - `src/resource.rs`: Narrow input-world admission used by current resource
   hosts to read or register state-owned immutable content.
-- `src/read_observation.rs`: State-owned read-recorder contract, detached
-  transactional batches, and deterministic dependency-set recorder.
-- `src/pure_memo/tests.rs`: Collision, eviction, retention-release, and disabled-cache tests.
 - `src/scaled.rs`: Compatibility re-export for shared TeX scaled-point arithmetic.
 - `src/source_map.rs`: Rollback-coupled logical source regions, validated positions/spans, immutable World/generated backing identities, and an O(1) live registered-span byte charge independent of logical coordinate gaps.
 - `src/source_map/tests.rs`: Source-region anchors, validation, overflow, rollback/reuse, coordinate-independent retention charge, and O(1)-mark tests.

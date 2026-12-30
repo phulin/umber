@@ -20,8 +20,6 @@ mod etex_diagnostic_tracing;
 mod material_property_matrices;
 #[path = "tests/tex82_whatsit_evidence.rs"]
 mod tex82_whatsit_evidence;
-#[path = "tests/tracked_region_coverage.rs"]
-mod tracked_region_coverage;
 
 /// Evaluates one short test projection inside an admitted command episode.
 ///

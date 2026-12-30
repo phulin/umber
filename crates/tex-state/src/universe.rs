@@ -3,10 +3,6 @@
 use crate::checkpoint::{BoundedStateMark, GenerationCheckpoint, RestoreTarget, prepare_restore};
 use crate::command_context::{CommandContext, CommandLifetimeOwners};
 use crate::definition_arena::{DefinitionAllocationError, DefinitionRef};
-use crate::dependency::{
-    DependencyRegionError, DependencyRegionToken, DependencyRuntime, ObservedDependency,
-    TrackedRegionBarrier,
-};
 use crate::durable_arena::{DurableAllocationError, GlueId, ProvenanceId, TokenListId};
 use crate::env::group::{GroupFrame, GroupKind};
 use crate::env::{
@@ -224,7 +220,6 @@ pub struct RuntimeCheckpoint {
     fonts: FontStoreMark,
     sources: SourceMapMark,
     hyphenation: HyphenationCheckpoint,
-    dependencies: crate::dependency::DependencyTrackerSnapshot,
     interaction_mode: InteractionMode,
     prepared_mag: Option<i32>,
     engine_usage: crate::command_context::EngineUsageCheckpoint,
@@ -251,7 +246,6 @@ pub struct RuntimeCheckpointIdentityRoots {
     world: Option<u64>,
     hyphenation: Option<u64>,
     pdf: Option<u64>,
-    dependency: Option<u64>,
     source: Option<u64>,
     font: Option<u64>,
     core: Option<u64>,
@@ -273,10 +267,6 @@ impl RuntimeCheckpointIdentityRoots {
     #[must_use]
     pub const fn pdf(self) -> Option<u64> {
         self.pdf
-    }
-    #[must_use]
-    pub const fn dependency(self) -> Option<u64> {
-        self.dependency
     }
     #[must_use]
     pub const fn source(self) -> Option<u64> {
@@ -301,14 +291,12 @@ pub struct RuntimeCheckpointRetention {
     world_owner: crate::CheckpointOwnerId,
     hyphenation_owner: crate::CheckpointOwnerId,
     pdf_owner: crate::CheckpointOwnerId,
-    dependency_owner: crate::CheckpointOwnerId,
     source_font_owner: crate::CheckpointOwnerId,
     core: usize,
     page: usize,
     world: usize,
     hyphenation: usize,
     pdf: usize,
-    dependency: usize,
     source_font: usize,
 }
 
@@ -346,10 +334,6 @@ impl RuntimeCheckpointRetention {
         self.pdf_owner
     }
     #[must_use]
-    pub const fn dependency_owner(self) -> crate::CheckpointOwnerId {
-        self.dependency_owner
-    }
-    #[must_use]
     pub const fn source_font_owner(self) -> crate::CheckpointOwnerId {
         self.source_font_owner
     }
@@ -380,11 +364,6 @@ impl RuntimeCheckpointRetention {
     }
 
     #[must_use]
-    pub const fn dependency_bytes(self) -> usize {
-        self.dependency
-    }
-
-    #[must_use]
     pub const fn source_font_bytes(self) -> usize {
         self.source_font
     }
@@ -401,7 +380,6 @@ impl Clone for RuntimeCheckpoint {
             fonts: self.fonts,
             sources: self.sources,
             hyphenation: self.hyphenation.clone(),
-            dependencies: self.dependencies,
             interaction_mode: self.interaction_mode,
             prepared_mag: self.prepared_mag,
             engine_usage: self.engine_usage.clone(),
@@ -783,7 +761,6 @@ pub(crate) struct RetainedCommandState {
     pub(crate) sources: SourceMap,
     pub(crate) hyphenation: HyphenationTable,
     pub(crate) world: World,
-    pub(crate) dependencies: DependencyRuntime,
     pub(crate) interaction_mode: InteractionMode,
     /// TeX82 §288's job-level `mag_set`; deliberately absent from formats.
     pub(crate) prepared_mag: Option<i32>,
@@ -818,10 +795,6 @@ pub struct Universe {
     pub(crate) provenance_demand: crate::ProvenanceDemand,
     pub(crate) provenance_budgets: crate::ProvenanceBudgets,
     command_generation_owner: Option<GenerationOwner>,
-    /// Driver-requested cache policy consumed exactly once by MainControl.
-    pure_memo_config: Option<crate::PureMemoConfig>,
-    /// Borrow-only capability for the execution-owned cache service.
-    pure_memo_capability: std::sync::Weak<std::sync::Mutex<crate::PureMemoRuntime>>,
     restore_owner: Option<GenerationOwner>,
     checkpoint_font_scan_counters: RuntimeCheckpointFontScanCounters,
     #[cfg(feature = "profiling")]
@@ -1008,10 +981,6 @@ impl Universe {
             .command_retained
             .world
             .fork_for_candidate(&checkpoint.world);
-        let dependencies = self
-            .command_retained
-            .dependencies
-            .fork_checkpoint(&checkpoint.dependencies);
         let sources = self.command_retained.sources.fork_at(checkpoint.sources);
         let fonts = self.command_retained.fonts.fork_at(checkpoint.fonts);
         let hyphenation = self
@@ -1034,7 +1003,6 @@ impl Universe {
                 sources,
                 hyphenation,
                 world,
-                dependencies,
                 interaction_mode: checkpoint.interaction_mode,
                 prepared_mag: checkpoint.prepared_mag,
                 engine_usage,
@@ -1047,8 +1015,6 @@ impl Universe {
             provenance_demand: self.provenance_demand,
             provenance_budgets: self.provenance_budgets,
             command_generation_owner: Some(destination_owner),
-            pure_memo_config: self.pure_memo_config,
-            pure_memo_capability: self.pure_memo_capability.clone(),
             restore_owner: None,
             checkpoint_font_scan_counters: self.checkpoint_font_scan_counters,
             #[cfg(feature = "profiling")]
@@ -1271,35 +1237,6 @@ impl Universe {
         self.provenance_budgets
     }
 
-    /// Opens the outer transaction barrier for one dependency-observed
-    /// command episode. Hot reads are recorded through `CommandContext`.
-    pub fn begin_dependency_region(
-        &mut self,
-    ) -> Result<DependencyRegionToken, DependencyRegionError> {
-        self.command_retained.dependencies.begin_region()
-    }
-
-    /// Publishes detached dependency evidence after a command episode.
-    pub fn finish_dependency_region(
-        &mut self,
-        token: DependencyRegionToken,
-    ) -> Result<Vec<ObservedDependency>, DependencyRegionError> {
-        self.command_retained.dependencies.finish_region(token)
-    }
-
-    /// Discards an incomplete dependency episode without publishing it.
-    pub fn abandon_dependency_region(
-        &mut self,
-        token: DependencyRegionToken,
-    ) -> Result<(), DependencyRegionError> {
-        self.command_retained.dependencies.abandon_region(token)
-    }
-
-    /// Records why the active dependency episode cannot be memoized.
-    pub fn poison_dependency_region(&mut self, barrier: TrackedRegionBarrier) {
-        self.command_retained.dependencies.poison(barrier);
-    }
-
     pub(crate) fn new(interner: InternerLease, mut core: StateCore) -> Self {
         let fonts = FontStore::new();
         let null_font = fonts.get(crate::font::NULL_FONT);
@@ -1336,7 +1273,6 @@ impl Universe {
                 sources: SourceMap::default(),
                 hyphenation: HyphenationTable::new(),
                 world: World::default(),
-                dependencies: DependencyRuntime::default(),
                 interaction_mode: InteractionMode::default(),
                 prepared_mag: None,
                 engine_usage: crate::command_context::EngineUsageRuntime::default(),
@@ -1349,8 +1285,6 @@ impl Universe {
             provenance_demand: crate::ProvenanceDemand::default(),
             provenance_budgets: crate::ProvenanceBudgets::default(),
             command_generation_owner: Some(command_generation_owner),
-            pure_memo_config: None,
-            pure_memo_capability: std::sync::Weak::new(),
             restore_owner: None,
             checkpoint_font_scan_counters: RuntimeCheckpointFontScanCounters::default(),
             #[cfg(feature = "profiling")]
@@ -1692,41 +1626,6 @@ impl Universe {
     /// Output mode remains controlled by the ordinary `\pdfoutput` parameter.
     pub fn enable_pdf_output(&mut self) {
         self.command_retained.pdf.enable();
-    }
-
-    /// Requests a bounded execution-owned pure-query cache.
-    pub const fn enable_pure_memo(&mut self, config: crate::PureMemoConfig) {
-        self.pure_memo_config = Some(config);
-    }
-
-    /// Clears a cache request which MainControl has not consumed.
-    pub const fn disable_pure_memo(&mut self) {
-        self.pure_memo_config = None;
-    }
-
-    #[doc(hidden)]
-    pub fn take_pure_memo_config(&mut self) -> Option<crate::PureMemoConfig> {
-        self.pure_memo_config.take()
-    }
-
-    /// Installs a borrow-only capability to MainControl's cache runtime.
-    #[doc(hidden)]
-    pub fn attach_pure_memo_capability(
-        &mut self,
-        runtime: &std::sync::Arc<std::sync::Mutex<crate::PureMemoRuntime>>,
-    ) {
-        self.pure_memo_capability = std::sync::Arc::downgrade(runtime);
-    }
-
-    /// Borrows the execution-owned cache without transferring its ownership.
-    #[doc(hidden)]
-    pub fn with_pure_memo<R>(
-        &self,
-        operation: impl FnOnce(&mut crate::PureMemoRuntime) -> R,
-    ) -> Option<R> {
-        let runtime = self.pure_memo_capability.upgrade()?;
-        let mut runtime = runtime.lock().expect("memo runtime mutex is not poisoned");
-        Some(operation(&mut runtime))
     }
 
     /// Returns the PDF controls frozen by the first committed page.
@@ -2524,10 +2423,6 @@ impl Universe {
             .command_retained
             .hyphenation
             .enable_reachable_state_identity();
-        let dependencies = self
-            .command_retained
-            .dependencies
-            .enable_reachable_state_identity();
         let sources = self
             .command_retained
             .sources
@@ -2537,7 +2432,7 @@ impl Universe {
             .fonts
             .enable_reachable_state_identity();
         self.page.enable_reachable_state_identity();
-        core && boxes && world && hyphenation && dependencies && sources && fonts
+        core && boxes && world && hyphenation && sources && fonts
     }
 
     /// Captures runtime roots while incorporating executor-owned page
@@ -2594,9 +2489,6 @@ impl Universe {
                 &self.command_retained.hyphenation,
             ),
             pdf_owner: crate::CheckpointOwnerId::from_owner(&self.command_retained.pdf),
-            dependency_owner: crate::CheckpointOwnerId::from_owner(
-                &self.command_retained.dependencies,
-            ),
             source_font_owner: crate::CheckpointOwnerId::from_owner(&self.command_retained.sources),
             core: core_retained_bytes,
             page: self.page.retained_bytes(),
@@ -2606,10 +2498,6 @@ impl Universe {
                 .hyphenation
                 .checkpoint_retained_bytes(),
             pdf: self.command_retained.pdf.checkpoint_retained_bytes(),
-            dependency: self
-                .command_retained
-                .dependencies
-                .checkpoint_retained_bytes(),
             source_font: source_mark.checkpoint_retained_bytes().saturating_add(
                 self.command_retained
                     .fonts
@@ -2649,13 +2537,6 @@ impl Universe {
                         .reachable_state_identity_root()
                 })
                 .flatten(),
-            dependency: wants_reachable_state_identity
-                .then(|| {
-                    self.command_retained
-                        .dependencies
-                        .reachable_state_identity_root()
-                })
-                .flatten(),
             source: wants_reachable_state_identity
                 .then(|| {
                     self.command_retained
@@ -2679,7 +2560,6 @@ impl Universe {
             fonts: font_mark,
             sources: source_mark,
             hyphenation: self.command_retained.hyphenation.checkpoint(),
-            dependencies: self.command_retained.dependencies.snapshot_tracker(),
             interaction_mode: self.command_retained.interaction_mode,
             prepared_mag: self.command_retained.prepared_mag,
             engine_usage: self.command_retained.engine_usage.checkpoint(),
@@ -2853,9 +2733,6 @@ impl Universe {
                 .hyphenation
                 .restore_checkpoint(&checkpoint.hyphenation);
         }
-        self.command_retained
-            .dependencies
-            .restore_tracker(&checkpoint.dependencies);
         self.command_retained.interaction_mode = checkpoint.interaction_mode;
         self.command_retained.prepared_mag = checkpoint.prepared_mag;
         self.command_retained
@@ -2933,43 +2810,6 @@ impl Universe {
             return Ok(());
         }
         self.command_retained.world.commit_effects(effect_pos)
-    }
-
-    /// Publishes already-verified replay bytes through the ordinary shipout
-    /// barrier. Memo replay is disabled whenever rendered-source provenance is
-    /// demanded, so replayed artifacts have no rendered-source sidecar.
-    #[doc(hidden)]
-    pub fn commit_replayed_artifact(
-        &mut self,
-        bytes: Vec<u8>,
-        receipt: Option<crate::PageOutputPublicationReceiptId>,
-    ) -> Result<
-        (
-            crate::ContentHash,
-            crate::PageOutputPublicationReceipt,
-            crate::ArtifactPublicationRecord,
-        ),
-        crate::WorldError,
-    > {
-        let effect_pos = self.command_retained.world.effect_pos();
-        let effect_index = self.command_retained.world.effect_records().len();
-        let reservation = self
-            .command_retained
-            .world
-            .reserve_active_artifact_publication_at(effect_index, receipt);
-        let transaction = self.begin_shipout();
-        let (hash, publication) =
-            transaction.commit(crate::VerifiedArtifact::new(bytes), effect_pos, reservation)?;
-        let effect_publication = self.command_retained.world.reserve_effect_publication();
-        self.command_retained
-            .world
-            .link_artifact_effect_publication(publication.publication(), effect_publication);
-        let publication = publication.with_effect_publication(effect_publication);
-        Ok((
-            hash,
-            crate::PageOutputPublicationReceipt::committed(effect_publication, publication),
-            publication,
-        ))
     }
 
     /// Restores the state-owned portion of a retained checkpoint atomically.

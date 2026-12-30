@@ -542,15 +542,6 @@ fn invalid_artifact(error: impl ToString) -> ExecError {
     ExecError::InvalidShipoutArtifact(error.to_string())
 }
 
-pub(super) fn compile_dvi_plan(
-    artifact_bytes: &[u8],
-    emit_dvi: bool,
-) -> Result<Option<DviPagePlan>, ExecError> {
-    emit_dvi
-        .then(|| DviPagePlan::compile_artifact(artifact_bytes).map_err(invalid_artifact))
-        .transpose()
-}
-
 mod lower;
 pub(crate) use lower::page_counts;
 mod normalize;

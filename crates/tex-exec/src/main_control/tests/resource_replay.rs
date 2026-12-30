@@ -3,24 +3,6 @@
 use super::*;
 
 #[test]
-fn tracked_advance_abandons_before_resource_suspension_rollback() {
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = MainControl::tex82_initex(stores);
-        register_source(&mut control, br"\font\missing=not-installed");
-
-        let tracked = control
-            .advance_with_tracked_region(stores)
-            .expect("resource suspension is a step result");
-
-        assert!(matches!(
-            tracked.step,
-            StepResult::Suspended(ResourceNeed::Font { .. })
-        ));
-        assert_eq!(tracked.region, None);
-        assert!(!admitted!(stores, |context| context.tracked_region_is_active()));
-    });
-}
-#[test]
 fn ready_input_provider_stays_in_one_execution_for_observed_and_ordinary_routes() {
     let ordinary = run_immediate_input_provider_route(false);
     let observed = run_immediate_input_provider_route(true);

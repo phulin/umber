@@ -16,7 +16,6 @@ pub(super) struct OperationOutputStart {
     pub(super) artifact_count: usize,
     pub(super) effect_count: usize,
     pub(super) prepared_page_count: usize,
-    pub(super) tracked_region_is_active: bool,
 }
 
 pub(super) struct DirectFailureContext {
@@ -287,7 +286,6 @@ impl MainControl {
         initial_format_dump: bool,
         initial_diagnostic: bool,
         initial_error_count: i32,
-        tracked: bool,
     ) -> Option<crate::EpisodeCommitBoundary> {
         #[cfg(feature = "profiling")]
         tex_state::measurement::record_hot_core_phase(
@@ -334,11 +332,6 @@ impl MainControl {
         if self.operation_observations.is_some() {
             return Some(crate::EpisodeCommitBoundary::Semantic(
                 crate::SemanticEpisodeBarrier::Observer,
-            ));
-        }
-        if tracked {
-            return Some(crate::EpisodeCommitBoundary::Semantic(
-                crate::SemanticEpisodeBarrier::StateIdentity,
             ));
         }
         (operations >= max_operations).then_some(crate::EpisodeCommitBoundary::SliceLimit)

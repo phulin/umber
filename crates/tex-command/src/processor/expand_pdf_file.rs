@@ -131,7 +131,6 @@ impl CommandProcessor<'_, '_> {
         &mut self,
         request: &crate::FileEnquiryRequest,
     ) -> Result<Option<crate::FileEnquiryResource>, CommandError> {
-        self.state.unsupported_host_capability();
         loop {
             let mut provider_fulfillment = None;
             let mut provider_settled = false;

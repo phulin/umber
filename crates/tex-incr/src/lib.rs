@@ -153,7 +153,6 @@ pub struct RetentionMetrics {
     pub checkpoint_metadata_bytes: usize,
     /// Boundary evidence retained for comparison but incapable of restart.
     pub detached_boundary_bytes: usize,
-    pub memo_result_bytes: usize,
     pub diagnostic_bytes: usize,
     pub output_bytes: usize,
     pub protected_overage_bytes: usize,
@@ -967,7 +966,6 @@ impl RevisionCandidate {
                 .completed
                 .as_ref()
                 .map_or(0, |completion| completion.detached_boundary_bytes),
-            memo_result_bytes: 0,
             diagnostic_bytes,
             output_bytes,
             protected_overage_bytes: self.completed.as_ref().map_or(0, |completion| {
@@ -1754,7 +1752,6 @@ fn initialize_candidate_runtime(
     control
         .set_fuel_limit(candidate.cumulative_fuel_limit)
         .expect("candidate fuel limit is positive");
-    control.attach_pure_memo_capability(universe);
     control.enable_reachable_state_identity(universe);
     let convergence = candidate
         .comparison_start
@@ -2684,11 +2681,6 @@ impl Session {
         source_file_bytes(source, self.root_source_is_byte_projection)
     }
 
-    #[must_use]
-    pub fn pure_memo_stats(&self) -> tex_state::PureMemoStats {
-        tex_state::PureMemoStats::default()
-    }
-
     pub fn set_render_cache_budget(&self, max_retained_bytes: usize) {
         self.render_maps.borrow_mut().set_budget(max_retained_bytes);
     }
@@ -3408,7 +3400,6 @@ impl Session {
                 .map_or(transaction.detached_boundary_bytes, |_| {
                     converged_detached_boundary_bytes
                 }),
-            memo_result_bytes: 0,
             diagnostic_bytes: self
                 .fragments
                 .retained_bytes()

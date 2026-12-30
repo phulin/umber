@@ -142,7 +142,6 @@ impl CommandProcessor<'_, '_> {
             let has_area = !file_name.components.area.is_empty();
             let packed_name = file_name.packed();
             let attempts = crate::host::input_lookup_candidates(&packed_name, has_area);
-            self.state.unsupported_host_capability();
 
             let mut unresolved = false;
             let mut provider_declined = false;

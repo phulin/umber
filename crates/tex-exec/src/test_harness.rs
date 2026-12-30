@@ -11,7 +11,7 @@ use tex_state::{
 /// Generation-aware vocabulary shared by executor tests.
 pub(crate) mod vocabulary {
     pub(crate) use tex_state::token::OriginId;
-    pub(crate) use tex_state::{DependencyRegionError, ResolvedMeaning, TokenListId};
+    pub(crate) use tex_state::{ResolvedMeaning, TokenListId};
 }
 
 fn budget() -> InternerBudget {
@@ -184,13 +184,12 @@ mod tests {
         _tokens: Option<vocabulary::TokenListId>,
         _origin: Option<vocabulary::OriginId>,
         _meaning: Option<vocabulary::ResolvedMeaning>,
-        _dependency_error: Option<vocabulary::DependencyRegionError>,
     ) {
     }
 
     #[test]
     fn shared_vocabulary_preserves_the_generation_brand() {
-        with_universe(|_| assert_typed_vocabulary(None, None, None, None));
+        with_universe(|_| assert_typed_vocabulary(None, None, None));
     }
 
     #[test]

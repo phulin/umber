@@ -18,8 +18,7 @@ use tex_incr::{
     AcceptedOutput, BoundaryKey, Edit, ReuseMetrics, RevisionCandidateResult, RevisionId,
     SameHistoryStop, Session, new_reachability_store,
 };
-use tex_state::{ContentHash, JobClock, PureMemoRecordingPolicy, PureMemoStats, World};
-use tex_state::{MemoLayerStats, PureMemoLayer};
+use tex_state::{ContentHash, JobClock, World};
 #[cfg(feature = "profiling")]
 use umber::ExpansionStats;
 use umber::{EngineSession, FileSessionResolvers, dvi_from_page_plans};
@@ -59,9 +58,6 @@ struct Options {
     incremental_edit: bool,
     incremental_path: Option<IncrementalPath>,
     edit_restart_workload: Option<EditRestartWorkload>,
-    cold_memo_policy: Option<ColdMemoPolicy>,
-    baseline_memo_recording: Option<PureMemoRecordingPolicy>,
-    memo_recording: PureMemoRecordingPolicy,
 }
 
 impl Options {
@@ -73,9 +69,6 @@ impl Options {
         let mut incremental_edit = false;
         let mut incremental_path = None;
         let mut edit_restart_workload = None;
-        let mut cold_memo_policy = None;
-        let mut baseline_memo_recording = None;
-        let mut memo_recording = PureMemoRecordingPolicy::default();
         let mut args = env::args().skip(1);
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -104,21 +97,6 @@ impl Options {
                     edit_restart_workload = Some(parse_edit_restart_workload(&next_value(
                         &mut args,
                         "--edit-restart-workload",
-                    )?)?);
-                }
-                "--cold-memo-layers" => {
-                    cold_memo_policy = Some(parse_cold_memo_policy(&next_value(
-                        &mut args,
-                        "--cold-memo-layers",
-                    )?)?);
-                }
-                "--memo-layers" => {
-                    memo_recording = parse_memo_layers(&next_value(&mut args, "--memo-layers")?)?;
-                }
-                "--baseline-memo-layers" => {
-                    baseline_memo_recording = Some(parse_memo_layers(&next_value(
-                        &mut args,
-                        "--baseline-memo-layers",
                     )?)?);
                 }
                 "-h" | "--help" => {
@@ -153,9 +131,6 @@ impl Options {
             incremental_edit,
             incremental_path,
             edit_restart_workload,
-            cold_memo_policy,
-            baseline_memo_recording,
-            memo_recording,
         }))
     }
 }
@@ -233,9 +208,6 @@ fn run() -> Result<(), String> {
     };
     let template = load_template(&options.repo_root)?;
 
-    if let Some(policy) = options.cold_memo_policy {
-        return run_cold_memo_policy(&options, &template, policy);
-    }
     if let Some(path) = options.incremental_path {
         return run_incremental_path(&options, &template, path);
     }
@@ -408,8 +380,6 @@ struct IncrementalStep {
     pages: usize,
     reuse: ReuseMetrics,
     history: Vec<(BoundaryKey, usize, usize)>,
-    memo: PureMemoStats,
-    previous_memo: PureMemoStats,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -465,80 +435,6 @@ impl IncrementalStages {
     }
 }
 
-#[allow(clippy::disallowed_methods)] // Host-side cold-policy profiling timer.
-fn run_cold_memo_policy(
-    options: &Options,
-    template: &ProfileTemplate,
-    policy: ColdMemoPolicy,
-) -> Result<(), String> {
-    if options.checkpoints
-        || options.incremental_edit
-        || options.incremental_path.is_some()
-        || options.edit_restart_workload.is_some()
-    {
-        return Err("--cold-memo-layers cannot be combined with another workload".to_owned());
-    }
-    let fixture = incremental_fixture(&options.repo_root)?;
-    let source_path = Path::new(JOB_DIR).join(JOB_FILE);
-    let (memo, recording) = policy.config();
-    let total_runs = options.warmups.saturating_add(options.iterations);
-    let mut durations = Vec::with_capacity(options.iterations);
-    let (_, cold_reference) = execute_cold_sample(template, &fixture.original, RevisionId::new(1))?;
-    let reference_dvi = cold_reference
-        .dvi_bytes()
-        .map_err(|error| error.to_string())?;
-    let mut last_pages = 0;
-    let mut last_memo = PureMemoStats::default();
-    for run in 0..total_runs {
-        let reachability_store = new_reachability_store();
-        let mut session = incremental_session(
-            &reachability_store,
-            template,
-            &fixture.original,
-            RevisionId::new(1),
-            memo,
-            recording,
-        )?;
-        let mut resolvers = FileSessionResolvers::new(&source_path, Vec::new(), Vec::new());
-        let started = Instant::now();
-        let accepted = session
-            .cold_with_resolvers(&mut resolvers)
-            .map_err(|error| format!("cold memo-policy run {}: {error}", run + 1))?;
-        let elapsed = started.elapsed();
-        let dvi = accepted.dvi_bytes().map_err(|error| error.to_string())?;
-        if reference_dvi != dvi {
-            return Err(format!(
-                "cold memo-policy run {} differs from memo-disabled cold output",
-                run + 1
-            ));
-        }
-        if run >= options.warmups {
-            durations.push(elapsed);
-        }
-        last_pages = accepted.pages().len();
-        last_memo = session.pure_memo_stats();
-        let _ = black_box(last_pages);
-        let _ = black_box(dvi.len());
-    }
-
-    let name = match policy {
-        ColdMemoPolicy::Disabled => "disabled",
-        ColdMemoPolicy::Enabled(_) => "enabled",
-    };
-    println!(
-        "gentle-profile isolated cold: memo={name} recording={recording:?} measured_runs={} warmup_runs={}",
-        options.iterations, options.warmups
-    );
-    print_duration_stats("isolated cold", duration_stats(&durations));
-    println!(
-        "gentle-profile isolated cold output: pages={} dvi_bytes={} memo_bytes={}",
-        last_pages,
-        reference_dvi.len(),
-        last_memo.retained_bytes,
-    );
-    Ok(())
-}
-
 fn run_incremental_path(
     options: &Options,
     template: &ProfileTemplate,
@@ -562,14 +458,8 @@ fn run_incremental_path(
     };
     let source_path = Path::new(JOB_DIR).join(JOB_FILE);
     let reachability_store = new_reachability_store();
-    let mut session = incremental_session(
-        &reachability_store,
-        template,
-        left,
-        RevisionId::new(1),
-        true,
-        options.memo_recording,
-    )?;
+    let mut session =
+        incremental_session(&reachability_store, template, left, RevisionId::new(1))?;
     let mut resolvers = FileSessionResolvers::new(&source_path, Vec::new(), Vec::new());
     let initial = session
         .cold_with_resolvers(&mut resolvers)
@@ -628,11 +518,10 @@ fn run_incremental_path(
     }
 
     println!(
-        "gentle-profile isolated incremental path: path={} measured_advances={} warmup_advances={} memo_layers={:?}",
+        "gentle-profile isolated incremental path: path={} measured_advances={} warmup_advances={}",
         path_kind.name(),
         options.iterations,
         options.warmups,
-        options.memo_recording,
     );
     print_duration_stats(
         &format!("isolated {}", path_kind.name()),
@@ -684,14 +573,8 @@ fn run_edit_restart_workload(
     };
     let source_path = Path::new(JOB_DIR).join(JOB_FILE);
     let reachability_store = new_reachability_store();
-    let mut session = incremental_session(
-        &reachability_store,
-        template,
-        &before,
-        RevisionId::new(1),
-        true,
-        options.memo_recording,
-    )?;
+    let mut session =
+        incremental_session(&reachability_store, template, &before, RevisionId::new(1))?;
     let mut resolvers = FileSessionResolvers::new(&source_path, Vec::new(), Vec::new());
     let initial_started = Instant::now();
     let initial = session
@@ -798,7 +681,7 @@ fn run_edit_restart_workload(
     let before_sha256 = format!("{:x}", Sha256::digest(before.as_bytes()));
     let after_sha256 = format!("{:x}", Sha256::digest(after.as_bytes()));
     println!(
-        "gentle-profile edit-restart workload: name={} measured_advances={} warmup_advances={} before_sha256={} after_sha256={} before_content_hash={:?} after_content_hash={:?} memo_layers={:?} checkpoint_budget_bytes={}",
+        "gentle-profile edit-restart workload: name={} measured_advances={} warmup_advances={} before_sha256={} after_sha256={} before_content_hash={:?} after_content_hash={:?} checkpoint_budget_bytes={}",
         workload.name(),
         options.iterations,
         options.warmups,
@@ -806,7 +689,6 @@ fn run_edit_restart_workload(
         after_sha256,
         ContentHash::from_bytes(before.as_bytes()),
         ContentHash::from_bytes(after.as_bytes()),
-        options.memo_recording,
         PROFILING_CHECKPOINT_BUDGET,
     );
     print_duration_stats(
@@ -841,9 +723,8 @@ fn run_edit_restart_workload(
         mean_stages.dvi_materialization.as_micros(),
     );
     println!(
-        "gentle-profile edit-restart acceptance: name={} cold_dvi=true cold_mean_ratio={cold_mean_ratio:.6} gated_latency_ratio={latency_ratio:.6} latency_limit={latency_limit:.2} replay_retained_bytes={} checkpoint_root_bytes={} checkpoint_roots={} protected_overage_bytes={} retained_generations={} candidate_generations={} accepted_revision={} revision_chain_depth=1",
+        "gentle-profile edit-restart acceptance: name={} cold_dvi=true cold_mean_ratio={cold_mean_ratio:.6} gated_latency_ratio={latency_ratio:.6} latency_limit={latency_limit:.2} checkpoint_root_bytes={} checkpoint_roots={} protected_overage_bytes={} retained_generations={} candidate_generations={} accepted_revision={} revision_chain_depth=1",
         workload.name(),
-        retention.memo_result_bytes,
         retention.checkpoint_root_bytes,
         session.current_retained_checkpoint_count(),
         retention.protected_overage_bytes,
@@ -903,11 +784,6 @@ fn validate_edit_restart_session(
             retention.checkpoint_root_bytes,
             PROFILING_CHECKPOINT_BUDGET,
             retention.protected_overage_bytes,
-        ));
-    }
-    if retention.memo_result_bytes != 0 || session.pure_memo_stats() != PureMemoStats::default() {
-        return Err(format!(
-            "edit-restart {stage} retained deleted replay/memo state"
         ));
     }
     Ok(())
@@ -1058,17 +934,12 @@ fn run_incremental_edit(options: &Options, template: &ProfileTemplate) -> Result
         );
     }
     let fixture = incremental_fixture(&options.repo_root)?;
-    let baseline_recording = options.baseline_memo_recording.unwrap_or_default();
-    let baseline_memo = options.baseline_memo_recording.is_some();
-    let (baseline_name, candidate_name, delta_name) = if baseline_memo {
-        ("memo baseline", "memo candidate", "candidate-baseline")
-    } else {
-        ("memo disabled", "memo enabled", "enabled-disabled")
-    };
+    let (baseline_name, candidate_name, delta_name) =
+        ("baseline", "candidate", "candidate-baseline");
 
     for _ in 0..options.warmups {
-        let _ = execute_incremental_sample(template, &fixture, baseline_memo, baseline_recording)?;
-        let _ = execute_incremental_sample(template, &fixture, true, options.memo_recording)?;
+        let _ = execute_incremental_sample(template, &fixture)?;
+        let _ = execute_incremental_sample(template, &fixture)?;
         for (index, source) in fixture.revisions.iter().enumerate() {
             let _ = execute_cold_sample(template, source, RevisionId::new(index as u64 + 2))?;
         }
@@ -1098,13 +969,7 @@ fn run_incremental_edit(options: &Options, template: &ProfileTemplate) -> Result
         };
         let mut pair = [None, None];
         for memo in order {
-            let recording = if memo {
-                options.memo_recording
-            } else {
-                baseline_recording
-            };
-            let sample =
-                execute_incremental_sample(template, &fixture, memo || baseline_memo, recording)?;
+            let sample = execute_incremental_sample(template, &fixture)?;
             if memo {
                 enabled_priming.push(sample.priming_elapsed);
             } else {
@@ -1596,40 +1461,6 @@ fn print_incremental_work(
         reuse.acceptance_latency.as_micros(),
         sample.dvi_latency.as_micros(),
     );
-    for (layer_name, layer) in [
-        ("pretolerance", PureMemoLayer::Pretolerance),
-        ("page", PureMemoLayer::Page),
-        ("shipout", PureMemoLayer::Shipout),
-    ] {
-        let current = sample.memo.layer(layer);
-        let previous = sample.previous_memo.layer(layer);
-        print_memo_layer(name, edit, layer_name, current.saturating_since(previous));
-    }
-    println!(
-        "gentle-profile memo retention: {name}: edit={edit} detached_cache_bytes={}",
-        sample.memo.retained_bytes,
-    );
-}
-
-fn print_memo_layer(name: &str, edit: usize, layer: &str, stats: MemoLayerStats) {
-    println!(
-        "gentle-profile memo layer: {name}: edit={edit} layer={layer} lookups={} hits={} miss_not_attempted={} miss_ineligible_barrier={} miss_key={} miss_validation={} miss_evicted_before_reuse={} miss_import={} inserts={} evictions={} retained_bytes={} record_ns={} lookup_ns={} validation_ns={} import_ns={}",
-        stats.lookups,
-        stats.hits,
-        stats.not_attempted,
-        stats.ineligible_barriers,
-        stats.key_misses,
-        stats.validation_failures,
-        stats.evicted_before_reuse,
-        stats.import_failures,
-        stats.inserts,
-        stats.evictions,
-        stats.retained_bytes,
-        stats.record_nanos,
-        stats.lookup_nanos,
-        stats.validation_nanos,
-        stats.import_nanos,
-    );
 }
 
 #[allow(clippy::disallowed_methods)] // Profiling setup reads the pinned corpus once.
@@ -1741,8 +1572,6 @@ fn incremental_session(
     template: &ProfileTemplate,
     source: &str,
     revision: RevisionId,
-    _memo: bool,
-    _recording: PureMemoRecordingPolicy,
 ) -> Result<Session, String> {
     let mut session = Session::start_with_source_path(
         reachability_store,
@@ -1761,8 +1590,6 @@ fn incremental_session(
 fn execute_incremental_sample(
     template: &ProfileTemplate,
     fixture: &IncrementalFixture,
-    memo: bool,
-    recording: PureMemoRecordingPolicy,
 ) -> Result<IncrementalSample, String> {
     let path = Path::new(JOB_DIR).join(JOB_FILE);
     let reachability_store = new_reachability_store();
@@ -1771,8 +1598,6 @@ fn execute_incremental_sample(
         template,
         &fixture.original,
         RevisionId::new(1),
-        memo,
-        recording,
     )?;
     let mut resolvers = FileSessionResolvers::new(&path, Vec::new(), Vec::new());
     let priming_started = Instant::now();
@@ -1782,7 +1607,6 @@ fn execute_incremental_sample(
     let priming_elapsed = priming_started.elapsed();
     let mut steps = Vec::with_capacity(fixture.edits.len());
     for (index, edit) in fixture.edits.iter().enumerate() {
-        let previous_memo = session.pure_memo_stats();
         let mut resolvers = FileSessionResolvers::new(&path, Vec::new(), Vec::new());
         let started = Instant::now();
         let accepted = session
@@ -1793,7 +1617,6 @@ fn execute_incremental_sample(
             )
             .map_err(|error| format!("advance incremental edit {}: {error}", index + 1))?;
         let elapsed = started.elapsed();
-        let memo = session.pure_memo_stats();
         let dvi_started = Instant::now();
         let dvi = accepted.dvi_bytes().map_err(|error| error.to_string())?;
         let dvi_latency = dvi_started.elapsed();
@@ -1815,8 +1638,6 @@ fn execute_incremental_sample(
                     )
                 })
                 .collect(),
-            memo,
-            previous_memo,
         });
     }
     Ok(IncrementalSample {
@@ -1833,14 +1654,7 @@ fn execute_cold_sample(
 ) -> Result<(Duration, AcceptedOutput), String> {
     let path = Path::new(JOB_DIR).join(JOB_FILE);
     let reachability_store = new_reachability_store();
-    let mut session = incremental_session(
-        &reachability_store,
-        template,
-        source,
-        revision,
-        false,
-        PureMemoRecordingPolicy::default(),
-    )?;
+    let mut session = incremental_session(&reachability_store, template, source, revision)?;
     let mut resolvers = FileSessionResolvers::new(&path, Vec::new(), Vec::new());
     let started = Instant::now();
     let accepted = session
@@ -2066,68 +1880,25 @@ fn parse_edit_restart_workload(value: &str) -> Result<EditRestartWorkload, Strin
     }
 }
 
-fn parse_cold_memo_policy(value: &str) -> Result<ColdMemoPolicy, String> {
-    if value == "disabled" {
-        return Ok(ColdMemoPolicy::Disabled);
-    }
-    parse_memo_layers(value)
-        .map(ColdMemoPolicy::Enabled)
-        .map_err(|_| {
-            format!(
-                "--cold-memo-layers expects disabled, all, none, or a comma-separated layer list, got {value:?}"
-            )
-        })
-}
-
-fn parse_memo_layers(value: &str) -> Result<PureMemoRecordingPolicy, String> {
-    if value == "all" {
-        return Ok(PureMemoRecordingPolicy::all());
-    }
-    let mut policy = PureMemoRecordingPolicy {
-        pretolerance: false,
-        pages: false,
-        shipouts: false,
-    };
-    for layer in value.split(',') {
-        match layer {
-            "pretolerance" => policy.pretolerance = true,
-            "page" => policy.pages = true,
-            "shipout" => policy.shipouts = true,
-            "none" if value == "none" => {}
-            _ => {
-                return Err(format!(
-                    "--memo-layers expects comma-separated pretolerance,page,shipout, got {value:?}"
-                ));
-            }
-        }
-    }
-    Ok(policy)
-}
-
 fn print_help() {
     println!(
-        "Usage: gentle-profile [--iterations N] [--warmups N] [--repo-root PATH] [--checkpoints] [--cold-memo-layers disabled|LIST] [--incremental-edit] [--incremental-path fast|slow|neutral] [--edit-restart-workload NAME] [--baseline-memo-layers LIST] [--memo-layers LIST]\n\n\
+        "Usage: gentle-profile [--iterations N] [--warmups N] [--repo-root PATH] [--checkpoints] [--incremental-edit] [--incremental-path fast|slow|neutral] [--edit-restart-workload NAME]\n\n\
          Loads Gentle and its support files once, then executes fresh deterministic\n\
          in-memory Umber sessions for profiling. Defaults: {DEFAULT_ITERATIONS} measured\n\
          iterations and {DEFAULT_WARMUPS} warm-up. --checkpoints captures and hashes every\n\
          named executor checkpoint through a bounded profiling sink.\n\
-         --incremental-edit compares a memo baseline, memo candidate, and cold compilation\n\
+         --incremental-edit compares incremental and cold compilation across\n\
          five accepted edits/session using balanced AB/BA pairs and DVI parity verification;\n\
          the fifth changes a line-breaking dependency to verify one-shot cold fallback.\n\
          --incremental-path repeatedly ping-pongs one fast, slow, or output-neutral edit after cold setup,\n\
          --edit-restart-workload repeatedly ping-pongs one committed edit pair,\n\
-         verifies each direction against cold output, and isolates its sampled stacks.\n\
-         --cold-memo-layers repeats fresh incremental-session cold compiles with memoization\n\
-         disabled or enabled for the selected layers, isolating recording overhead.\n\
-         --memo-layers configures the remaining pure-query recording layers.\n\
-         --baseline-memo-layers replaces the disabled control with an explicit recording\n\
-         policy for direct marginal layer comparisons."
+         verifies each direction against cold output, and isolates its sampled stacks."
     );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ColdMemoPolicy, parse_cold_memo_policy, replacement_between};
+    use super::replacement_between;
 
     fn assert_replacement(from: &str, to: &str) {
         let (range, replacement) = replacement_between(from, to);
@@ -2146,21 +1917,5 @@ mod tests {
             assert_replacement(left, right);
             assert_replacement(right, left);
         }
-    }
-
-    #[test]
-    fn cold_memo_policy_distinguishes_disabled_from_empty_recording() {
-        assert_eq!(
-            parse_cold_memo_policy("disabled").expect("disabled policy"),
-            ColdMemoPolicy::Disabled
-        );
-        let ColdMemoPolicy::Enabled(recording) =
-            parse_cold_memo_policy("none").expect("empty enabled policy")
-        else {
-            panic!("none must still enable the memo runtime");
-        };
-        assert!(!recording.pretolerance);
-        assert!(!recording.pages);
-        assert!(!recording.shipouts);
     }
 }

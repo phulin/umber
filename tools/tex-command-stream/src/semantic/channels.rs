@@ -241,7 +241,6 @@ pub(crate) fn captured_printable_text(run: &SemanticRun) -> (String, String) {
             }
             EffectRecord::StreamOpen { .. }
             | EffectRecord::StreamClose { .. }
-            | EffectRecord::DeferredWrite { .. }
             | EffectRecord::Special { .. }
             | EffectRecord::PdfObjectPlaceholder { .. }
             | EffectRecord::ShellEscape(_) => {}

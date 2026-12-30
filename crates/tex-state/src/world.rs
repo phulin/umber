@@ -8,7 +8,6 @@
 
 use crate::env::banks::IntParam;
 use crate::identity::{HandleIdentity, IdentityAllocator, IdentityMark};
-use crate::memo::DetachedMemoValue;
 use crate::state_hash::StateHashFragment;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -1067,11 +1066,6 @@ pub enum EffectRecord {
     StreamWriteBytes {
         sink: PrintSink,
         bytes: Vec<u8>,
-    },
-    /// Deferred `\write` seam: the token list is intentionally unexpanded.
-    DeferredWrite {
-        stream: StreamSlot,
-        tokens: DetachedMemoValue,
     },
     Special {
         class: String,
@@ -2997,7 +2991,6 @@ impl World {
                 }
                 EffectRecord::StreamWrite { .. }
                 | EffectRecord::StreamWriteBytes { .. }
-                | EffectRecord::DeferredWrite { .. }
                 | EffectRecord::Special { .. }
                 | EffectRecord::PdfObjectPlaceholder { .. }
                 | EffectRecord::ShellEscape(_) => {}
@@ -5032,8 +5025,7 @@ impl World {
                 *sink,
                 bytes,
             )?,
-            EffectRecord::DeferredWrite { .. }
-            | EffectRecord::Special { .. }
+            EffectRecord::Special { .. }
             | EffectRecord::PdfObjectPlaceholder { .. }
             | EffectRecord::ShellEscape(_) => {}
         }
@@ -5394,7 +5386,7 @@ fn effect_retained_bytes(effect: &EffectRecord) -> usize {
     std::mem::size_of::<EffectRecord>()
         + match effect {
             EffectRecord::StreamOpen { target, .. } => target.path.as_os_str().len(),
-            EffectRecord::StreamClose { .. } | EffectRecord::DeferredWrite { .. } => 0,
+            EffectRecord::StreamClose { .. } => 0,
             EffectRecord::StreamWrite { text, .. } => text.len(),
             EffectRecord::StreamWriteBytes { bytes, .. } => bytes.len(),
             EffectRecord::Special { class, payload } => class.len().saturating_add(payload.len()),

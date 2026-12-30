@@ -37,7 +37,6 @@ mod retained_resource;
 mod session_api;
 mod shipout;
 mod splitting;
-mod timing;
 pub(crate) mod typeset_context;
 mod vertical;
 
@@ -82,7 +81,7 @@ pub use job::{
 };
 pub use main_control::{
     AdvanceOutcome, AdvanceReadiness, AdvanceTelemetry, DiagnosticStep, DiagnosticStepResult,
-    MainControl, MainControlStep, RootCompletionPolicy, StepResult, TrackedStepResult,
+    MainControl, MainControlStep, RootCompletionPolicy, StepResult,
 };
 pub use mode::{
     AlignColumn, AlignState, AlignmentKind, AlignmentPackSpec, Mode, ModeLevelSummary, ModeList,

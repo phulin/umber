@@ -58,7 +58,6 @@ pub enum CheckpointOwnerFamily {
     World,
     Hyphenation,
     Pdf,
-    Dependency,
     SourceFont,
     Core,
 }
@@ -66,7 +65,7 @@ pub enum CheckpointOwnerFamily {
 /// The single order used to validate, rewind, and promote aggregate owners.
 /// Rejection undoes the current suffix in the reverse of this order and then
 /// redoes the saved accepted suffix in this order.
-pub(crate) const CANDIDATE_OWNER_ORDER: [CheckpointOwnerFamily; 9] = [
+pub(crate) const CANDIDATE_OWNER_ORDER: [CheckpointOwnerFamily; 8] = [
     CheckpointOwnerFamily::Core,
     CheckpointOwnerFamily::Command,
     CheckpointOwnerFamily::Mode,
@@ -74,7 +73,6 @@ pub(crate) const CANDIDATE_OWNER_ORDER: [CheckpointOwnerFamily; 9] = [
     CheckpointOwnerFamily::Hyphenation,
     CheckpointOwnerFamily::Pdf,
     CheckpointOwnerFamily::World,
-    CheckpointOwnerFamily::Dependency,
     CheckpointOwnerFamily::SourceFont,
 ];
 
@@ -142,7 +140,7 @@ impl CheckpointOwnerCharge {
 /// components happen to share one pointer or taking a largest-size proxy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CheckpointRetention {
-    shared_owners: [CheckpointOwnerCharge; 9],
+    shared_owners: [CheckpointOwnerCharge; 8],
     checkpoint_metadata_bytes: usize,
     execution_counter_bytes: usize,
 }
@@ -153,7 +151,7 @@ impl CheckpointRetention {
         modes: &ModeCheckpoint,
         runtime: tex_state::RuntimeCheckpointRetention,
     ) -> Self {
-        debug_assert_eq!(CANDIDATE_OWNER_ORDER.len(), 9);
+        debug_assert_eq!(CANDIDATE_OWNER_ORDER.len(), 8);
         Self {
             shared_owners: [
                 CheckpointOwnerCharge::new(
@@ -187,11 +185,6 @@ impl CheckpointRetention {
                     runtime.pdf_bytes(),
                 ),
                 CheckpointOwnerCharge::new(
-                    CheckpointOwnerKey::state(runtime.dependency_owner()),
-                    CheckpointOwnerFamily::Dependency,
-                    runtime.dependency_bytes(),
-                ),
-                CheckpointOwnerCharge::new(
                     CheckpointOwnerKey::state(runtime.source_font_owner()),
                     CheckpointOwnerFamily::SourceFont,
                     runtime.source_font_bytes(),
@@ -219,7 +212,7 @@ impl CheckpointRetention {
     }
 
     #[must_use]
-    pub const fn shared_owners(&self) -> &[CheckpointOwnerCharge; 9] {
+    pub const fn shared_owners(&self) -> &[CheckpointOwnerCharge; 8] {
         &self.shared_owners
     }
 
@@ -259,18 +252,13 @@ impl CheckpointRetention {
     }
 
     #[must_use]
-    pub const fn dependency_bytes(self) -> usize {
+    pub const fn source_font_bytes(self) -> usize {
         self.shared_owners[6].bytes
     }
 
     #[must_use]
-    pub const fn source_font_bytes(self) -> usize {
-        self.shared_owners[7].bytes
-    }
-
-    #[must_use]
     pub const fn core_bytes(self) -> usize {
-        self.shared_owners[8].bytes
+        self.shared_owners[7].bytes
     }
 
     #[must_use]
@@ -287,7 +275,6 @@ struct ReachableStateRoots {
     world: Option<u64>,
     hyphenation: Option<u64>,
     pdf: Option<u64>,
-    dependency: Option<u64>,
     source: Option<u64>,
     font: Option<u64>,
     core: Option<u64>,
@@ -307,7 +294,6 @@ impl ReachableStateRoots {
             world: runtime_roots.world(),
             hyphenation: runtime_roots.hyphenation(),
             pdf: runtime_roots.pdf(),
-            dependency: runtime_roots.dependency(),
             source: runtime_roots.source(),
             font: runtime_roots.font(),
             core: runtime_roots.core(),
@@ -322,7 +308,6 @@ impl ReachableStateRoots {
             self.world?,
             self.hyphenation?,
             self.pdf?,
-            self.dependency?,
             self.source?,
             self.font?,
             self.core?,

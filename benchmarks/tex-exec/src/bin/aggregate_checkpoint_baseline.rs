@@ -30,7 +30,6 @@ struct RetainedBytes {
     hyphenation: usize,
     world: usize,
     pdf: usize,
-    dependencies: usize,
     sources_fonts: usize,
     core: usize,
     counters: usize,
@@ -45,7 +44,6 @@ impl From<tex_exec::CheckpointRetention> for RetainedBytes {
             hyphenation: retention.hyphenation_bytes(),
             world: retention.world_bytes(),
             pdf: retention.pdf_bytes(),
-            dependencies: retention.dependency_bytes(),
             sources_fonts: retention.source_font_bytes(),
             core: retention.core_bytes(),
             counters: retention.execution_counter_bytes(),
@@ -442,7 +440,7 @@ fn print_row(
     checksum: u64,
 ) {
     println!(
-        "AGGREGATE_CHECKPOINT_GATE shape={shape} units={units} boundaries={boundaries} capture_ns={} capture_allocations={} capture_requested_bytes={} clone_api=deleted accounting_copy_ns={} accounting_copy_allocations={} accounting_copy_requested_bytes={} fork_reject_ns={} fork_reject_allocations={} fork_reject_requested_bytes={} restore_ns={} restore_allocations={} restore_requested_bytes={} retained_command_bytes={} retained_mode_bytes={} retained_page_bytes={} retained_hyphenation_bytes={} retained_world_bytes={} retained_pdf_bytes={} retained_dependencies_bytes={} retained_sources_fonts_bytes={} retained_core_bytes={} retained_execution_counters_bytes={} semantic_checksum={checksum}",
+        "AGGREGATE_CHECKPOINT_GATE shape={shape} units={units} boundaries={boundaries} capture_ns={} capture_allocations={} capture_requested_bytes={} clone_api=deleted accounting_copy_ns={} accounting_copy_allocations={} accounting_copy_requested_bytes={} fork_reject_ns={} fork_reject_allocations={} fork_reject_requested_bytes={} restore_ns={} restore_allocations={} restore_requested_bytes={} retained_command_bytes={} retained_mode_bytes={} retained_page_bytes={} retained_hyphenation_bytes={} retained_world_bytes={} retained_pdf_bytes={} retained_sources_fonts_bytes={} retained_core_bytes={} retained_execution_counters_bytes={} semantic_checksum={checksum}",
         capture.elapsed.as_nanos(),
         capture.stats.allocations,
         capture.stats.bytes_allocated,
@@ -461,7 +459,6 @@ fn print_row(
         retained.hyphenation,
         retained.world,
         retained.pdf,
-        retained.dependencies,
         retained.sources_fonts,
         retained.core,
         retained.counters,

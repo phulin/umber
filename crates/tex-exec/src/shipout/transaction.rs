@@ -1,11 +1,7 @@
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::env::banks::{DimenParam, IntParam};
-use tex_state::node::{Node, NodeKind};
-use tex_state::node_view::NodeView;
-use tex_state::{
-    ContentHash, DetachedArtifact, MemoTimingPhase, MemoValueLimits, PrintSink, PureMemoKey,
-    PureMemoLayer, Universe,
-};
+use tex_state::node::Node;
+use tex_state::{PrintSink, Universe};
 
 use crate::ExecError;
 use crate::dispatch::{CommittedPagePublication, PreparedDviPage};
@@ -15,10 +11,6 @@ use super::{ShipoutGeometry, ShipoutGeometrySink, ShipoutOrigin, TextReplayHost,
 
 #[cfg(test)]
 mod tests;
-
-const SHIPOUT_EPISODE_DOMAIN: u32 = 4;
-const SHIPOUT_EPISODE_SCHEMA: u32 = 1;
-const SHIPOUT_ENV_HASH_DOMAIN: u64 = 0x7368_6970_656e_7601;
 
 /// Resumes TeX82 §§530 and 1373--1375 after an authoritative output-open
 /// failure retained the failed effect and its following suffix.
@@ -116,98 +108,7 @@ pub(crate) fn shipout_node(
         );
         return Ok(None);
     }
-    let memo_enabled = stores
-        .with_pure_memo(|memo| memo.is_enabled())
-        .unwrap_or(false);
-    let shipout_memo_enabled = stores
-        .with_pure_memo(|memo| memo.shipout_episodes_enabled())
-        .unwrap_or(false);
-    if memo_enabled && !shipout_memo_enabled {
-        stores.with_pure_memo(|memo| memo.record_not_attempted(PureMemoLayer::Shipout));
-    }
-    let cacheable = shipout_memo_enabled
-        && !provenance_demand.rendered_source()
-        && matches!(&source, direct::ShipoutRoot::Page(node) if effect_free_shipout_graph(stores, node))
-        && stores.world().effect_records()[..pending_effect_end].is_empty()
-        && (1..=32_768).contains(&stores.int_param(IntParam::MAG));
-    let validation_started = crate::timing::TelemetryTimer::start();
-    let key = cacheable.then(|| match &source {
-        direct::ShipoutRoot::Page(node) => shipout_key(stores, node),
-    });
-    if cacheable {
-        stores.with_pure_memo(|memo| {
-            memo.record_timing(
-                PureMemoLayer::Shipout,
-                MemoTimingPhase::Validation,
-                validation_started.elapsed(),
-            );
-        });
-    }
-    if !cacheable {
-        stores.with_pure_memo(tex_state::PureMemoRuntime::record_shipout_barrier);
-    }
-    if let Some(key) = key
-        && let Some(entry) = stores
-            .with_pure_memo(|memo| memo.lookup_shipout(key))
-            .flatten()
-    {
-        let import_started = crate::timing::TelemetryTimer::start();
-        let detached = entry.artifact(MemoValueLimits::default());
-        if let Ok(detached) = detached {
-            let imported_bytes = entry.retained_bytes();
-            let (hash, artifact, publication) =
-                stores.commit_replayed_artifact(detached.payload, None)?;
-            stores.with_pure_memo(|memo| {
-                memo.record_timing(
-                    PureMemoLayer::Shipout,
-                    MemoTimingPhase::Import,
-                    import_started.elapsed(),
-                );
-                memo.record_shipout_hit(imported_bytes);
-            });
-            // The memo retains the detached artifact, not an execution-owned
-            // plan. Rebuild its equivalent pure receipt exactly once at this
-            // publication boundary so callers never need to lower
-            // an already-committed page during finalization.
-            if let Some(geometry) = geometry {
-                geometry_sink.committed_shipout_geometry(geometry);
-            }
-            let plan = direct::compile_dvi_plan(
-                stores
-                    .world()
-                    .committed_artifacts()
-                    .last()
-                    .expect("replayed artifact commit must publish a receipt")
-                    .bytes(),
-                emit_dvi,
-            )?;
-            return Ok(Some(CommittedPagePublication {
-                artifact,
-                dvi: plan.map(|plan| PreparedDviPage {
-                    hash,
-                    plan,
-                    committed_effects: Box::new([]),
-                    publication,
-                    receipt: publication.receipt(),
-                }),
-                effects: 0..0,
-                effect_output_attempt: None,
-            }));
-        }
-        stores.with_pure_memo(|memo| {
-            memo.record_timing(
-                PureMemoLayer::Shipout,
-                MemoTimingPhase::Import,
-                import_started.elapsed(),
-            );
-            memo.reject(key);
-        });
-    }
     let effect_start = stores.world().effect_records().len();
-    // Absolute, unlike the index above: committing the transaction *drains*
-    // the live effect log, so only a position that survives the drain can
-    // answer "did staging this page produce an effect of its own?" below.
-    let effect_pos_start = stores.world().effect_pos();
     let mut transaction = stores.begin_shipout();
     let mut staged = direct::stage_shipout(
         source,
@@ -236,7 +137,6 @@ pub(crate) fn shipout_node(
         .to_vec()
         .into_boxed_slice();
     let retained_diagnostics = std::mem::take(&mut staged.retained_diagnostics);
-    let memo_payload = key.is_some().then(|| staged.artifact.bytes().to_vec());
     let reservation = transaction
         .world_mut()
         .reserve_active_artifact_publication_at(effect_start, None);
@@ -259,15 +159,6 @@ pub(crate) fn shipout_node(
     }
     for (sink, text) in retained_diagnostics {
         stores.world_mut().write_text(sink, &text);
-    }
-    if let (Some(key), Some(artifact_bytes)) = (key, memo_payload)
-        && stores.world().effect_pos() == effect_pos_start
-        && let Ok(artifact) = tex_state::DetachedMemoValue::from_artifact(&DetachedArtifact {
-            artifact_schema: 10,
-            payload: artifact_bytes,
-        })
-    {
-        stores.with_pure_memo(|memo| memo.insert_shipout(key, artifact));
     }
     Ok(Some(CommittedPagePublication {
         artifact,
@@ -483,76 +374,6 @@ fn report_invalid_pdf_version(
         .context(error_context.to_owned());
     report.int_error(value).defer_recovery(diagnostic_effects)?;
     Ok(())
-}
-
-fn shipout_key(stores: &mut Universe, root: &Node) -> PureMemoKey {
-    let environment = stores.engine_boundary_hash(SHIPOUT_ENV_HASH_DOMAIN, |hash| {
-        hash.nodes(std::slice::from_ref(root));
-        hash.i32(stores.int_param(IntParam::MAG));
-        hash.i32(
-            stores
-                .dimen_param(DimenParam::H_OFFSET)
-                .expect("shipout memo reads admitted hoffset")
-                .raw(),
-        );
-        hash.i32(
-            stores
-                .dimen_param(DimenParam::V_OFFSET)
-                .expect("shipout memo reads admitted voffset")
-                .raw(),
-        );
-        for index in 0..10 {
-            hash.i32(
-                stores
-                    .count(index)
-                    .expect("shipout memo reads admitted count register"),
-            );
-        }
-    });
-    let mut bytes = Vec::with_capacity(16);
-    bytes.extend_from_slice(&SHIPOUT_EPISODE_SCHEMA.to_le_bytes());
-    bytes.extend_from_slice(&environment.to_le_bytes());
-    PureMemoKey::new(
-        SHIPOUT_EPISODE_DOMAIN,
-        environment,
-        ContentHash::from_bytes(&bytes),
-    )
-}
-
-fn effect_free_shipout_graph(stores: &Universe, root: &Node) -> bool {
-    fn visit(stores: &Universe, view: NodeView<'_>) -> bool {
-        if matches!(
-            view.kind(),
-            NodeKind::Whatsit
-                | NodeKind::Unset
-                | NodeKind::Ins
-                | NodeKind::Direction
-                | NodeKind::MathNoad
-                | NodeKind::FractionNoad
-                | NodeKind::MathStyle
-                | NodeKind::MathChoice
-                | NodeKind::MathList
-                | NodeKind::Nonscript
-                | NodeKind::Adjust
-        ) {
-            return false;
-        }
-        let effect_free = std::cell::Cell::new(true);
-        view.visit_semantic_node_lists(|children| {
-            if effect_free.get() {
-                effect_free.set(
-                    stores
-                        .page_node_list(children)
-                        .expect("shipout child belongs to the live page arena")
-                        .nodes()
-                        .iter()
-                        .all(|node| visit(stores, node)),
-                );
-            }
-        });
-        effect_free.get()
-    }
-    visit(stores, root.into())
 }
 
 fn shipout_box_dimensions(

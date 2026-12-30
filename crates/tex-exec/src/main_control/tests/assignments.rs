@@ -243,65 +243,6 @@ fn durable_box_appended_then_taken_by_lastbox_gets_fresh_transfer_interval() {
 }
 
 #[test]
-fn tracked_advance_records_command_and_execution_reads_after_commit() {
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = MainControl::tex82_initex(stores);
-        register_source(&mut control, br"\count0=17");
-
-        let tracked = control
-            .advance_with_tracked_region(stores)
-            .expect("tracked operation executes");
-
-        assert_eq!(
-            tracked.step,
-            StepResult::Progress(MainControlStep::Continue)
-        );
-        assert_eq!(
-            stores.count(0).expect("count register"),
-            17,
-            "the TeX operation committed first"
-        );
-        let record = tracked
-            .region
-            .expect("committed operation finishes its region")
-            .expect("ordinary assignment is supported");
-        assert!(record.observations().iter().any(|observation| {
-            observation.key == DependencyKey::Engine(DependencyEngineField::Mode)
-        }));
-        assert!(record.observations().iter().any(|observation| {
-            observation.key == DependencyKey::Engine(DependencyEngineField::GroupType)
-        }));
-        assert!(!admitted!(stores, |context| context.tracked_region_is_active()));
-    });
-}
-#[test]
-fn tracked_group_exit_fails_closed_at_the_journal_timeline_barrier() {
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = MainControl::tex82_initex(stores);
-        register_source(&mut control, br"\begingroup\endgroup");
-
-        let entered = control
-            .advance_with_tracked_region(stores)
-            .expect("group entry executes");
-        assert!(
-            matches!(entered.region, Some(Ok(_))),
-            "group entry result: {:?}",
-            entered.region
-        );
-        let exited = control
-            .advance_with_tracked_region(stores)
-            .expect("group exit executes");
-
-        assert!(matches!(
-            exited.region,
-            Some(Err(DependencyRegionError::Unsupported(
-                TrackedRegionBarrier::EnvironmentTimelineChange,
-            )))
-        ));
-        assert!(!admitted!(stores, |context| context.tracked_region_is_active()));
-    });
-}
-#[test]
 fn outer_level_aftergroup_consumes_its_token_without_saving_or_replaying_it() {
     // TeX82 §280: `save_for_after` always consumes the following token, but
     // appends an `insert_token` save word only above `level_one`. The outer-

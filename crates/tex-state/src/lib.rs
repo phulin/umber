@@ -55,7 +55,6 @@ mod checkpoint;
 pub mod code_tables;
 mod command_context;
 pub(crate) mod definition_arena;
-pub mod dependency;
 pub mod diagnostic;
 pub(crate) mod durable_arena;
 mod effect_journal;
@@ -82,7 +81,6 @@ pub mod math;
 pub mod meaning;
 #[cfg(feature = "profiling")]
 pub mod measurement;
-pub mod memo;
 mod memory_accounting;
 pub mod node;
 mod node_destination;
@@ -101,8 +99,6 @@ mod primitive;
 pub mod print;
 pub mod provenance;
 mod provenance_resolver;
-mod pure_memo;
-mod read_observation;
 mod resource;
 pub mod scaled;
 mod shipout_scratch;
@@ -151,7 +147,6 @@ pub use format::{
     with_materialized_format_in_epoch,
 };
 pub use generation::{CheckpointOwnerId, GenerationOwner};
-pub use read_observation::{ReadRecorder, ReadRecorderBatch, ReadSetRecorder};
 pub use resource::{InputOpenContext, InputOpenState, InputReadState};
 pub use session_epoch::{SessionEpochError, SessionInternerEpoch};
 
@@ -177,12 +172,6 @@ pub use definition_arena::{
     ResidentMacroBodyReadCounters, reset_resident_macro_body_read_counters,
     resident_macro_body_read_counters,
 };
-pub use dependency::{
-    ChangedAt, DependencyCodeTable, DependencyEngineField, DependencyFontField, DependencyKey,
-    DependencyPageField, DependencyRegion, DependencyRegionError, DependencyRegionToken,
-    DependencyRuntime, DependencyTracker, DependencyValidation, DependencyValue,
-    DependencyWorldField, ObservedDependency, TrackedRegionBarrier,
-};
 pub use durable_arena::{
     DurableAllocationError, GlueId, ProvenanceId, TokenListBuilder, TokenListCursor, TokenListId,
     TokenListView, TokenListWords,
@@ -201,11 +190,6 @@ pub use font::PdfFontCode;
 pub use input::{AlignmentScannerPhase, LiteralSpanPolicy, SourceId, TokenListReplayKind};
 pub use journal::{JournalCursor, StateOperation};
 pub use meaning::{MeaningWord, ResolvedMeaning};
-pub use memo::{
-    DetachedArtifact, DetachedDiagnostic, DetachedInputTransition, DetachedMemoValue,
-    DetachedPageTransition, DetachedPureKernelPlan, DetachedVirtualEffect,
-    MEMO_VALUE_SCHEMA_VERSION, MemoValueError, MemoValueKind, MemoValueLimits,
-};
 pub use node_destination::NodeDestination;
 pub use node_view::NodeView;
 pub use page::{
@@ -217,11 +201,6 @@ pub use provenance::{ProvenanceBudgets, ProvenanceDemand};
 pub use provenance_resolver::{
     ColdProvenanceDemand, DetachedGeneratedSourceSpan, DetachedOriginDiagnostic,
     DiagnosticOriginRequest, ResolvedSourceLocation,
-};
-pub use pure_memo::{
-    MemoLayerStats, MemoTimingPhase, PureBreakDecision, PureBreakMemoryEvent, PureBreakMemoryOwner,
-    PureBreakMemoryPlan, PureBreakPlan, PureMemoConfig, PureMemoKey, PureMemoLayer,
-    PureMemoRecordingPolicy, PureMemoRuntime, PureMemoStats, PurePageEntry,
 };
 pub use shipout_scratch::{
     ShipoutListId, ShipoutNodeSource, ShipoutScratchListId, ShipoutScratchNode, ShipoutTokenField,

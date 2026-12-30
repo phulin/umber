@@ -4,7 +4,7 @@ use tex_state::glue::GlueSpec;
 use tex_state::math::{MathChoice, MathField, MathNoad, NoadClass, NoadKind};
 use tex_state::node::Node;
 use tex_state::scaled::Scaled;
-use tex_state::{PureMemoConfig, Universe};
+use tex_state::Universe;
 use tex_typeset::alignment::{AlignmentWidthRequirement, plan_alignment_widths};
 use tex_typeset::linebreak::{LineBreakParams, LineShape, try_line_break_without_hyphenation};
 use tex_typeset::math::{MathParams, Style, mlist_to_hlist};
@@ -105,18 +105,6 @@ fn linebreak(c: &mut Criterion) {
         b.iter(|| {
             black_box(cached_pretolerance_plan(
                 black_box(&mut disabled),
-                black_box(memo_nodes),
-                black_box(&params),
-            ))
-        })
-    });
-    let mut memoized = state.clone();
-    memoized.enable_pure_memo(PureMemoConfig::default());
-    let _ = cached_pretolerance_plan(&mut memoized, memo_nodes, &params);
-    memo_group.bench_function("verified_memo_hit", |b| {
-        b.iter(|| {
-            black_box(cached_pretolerance_plan(
-                black_box(&mut memoized),
                 black_box(memo_nodes),
                 black_box(&params),
             ))

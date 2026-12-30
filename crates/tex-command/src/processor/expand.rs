@@ -1846,7 +1846,6 @@ impl CommandProcessor<'_, '_> {
             ExpandablePrimitive::Input => self.expand_input_hot(command),
             ExpandablePrimitive::EndInput => self.expand_endinput(),
             ExpandablePrimitive::JobName => {
-                self.state.unsupported_host_capability();
                 let job_name = self.host.job_name().to_owned();
                 self.push_rendered_text(&job_name, origin);
                 Ok(())

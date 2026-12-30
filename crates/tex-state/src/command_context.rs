@@ -2,7 +2,6 @@
 
 use crate::InteractionMode;
 use crate::definition_arena::{DefinitionRef, DefinitionView, ResidentMacroBody};
-use crate::dependency::{DependencyKey, DependencyValue, TrackedRegionBarrier};
 use crate::durable_arena::{
     DurableAllocationError, GlueId, ProvenanceId, TokenListBuilder, TokenListId, TokenListView,
 };
@@ -1793,12 +1792,6 @@ impl<'a> CommandContext<'a> {
             .state()
             .end_group_with_boxes(kind, self.durable_boxes)?;
         self.admitted.end_definition_group();
-        // Closing a save level replays an ordered environment-journal suffix.
-        // That timeline mutation cannot be validated from the individual live
-        // post-images alone, so an in-flight memo episode must fail closed.
-        self.resident
-            .dependencies
-            .poison(TrackedRegionBarrier::EnvironmentTimelineChange);
         Ok(restored)
     }
 
@@ -2806,39 +2799,6 @@ impl<'a> CommandContext<'a> {
     #[must_use]
     pub fn untracked_catcode(&self, ch: char) -> crate::token::Catcode {
         self.catcode(ch)
-    }
-
-    pub fn observe_command_projection(&mut self, key: DependencyKey, value: DependencyValue) {
-        self.resident.dependencies.record(key, value);
-    }
-
-    /// Advances and records an executor-owned semantic projection in the
-    /// active dependency episode.
-    pub fn observe_changed_command_projection(
-        &mut self,
-        key: DependencyKey,
-        value: DependencyValue,
-    ) {
-        self.resident.dependencies.mark_changed(key);
-        self.resident.dependencies.track(key);
-        self.resident.dependencies.record(key, value);
-    }
-
-    #[must_use]
-    pub fn tracked_region_is_active(&self) -> bool {
-        self.resident.dependencies.is_recording()
-    }
-
-    pub fn unsupported_command_state(&mut self) {
-        self.resident
-            .dependencies
-            .poison(TrackedRegionBarrier::UnsupportedCommandState);
-    }
-
-    pub fn unsupported_host_capability(&mut self) {
-        self.resident
-            .dependencies
-            .poison(TrackedRegionBarrier::UnsupportedHostCapability);
     }
 
     /// Re-records semantic dependencies carried by a retained host-capability

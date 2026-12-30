@@ -5,7 +5,6 @@
 //! `tex-command`; no independent source stack is accepted here.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use tex_command::{
     AlignmentCellDelimiter, AlignmentCellOpening, AlignmentIdentity, AlignmentRequest,
     AlignmentRequestResult, CommandError, CommandHostCapabilities, CommandHostContext,
@@ -44,9 +43,8 @@ use tex_state::scaled::Scaled;
 use tex_state::token::{Catcode, Token};
 use tex_state::token::{OriginId, TracedTokenWord};
 use tex_state::{
-    CommandContext, DependencyEngineField, DependencyKey, DependencyRegionError, DependencyValue,
-    GroupKind, InputReadState, ObservedDependency, ParagraphShapeLine, PenaltyArrayKind, PrintSink,
-    StreamSlot, TrackedRegionBarrier, Universe,
+    CommandContext, GroupKind, InputReadState, ParagraphShapeLine, PenaltyArrayKind, PrintSink,
+    StreamSlot, Universe,
 };
 use tex_typeset::PackSpec;
 
@@ -242,9 +240,6 @@ pub struct MainControl {
     /// Individual [`CommandProcessor`] values are borrow-only facades over
     /// this interpreter and cannot survive semantic or host barriers.
     command: CommandState,
-    /// Operational memo service owned by the execution/session layer.
-    pure_memo: Arc<std::sync::Mutex<tex_state::PureMemoRuntime>>,
-    pure_memo_initialized: bool,
     fuel: tex_command::CommandFuelLedger,
     capabilities: CommandHostCapabilities,
     /// Cold-bound direct handles into the immutable primitive registry.
@@ -654,33 +649,6 @@ pub enum StepResult {
     Suspended(ResourceNeed),
 }
 
-/// One committed ordinary step and the detached dependency evidence attempted
-/// for exactly that operation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TrackedStepResult {
-    pub step: StepResult,
-    /// `None` means the operation suspended or failed and the recorder was
-    /// abandoned before direct-operation completion.
-    pub region: Option<Result<TrackedRegionRecord, DependencyRegionError>>,
-}
-
-/// Detached dependency evidence from one completed direct command episode.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TrackedRegionRecord {
-    observations: Vec<ObservedDependency>,
-}
-
-impl TrackedRegionRecord {
-    fn new(observations: Vec<ObservedDependency>) -> Self {
-        Self { observations }
-    }
-
-    #[must_use]
-    pub fn observations(&self) -> &[ObservedDependency] {
-        &self.observations
-    }
-}
-
 /// Host decision sampled immediately before a direct operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdvanceReadiness {
@@ -1081,8 +1049,6 @@ impl Default for MainControl {
     fn default() -> Self {
         Self {
             command: new_command_state(CommandProfile::default()),
-            pure_memo: Arc::default(),
-            pure_memo_initialized: false,
             fuel: tex_command::CommandFuelLedger::default(),
             capabilities: CommandHostCapabilities::default(),
             primitive_registry_len: None,
@@ -1221,36 +1187,6 @@ impl MainControl {
 
     pub(crate) fn mark_ended(&mut self) {
         self.ended = true;
-    }
-
-    /// Replaces the execution-owned memo service between candidate runs.
-    pub fn install_pure_memo_runtime(&mut self, runtime: tex_state::PureMemoRuntime) {
-        self.pure_memo = Arc::new(std::sync::Mutex::new(runtime));
-        self.pure_memo_initialized = true;
-    }
-
-    /// Returns the execution-owned memo service to its session owner.
-    pub fn take_pure_memo_runtime(&mut self) -> tex_state::PureMemoRuntime {
-        let runtime = std::mem::take(&mut self.pure_memo);
-        self.pure_memo_initialized = false;
-        Arc::try_unwrap(runtime)
-            .expect("Universe retains only a weak memo capability")
-            .into_inner()
-            .expect("memo runtime mutex is not poisoned")
-    }
-
-    #[must_use]
-    pub fn pure_memo_stats(&self) -> tex_state::PureMemoStats {
-        self.pure_memo
-            .lock()
-            .expect("memo runtime mutex is not poisoned")
-            .stats()
-    }
-
-    /// Attaches this execution-owned service before candidate setup records
-    /// carried history outside the command step loop.
-    pub fn attach_pure_memo_capability(&self, stores: &mut Universe) {
-        stores.attach_pure_memo_capability(&self.pure_memo);
     }
 
     /// Reports direct-operation accounting without exposing the mode journal
@@ -2373,7 +2309,6 @@ impl MainControl {
         scanned: &mut ColdOperation,
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        tracked_region_is_active: bool,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Option<Result<ReplayStep, ExecError>> {
         let applied = match scanned {
@@ -2385,7 +2320,6 @@ impl MainControl {
                 *request,
                 stores,
                 diagnostic_effects,
-                tracked_region_is_active,
                 resource_provider,
             ),
             ColdOperation::DisplayAlignmentRecovery => {
@@ -2418,7 +2352,6 @@ impl MainControl {
                 *accent,
                 stores,
                 diagnostic_effects,
-                tracked_region_is_active,
                 resource_provider,
             ),
             ColdOperation::InputStream { request, resource } => match request {
@@ -2618,7 +2551,6 @@ impl MainControl {
         &mut self,
         stores: &mut Universe,
         max_operations: usize,
-        mut tracked_region: Option<&mut Option<Result<TrackedRegionRecord, DependencyRegionError>>>,
         mut resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> Result<StepResult, ExecError> {
         self.error_operation_committed = false;
@@ -2632,19 +2564,6 @@ impl MainControl {
         let mut direct_attempt_recorded = false;
         let mut command_episode = CommandEpisode::default();
         let mut cold_operation = ColdOperationSlot::default();
-        let mut episode_tracked_mark = if tracked_region.is_some() {
-            match stores.begin_dependency_region() {
-                Ok(mark) => Some(mark),
-                Err(error) => {
-                    if let Some(outcome) = tracked_region.as_deref_mut() {
-                        *outcome = Some(Err(error));
-                    }
-                    None
-                }
-            }
-        } else {
-            None
-        };
 
         loop {
             let mut host_preparation = OperationPreparation::new();
@@ -2679,7 +2598,6 @@ impl MainControl {
                     initial_format_dump,
                     initial_diagnostic,
                     initial_error_count,
-                    tracked_region.is_some(),
                 );
                 let step = match applied {
                     Ok(step) => step,
@@ -2742,9 +2660,6 @@ impl MainControl {
             };
             if preflight_readiness == PreflightReadiness::Failed {
                 let error = command_episode.take_error();
-                if let Some(mark) = episode_tracked_mark.take() {
-                    let _ = stores.abandon_dependency_region(mark);
-                }
                 if execution_error_is_fuel(&error) {
                     self.episode_telemetry
                         .record_semantic_barrier(crate::SemanticEpisodeBarrier::Fuel);
@@ -2820,21 +2735,16 @@ impl MainControl {
                 }
                 self.episode_telemetry.record_attempt();
                 self.advance_telemetry.attempts += 1;
-                let tracked_mark = episode_tracked_mark.take();
                 let applied = match self.execute_typed_operation(
                     stores,
                     &mut host_preparation,
                     &mut diagnostic_effects,
                     &mut command_episode,
                     &mut cold_operation,
-                    tracked_mark.is_some(),
                     &mut resource_provider,
                 ) {
                     Err(TypedOperationError::Preparation(error)) => {
                         command_episode.error = Some(error);
-                        if let Some(mark) = tracked_mark {
-                            let _ = stores.abandon_dependency_region(mark);
-                        }
                         if command_episode.has_unavailable(&cold_operation) {
                             let result = self.finish_unavailable_prepared_resource_operation(
                                 stores,
@@ -2908,7 +2818,6 @@ impl MainControl {
                     initial_format_dump,
                     initial_diagnostic,
                     initial_error_count,
-                    tracked_region.is_some(),
                 );
                 let step = match applied {
                     Ok(step) => step,
@@ -2937,11 +2846,6 @@ impl MainControl {
                     return Err(error);
                 }
                 self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-                let tracked_result = tracked_mark.map(|mark| {
-                    stores
-                        .finish_dependency_region(mark)
-                        .map(TrackedRegionRecord::new)
-                });
                 self.record_direct_episode_commit(
                     stores,
                     1,
@@ -2950,11 +2854,6 @@ impl MainControl {
                     initial_boundaries,
                     initial_effect_pos,
                 );
-                if let (Some(outcome), Some(result)) =
-                    (tracked_region.as_deref_mut(), tracked_result)
-                {
-                    *outcome = Some(result);
-                }
                 return Ok(StepResult::Progress(step));
             }
 
@@ -2972,21 +2871,16 @@ impl MainControl {
                         initial_effect_pos,
                     );
                 }
-                let tracked_mark = episode_tracked_mark.take();
                 let applied = match self.execute_typed_operation(
                     stores,
                     &mut host_preparation,
                     &mut diagnostic_effects,
                     &mut command_episode,
                     &mut cold_operation,
-                    tracked_mark.is_some(),
                     &mut resource_provider,
                 ) {
                     Err(TypedOperationError::Preparation(error)) => {
                         command_episode.error = Some(error);
-                        if let Some(mark) = tracked_mark {
-                            let _ = stores.abandon_dependency_region(mark);
-                        }
                         if command_episode.has_unavailable(&cold_operation) {
                             let result = self.finish_unavailable_prepared_resource_operation(
                                 stores,
@@ -3039,26 +2933,10 @@ impl MainControl {
                     initial_format_dump,
                     initial_diagnostic,
                     initial_error_count,
-                    tracked_region.is_some(),
                 );
                 let step = match applied {
                     Ok(step) => step,
                     Err(error) => {
-                        if let Some(mark) = tracked_mark {
-                            if error.as_fatal().is_some() || error.requires_terminal_settlement() {
-                                stores.poison_dependency_region(
-                                    TrackedRegionBarrier::FatalPartialCommit,
-                                );
-                                let result = stores
-                                    .finish_dependency_region(mark)
-                                    .map(TrackedRegionRecord::new);
-                                if let Some(outcome) = tracked_region.as_deref_mut() {
-                                    *outcome = Some(result);
-                                }
-                            } else {
-                                let _ = stores.abandon_dependency_region(mark);
-                            }
-                        }
                         if error.as_fatal().is_none() && !error.requires_terminal_settlement() {
                             if matches!(
                                 command_episode.phase,
@@ -3103,11 +2981,6 @@ impl MainControl {
                     return Err(error);
                 }
                 self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-                let tracked_result = tracked_mark.map(|mark| {
-                    stores
-                        .finish_dependency_region(mark)
-                        .map(TrackedRegionRecord::new)
-                });
                 self.record_direct_episode_commit(
                     stores,
                     1,
@@ -3116,11 +2989,6 @@ impl MainControl {
                     initial_boundaries,
                     initial_effect_pos,
                 );
-                if let (Some(outcome), Some(result)) =
-                    (tracked_region.as_deref_mut(), tracked_result)
-                {
-                    *outcome = Some(result);
-                }
                 return Ok(StepResult::Progress(step));
             }
 
@@ -3129,7 +2997,6 @@ impl MainControl {
                 self.advance_telemetry.attempts += 1;
                 direct_attempt_recorded = true;
             }
-            let tracked_mark = episode_tracked_mark.take();
             let preserves_undefined_for_executor_diagnostic =
                 matches!(host_preparation.delivery(), OperationDelivery::Command)
                     && command_episode.current_option().is_some_and(|command| {
@@ -3161,16 +3028,12 @@ impl MainControl {
                     &mut diagnostic_effects,
                     &mut command_episode,
                     &mut cold_operation,
-                    tracked_mark.is_some(),
                     &mut resource_provider,
                 ) {
                     Err(TypedOperationError::Preparation(error)) => {
                         command_episode.error = Some(error);
                         if let Some(interaction) = saved_interaction {
                             stores.set_interaction_mode(interaction);
-                        }
-                        if let Some(mark) = tracked_mark {
-                            let _ = stores.abandon_dependency_region(mark);
                         }
                         if command_episode.has_unavailable(&cold_operation) {
                             return self.finish_unavailable_prepared_resource_operation(
@@ -3240,25 +3103,10 @@ impl MainControl {
                 initial_format_dump,
                 initial_diagnostic,
                 initial_error_count,
-                tracked_region.is_some(),
             );
             let step = match applied {
                 Ok(step) => step,
                 Err(error) => {
-                    if let Some(mark) = tracked_mark {
-                        if error.as_fatal().is_some() || error.requires_terminal_settlement() {
-                            stores
-                                .poison_dependency_region(TrackedRegionBarrier::FatalPartialCommit);
-                            let result = stores
-                                .finish_dependency_region(mark)
-                                .map(TrackedRegionRecord::new);
-                            if let Some(outcome) = tracked_region.as_deref_mut() {
-                                *outcome = Some(result);
-                            }
-                        } else {
-                            let _ = stores.abandon_dependency_region(mark);
-                        }
-                    }
                     if execution_error_is_resource(&error) {
                         let result = self.finish_resource_preflight_failure(
                             stores,
@@ -3306,11 +3154,6 @@ impl MainControl {
                 return Err(error);
             }
             self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-            let tracked_result = tracked_mark.map(|mark| {
-                stores
-                    .finish_dependency_region(mark)
-                    .map(TrackedRegionRecord::new)
-            });
             if let Some(boundary) = boundary {
                 self.record_direct_episode_commit(
                     stores,
@@ -3320,11 +3163,6 @@ impl MainControl {
                     initial_boundaries,
                     initial_effect_pos,
                 );
-                if let (Some(outcome), Some(result)) =
-                    (tracked_region.as_deref_mut(), tracked_result)
-                {
-                    *outcome = Some(result);
-                }
                 return Ok(StepResult::Progress(step));
             }
         }
@@ -3334,29 +3172,22 @@ impl MainControl {
         &mut self,
         stores: &mut Universe,
         max_operations: usize,
-        tracked_region: Option<&mut Option<Result<TrackedRegionRecord, DependencyRegionError>>>,
     ) -> Result<StepResult, ExecError> {
         // Once execution begins, this control can no longer truthfully
         // produce job-start restart eligibility even if the caller skipped
         // the ordinary initial publication hook.
         self.job_start_eligibility = None;
-        self.execute_direct_episode(stores, max_operations, tracked_region, None)
+        self.execute_direct_episode(stores, max_operations, None)
     }
 
     fn execute_operation_with_resource_provider(
         &mut self,
         stores: &mut Universe,
         max_operations: usize,
-        tracked_region: Option<&mut Option<Result<TrackedRegionRecord, DependencyRegionError>>>,
         resource_provider: &mut dyn ResourceProvider,
     ) -> Result<StepResult, ExecError> {
         self.job_start_eligibility = None;
-        self.execute_direct_episode(
-            stores,
-            max_operations,
-            tracked_region,
-            Some(resource_provider),
-        )
+        self.execute_direct_episode(stores, max_operations, Some(resource_provider))
     }
 
     /// Attempts one atomic main-control operation.
@@ -3371,18 +3202,10 @@ impl MainControl {
         }
         self.declined_resource_attempt = None;
         self.ensure_resource_replay_boundary()?;
-        if !self.pure_memo_initialized {
-            let runtime = stores.take_pure_memo_config().map_or_else(
-                tex_state::PureMemoRuntime::default,
-                tex_state::PureMemoRuntime::new,
-            );
-            self.install_pure_memo_runtime(runtime);
-        }
-        stores.attach_pure_memo_capability(&self.pure_memo);
         if self.fatal.is_some() {
             return Ok(StepResult::Progress(MainControlStep::End));
         }
-        self.execute_operation(stores, 1, None)
+        self.execute_operation(stores, 1)
     }
 
     /// Provider-aware ordinary advance. A ready or unavailable resource is
@@ -3398,18 +3221,10 @@ impl MainControl {
         }
         self.declined_resource_attempt = None;
         self.ensure_resource_replay_boundary()?;
-        if !self.pure_memo_initialized {
-            let runtime = stores.take_pure_memo_config().map_or_else(
-                tex_state::PureMemoRuntime::default,
-                tex_state::PureMemoRuntime::new,
-            );
-            self.install_pure_memo_runtime(runtime);
-        }
-        stores.attach_pure_memo_capability(&self.pure_memo);
         if self.fatal.is_some() {
             return Ok(StepResult::Progress(MainControlStep::End));
         }
-        self.execute_operation_with_resource_provider(stores, 1, None, resource_provider)
+        self.execute_operation_with_resource_provider(stores, 1, resource_provider)
     }
 
     /// Advances one production driver chunk under a single bounded retry
@@ -3421,18 +3236,10 @@ impl MainControl {
         }
         self.declined_resource_attempt = None;
         self.ensure_resource_replay_boundary()?;
-        if !self.pure_memo_initialized {
-            let runtime = stores.take_pure_memo_config().map_or_else(
-                tex_state::PureMemoRuntime::default,
-                tex_state::PureMemoRuntime::new,
-            );
-            self.install_pure_memo_runtime(runtime);
-        }
-        stores.attach_pure_memo_capability(&self.pure_memo);
         if self.fatal.is_some() {
             return Ok(StepResult::Progress(MainControlStep::End));
         }
-        self.execute_operation(stores, 256, None)
+        self.execute_operation(stores, 256)
     }
 
     /// Provider-aware production-sized episode advance.
@@ -3446,87 +3253,10 @@ impl MainControl {
         }
         self.declined_resource_attempt = None;
         self.ensure_resource_replay_boundary()?;
-        if !self.pure_memo_initialized {
-            let runtime = stores.take_pure_memo_config().map_or_else(
-                tex_state::PureMemoRuntime::default,
-                tex_state::PureMemoRuntime::new,
-            );
-            self.install_pure_memo_runtime(runtime);
-        }
-        stores.attach_pure_memo_capability(&self.pure_memo);
         if self.fatal.is_some() {
             return Ok(StepResult::Progress(MainControlStep::End));
         }
-        self.execute_operation_with_resource_provider(stores, 256, None, resource_provider)
-    }
-
-    /// Attempts one ordinary main-control operation while collecting detached
-    /// semantic dependency evidence for that operation only.
-    ///
-    /// Recording failure never changes the TeX result. A committed supported
-    /// operation returns a record, a fail-closed barrier returns its typed
-    /// rejection, and rollback or resource suspension returns no region.
-    pub fn advance_with_tracked_region(
-        &mut self,
-        stores: &mut Universe,
-    ) -> Result<TrackedStepResult, ExecError> {
-        if self.ended {
-            return Err(ExecError::ExecutionAlreadyTerminated);
-        }
-        self.declined_resource_attempt = None;
-        self.ensure_resource_replay_boundary()?;
-        if !self.pure_memo_initialized {
-            let runtime = stores.take_pure_memo_config().map_or_else(
-                tex_state::PureMemoRuntime::default,
-                tex_state::PureMemoRuntime::new,
-            );
-            self.install_pure_memo_runtime(runtime);
-        }
-        stores.attach_pure_memo_capability(&self.pure_memo);
-        if self.fatal.is_some() {
-            return Ok(TrackedStepResult {
-                step: StepResult::Progress(MainControlStep::End),
-                region: None,
-            });
-        }
-        let mut region = None;
-        let step = self.execute_operation(stores, 1, Some(&mut region))?;
-        Ok(TrackedStepResult { step, region })
-    }
-
-    /// Provider-aware tracked advance used by observed dependency routes.
-    pub fn advance_with_tracked_region_and_resource_provider(
-        &mut self,
-        stores: &mut Universe,
-        resource_provider: &mut dyn ResourceProvider,
-    ) -> Result<TrackedStepResult, ExecError> {
-        if self.ended {
-            return Err(ExecError::ExecutionAlreadyTerminated);
-        }
-        self.declined_resource_attempt = None;
-        self.ensure_resource_replay_boundary()?;
-        if !self.pure_memo_initialized {
-            let runtime = stores.take_pure_memo_config().map_or_else(
-                tex_state::PureMemoRuntime::default,
-                tex_state::PureMemoRuntime::new,
-            );
-            self.install_pure_memo_runtime(runtime);
-        }
-        stores.attach_pure_memo_capability(&self.pure_memo);
-        if self.fatal.is_some() {
-            return Ok(TrackedStepResult {
-                step: StepResult::Progress(MainControlStep::End),
-                region: None,
-            });
-        }
-        let mut region = None;
-        let step = self.execute_operation_with_resource_provider(
-            stores,
-            1,
-            Some(&mut region),
-            resource_provider,
-        )?;
-        Ok(TrackedStepResult { step, region })
+        self.execute_operation_with_resource_provider(stores, 256, resource_provider)
     }
 
     /// Expands one command for an analysis host without entering ordinary
@@ -3670,7 +3400,6 @@ impl MainControl {
             &mut diagnostic_effects,
             &mut command_episode,
             &mut cold_operation,
-            false,
             &mut resource_provider,
         ) {
             Err(TypedOperationError::Preparation(error)) => {
@@ -3737,16 +3466,9 @@ impl MainControl {
         stores: &mut Universe,
         settled: Option<tex_command::CurrentCommand>,
         diagnostic_effects: &mut DiagnosticEffects,
-        tracked_region_is_active: bool,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
-        let result = self.apply_operation(
-            stores,
-            settled,
-            diagnostic_effects,
-            tracked_region_is_active,
-            resource_provider,
-        );
+        let result = self.apply_operation(stores, settled, diagnostic_effects, resource_provider);
         if result.is_ok()
             && let Some(error) = self.operation_evidence_limit_error()
         {
@@ -3775,7 +3497,6 @@ impl MainControl {
         scanned: ScannedAccent,
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        tracked_region_is_active: bool,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         if matches!(
@@ -3820,7 +3541,6 @@ impl MainControl {
         let base = self.do_assignments_then_accent_base(
             stores,
             diagnostic_effects,
-            tracked_region_is_active,
             resource_provider,
         )?;
         let accent_origin = scanned.accent_provenance.primary;
@@ -3855,7 +3575,6 @@ impl MainControl {
         &mut self,
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        tracked_region_is_active: bool,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<Option<(u8, tex_state::token::OriginId)>, ExecError> {
         // None of §1270's assignments is a §1030 `main_loop` entry.
@@ -3910,7 +3629,6 @@ impl MainControl {
                         stores,
                         Some(command),
                         diagnostic_effects,
-                        tracked_region_is_active,
                         resource_provider,
                     );
                     self.set_box_forbidden_depth -= 1;
@@ -4074,7 +3792,6 @@ impl MainControl {
         &mut self,
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        tracked_region_is_active: bool,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
         // The depth sampled before `push_math`, not the innermost group
@@ -4120,7 +3837,6 @@ impl MainControl {
                 stores,
                 None,
                 diagnostic_effects,
-                tracked_region_is_active,
                 resource_provider,
             )?;
             // `execute_live_math_choice_group` fuses the body into its opener's
@@ -4204,16 +3920,10 @@ impl MainControl {
         &mut self,
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        tracked_region_is_active: bool,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
         self.command_scan_math_choice_group(stores, diagnostic_effects, resource_provider)?;
-        self.execute_live_math_choice_group(
-            stores,
-            diagnostic_effects,
-            tracked_region_is_active,
-            resource_provider,
-        )
+        self.execute_live_math_choice_group(stores, diagnostic_effects, resource_provider)
     }
 
     /// Stores one completed TeX82 §1151 field or opens its live §1153 group.
@@ -4279,7 +3989,6 @@ impl MainControl {
         request: MathRequest,
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        tracked_region_is_active: bool,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         match request {
@@ -4399,7 +4108,6 @@ impl MainControl {
                     let display = self.execute_math_choice_branch(
                         stores,
                         diagnostic_effects,
-                        tracked_region_is_active,
                         resource_provider,
                     )?;
                     *self
@@ -4409,7 +4117,6 @@ impl MainControl {
                     let text = self.execute_math_choice_branch(
                         stores,
                         diagnostic_effects,
-                        tracked_region_is_active,
                         resource_provider,
                     )?;
                     *self
@@ -4419,7 +4126,6 @@ impl MainControl {
                     let script = self.execute_math_choice_branch(
                         stores,
                         diagnostic_effects,
-                        tracked_region_is_active,
                         resource_provider,
                     )?;
                     *self
@@ -4429,7 +4135,6 @@ impl MainControl {
                     let script_script = self.execute_math_choice_branch(
                         stores,
                         diagnostic_effects,
-                        tracked_region_is_active,
                         resource_provider,
                     )?;
                     Ok::<_, ExecError>((display, text, script, script_script))
@@ -5695,14 +5400,6 @@ impl MainControl {
         }
         self.declined_resource_attempt = None;
         self.ensure_resource_replay_boundary()?;
-        if !self.pure_memo_initialized {
-            let runtime = stores.take_pure_memo_config().map_or_else(
-                tex_state::PureMemoRuntime::default,
-                tex_state::PureMemoRuntime::new,
-            );
-            self.install_pure_memo_runtime(runtime);
-        }
-        stores.attach_pure_memo_capability(&self.pure_memo);
         if self.fatal.is_some() {
             return Ok(StepResult::Progress(MainControlStep::End));
         }
@@ -5720,10 +5417,9 @@ impl MainControl {
             Some(resource_provider) => self.execute_operation_with_resource_provider(
                 stores,
                 1,
-                None,
                 &mut **resource_provider,
             ),
-            None => self.execute_operation(stores, 1, None),
+            None => self.execute_operation(stores, 1),
         };
         let mut pending = self.operation_observations.take().unwrap_or_default();
         self.operation_receipt_start.take();
@@ -5850,7 +5546,6 @@ impl MainControl {
         stores: &mut Universe,
         command: Option<tex_command::CurrentCommand>,
         diagnostic_effects: &mut DiagnosticEffects,
-        tracked_region_is_active: bool,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         let mut frame = CommandEpisode::default();
@@ -5869,7 +5564,6 @@ impl MainControl {
             diagnostic_effects,
             &mut frame,
             &mut cold,
-            tracked_region_is_active,
             resource_provider,
         );
         self.settle_save_stack_usage(stores, &mut host_preparation);
@@ -5919,7 +5613,6 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
         frame: &mut CommandEpisode,
         cold: &mut ColdOperationSlot,
-        tracked_region_is_active: bool,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, TypedOperationError> {
         let result = self.dispatch_typed_operation(
@@ -5928,7 +5621,6 @@ impl MainControl {
             diagnostic_effects,
             frame,
             cold,
-            tracked_region_is_active,
             resource_provider,
         );
         if result.is_ok() {
@@ -5948,7 +5640,6 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
         frame: &mut CommandEpisode,
         cold: &mut ColdOperationSlot,
-        tracked_region_is_active: bool,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, TypedOperationError> {
         let delivery = host_preparation.take_delivery();
@@ -5991,13 +5682,10 @@ impl MainControl {
                     artifact_count: stores.world().committed_artifacts().len(),
                     effect_count: stores.world().effect_records().len(),
                     prepared_page_count: self.prepared_dvi_pages.len(),
-                    tracked_region_is_active,
                 },
                 resource_provider,
             );
         }
-        let mode_fingerprint =
-            tracked_region_is_active.then(|| self.modes.semantic_fingerprint(stores));
         // Observation is an instrumentation boundary, not an alternate
         // execution mode. Keep the command processor's borrowed mode facts
         // identical to an unobserved step (notably for \ifhmode after a
@@ -6010,53 +5698,6 @@ impl MainControl {
                 .command_context()
                 .expect("cold scanning keeps its generation admitted");
             let context = &mut admitted_context;
-            if tracked_region_is_active {
-                let mode_fingerprint =
-                    mode_fingerprint.expect("tracked region owns its mode projection");
-                let mode_key = DependencyKey::Engine(DependencyEngineField::Mode);
-                let inner_key = DependencyKey::Engine(DependencyEngineField::InnerMode);
-                let last_node_key = DependencyKey::Engine(DependencyEngineField::LastNodeType);
-                // Executor-owned mode facts have no state-layer mutation facade.
-                // Advance their conservative generation once per observed outer
-                // operation so validation always compares the canonical value
-                // after another operation has had a chance to mutate the nest.
-                let mut host_facts = ExecutorHostFacts {
-                    modes: &self.modes,
-                    pdf_ignore_depth: self.pdf_ignore_depth,
-                    telemetry: &mut self.episode_telemetry,
-                };
-                let last_node_type =
-                    tex_command::CommandHostFacts::last_node_type(&mut host_facts, context);
-                context.observe_changed_command_projection(
-                    mode_key,
-                    DependencyValue::Projection {
-                        schema: 1,
-                        fingerprint: mode_fingerprint,
-                    },
-                );
-                context.observe_changed_command_projection(
-                    inner_key,
-                    DependencyValue::Bool(mode.is_inner()),
-                );
-                let (group_level, group_type) = context.current_group_values();
-                context.observe_changed_command_projection(
-                    DependencyKey::Engine(DependencyEngineField::GroupLevel),
-                    DependencyValue::Integer(i64::from(group_level)),
-                );
-                context.observe_changed_command_projection(
-                    DependencyKey::Engine(DependencyEngineField::GroupType),
-                    DependencyValue::Integer(i64::from(group_type)),
-                );
-                context.observe_changed_command_projection(
-                    last_node_key,
-                    DependencyValue::Integer(i64::from(last_node_type)),
-                );
-                let insertions = context.page_insertions().len();
-                context.observe_changed_command_projection(
-                    DependencyKey::Engine(DependencyEngineField::PageInsertions),
-                    DependencyValue::Integer(i64::try_from(insertions).unwrap_or(i64::MAX)),
-                );
-            }
             if matches!(&delivery, OperationDelivery::Replay) && self.enter_main_control(context) {
                 // §1030's prologue precedes `big_switch`, so its push is published
                 // ahead of the first command this step delivers rather than with
@@ -6247,7 +5888,6 @@ impl MainControl {
                 artifact_count: stores.world().committed_artifacts().len(),
                 effect_count: stores.world().effect_records().len(),
                 prepared_page_count: self.prepared_dvi_pages.len(),
-                tracked_region_is_active,
             },
             resource_provider,
         )
@@ -6580,7 +6220,6 @@ impl MainControl {
             font_resource,
             output_start,
         } = episode;
-        let tracked_region_is_active = output_start.tracked_region_is_active;
         let nested_snapshot = operation
             .executes_nested_operations()
             .then(|| {
@@ -6604,7 +6243,6 @@ impl MainControl {
             operation,
             stores,
             diagnostic_effects,
-            tracked_region_is_active,
             &mut operation_resource_provider,
         ) {
             let result =
@@ -7539,13 +7177,6 @@ fn set_math_char(
     command: &mut CommandMachine<'_, '_>,
 ) -> Result<(), ExecError> {
     let code = stores.mathcode(ch);
-    stores.observe_command_projection(
-        tex_state::DependencyKey::Code {
-            table: tex_state::DependencyCodeTable::Mathcode,
-            scalar: ch.into(),
-        },
-        DependencyValue::Integer(i64::from(code)),
-    );
     if code >= 0x8000 {
         let mut processor = command.processor(stores);
         let treated = processor.treat_as_active_character(ch, origin);

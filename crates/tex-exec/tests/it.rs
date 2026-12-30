@@ -8,10 +8,8 @@ use tex_command::{
     RegisteredSourceKind, SourceRegistration,
 };
 use tex_exec::{ExecError, MainControl, MainControlStep, ResourceNeed, StepResult};
-use tex_out::dvi::{DviPagePlan, DviStreamWriter};
 use tex_state::{
-    EffectRecord, PrintSink, PureMemoConfig, PureMemoRecordingPolicy, PureMemoRuntime,
-    ResolvedMeaning, Universe,
+    EffectRecord, PrintSink, ResolvedMeaning, Universe,
     env::AssignmentScope,
     meaning::{Meaning, UnexpandablePrimitive},
 };
@@ -112,87 +110,6 @@ fn etex_session(stores: &mut Universe, source: &[u8]) -> MainControl {
         ))
         .expect("test source registers");
     control
-}
-
-fn serialize_dvi_page(plan: &DviPagePlan) -> Vec<u8> {
-    let mut writer = DviStreamWriter::new(Vec::new());
-    writer.write_page_plan(plan).expect("DVI page writes");
-    writer.finish().expect("DVI file finishes")
-}
-
-#[test]
-fn fresh_and_memo_shipouts_share_canonical_artifact_dvi() {
-    let source: &[u8] = br"\setbox0=\hbox{\kern1pt}\shipout\copy0\shipout\copy0\end";
-    support::with_plain_universe(|stores| {
-        let mut control = MainControl::tex82_initex(stores);
-        control.install_pure_memo_runtime(PureMemoRuntime::new(PureMemoConfig {
-            recording: PureMemoRecordingPolicy::all(),
-            ..PureMemoConfig::default()
-        }));
-        control.set_dvi_output(true);
-        control
-            .register_root_source(SourceRegistration::new(
-                RegisteredSourceKind::Generated,
-                Arc::<[u8]>::from(source),
-            ))
-            .expect("test source registers");
-
-        loop {
-            match control.advance(stores).expect("shipouts execute") {
-                StepResult::Progress(MainControlStep::End)
-                | StepResult::Progress(MainControlStep::EndOfInput) => break,
-                StepResult::Progress(MainControlStep::Continue) => {}
-                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-            }
-        }
-
-        let artifacts = stores.world().committed_artifacts();
-        assert_eq!(artifacts.len(), 2);
-        assert_eq!(artifacts[0].bytes(), artifacts[1].bytes());
-        assert_eq!(control.pure_memo_stats().shipout_hits, 1);
-        let plans = control
-            .take_prepared_dvi_pages()
-            .into_iter()
-            .map(tex_exec::PreparedDviPage::into_plan)
-            .collect::<Vec<_>>();
-        assert_eq!(plans.len(), 2);
-        assert_eq!(plans[0], plans[1]);
-        assert_eq!(serialize_dvi_page(&plans[0]), serialize_dvi_page(&plans[1]));
-    });
-}
-
-#[test]
-fn dvi_disabled_fresh_and_memo_shipouts_both_omit_plans() {
-    let source: &[u8] = br"\setbox0=\hbox{\kern1pt}\shipout\copy0\shipout\copy0\end";
-    support::with_plain_universe(|stores| {
-        let mut control = MainControl::tex82_initex(stores);
-        control.install_pure_memo_runtime(PureMemoRuntime::new(PureMemoConfig {
-            recording: PureMemoRecordingPolicy::all(),
-            ..PureMemoConfig::default()
-        }));
-        control.set_dvi_output(false);
-        control
-            .register_root_source(SourceRegistration::new(
-                RegisteredSourceKind::Generated,
-                Arc::<[u8]>::from(source),
-            ))
-            .expect("test source registers");
-
-        loop {
-            match control.advance(stores).expect("shipouts execute") {
-                StepResult::Progress(MainControlStep::End)
-                | StepResult::Progress(MainControlStep::EndOfInput) => break,
-                StepResult::Progress(MainControlStep::Continue) => {}
-                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-            }
-        }
-
-        let artifacts = stores.world().committed_artifacts();
-        assert_eq!(artifacts.len(), 2);
-        assert_eq!(artifacts[0].bytes(), artifacts[1].bytes());
-        assert_eq!(control.pure_memo_stats().shipout_hits, 1);
-        assert!(control.take_prepared_dvi_pages().is_empty());
-    });
 }
 
 #[test]

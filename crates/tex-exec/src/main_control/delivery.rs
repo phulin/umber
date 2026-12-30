@@ -231,7 +231,6 @@ impl MainControl {
                     );
                 }
                 let innermost_group = context.innermost_group_kind();
-                let tracked_region_is_active = context.tracked_region_is_active();
                 let job_is_all_over = crate::page_output::job_is_all_over(context);
                 let display_eq_no = self.modes.current_list().display_eq_no().is_some();
                 // Unobserved scalar assignments settle in this admission;
@@ -333,8 +332,7 @@ impl MainControl {
                         let barrier = canonical_command_barrier(frame.current().meaning());
                         let pdf_output = command_uses_pdf_output(frame.current().meaning())
                             .then(|| processor.int_param(IntParam::PDF_OUTPUT));
-                        let needs_barrier = tracked_region_is_active
-                            || barrier.is_some()
+                        let needs_barrier = barrier.is_some()
                             || command_requires_transaction_from_facts(
                                 mode,
                                 &self.boxes,
@@ -437,7 +435,6 @@ impl MainControl {
                         artifact_count: context.artifact_commit_count(),
                         effect_count: context.effect_record_count(),
                         prepared_page_count: self.prepared_dvi_pages.len(),
-                        tracked_region_is_active: false,
                     };
                     let admission = self.apply_direct_cold_operation(
                         context,

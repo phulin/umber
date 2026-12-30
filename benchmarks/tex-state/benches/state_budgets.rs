@@ -1,45 +1,8 @@
 use criterion::{BatchSize, Criterion, Throughput, black_box, criterion_group, criterion_main};
-use tex_state::cell::{BankTag, CellId};
 use tex_state::meaning::{Meaning, ResolvedMeaning};
 use tex_state::node::Node;
-use tex_state::{
-    AssignmentScope, DependencyKey, DependencyRuntime, DependencyValue, SessionInternerEpoch,
-    Universe, World, with_universe,
-};
+use tex_state::{AssignmentScope, SessionInternerEpoch, Universe, World, with_universe};
 use tex_state_benchmarks::{DIRECT_READS, PAGE_QUEUE_LEN, WARM_WRITES, engine_budget};
-
-fn dependency_recording(c: &mut Criterion) {
-    const READS: usize = 4_096;
-    let key = DependencyKey::Cell(CellId::new(BankTag::Meaning, 7));
-    let value = DependencyValue::Integer(42);
-    let mut group = c.benchmark_group("dependency_recording");
-    group.throughput(Throughput::Elements(READS as u64));
-
-    group.bench_function("disabled", |b| {
-        b.iter(|| {
-            let mut runtime = DependencyRuntime::default();
-            for _ in 0..READS {
-                runtime.record(black_box(key), black_box(value.clone()));
-            }
-            black_box(runtime);
-        });
-    });
-    group.bench_function("enabled_deduplicated", |b| {
-        b.iter(|| {
-            let mut runtime = DependencyRuntime::default();
-            let token = runtime.begin_region().expect("begin dependency region");
-            for _ in 0..READS {
-                runtime.record(black_box(key), black_box(value.clone()));
-            }
-            black_box(
-                runtime
-                    .finish_region(token)
-                    .expect("finish dependency region"),
-            );
-        });
-    });
-    group.finish();
-}
 
 fn direct_state_access(c: &mut Criterion) {
     with_universe(engine_budget(), |universe| {
@@ -202,7 +165,6 @@ fn node_graph_transfer(c: &mut Criterion) {
 
 criterion_group!(
     benches,
-    dependency_recording,
     direct_state_access,
     page_contribution_queue,
     node_graph_transfer,

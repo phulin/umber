@@ -50,7 +50,6 @@ impl MainControl {
         let ColdOperation::FontDefinition { request, .. } = scanned else {
             return Ok(None);
         };
-        stores.poison_dependency_region(TrackedRegionBarrier::UnsupportedHostCapability);
         let path = crate::canonical_font_resource_path(&request.name);
         loop {
             if let Some(retained) = self.capabilities.font(&path) {
@@ -114,7 +113,6 @@ impl MainControl {
         let ColdOperation::InputStream { request, resource } = scanned else {
             return Ok(());
         };
-        stores.poison_dependency_region(TrackedRegionBarrier::UnsupportedHostCapability);
         let resolved_source = match request {
             tex_command::InputStreamRequest::Open { file_name, .. } => {
                 // tex.web §1275: `if cur_ext="" then cur_ext:=".tex";
@@ -195,7 +193,6 @@ impl MainControl {
         let ColdOperation::PdfXImage { request, resource } = scanned else {
             return Ok(());
         };
-        stores.poison_dependency_region(TrackedRegionBarrier::UnsupportedHostCapability);
         // pdfTeX checks \pdfoutput before it enters `scan_image`; in DVI
         // mode this must be the diagnostic, not a host-resource suspension.
         let mut context = stores.command_context().expect("live generation");

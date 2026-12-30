@@ -257,16 +257,4 @@ fn effect_diagnostic_format_and_state_identity_are_distinct_barriers() {
             1
         );
     });
-
-    with_control(br"\relax\end", |tracked, stores| {
-        tracked
-            .advance_with_tracked_region(stores)
-            .expect("tracked operation commits");
-        assert_eq!(
-            tracked
-                .episode_telemetry()
-                .semantic_barriers(SemanticEpisodeBarrier::StateIdentity),
-            1
-        );
-    });
 }

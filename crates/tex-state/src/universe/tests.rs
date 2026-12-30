@@ -233,7 +233,6 @@ fn runtime_identity_demand_publishes_every_authoritative_owner_root() {
         assert!(roots.page().is_some(), "page publishes a maintained root");
         assert!(roots.world().is_some());
         assert!(roots.hyphenation().is_some());
-        assert!(roots.dependency().is_some());
         assert!(roots.source().is_some());
         assert!(roots.font().is_some());
         assert!(roots.core().is_some());
@@ -304,18 +303,6 @@ fn maintained_runtime_roots_change_at_each_owner_mutation_barrier() {
             .expect("hyphenation checkpoint")
             .reachable_state_identity_roots();
         assert_ne!(after_hyphenation.hyphenation(), baseline.hyphenation());
-
-        let token = universe
-            .begin_dependency_region()
-            .expect("dependency region");
-        universe
-            .abandon_dependency_region(token)
-            .expect("dependency region closes");
-        let after_dependency = universe
-            .runtime_checkpoint_with_page_roots_and_identity(false, true)
-            .expect("dependency checkpoint")
-            .reachable_state_identity_roots();
-        assert_ne!(after_dependency.dependency(), baseline.dependency());
 
         universe
             .command_context()
@@ -1803,22 +1790,6 @@ fn dropped_shipout_restores_aggregate_roots() {
                 .len(),
             1
         );
-    })
-    .expect("universe allocation");
-}
-
-#[test]
-fn pure_memo_capability_is_borrowed_and_does_not_keep_runtime_alive() {
-    with_universe(budget(), |universe| {
-        let runtime = std::sync::Arc::new(std::sync::Mutex::new(crate::PureMemoRuntime::default()));
-        universe.attach_pure_memo_capability(&runtime);
-        assert!(
-            universe
-                .with_pure_memo(|_| 41)
-                .is_some_and(|value| value == 41)
-        );
-        drop(runtime);
-        assert_eq!(universe.with_pure_memo(|_| 0), None);
     })
     .expect("universe allocation");
 }

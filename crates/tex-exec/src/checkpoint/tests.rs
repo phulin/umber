@@ -182,7 +182,6 @@ fn complete_identity_is_versioned_and_every_component_is_semantic() {
         world: Some(4),
         hyphenation: Some(5),
         pdf: Some(6),
-        dependency: Some(7),
         source: Some(8),
         font: Some(9),
         core: Some(10),
@@ -192,7 +191,7 @@ fn complete_identity_is_versioned_and_every_component_is_semantic() {
         baseline.schema_version(),
         super::REACHABLE_STATE_IDENTITY_SCHEMA_VERSION
     );
-    for component in 0..10 {
+    for component in 0..9 {
         let mut changed = roots;
         let root = match component {
             0 => &mut changed.command,
@@ -201,10 +200,9 @@ fn complete_identity_is_versioned_and_every_component_is_semantic() {
             3 => &mut changed.world,
             4 => &mut changed.hyphenation,
             5 => &mut changed.pdf,
-            6 => &mut changed.dependency,
-            7 => &mut changed.source,
-            8 => &mut changed.font,
-            9 => &mut changed.core,
+            6 => &mut changed.source,
+            7 => &mut changed.font,
+            8 => &mut changed.core,
             _ => unreachable!(),
         };
         *root = Some(root.expect("root exists") ^ 0x8000_0000_0000_0000);
@@ -251,7 +249,6 @@ fn retention_descriptor_covers_every_aggregate_owner_family() {
             ("World", retention.world_bytes()),
             ("hyphenation", retention.hyphenation_bytes()),
             ("PDF", retention.pdf_bytes()),
-            ("dependency", retention.dependency_bytes()),
             ("source/font", retention.source_font_bytes()),
             ("core", retention.core_bytes()),
             ("counter", retention.execution_counter_bytes()),
@@ -285,7 +282,6 @@ fn retention_descriptor_covers_every_aggregate_owner_family() {
             CheckpointOwnerFamily::World,
             CheckpointOwnerFamily::Hyphenation,
             CheckpointOwnerFamily::Pdf,
-            CheckpointOwnerFamily::Dependency,
             CheckpointOwnerFamily::SourceFont,
         ] {
             assert_eq!(
