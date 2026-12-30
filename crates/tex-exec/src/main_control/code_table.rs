@@ -6,7 +6,8 @@ pub(super) fn recover_code_table_value(
     primitive: UnexpandablePrimitive,
     raw_value: i32,
     stores: &mut tex_state::Universe,
-    command: &mut CommandMachine<'_, '_>,
+    command_state: &CommandState,
+    diagnostic_effects: &mut DiagnosticEffects,
 ) -> Result<i32, ExecError> {
     let maximum = match primitive {
         UnexpandablePrimitive::CatCode => 15,
@@ -24,7 +25,7 @@ pub(super) fn recover_code_table_value(
 
     // The scanner has consumed the complete operand. §1230 reports the bad
     // value, substitutes zero, then commits that assignment in this episode.
-    let context = command.state.output_open_context(stores);
+    let context = command_state.output_open_context(stores);
     let mut report = stores.print_err("Invalid code (");
     report
         .print_int(raw_value)
@@ -32,6 +33,6 @@ pub(super) fn recover_code_table_value(
         .print_int(maximum)
         .help(&["I changed this one to zero."])
         .context(context);
-    report.error().defer_recovery(command.diagnostic_effects)?;
+    report.error().defer_recovery(diagnostic_effects)?;
     Ok(0)
 }

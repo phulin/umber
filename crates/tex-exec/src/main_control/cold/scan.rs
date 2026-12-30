@@ -1141,7 +1141,7 @@ pub(in crate::main_control) fn scan(
             complete_cold_scan!(cold, ColdOperation::ShowLists)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::ShowGroups) => {
-            complete_cold_scan!(cold, ColdOperation::ShowGroups { diagnostic: None })
+            complete_cold_scan!(cold, ColdOperation::ShowGroups)
         }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::ShowBox) => {
             let (index, _) = processor.scan_showbox().map_err(command_error)?;

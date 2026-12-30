@@ -413,6 +413,7 @@ impl MainControl {
         stores: &mut Universe,
         mark: DirectOperationMark,
     ) {
+        self.pending_mutations.clear();
         stores
             .restore_state(mark.state)
             .expect("direct operation state cursor belongs to the live generation");
@@ -559,25 +560,8 @@ pub(super) struct StepSettlement {
     pub(super) pending_page_output: PendingPageOutputFacts,
     pub(super) fires_afterassignment: bool,
     pub(super) settled_in_admission: bool,
-    pub(super) command_effect: Option<EffectRecord>,
-    pub(super) effect_after_stream_effects: bool,
+    pub(super) emit_termination_effect: bool,
     pub(super) extra_observations: Vec<CommandObservation>,
-    pub(super) only_observe_if_output_batch: bool,
-}
-
-impl StepSettlement {
-    pub(super) fn host_owned(pending_page_output: PendingPageOutputFacts) -> Self {
-        Self {
-            main_loop_active: None,
-            pending_page_output,
-            fires_afterassignment: false,
-            settled_in_admission: false,
-            command_effect: None,
-            effect_after_stream_effects: false,
-            extra_observations: Vec::new(),
-            only_observe_if_output_batch: true,
-        }
-    }
 }
 
 impl MainControl {
@@ -610,7 +594,7 @@ impl MainControl {
     /// Runs a single synchronous command-processor scan closure, updating the
     /// delivery cursor, draining and reporting semantic diagnostics, and
     /// tagging failures as preparation errors.
-    #[allow(dead_code)] // consumed by Wave 24b–24e direct command handlers
+    #[allow(dead_code)] // consumed by Wave 24c–24e direct command handlers
     pub(super) fn run_command_scan<R>(
         &mut self,
         stores: &mut Universe,
@@ -666,55 +650,7 @@ impl MainControl {
         Ok(outcome.expect("checked Ok above"))
     }
 
-    /// Publishes queued immediate prints (from immediate `\write`/`\openout`/
-    /// `\closeout`) after committing any preceding detached diagnostic effects.
-    pub(super) fn flush_immediate_prints(
-        &mut self,
-        stores: &mut Universe,
-        diagnostic_effects: &mut DiagnosticEffects,
-    ) {
-        if self.immediate_prints.is_empty() {
-            return;
-        }
-        stores
-            .world_mut()
-            .publish_diagnostic_effects_preserving(diagnostic_effects);
-        for print in self.immediate_prints.drain(..) {
-            match print.encoded {
-                Some(bytes) if print.ensure_line_start => {
-                    stores.world_mut().publish_print_nl_encoded_bytes(
-                        print.sink,
-                        &bytes,
-                        print.max_print_line,
-                    );
-                }
-                Some(bytes) => {
-                    stores.world_mut().publish_print_encoded_bytes(
-                        print.sink,
-                        &bytes,
-                        print.max_print_line,
-                    );
-                }
-                None if print.ensure_line_start => {
-                    stores.world_mut().publish_print_nl_text(
-                        print.sink,
-                        &print.text,
-                        print.max_print_line,
-                    );
-                }
-                None => {
-                    stores.world_mut().publish_print_text(
-                        print.sink,
-                        &print.text,
-                        print.max_print_line,
-                    );
-                }
-            }
-        }
-    }
-
-    /// Unified post-apply settlement tail for hot, host-owned, and cold
-    /// main-control steps.
+    /// Unified post-apply settlement tail for all main-control steps.
     pub(super) fn finish_applied_step(
         &mut self,
         result: Result<ReplayStep, ExecError>,
@@ -728,14 +664,13 @@ impl MainControl {
             pending_page_output,
             fires_afterassignment,
             settled_in_admission,
-            command_effect,
-            effect_after_stream_effects,
+            emit_termination_effect,
             mut extra_observations,
-            only_observe_if_output_batch,
         } = settlement;
         let applied = match result {
             Ok(applied) => applied,
             Err(error) => {
+                self.pending_mutations.clear();
                 self.page_output_observations.clear();
                 return Err(error);
             }
@@ -743,8 +678,6 @@ impl MainControl {
         if let Some(main_loop_active) = main_loop_active {
             self.main_loop_active = main_loop_active;
         }
-        let opens_output_batch = !self.page_output_observations.is_empty()
-            || (pending_page_output.fire_up.is_some() && !self.boxes.output_routine_active);
         self.fire_pending_page_output(stores, diagnostic_effects, pending_page_output)?;
         if !settled_in_admission {
             publish_named_token_list_pushes(
@@ -753,39 +686,30 @@ impl MainControl {
                 diagnostic_effects,
                 &mut self.operation_observations,
             );
-            if !only_observe_if_output_batch || opens_output_batch {
-                let mut records = std::mem::take(&mut extra_observations);
-                let effects = committed_stream_effect_observations(
-                    output_start.effect_count,
-                    output_start.prepared_page_count,
-                    stores,
-                    &self.prepared_dvi_pages,
-                );
-                let shipouts = committed_shipout_observations(output_start.artifact_count, stores);
-                if only_observe_if_output_batch {
-                    records.extend(shipouts.into_iter().map(CommandObservation::Effect));
-                    records.extend(effects.into_iter().map(CommandObservation::Effect));
-                } else {
-                    if effect_after_stream_effects {
-                        records.extend(effects.into_iter().map(CommandObservation::Effect));
-                        if let Some(effect) = command_effect {
-                            records.push(CommandObservation::Effect(effect));
-                        }
-                    } else {
-                        if let Some(effect) = command_effect {
-                            records.push(CommandObservation::Effect(effect));
-                        }
-                        records.extend(effects.into_iter().map(CommandObservation::Effect));
-                    }
-                    records.extend(shipouts.into_iter().map(CommandObservation::Effect));
-                }
-                self.page_output_observations.append_to(&mut records);
-                self.observe_committed(records);
+            let mut records = std::mem::take(&mut extra_observations);
+            records.extend(
+                self.pending_mutations
+                    .drain(..)
+                    .map(CommandObservation::Mutation),
+            );
+            let effects = committed_stream_effect_observations(
+                output_start.effect_count,
+                output_start.prepared_page_count,
+                stores,
+                &self.prepared_dvi_pages,
+            );
+            records.extend(effects.into_iter().map(CommandObservation::Effect));
+            if emit_termination_effect {
+                records.push(CommandObservation::Effect(engine_termination_effect()));
             }
+            for shipout in committed_shipout_observations(output_start.artifact_count, stores) {
+                records.push(CommandObservation::Effect(shipout));
+            }
+            self.page_output_observations.append_to(&mut records);
+            self.observe_committed(records);
+        } else {
+            self.pending_mutations.clear();
         }
-        // TeX82 §1211 commits the assignment inside its case arm, then
-        // reaches §1269's `done:` and `back_input`. Publish the mutation
-        // before the replay-level push for that saved token.
         if fires_afterassignment && !settled_in_admission {
             let mut host_facts = ExecutorHostFacts {
                 modes: &self.modes,

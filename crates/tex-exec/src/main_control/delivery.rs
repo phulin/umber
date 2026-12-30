@@ -1230,8 +1230,6 @@ pub(super) fn scan_glue_register_assignment(
                 value,
                 source_identity,
                 source_register,
-                redundant: false,
-                reassigning: false,
                 global,
             }
         )
@@ -1243,8 +1241,6 @@ pub(super) fn scan_glue_register_assignment(
                 value,
                 source_identity,
                 source_register,
-                redundant: false,
-                reassigning: false,
                 global,
             }
         )

@@ -29,7 +29,7 @@ const END_JOB_PENALTY: i32 = -AWFUL_BAD - 1;
 // it would add one allocation to every ordinary page completion.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum SelectedPageOutput {
-    Default(crate::main_control::PreparedShipout),
+    Default(Node),
     UserRoutine,
 }
 
@@ -670,9 +670,7 @@ fn report_deleted_box(
     diagnostic.end(true);
 }
 
-pub(crate) fn take_box255_node(
-    stores: &mut Universe,
-) -> Result<crate::main_control::PreparedShipout, ExecError> {
+pub(crate) fn take_box255_node(stores: &mut Universe) -> Result<Node, ExecError> {
     let Some(owner) = stores.take_box_to_page(255) else {
         return Err(ExecError::MissingToken { context: "box" });
     };
@@ -691,9 +689,7 @@ pub(crate) fn take_box255_node(
     let Some(root) = root else {
         return Err(ExecError::MissingToken { context: "box" });
     };
-    Ok(crate::main_control::PreparedShipout {
-        source: crate::main_control::PreparedShipoutSource::Page(root),
-    })
+    Ok(root)
 }
 
 /// Appends TeX82 §1054's end-job contribution trio to the contribution

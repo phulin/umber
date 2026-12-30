@@ -4,7 +4,6 @@
 //! barrier; none owns command delivery.
 
 use super::super::*;
-use super::operation::*;
 use super::support::*;
 
 pub(in crate::main_control) fn write_text(
@@ -654,305 +653,311 @@ pub(in crate::main_control) fn apply_pdf_object_request(
     Ok(ReplayStep::Continue)
 }
 
-pub(in crate::main_control) fn apply_pdf_form_request(
-    request: &tex_command::PdfFormRequest,
-    stores: &mut tex_state::Universe,
-    modes: &mut ModeNest,
-    command: &mut CommandMachine<'_, '_>,
-    immediate: bool,
-) -> Result<Option<tex_state::PdfFormRecord>, ExecError> {
-    if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
-        let name = match request {
-            tex_command::PdfFormRequest::Create { .. } => "pdfxform",
-            tex_command::PdfFormRequest::Reference { .. } => "pdfrefxform",
-        };
-        return Err(ExecError::PdfExtensionInDviMode(name));
-    }
-    match request {
-        tex_command::PdfFormRequest::Reference { object } => {
-            let form = u32::try_from(*object)
-                .ok()
-                .and_then(|object| stores.pdf_form(object))
-                .ok_or(ExecError::PdfReferencedObjectNotFound)?;
-            crate::box_runtime::append_whatsit(
-                modes,
-                stores,
-                command.diagnostic_effects,
-                command.fuel,
-                Whatsit::PdfRefXForm {
-                    object: form.object(),
-                    width: form.width(),
-                    height: form.height(),
-                    depth: form.depth(),
-                },
-            )?;
-            Ok(None)
-        }
-        tex_command::PdfFormRequest::Create {
-            attr,
-            resources,
-            box_register,
-        } => {
-            // pdfTeX allocates the form identity before it consumes the box.
-            let identity = stores
-                .reserve_pdf_form()
-                .map_err(|_| ExecError::PdfObjectCapacity)?;
-            let Some(list) = stores.take_box_to_page(*box_register) else {
-                return Err(ExecError::PdfXFormVoidBox);
+impl MainControl {
+    pub(in crate::main_control) fn apply_pdf_form_request(
+        &mut self,
+        request: &tex_command::PdfFormRequest,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        immediate: bool,
+    ) -> Result<Option<tex_state::PdfFormRecord>, ExecError> {
+        if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
+            let name = match request {
+                tex_command::PdfFormRequest::Create { .. } => "pdfxform",
+                tex_command::PdfFormRequest::Reference { .. } => "pdfrefxform",
             };
-            let dimensions = match stores
-                .page_node_list(&list)
-                .expect("form source belongs to the live page arena")
-                .nodes()
-                .first()
-            {
-                Some(
-                    tex_state::node_view::NodeView::HList(node)
-                    | tex_state::node_view::NodeView::VList(node),
-                ) => (node.width, node.height, node.depth),
-                _ => {
+            return Err(ExecError::PdfExtensionInDviMode(name));
+        }
+        match request {
+            tex_command::PdfFormRequest::Reference { object } => {
+                let form = u32::try_from(*object)
+                    .ok()
+                    .and_then(|object| stores.pdf_form(object))
+                    .ok_or(ExecError::PdfReferencedObjectNotFound)?;
+                crate::box_runtime::append_whatsit(
+                    &mut self.modes,
+                    stores,
+                    diagnostic_effects,
+                    self.fuel.fuel_mut(),
+                    Whatsit::PdfRefXForm {
+                        object: form.object(),
+                        width: form.width(),
+                        height: form.height(),
+                        depth: form.depth(),
+                    },
+                )?;
+                Ok(None)
+            }
+            tex_command::PdfFormRequest::Create {
+                attr,
+                resources,
+                box_register,
+            } => {
+                // pdfTeX allocates the form identity before it consumes the box.
+                let identity = stores
+                    .reserve_pdf_form()
+                    .map_err(|_| ExecError::PdfObjectCapacity)?;
+                let Some(list) = stores.take_box_to_page(*box_register) else {
                     return Err(ExecError::PdfXFormVoidBox);
-                }
-            };
-            let attr = attr
-                .as_ref()
-                .map(|text| {
-                    stores
-                        .allocate_token_list(&text.tokens)
-                        .map_err(|_| ExecError::PdfObjectCapacity)
-                })
-                .transpose()?;
-            let resources = resources
-                .as_ref()
-                .map(|text| {
-                    stores
-                        .allocate_token_list(&text.tokens)
-                        .map_err(|_| ExecError::PdfObjectCapacity)
-                })
-                .transpose()?;
-            let form = stores
-                .initialize_pdf_form(identity, list, dimensions, attr, resources, immediate)
-                .map_err(|_| ExecError::PdfObjectCapacity)?;
-            Ok(immediate.then_some(form))
+                };
+                let dimensions = match stores
+                    .page_node_list(&list)
+                    .expect("form source belongs to the live page arena")
+                    .nodes()
+                    .first()
+                {
+                    Some(
+                        tex_state::node_view::NodeView::HList(node)
+                        | tex_state::node_view::NodeView::VList(node),
+                    ) => (node.width, node.height, node.depth),
+                    _ => {
+                        return Err(ExecError::PdfXFormVoidBox);
+                    }
+                };
+                let attr = attr
+                    .as_ref()
+                    .map(|text| {
+                        stores
+                            .allocate_token_list(&text.tokens)
+                            .map_err(|_| ExecError::PdfObjectCapacity)
+                    })
+                    .transpose()?;
+                let resources = resources
+                    .as_ref()
+                    .map(|text| {
+                        stores
+                            .allocate_token_list(&text.tokens)
+                            .map_err(|_| ExecError::PdfObjectCapacity)
+                    })
+                    .transpose()?;
+                let form = stores
+                    .initialize_pdf_form(identity, list, dimensions, attr, resources, immediate)
+                    .map_err(|_| ExecError::PdfObjectCapacity)?;
+                Ok(immediate.then_some(form))
+            }
         }
     }
-}
 
-/// Traverses an already-created immediate form after the admitted apply
-/// context has been released. Publication remains an outer Universe barrier;
-/// each replay callback admits and returns one short command context.
-#[allow(clippy::too_many_arguments)] // keeps unrelated publication capabilities borrow-typed
-pub(in crate::main_control) fn publish_immediate_pdf_form(
-    form: tex_state::PdfFormRecord,
-    command: &mut CommandMachine<'_, '_>,
-    modes: &ModeNest,
-    stores: &mut Universe,
-    source_resolver: &dyn crate::output_provenance::ArtifactSourceResolver,
-    provenance_demand: tex_state::ProvenanceDemand,
-    provenance_budget_bytes: usize,
-    geometry_sink: &mut dyn crate::shipout::ShipoutGeometrySink,
-) -> Result<(), ExecError> {
-    let command = std::cell::RefCell::new(command);
-    let mut write = |stores: &mut Universe,
-                     _: &mut DiagnosticEffects,
-                     _: PrintSink,
-                     tokens: tex_state::ShipoutTokenSource| {
-        replay_write_transaction(
-            &mut command.borrow_mut(),
-            modes,
+    pub(in crate::main_control) fn publish_immediate_pdf_form(
+        &mut self,
+        form: tex_state::PdfFormRecord,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+    ) -> Result<(), ExecError> {
+        let provenance_demand = stores.provenance_demand();
+        let provenance_budget_bytes = stores.provenance_budgets().detached_artifact_recipe_bytes;
+        let form_page = stores
+            .copy_pdf_form_to_page(form.object())
+            .ok_or(ExecError::PdfXFormVoidBox)?;
+        let source_resolver = DetachedArtifactSourceResolver::capture_page_list(
+            form_page,
             stores,
-            tokens,
-            &mut Vec::new(),
-        )
-    };
-    let mut replay = |stores: &mut Universe,
-                      _: &mut DiagnosticEffects,
-                      kind: crate::shipout::ReplayTextKind,
-                      tokens: tex_state::ShipoutTokenSource| {
-        replay_text_transaction(
-            &mut command.borrow_mut(),
-            modes,
-            stores,
-            kind,
-            tokens,
-            &mut Vec::new(),
-        )
-        .map(crate::shipout::ExpandedReplayText)
-    };
-    let mut transaction = crate::shipout::ShipoutTransaction::new(
-        &mut write,
-        &mut replay,
-        source_resolver,
-        provenance_demand,
-        provenance_budget_bytes,
-        geometry_sink,
-    );
-    let object = form.object();
-    let artifact = transaction.stage_form(form, stores)?;
-    let mut shipout_diagnostics = transaction.take_diagnostic_effects();
-    drop(transaction);
-    {
-        let mut command = command.borrow_mut();
+            provenance_demand,
+        );
+        let mut geometry = DetachedShipoutGeometry::default();
+        let state_cell = std::cell::RefCell::new((self, diagnostic_effects, resource_provider));
+        let mut write = |stores: &mut Universe,
+                         _: &mut DiagnosticEffects,
+                         _: PrintSink,
+                         tokens: tex_state::ShipoutTokenSource| {
+            let (this, diag, provider) = &mut *state_cell.borrow_mut();
+            this.replay_write_transaction(stores, diag, provider, tokens, &mut Vec::new())
+        };
+        let mut replay = |stores: &mut Universe,
+                          _: &mut DiagnosticEffects,
+                          kind: crate::shipout::ReplayTextKind,
+                          tokens: tex_state::ShipoutTokenSource| {
+            let (this, diag, provider) = &mut *state_cell.borrow_mut();
+            this.replay_text_transaction(stores, diag, provider, kind, tokens, &mut Vec::new())
+                .map(crate::shipout::ExpandedReplayText)
+        };
+        let mut transaction = crate::shipout::ShipoutTransaction::new(
+            &mut write,
+            &mut replay,
+            &source_resolver,
+            provenance_demand,
+            provenance_budget_bytes,
+            &mut geometry,
+        );
+        let object = form.object();
+        let artifact = transaction.stage_form(form, stores)?;
+        let mut shipout_diagnostics = transaction.take_diagnostic_effects();
+        drop(transaction);
+        let (this, diag, _) = state_cell.into_inner();
         for effect in shipout_diagnostics.drain() {
-            command.diagnostic_effects.push(effect);
+            diag.push(effect);
         }
+        stores.publish_pdf_traversal_positions(artifact.last_position(), artifact.snap_reference());
+        stores.set_pdf_form_artifact(object, artifact);
+        if let Some(geometry) = geometry.0 {
+            crate::shipout::ShipoutGeometrySink::committed_shipout_geometry(
+                &mut this.shipout_geometry_sink(),
+                geometry,
+            );
+        }
+        Ok(())
     }
-    let context = &mut *stores;
-    context.publish_pdf_traversal_positions(artifact.last_position(), artifact.snap_reference());
-    context.set_pdf_form_artifact(object, artifact);
-    Ok(())
-}
 
-pub(in crate::main_control) fn replay_text(
-    command: &mut CommandMachine<'_, '_>,
-    modes: &ModeNest,
-    stores: &mut tex_state::Universe,
-    kind: crate::shipout::ReplayTextKind,
-    tokens: tex_state::TokenListId,
-    diagnostics: &mut Vec<PendingDiagnostic>,
-) -> Result<Vec<u8>, ExecError> {
-    // Output replay is an isolated nested input transaction. Its synthetic
-    // token levels may allocate immutable token lists and publish observer
-    // events, but they must never advance or replace the surrounding source
-    // cursor. This also gives a failing nested form replay an exact command
-    // rollback boundary independent of the artifact/resource transaction.
-    let (expanded, pending) = command.with_processor_for_modes(stores, modes, |processor| {
-        let result = processor
-            .expand_output_replay(tokens)
-            .map_err(command_error);
-        let pending = processor.take_semantic_diagnostics();
-        (result, pending)
-    });
-    diagnostics.extend(pending.into_iter().map(PendingDiagnostic::Command));
-    let expanded = expanded?;
-    let mut text = String::new();
-    for word in expanded {
-        let token = word.semantic_token();
-        match kind {
-            crate::shipout::ReplayTextKind::Special => {
-                tex_state::token_show::append_token_string_text(&*stores, token, &mut text);
+    pub(in crate::main_control) fn replay_text(
+        &mut self,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+        kind: crate::shipout::ReplayTextKind,
+        tokens: tex_state::TokenListId,
+        diagnostics: &mut Vec<PendingDiagnostic>,
+    ) -> Result<Vec<u8>, ExecError> {
+        let (expanded, pending) =
+            self.with_live_processor(stores, diagnostic_effects, resource_provider, |processor| {
+                let result = processor
+                    .expand_output_replay(tokens)
+                    .map_err(command_error);
+                let pending = processor.take_semantic_diagnostics();
+                (result, pending)
+            });
+        diagnostics.extend(pending.into_iter().map(PendingDiagnostic::Command));
+        let expanded = expanded?;
+        let mut text = String::new();
+        for word in expanded {
+            let token = word.semantic_token();
+            match kind {
+                crate::shipout::ReplayTextKind::Special => {
+                    tex_state::token_show::append_token_string_text(&*stores, token, &mut text);
+                }
+                crate::shipout::ReplayTextKind::PdfLiteral => {
+                    crate::diagnostics::append_token_show_text(&*stores, token, &mut text);
+                }
             }
-            crate::shipout::ReplayTextKind::PdfLiteral => {
-                crate::diagnostics::append_token_show_text(&*stores, token, &mut text);
+        }
+        if matches!(kind, crate::shipout::ReplayTextKind::PdfLiteral) {
+            return Ok(text.into_bytes());
+        }
+        let mut bytes = Vec::with_capacity(text.len());
+        for ch in text.chars() {
+            if let Ok(byte) = u8::try_from(ch as u32) {
+                bytes.push(byte);
+            } else {
+                let mut encoded = [0; 4];
+                bytes.extend_from_slice(ch.encode_utf8(&mut encoded).as_bytes());
             }
         }
+        Ok(bytes)
     }
-    if matches!(kind, crate::shipout::ReplayTextKind::PdfLiteral) {
-        return Ok(text.into_bytes());
-    }
-    let mut bytes = Vec::with_capacity(text.len());
-    for ch in text.chars() {
-        if let Ok(byte) = u8::try_from(ch as u32) {
-            bytes.push(byte);
-        } else {
-            let mut encoded = [0; 4];
-            bytes.extend_from_slice(ch.encode_utf8(&mut encoded).as_bytes());
+
+    pub(in crate::main_control) fn replay_write(
+        &mut self,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+        tokens: tex_state::TokenListId,
+        diagnostics: &mut Vec<PendingDiagnostic>,
+    ) -> Result<crate::shipout::ExpandedWrite, ExecError> {
+        let (expanded, pending) =
+            self.with_live_processor(stores, diagnostic_effects, resource_provider, |processor| {
+                let result = processor
+                    .expand_durable_write_text(tokens)
+                    .map_err(command_error);
+                let pending = processor.take_semantic_diagnostics();
+                (result, pending)
+            });
+        diagnostics.extend(pending.into_iter().map(PendingDiagnostic::Command));
+        let expanded = expanded?;
+        if expanded.unbalanced {
+            crate::error_report::report_error(
+                &mut *stores,
+                diagnostic_effects,
+                "Unbalanced write command",
+                &[
+                    "On this page there's a \\write with fewer real {'s than }'s.",
+                    "I can't handle that very well; good luck.",
+                ],
+                expanded
+                    .error_context
+                    .expect("unbalanced write retains its live input context"),
+            )?;
         }
+        let mut text = String::new();
+        for word in expanded.tokens {
+            tex_state::token_show::append_token_string_text(
+                &*stores,
+                word.semantic_token(),
+                &mut text,
+            );
+        }
+        let mut text = crate::diagnostics::print_text_with_newlinechar(&*stores, &text);
+        text.push('\n');
+        let bytes = encode_write_text(self.command.profile(), &text);
+        Ok(crate::shipout::ExpandedWrite::transactional_encoded(
+            text, bytes,
+        ))
     }
-    Ok(bytes)
-}
 
-pub(in crate::main_control) fn replay_write(
-    command: &mut CommandMachine<'_, '_>,
-    modes: &ModeNest,
-    stores: &mut tex_state::Universe,
-    tokens: tex_state::TokenListId,
-    diagnostics: &mut Vec<PendingDiagnostic>,
-) -> Result<crate::shipout::ExpandedWrite, ExecError> {
-    let (expanded, pending) = command.with_processor_for_modes(stores, modes, |processor| {
-        let result = processor
-            .expand_durable_write_text(tokens)
-            .map_err(command_error);
-        let pending = processor.take_semantic_diagnostics();
-        (result, pending)
-    });
-    diagnostics.extend(pending.into_iter().map(PendingDiagnostic::Command));
-    let expanded = expanded?;
-    if expanded.unbalanced {
-        crate::error_report::report_error(
-            &mut *stores,
-            command.diagnostic_effects,
-            "Unbalanced write command",
-            &[
-                "On this page there's a \\write with fewer real {'s than }'s.",
-                "I can't handle that very well; good luck.",
-            ],
-            expanded
-                .error_context
-                .expect("unbalanced write retains its live input context"),
-        )?;
-    }
-    let mut text = String::new();
-    for word in expanded.tokens {
-        tex_state::token_show::append_token_string_text(&*stores, word.semantic_token(), &mut text);
-    }
-    let mut text = crate::diagnostics::print_text_with_newlinechar(&*stores, &text);
-    text.push('\n');
-    let bytes = encode_write_text(command.state.profile(), &text);
-    Ok(crate::shipout::ExpandedWrite::transactional_encoded(
-        text, bytes,
-    ))
-}
-
-fn replay_text_transaction(
-    command: &mut CommandMachine<'_, '_>,
-    modes: &ModeNest,
-    stores: &mut Universe,
-    kind: crate::shipout::ReplayTextKind,
-    tokens: tex_state::ShipoutTokenSource,
-    diagnostics: &mut Vec<PendingDiagnostic>,
-) -> Result<Vec<u8>, ExecError> {
-    let snapshot =
-        command
-            .state
-            .transient_snapshot(stores)
-            .map_err(|_| ExecError::MissingToken {
-                context: "output replay snapshot",
-            })?;
-    let result = {
-        let context = &mut *stores;
-        let tokens = context
+    fn replay_text_transaction(
+        &mut self,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+        kind: crate::shipout::ReplayTextKind,
+        tokens: tex_state::ShipoutTokenSource,
+        diagnostics: &mut Vec<PendingDiagnostic>,
+    ) -> Result<Vec<u8>, ExecError> {
+        let snapshot =
+            self.command
+                .transient_snapshot(stores)
+                .map_err(|_| ExecError::MissingToken {
+                    context: "output replay snapshot",
+                })?;
+        let tokens = stores
             .admit_shipout_tokens(tokens)
             .expect("output replay fits admitted durable storage");
-        replay_text(command, modes, context, kind, tokens, diagnostics)
-    };
-    command
-        .state
-        .rollback_transient(snapshot, stores)
-        .map_err(|_| ExecError::MissingToken {
-            context: "output replay rollback",
-        })?;
-    result
-}
-
-fn replay_write_transaction(
-    command: &mut CommandMachine<'_, '_>,
-    modes: &ModeNest,
-    stores: &mut Universe,
-    tokens: tex_state::ShipoutTokenSource,
-    diagnostics: &mut Vec<PendingDiagnostic>,
-) -> Result<crate::shipout::ExpandedWrite, ExecError> {
-    let snapshot =
-        command
-            .state
-            .transient_snapshot(stores)
+        let result = self.replay_text(
+            stores,
+            diagnostic_effects,
+            resource_provider,
+            kind,
+            tokens,
+            diagnostics,
+        );
+        self.command
+            .rollback_transient(snapshot, stores)
             .map_err(|_| ExecError::MissingToken {
-                context: "write replay snapshot",
+                context: "output replay rollback",
             })?;
-    let result = {
-        let context = &mut *stores;
-        let tokens = context
+        result
+    }
+
+    fn replay_write_transaction(
+        &mut self,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+        tokens: tex_state::ShipoutTokenSource,
+        diagnostics: &mut Vec<PendingDiagnostic>,
+    ) -> Result<crate::shipout::ExpandedWrite, ExecError> {
+        let snapshot =
+            self.command
+                .transient_snapshot(stores)
+                .map_err(|_| ExecError::MissingToken {
+                    context: "write replay snapshot",
+                })?;
+        let tokens = stores
             .admit_shipout_tokens(tokens)
             .expect("write replay fits admitted durable storage");
-        replay_write(command, modes, context, tokens, diagnostics)
-    };
-    command
-        .state
-        .rollback_transient(snapshot, stores)
-        .map_err(|_| ExecError::MissingToken {
-            context: "write replay rollback",
-        })?;
-    result
+        let result = self.replay_write(
+            stores,
+            diagnostic_effects,
+            resource_provider,
+            tokens,
+            diagnostics,
+        );
+        self.command
+            .rollback_transient(snapshot, stores)
+            .map_err(|_| ExecError::MissingToken {
+                context: "write replay rollback",
+            })?;
+        result
+    }
 }
 
 /// Selects TeX82 §1370 `write_out`'s destination for a stream number that
@@ -1227,71 +1232,6 @@ pub(in crate::main_control) fn write_effect_channel(sink: PrintSink) -> String {
     format!("stream:{stream}")
 }
 
-pub(in crate::main_control) fn applied_effect_observation(
-    scanned: &ColdOperation,
-    stores: &tex_state::Universe,
-) -> Option<EffectRecord> {
-    match scanned {
-        ColdOperation::Message { tokens, .. } => Some(EffectRecord {
-            kind: ObservationEffectKind::Message,
-            // TeX82 §1279 observes the string produced by
-            // `token_show(def_ref)`, not a character-only projection of the
-            // expanded list. Control-sequence tokens can deliberately survive
-            // expansion through `\noexpand` and must retain `print_cs`'s
-            // spelling and separator.
-            channel: "terminal".into(),
-            value: ObservationValue::Bytes(message_tokens_text(stores, tokens).into_bytes()),
-            source: None,
-        }),
-        ColdOperation::ShowTokens { tokens } => Some(EffectRecord {
-            kind: ObservationEffectKind::ShowTokens,
-            channel: "showtokens".into(),
-            value: ObservationValue::Tokens(
-                tokens
-                    .iter()
-                    .map(|word| observed_macro_token(word.semantic_token(), stores))
-                    .collect(),
-            ),
-            source: None,
-        }),
-        ColdOperation::ShowIfs { conditions } => Some(EffectRecord {
-            kind: ObservationEffectKind::ShowIfs,
-            channel: "showifs".into(),
-            value: ObservationValue::Name(render_showifs(conditions)),
-            source: None,
-        }),
-        ColdOperation::ShowGroups {
-            diagnostic: Some(diagnostic),
-        } => Some(EffectRecord {
-            kind: ObservationEffectKind::ShowGroups,
-            channel: "showgroups".into(),
-            value: ObservationValue::Name(crate::diagnostics::render_showgroups(diagnostic)),
-            source: None,
-        }),
-        ColdOperation::ShowGroups { diagnostic: None } => None,
-        ColdOperation::ImmediateExtension(tex_command::ImmediateExtension::Write {
-            stream,
-            tokens,
-        }) => Some(EffectRecord {
-            kind: ObservationEffectKind::Write,
-            channel: format!("stream:{}", stream.normalized_number()),
-            value: ObservationValue::Tokens(
-                tokens
-                    .iter()
-                    .map(|word| observed_macro_token(word.semantic_token(), stores))
-                    .collect(),
-            ),
-            source: None,
-        }),
-        // TeX82 §1335's `final_cleanup` and §1333's
-        // `close_files_and_terminate` run once `its_all_over` has returned
-        // true, so the job-termination effect belongs to that step and to no
-        // other normal command.
-        ColdOperation::End { .. } => Some(engine_termination_effect()),
-        _ => None,
-    }
-}
-
 pub(in crate::main_control) fn engine_termination_effect() -> EffectRecord {
     EffectRecord {
         kind: ObservationEffectKind::Terminate,
@@ -1524,117 +1464,106 @@ impl crate::shipout::ShipoutGeometrySink for DetachedShipoutGeometry {
     }
 }
 
-pub(in crate::main_control) fn shipout_replay_box(
-    shipout: PreparedShipout,
-    stores: &mut Universe,
-    command: &mut CommandMachine<'_, '_>,
-    modes: &ModeNest,
-) -> Result<Option<crate::dispatch::CommittedPagePublication>, ExecError> {
-    let PreparedShipout { source } = shipout;
-    // §638's `[` marker reports the page's `\count0`..`\count9` and, under
-    // `\tracingoutput`, dumps the shipped box. Both are read before the page
-    // is replayed, because replaying it is what changes them.
-    let provenance_demand = stores.provenance_demand();
-    let provenance_budget_bytes = stores.provenance_budgets().detached_artifact_recipe_bytes;
-    let (tracing_output, counts, memory_before, source_resolver, output_open_context, traced_dump) = {
-        let context = &*stores;
-        let tracing_output = context.int_param(IntParam::TRACING_OUTPUT);
-        let tracing_stats = context.int_param(IntParam::TRACING_STATS);
-        let counts = std::array::from_fn(|index| {
-            context
-                .count(u16::try_from(index).expect("0..=9 fits u16"))
-                .expect("shipout count register is admitted")
-        });
-        let usage = context.detach_engine_usage_statistics();
-        let memory_before =
-            (tracing_stats > 1).then_some((usage.memory_words, usage.font_info_words));
-        let source_resolver = match &source {
-            PreparedShipoutSource::Page(node) => {
-                DetachedArtifactSourceResolver::capture(node.into(), &context, provenance_demand)
-            }
-        };
-        let traced_dump = (tracing_output > 0).then(|| {
-            let config = crate::node_dump::DumpConfig::read(&context);
-            match &source {
-                PreparedShipoutSource::Page(node) => {
-                    crate::node_dump::dump_node_slice(&context, std::slice::from_ref(node), config)
-                }
-            }
-        });
-        let output_open_context = command.state.output_open_context(&context);
-        (
-            tracing_output,
-            counts,
-            memory_before,
-            source_resolver,
-            output_open_context,
-            traced_dump,
-        )
-    };
-    // Effects live at this point are genuine whatsit output carried forward
-    // from before the page; everything after it -- §638's own marker
-    // included -- belongs to this shipout and must not be swept into the
-    // page's serialized content.
-    let pending_end = stores.world().effect_records().len();
-    let _ = print_ship_out_marker_open(
-        stores,
-        command.diagnostic_effects,
-        tracing_output,
-        &counts,
-        traced_dump.as_deref(),
-    );
-    // TeX82 §638 completes the optional `show_box` diagnostic before
-    // `hlist_out`/`vlist_out` visits the first whatsit. The dump was rendered
-    // under command admission above; publish its detached program now so a
-    // deferred write expanded by the nested artifact transaction cannot
-    // overtake it in the host-visible stream.
-    stores
-        .world_mut()
-        .publish_diagnostic_effects_preserving(command.diagnostic_effects);
-    let effect_start = stores.world().effect_records().len();
-    let effect_cursor = std::cell::Cell::new(effect_start);
-    let replay_diagnostics = std::cell::RefCell::new(Vec::new());
-    let supports_pdftex_profile = command.state.profile().capabilities().supports_pdftex();
-    let uses_pdftex_semantics = command.state.engine_semantics().supports_pdftex();
-    let emit_dvi = command
-        .emit_dvi_override
-        .unwrap_or(!supports_pdftex_profile);
-    let command_cell = std::cell::RefCell::new(command);
-    let mut expand_write = |stores: &mut Universe,
-                            diagnostic_effects: &mut DiagnosticEffects,
-                            sink: PrintSink,
-                            tokens: tex_state::ShipoutTokenSource| {
-        let mut command = command_cell.borrow_mut();
-        // TeX82 §§1374--1375 execute an open/close whatsit in `out_what`
-        // before moving to the next whatsit. A following write expands only
-        // after those effects have happened, so publish the committed prefix
-        // before its nested command episode contributes observations.
-        if let Some(observations) = command.observations.as_mut() {
-            observations.extend(
-                stores.world().effect_records()[effect_cursor.get()..]
-                    .iter()
-                    .filter_map(stream_effect_observation)
-                    .map(CommandObservation::Effect),
-            );
+impl MainControl {
+    pub(in crate::main_control) fn shipout_node_now(
+        &mut self,
+        node: Node,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+    ) -> Result<(), ExecError> {
+        stores
+            .world_mut()
+            .publish_diagnostic_effects_preserving(diagnostic_effects);
+        let staged = self.shipout_replay_box(node, stores, diagnostic_effects, resource_provider)?;
+        if let Some(receipt) = staged.and_then(|publication| publication.dvi) {
+            push_prepared_dvi_page(&mut self.prepared_dvi_pages, receipt);
         }
-        effect_cursor.set(stores.world().effect_records().len());
-        let detached = (|| {
-            let expanded = {
-                // TeX82 §1370 temporarily sets `mode:=0` while deferred
-                // write text expands. §299 names that value "no mode", and
-                // §367 updates `shown_mode` if it traces an expandable
-                // command during the scan.
-                let mode_prefix = command.shown_mode.is_some().then(|| "no mode".to_owned());
-                let context = &mut *stores;
-                let durable = context
-                    .admit_shipout_tokens(tokens)
-                    .expect("deferred write fits admitted durable storage");
-                let (result, command_trace_printed, diagnostics) = command
-                    .with_processor_for_modes_and_diagnostics(
-                        context,
-                        modes,
-                        diagnostic_effects,
-                        |processor| {
+        Ok(())
+    }
+
+    pub(in crate::main_control) fn shipout_replay_box(
+        &mut self,
+        node: Node,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+    ) -> Result<Option<crate::dispatch::CommittedPagePublication>, ExecError> {
+        // §638's `[` marker reports the page's `\count0`..`\count9` and, under
+        // `\tracingoutput`, dumps the shipped box. Both are read before the page
+        // is replayed, because replaying it is what changes them.
+        let provenance_demand = stores.provenance_demand();
+        let provenance_budget_bytes = stores.provenance_budgets().detached_artifact_recipe_bytes;
+        let (tracing_output, counts, memory_before, source_resolver, output_open_context, traced_dump) = {
+            let context = &*stores;
+            let tracing_output = context.int_param(IntParam::TRACING_OUTPUT);
+            let tracing_stats = context.int_param(IntParam::TRACING_STATS);
+            let counts = std::array::from_fn(|index| {
+                context
+                    .count(u16::try_from(index).expect("0..=9 fits u16"))
+                    .expect("shipout count register is admitted")
+            });
+            let usage = context.detach_engine_usage_statistics();
+            let memory_before =
+                (tracing_stats > 1).then_some((usage.memory_words, usage.font_info_words));
+            let source_resolver =
+                DetachedArtifactSourceResolver::capture((&node).into(), context, provenance_demand);
+            let traced_dump = (tracing_output > 0).then(|| {
+                let config = crate::node_dump::DumpConfig::read(context);
+                crate::node_dump::dump_node_slice(context, std::slice::from_ref(&node), config)
+            });
+            let output_open_context = self.command.output_open_context(context);
+            (
+                tracing_output,
+                counts,
+                memory_before,
+                source_resolver,
+                output_open_context,
+                traced_dump,
+            )
+        };
+        let pending_end = stores.world().effect_records().len();
+        let _ = print_ship_out_marker_open(
+            stores,
+            diagnostic_effects,
+            tracing_output,
+            &counts,
+            traced_dump.as_deref(),
+        );
+        stores
+            .world_mut()
+            .publish_diagnostic_effects_preserving(diagnostic_effects);
+        let effect_start = stores.world().effect_records().len();
+        let effect_cursor = std::cell::Cell::new(effect_start);
+        let replay_diagnostics = std::cell::RefCell::new(Vec::new());
+        let supports_pdftex_profile = self.command.profile().capabilities().supports_pdftex();
+        let uses_pdftex_semantics = self.command.engine_semantics().supports_pdftex();
+        let emit_dvi = self
+            .emit_dvi_override
+            .unwrap_or(!supports_pdftex_profile);
+        let state_cell = std::cell::RefCell::new((self, resource_provider));
+        let mut expand_write = |stores: &mut Universe,
+                                shipout_diag: &mut DiagnosticEffects,
+                                sink: PrintSink,
+                                tokens: tex_state::ShipoutTokenSource| {
+            let (this, provider) = &mut *state_cell.borrow_mut();
+            if let Some(observations) = this.operation_observations.as_mut() {
+                observations.extend(
+                    stores.world().effect_records()[effect_cursor.get()..]
+                        .iter()
+                        .filter_map(stream_effect_observation)
+                        .map(CommandObservation::Effect),
+                );
+            }
+            effect_cursor.set(stores.world().effect_records().len());
+            let detached = (|| {
+                let expanded = {
+                    let mode_prefix = this.shown_mode.is_some().then(|| "no mode".to_owned());
+                    let durable = stores
+                        .admit_shipout_tokens(tokens)
+                        .expect("deferred write fits admitted durable storage");
+                    let (result, command_trace_printed, diagnostics) = this
+                        .with_live_processor(stores, shipout_diag, provider, |processor| {
                             processor.set_command_trace_mode_prefix(mode_prefix);
                             let result = processor
                                 .expand_durable_write_text(durable)
@@ -1646,189 +1575,142 @@ pub(in crate::main_control) fn shipout_replay_box(
                                 .map(PendingDiagnostic::Command)
                                 .collect();
                             (result, command_trace_printed, diagnostics)
-                        },
+                        });
+                    report_pending_diagnostics(stores, shipout_diag, diagnostics)?;
+                    if command_trace_printed {
+                        this.shown_mode = None;
+                    }
+                    result
+                }?;
+                let tex_command::ExpandedWriteText {
+                    tokens,
+                    unbalanced,
+                    error_context,
+                } = expanded;
+                let observing = this.operation_observations.is_some();
+                let context = &*stores;
+                let observed_tokens = observing.then(|| {
+                    tokens
+                        .iter()
+                        .copied()
+                        .map(|word| observed_macro_token(word.semantic_token(), context))
+                        .collect()
+                });
+                let mut text = String::new();
+                for word in tokens {
+                    tex_state::token_show::append_token_string_text(
+                        context,
+                        word.semantic_token(),
+                        &mut text,
                     );
-                // TeX82 §1370 performs expansion and then writes the
-                // resulting token list on one live `write_out` call stack.
-                // Publish §367 traces and scanner diagnostics into the
-                // shipout transaction now, before normalization appends the
-                // payload's stream effect.
-                report_pending_diagnostics(stores, diagnostic_effects, diagnostics)?;
-                if command_trace_printed {
-                    *command.shown_mode = None;
                 }
-                result
-            }?;
-            let tex_command::ExpandedWriteText {
-                tokens,
-                unbalanced,
-                error_context,
-            } = expanded;
-            let observing = command.observations.is_some();
-            let context = &*stores;
-            let observed_tokens = observing.then(|| {
-                tokens
-                    .iter()
-                    .copied()
-                    .map(|word| observed_macro_token(word.semantic_token(), context))
-                    .collect()
-            });
-            let mut text = String::new();
-            for word in tokens {
-                tex_state::token_show::append_token_string_text(
-                    context,
-                    word.semantic_token(),
-                    &mut text,
-                );
+                let text = crate::diagnostics::print_text_with_newlinechar(context, &text);
+                Ok::<_, ExecError>((observed_tokens, unbalanced, error_context, text))
+            })();
+            let (observed_tokens, unbalanced, error_context, mut text) = detached?;
+            if let (Some(observations), Some(observed_tokens)) =
+                (this.operation_observations.as_mut(), observed_tokens)
+            {
+                observations.committed(CommandObservation::Effect(EffectRecord {
+                    kind: ObservationEffectKind::Write,
+                    channel: write_effect_channel(sink),
+                    value: ObservationValue::Tokens(observed_tokens),
+                    source: None,
+                }));
             }
-            let text = crate::diagnostics::print_text_with_newlinechar(context, &text);
-            Ok::<_, ExecError>((observed_tokens, unbalanced, error_context, text))
-        })();
-        let (observed_tokens, unbalanced, error_context, mut text) = detached?;
-        if let (Some(observations), Some(observed_tokens)) =
-            (command.observations.as_mut(), observed_tokens)
-        {
-            observations.committed(CommandObservation::Effect(EffectRecord {
-                kind: ObservationEffectKind::Write,
-                channel: write_effect_channel(sink),
-                value: ObservationValue::Tokens(observed_tokens),
-                source: None,
-            }));
-        }
-        if unbalanced {
-            // TeX82 §1372's `<Recover from an unbalanced write command>`.
-            // Expansion diagnostics above, this report, and the recovered
-            // payload all remain in their live-call order inside the
-            // atomic page transaction.
-            stores
-                .world_mut()
-                .publish_diagnostic_effects_preserving(diagnostic_effects);
-            let context = &mut *stores;
-            crate::error_report::report_error(
-                context,
-                diagnostic_effects,
-                "Unbalanced write command",
-                &[
-                    "On this page there's a \\write with fewer real {'s than }'s.",
-                    "I can't handle that very well; good luck.",
-                ],
-                error_context.expect("unbalanced write retains its live input context"),
-            )?;
-        }
-        text.push('\n');
-        let bytes = encode_write_text(command.state.profile(), &text);
-        Ok(crate::shipout::ExpandedWrite::transactional_encoded(
-            text, bytes,
-        ))
-    };
-    let mut expand_replay = |stores: &mut Universe,
-                             _: &mut DiagnosticEffects,
-                             kind: crate::shipout::ReplayTextKind,
-                             tokens: tex_state::ShipoutTokenSource| {
-        let mut command = command_cell.borrow_mut();
-        let mut diagnostics = Vec::new();
-        let result =
-            replay_text_transaction(&mut command, modes, stores, kind, tokens, &mut diagnostics)
+            if unbalanced {
+                stores
+                    .world_mut()
+                    .publish_diagnostic_effects_preserving(shipout_diag);
+                crate::error_report::report_error(
+                    stores,
+                    shipout_diag,
+                    "Unbalanced write command",
+                    &[
+                        "On this page there's a \\write with fewer real {'s than }'s.",
+                        "I can't handle that very well; good luck.",
+                    ],
+                    error_context.expect("unbalanced write retains its live input context"),
+                )?;
+            }
+            text.push('\n');
+            let bytes = encode_write_text(this.command.profile(), &text);
+            Ok(crate::shipout::ExpandedWrite::transactional_encoded(
+                text, bytes,
+            ))
+        };
+        let mut expand_replay = |stores: &mut Universe,
+                                 shipout_diag: &mut DiagnosticEffects,
+                                 kind: crate::shipout::ReplayTextKind,
+                                 tokens: tex_state::ShipoutTokenSource| {
+            let (this, provider) = &mut *state_cell.borrow_mut();
+            let mut diagnostics = Vec::new();
+            let result = this
+                .replay_text_transaction(stores, shipout_diag, provider, kind, tokens, &mut diagnostics)
                 .map(crate::shipout::ExpandedReplayText);
-        replay_diagnostics.borrow_mut().extend(diagnostics);
-        result
-    };
-    let mut geometry = DetachedShipoutGeometry::default();
-    let mut transaction = crate::shipout::ShipoutTransaction::new(
-        &mut expand_write,
-        &mut expand_replay,
-        &source_resolver,
-        provenance_demand,
-        provenance_budget_bytes,
-        &mut geometry,
-    );
-    let source = match source {
-        PreparedShipoutSource::Page(node) => crate::shipout::direct::ShipoutRoot::Page(node),
-    };
-    let mut receipt = transaction.stage_page(
-        source,
-        crate::shipout::ShipoutOrigin {
-            output_open_context,
-            // Web2C's `[53.1374]` notice belongs to the compiled engine,
-            // not to the loaded format's command family. A pdfTeX binary
-            // therefore retains it while executing a TeX82 profile.
-            announce_openout: uses_pdftex_semantics,
-        },
-        pending_end,
-        stores,
-        emit_dvi,
-    )?;
-    let mut shipout_diagnostics = transaction.take_diagnostic_effects();
-    drop(transaction);
-    let command = command_cell.into_inner();
-    for effect in shipout_diagnostics.drain() {
-        command.diagnostic_effects.push(effect);
-    }
-    if let Some(geometry) = geometry.0 {
-        crate::shipout::ShipoutGeometrySink::committed_shipout_geometry(
-            &mut command.shipout_geometry_sink(),
-            geometry,
+            replay_diagnostics.borrow_mut().extend(diagnostics);
+            result
+        };
+        let mut geometry = DetachedShipoutGeometry::default();
+        let mut transaction = crate::shipout::ShipoutTransaction::new(
+            &mut expand_write,
+            &mut expand_replay,
+            &source_resolver,
+            provenance_demand,
+            provenance_budget_bytes,
+            &mut geometry,
         );
+        let source = crate::shipout::direct::ShipoutRoot::Page(node);
+        let mut receipt = transaction.stage_page(
+            source,
+            crate::shipout::ShipoutOrigin {
+                output_open_context,
+                announce_openout: uses_pdftex_semantics,
+            },
+            pending_end,
+            stores,
+            emit_dvi,
+        )?;
+        let mut shipout_diagnostics = transaction.take_diagnostic_effects();
+        drop(transaction);
+        let (this, _) = state_cell.into_inner();
+        for effect in shipout_diagnostics.drain() {
+            diagnostic_effects.push(effect);
+        }
+        if let Some(geometry) = geometry.0 {
+            crate::shipout::ShipoutGeometrySink::committed_shipout_geometry(
+                &mut this.shipout_geometry_sink(),
+                geometry,
+            );
+        }
+        if let Some(receipt) = receipt
+            .as_mut()
+            .and_then(|publication| publication.dvi.as_mut())
+        {
+            receipt.committed_effects = receipt.committed_effects
+                [effect_cursor.get() - effect_start..]
+                .to_vec()
+                .into_boxed_slice();
+        }
+        report_pending_diagnostics(
+            stores,
+            diagnostic_effects,
+            replay_diagnostics.into_inner(),
+        )?;
+        stores
+            .world_mut()
+            .publish_diagnostic_effects_preserving(diagnostic_effects);
+        print_ship_out_marker_close(stores, tracing_output);
+        if let Some(before) = memory_before {
+            let usage = stores.detach_engine_usage_statistics();
+            let after = (usage.memory_words, usage.font_info_words);
+            print_shipout_memory_usage(stores, this.command.profile(), before, after);
+        }
+        stores.world_mut().finish_page_effect_interval();
+        stores.publish_effect_prefix(stores.world().effect_pos())?;
+        stores.set_page_integer(tex_state::page::PageInteger::DeadCycles, 0);
+        Ok(receipt)
     }
-    if let Some(receipt) = receipt
-        .as_mut()
-        .and_then(|publication| publication.dvi.as_mut())
-    {
-        receipt.committed_effects = receipt.committed_effects[effect_cursor.get() - effect_start..]
-            .to_vec()
-            .into_boxed_slice();
-    }
-    // Deferred special/PDF-literal replay diagnostics remain command-owned
-    // publications and cross the artifact transaction only after it commits.
-    // Deferred writes publish their §1370 expansion diagnostics inside the
-    // transaction so they precede the resulting stream payload.
-    report_pending_diagnostics(
-        stores,
-        command.diagnostic_effects,
-        replay_diagnostics.into_inner(),
-    )?;
-    // TeX82 §§638 and 641 keep every diagnostic produced while `<Ship box
-    // p out>` is active ahead of the synchronous closing page marker. In
-    // particular, huge-page recovery calls `begin_diagnostic; show_box(p)`
-    // before it jumps to `done`, after which §638 prints `]` and §638's
-    // optional allocator report. Cross the detached publication boundary at
-    // that same point so the following live prints cannot overtake it.
-    stores
-        .world_mut()
-        .publish_diagnostic_effects_preserving(command.diagnostic_effects);
-    print_ship_out_marker_close(stores, tracing_output);
-    if let Some(before) = memory_before {
-        let usage = stores
-            .detach_engine_usage_statistics();
-        let after = (usage.memory_words, usage.font_info_words);
-        print_shipout_memory_usage(stores, command.state.profile(), before, after);
-    }
-    // Everything through this point belongs to the shipout operation that
-    // just committed. A later page must carry only effects produced after
-    // this boundary, even when a retained host defers materialization until
-    // terminal completion.
-    stores.world_mut().finish_page_effect_interval();
-    // The closing bracket prints after `shipout_node_with_input_summary`'s
-    // own transaction has committed, so without this call it would sit as a
-    // live, uncommitted effect suffix that a later `\shipout` would find at
-    // the exact point `direct::stage_shipout` reads its carried-forward
-    // effects. `pending_end` above already excludes this page's own marker
-    // from that read; committing here keeps the *next* page's `pending_end`
-    // from including this one's trailing `]` (`umber2-alfh.10`, confirmed
-    // against
-    // `effect_free_shipout_memo_republishes_one_aligned_receipt`'s
-    // two identical `\shipout\copy0` calls). It is a no-op under retained
-    // sessions, which consume their effect suffix on export instead.
-    //
-    // Memory-backed retained hosts checkpoint this materialized suffix at a
-    // later resource suspension and reconcile its exact replay once.
-    stores.publish_effect_prefix(stores.world().effect_pos())?;
-    // TeX82's `ship_out` clears the consecutive-dead-output counter (§638).
-    // The shipout boundary owns the page-state bookkeeping, so keep
-    // the page-state transition at the typed shipout boundary.
-    stores
-        .set_page_integer(tex_state::page::PageInteger::DeadCycles, 0);
-    Ok(receipt)
 }
 
 /// Renders a committed meaning the way the reference instrumentation's

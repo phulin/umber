@@ -134,8 +134,6 @@ pub(in crate::main_control) enum ColdOperation {
         value: GlueSpec,
         source_identity: Option<tex_state::GlueId>,
         source_register: Option<(bool, u16)>,
-        redundant: bool,
-        reassigning: bool,
         global: bool,
     },
     Muskip {
@@ -143,8 +141,6 @@ pub(in crate::main_control) enum ColdOperation {
         value: GlueSpec,
         source_identity: Option<tex_state::GlueId>,
         source_register: Option<(bool, u16)>,
-        redundant: bool,
-        reassigning: bool,
         global: bool,
     },
     HorizontalSkip {
@@ -561,9 +557,7 @@ pub(in crate::main_control) enum ColdOperation {
         conditions: Vec<tex_command::ActiveCondition>,
     },
     /// e-TeX 2.6 [49.1292]'s operand-free, any-mode `\showgroups`.
-    ShowGroups {
-        diagnostic: Option<crate::diagnostics::ShowGroupsDiagnostic>,
-    },
+    ShowGroups,
     VSplit(ScannedVSplit),
     ImmediateExtension(tex_command::ImmediateExtension),
     BoxRegister {

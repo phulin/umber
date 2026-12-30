@@ -14,18 +14,6 @@ pub(in crate::main_control) const fn assignment_scope(
     }
 }
 
-pub(in crate::main_control) fn command_pack_context(
-    command: &CommandMachine<'_, '_>,
-) -> crate::pack_report::PackDiagnosticContext {
-    crate::pack_report::PackDiagnosticContext {
-        current_line: i32::try_from(command.state.current_file_line_number()).unwrap_or(i32::MAX),
-        pack_begin_line: 0,
-        output_routine_active: command.output_routine_active,
-    }
-}
-
-/// Borrows the live command for a kernel that reports before this command's
-/// input stack can change; §311's context text renders only on report.
 pub(in crate::main_control) fn command_diagnostic_context(
     state: &CommandState,
     output_routine_active: bool,
@@ -48,17 +36,6 @@ pub(in crate::main_control) fn render_diagnostic_context(
         .map_err(|_| ExecError::Command(tex_command::CommandError::StaleDelivery))
 }
 
-pub(in crate::main_control) fn render_diagnostic_coordinate(
-    command: &CommandMachine<'_, '_>,
-    stores: &tex_state::Universe,
-    coordinate: tex_command::DiagnosticContextCoordinate,
-) -> Result<String, ExecError> {
-    command
-        .state
-        .render_diagnostic_context(coordinate, stores)
-        .map_err(|_| ExecError::Command(tex_command::CommandError::StaleDelivery))
-}
-
 /// Applies TeX82 §1055's unscoped box-register dimension mutation through
 /// the admitted durable/page-node bridge.
 pub(in crate::main_control) fn assign_box_dimension(
@@ -70,54 +47,61 @@ pub(in crate::main_control) fn assign_box_dimension(
     let _ = stores.set_box_dimension(index, dimension, value);
 }
 
-/// Queues TeX output whose character codes have crossed the immutable
-/// command-profile encoding boundary.
-///
-/// When the encoded bytes already equal the Rust string's UTF-8 bytes, the
-/// ordinary text effect remains sufficient. Exact-byte high characters use
-/// [`tex_state::EffectRecord::StreamWriteBytes`] so their byte identity
-/// survives rollback and final host commit.
+/// Publishes TeX immediate output directly to `World` after flushing any
+/// preceding detached diagnostic effects.
 pub(in crate::main_control) fn write_immediate_encoded_text(
     stores: &mut tex_state::Universe,
-    command: &mut CommandMachine<'_, '_>,
+    diagnostic_effects: &mut DiagnosticEffects,
     sink: PrintSink,
     text: String,
     bytes: Vec<u8>,
 ) {
+    stores
+        .world_mut()
+        .publish_diagnostic_effects_preserving(diagnostic_effects);
     let max_print_line = match sink {
         PrintSink::Terminal | PrintSink::Log | PrintSink::TerminalAndLog => {
             stores.printer().max_print_line()
         }
         PrintSink::Stream(_) => tex_state::print::MAX_PRINT_LINE,
     };
-    let encoded = (bytes.as_slice() != text.as_bytes()).then_some(bytes);
-    command.immediate_prints.push(ImmediatePrint {
-        sink,
-        text,
-        encoded,
-        max_print_line,
-        ensure_line_start: !matches!(sink, PrintSink::Stream(_)),
-    });
+    let ensure_line_start = !matches!(sink, PrintSink::Stream(_));
+    if bytes.as_slice() != text.as_bytes() {
+        if ensure_line_start {
+            stores
+                .world_mut()
+                .publish_print_nl_encoded_bytes(sink, &bytes, max_print_line);
+        } else {
+            stores
+                .world_mut()
+                .publish_print_encoded_bytes(sink, &bytes, max_print_line);
+        }
+    } else if ensure_line_start {
+        stores
+            .world_mut()
+            .publish_print_nl_text(sink, &text, max_print_line);
+    } else {
+        stores
+            .world_mut()
+            .publish_print_text(sink, &text, max_print_line);
+    }
 }
 
-/// Queues text whose producer has already applied TeX's `print_nl` framing.
-///
-/// `report_openout` samples the selected sinks' live offsets and owns its
-/// leading newline. Reapplying immediate `\write`'s open-line rule would turn
-/// that one canonical break into a blank line.
+/// Publishes preframed text (`report_openout`) directly to `World` after
+/// flushing any preceding detached diagnostic effects.
 pub(in crate::main_control) fn write_preframed_immediate_text(
     stores: &mut tex_state::Universe,
-    command: &mut CommandMachine<'_, '_>,
+    diagnostic_effects: &mut DiagnosticEffects,
     sink: PrintSink,
     text: String,
 ) {
-    command.immediate_prints.push(ImmediatePrint {
-        sink,
-        text,
-        encoded: None,
-        max_print_line: stores.printer().max_print_line(),
-        ensure_line_start: false,
-    });
+    stores
+        .world_mut()
+        .publish_diagnostic_effects_preserving(diagnostic_effects);
+    let max_print_line = stores.printer().max_print_line();
+    stores
+        .world_mut()
+        .publish_print_text(sink, &text, max_print_line);
 }
 
 pub(in crate::main_control) fn print_display_content(
@@ -145,36 +129,26 @@ pub(in crate::main_control) fn print_display_content(
 /// deepest, so rereading restores save order. `CommandState` hands the payload
 /// over in save order, so backing it up in reverse reproduces both the input
 /// structure and the order `unsave` observes it in.
-pub(in crate::main_control) fn schedule_aftergroup(
-    command: &mut CommandMachine<'_, '_>,
-    stores: &mut tex_state::Universe,
-    tokens: Vec<tex_state::token::TracedTokenWord>,
-) -> Result<(), ExecError> {
-    if tokens.is_empty() {
-        return Ok(());
+impl MainControl {
+    pub(in crate::main_control) fn warn_cross_file_group_close(
+        &mut self,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) {
+        let (level, frame) = {
+            let frames = stores.group_frames();
+            (frames.len(), frames.last().copied())
+        };
+        let Some(frame) = frame else {
+            return;
+        };
+        let mut processor = self.processor_without_facts(stores, diagnostic_effects);
+        processor.warn_cross_file_group_close(
+            level,
+            frame.kind().group_text(),
+            frame.entered_line(),
+        );
     }
-    let mut processor = command.processor(stores);
-    let result = processor
-        .back_input_aftergroup_tokens(tokens)
-        .map_err(command_error);
-    drop(processor);
-    result
-}
-
-pub(in crate::main_control) fn warn_cross_file_group_close(
-    stores: &mut tex_state::Universe,
-    command: &mut CommandMachine<'_, '_>,
-) {
-    let (level, frame) = {
-        let frames = stores.group_frames();
-        (frames.len(), frames.last().copied())
-    };
-    let Some(frame) = frame else {
-        return;
-    };
-    let mut processor = command.processor(stores);
-    processor.warn_cross_file_group_close(level, frame.kind().group_text(), frame.entered_line());
-    drop(processor);
 }
 
 /// Releases the single pending after-assignment token only after the typed
@@ -518,186 +492,408 @@ pub(in crate::main_control) fn glue_scale(
 /// and replays §1047's `insert_dollar_sign` instead. `\vrule` in math mode
 /// (§1056's `mmode+vrule`) is an ordinary direct contribution and falls
 /// through the `else` branch below like any other mode.
-pub(in crate::main_control) fn begin_replay_box(
-    construction: ScannedBoxConstruction,
-    target: Option<PendingSetBox>,
-    ships_out: bool,
-    modes: &mut ModeNest,
+pub(in crate::main_control) fn read_box_register(
+    index: u16,
+    copy: bool,
     stores: &mut tex_state::Universe,
-    boxes: &mut ReplayBoxes,
-    command: &mut CommandMachine<'_, '_>,
-) -> Result<(), ExecError> {
-    let kind = ReplayBoxKind::from_scanned(construction.kind);
-    let packing = match construction.packing {
-        ScannedPackingSpec::Natural => PackSpec::Natural,
-        ScannedPackingSpec::Exactly(size) => PackSpec::Exactly(size),
-        ScannedPackingSpec::Spread(size) => PackSpec::Spread(size),
-    };
-    // TeX82 §1083 uses `adjusted_hbox_group` only when the hbox will be
-    // appended (`box_context<box_flag`) in either vertical mode
-    // (`abs(mode)=vmode`). A register, shipout, or shifted construction uses
-    // `hbox_group`.
-    let group_kind = if kind == ReplayBoxKind::HBox
-        && target.is_none()
-        && !ships_out
-        && matches!(
-            modes.current_mode(),
-            Mode::Vertical | Mode::InternalVertical
-        ) {
-        GroupKind::AdjustedHBox
-    } else {
-        kind.group_kind()
-    };
-    enter_group(
-        stores,
-        command.state,
-        command.diagnostic_effects,
-        group_kind,
-    );
-    modes.push_at_line(
-        if kind.horizontal() {
-            Mode::RestrictedHorizontal
-        } else {
-            Mode::InternalVertical
-        },
-        i32::try_from(command.state.current_file_line_number()).unwrap_or(i32::MAX),
-    )?;
-    if !kind.horizontal() {
-        commit_box_normal_paragraph(modes, stores, command);
+) -> Option<tex_state::page_node_arena::PageListId> {
+    if !copy {
+        return stores.take_box_to_page(index);
     }
-    boxes.active_boxes.push(ActiveReplayBox {
-        target,
-        ships_out,
-        kind,
-        group_kind,
-        packing,
-        leader_kind: None,
-        shift: None,
-    });
-    schedule_everybox(command.state, stores, kind.horizontal());
-    Ok(())
+    stores.copy_box_to_page(index)
 }
 
-pub(in crate::main_control) fn commit_box_normal_paragraph(
-    modes: &mut ModeNest,
-    stores: &mut tex_state::Universe,
-    command: &mut CommandMachine<'_, '_>,
-) {
-    let record =
-        (!stores.penalty_array(PenaltyArrayKind::InterLine).is_empty()).then(|| MutationRecord {
-            target: MutationTarget::Register,
-            key: ObservationValue::Name("toks:256".into()),
-            value: ObservationValue::Tokens(Vec::new()),
-            global: false,
-        });
-    let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
-        .unscoped_with_effects(record, |stores, diagnostic_effects| {
-            crate::paragraph_end::normal_paragraph(modes, stores, diagnostic_effects);
-        });
-    command.retain_assignment_receipt(receipt);
-}
-
-/// Applies a scanned TeX82 §1073 box-shift prefix (`\raise`, `\lower`,
-/// `\moveleft`, `\moveright`). `ScannedBoxShiftPayload::Construction` opens
-/// the same `BoxEndGroup` body-closing episode as an
-/// ordinary `\hbox`/`\vbox`/`\vtop` (`BeginBox`/`BeginLeaderBox`'s twin),
-/// deferring the shift until `BoxEndGroup` packages the body; every other
-/// payload resolves to a node immediately and is shifted and appended right
-/// here, exactly like `\box<n>`, `\lastbox`, and `\vsplit` do outside a
-/// shift.
-pub(in crate::main_control) fn apply_box_shift(
-    shift: &mut ScannedBoxShift,
-    command: &mut CommandMachine<'_, '_>,
-    modes: &mut ModeNest,
-    stores: &mut tex_state::Universe,
-    boxes: &mut ReplayBoxes,
-) -> Result<ReplayStep, ExecError> {
-    match &mut shift.payload {
-        ScannedBoxShiftPayload::Missing => {
-            // `scan_box`'s own "A <box> was supposed to be here" recovery
-            // (tex.web §1084); the rejected command has already been backed
-            // up by `scan_box_payload` for ordinary replay.
-            report_missing_box(command.state, command.diagnostic_effects, stores)?;
-            Ok(ReplayStep::Continue)
-        }
-        ScannedBoxShiftPayload::BoxRegister { index, copy } => {
-            let id = read_box_register(*index, *copy, stores, command);
-            let node = crate::box_runtime::first_box_node(stores, id);
-            append_shifted_box(modes, stores, node, shift.delta, command)?;
-            Ok(ReplayStep::Continue)
-        }
-        ScannedBoxShiftPayload::LastBox { error_context } => {
-            let state = &*command.state;
-            let node = crate::box_runtime::take_last_box(
-                modes,
-                stores,
-                command.diagnostic_effects,
-                command.fuel,
-                |stores| render_diagnostic_context(state, stores, **error_context),
-            )?;
-            append_shifted_box(modes, stores, node, shift.delta, command)?;
-            Ok(ReplayStep::Continue)
-        }
-        ScannedBoxShiftPayload::VSplit(split) => {
-            if let Some(context) = &split.missing_to_context {
-                report_missing_vsplit_to(context, command.diagnostic_effects, stores)?;
-            }
-            let diagnostic_context =
-                command_diagnostic_context(command.state, command.output_routine_active);
-            let mut geometry = pack_geometry_sink(command.state, command.observations);
-            let node = crate::box_runtime::split_vbox_register(
-                stores,
-                command.diagnostic_effects,
-                &mut geometry,
-                &diagnostic_context,
-                split.index,
-                split.height,
-                &split.split_context,
-            )?;
-            append_shifted_box(modes, stores, node, shift.delta, command)?;
-            Ok(ReplayStep::Continue)
-        }
-        ScannedBoxShiftPayload::Construction(construction) => {
-            let axis = if matches!(
-                modes.current_mode(),
+impl MainControl {
+    pub(in crate::main_control) fn begin_replay_box(
+        &mut self,
+        construction: ScannedBoxConstruction,
+        target: Option<PendingSetBox>,
+        ships_out: bool,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) -> Result<(), ExecError> {
+        let kind = ReplayBoxKind::from_scanned(construction.kind);
+        let packing = match construction.packing {
+            ScannedPackingSpec::Natural => PackSpec::Natural,
+            ScannedPackingSpec::Exactly(size) => PackSpec::Exactly(size),
+            ScannedPackingSpec::Spread(size) => PackSpec::Spread(size),
+        };
+        let group_kind = if kind == ReplayBoxKind::HBox
+            && target.is_none()
+            && !ships_out
+            && matches!(
+                self.modes.current_mode(),
                 Mode::Vertical | Mode::InternalVertical
             ) {
-                BoxShiftAxis::Horizontal
+            GroupKind::AdjustedHBox
+        } else {
+            kind.group_kind()
+        };
+        enter_group(stores, &mut self.command, diagnostic_effects, group_kind);
+        self.modes.push_at_line(
+            if kind.horizontal() {
+                Mode::RestrictedHorizontal
             } else {
-                BoxShiftAxis::Vertical
-            };
-            begin_replay_box(*construction, None, false, modes, stores, boxes, command)?;
-            boxes
-                .active_boxes
-                .last_mut()
-                .expect("shifted construction opened its box")
-                .shift = Some(ReplayBoxShift {
-                delta: shift.delta,
-                axis,
-            });
-            Ok(ReplayStep::Continue)
+                Mode::InternalVertical
+            },
+            i32::try_from(self.command.current_file_line_number()).unwrap_or(i32::MAX),
+        )?;
+        if !kind.horizontal() {
+            self.commit_box_normal_paragraph(stores, diagnostic_effects);
         }
+        self.boxes.active_boxes.push(ActiveReplayBox {
+            target,
+            ships_out,
+            kind,
+            group_kind,
+            packing,
+            leader_kind: None,
+            shift: None,
+        });
+        schedule_everybox(&mut self.command, stores, kind.horizontal());
+        Ok(())
+    }
+
+    pub(in crate::main_control) fn commit_box_normal_paragraph(
+        &mut self,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) {
+        let record =
+            (!stores.penalty_array(PenaltyArrayKind::InterLine).is_empty()).then(|| {
+                MutationRecord {
+                    target: MutationTarget::Register,
+                    key: ObservationValue::Name("toks:256".into()),
+                    value: ObservationValue::Tokens(Vec::new()),
+                    global: false,
+                }
+            });
+        let receipt = AssignmentCommitter::new(stores, diagnostic_effects).unscoped_with_effects(
+            record,
+            |stores, diagnostic_effects| {
+                crate::paragraph_end::normal_paragraph(&mut self.modes, stores, diagnostic_effects);
+            },
+        );
+        self.retain_assignment_receipt(receipt);
+    }
+
+    pub(in crate::main_control) fn apply_box_shift(
+        &mut self,
+        shift: &mut ScannedBoxShift,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) -> Result<ReplayStep, ExecError> {
+        match &mut shift.payload {
+            ScannedBoxShiftPayload::Missing => {
+                report_missing_box(&self.command, diagnostic_effects, stores)?;
+                Ok(ReplayStep::Continue)
+            }
+            ScannedBoxShiftPayload::BoxRegister { index, copy } => {
+                let id = read_box_register(*index, *copy, stores);
+                let node = crate::box_runtime::first_box_node(stores, id);
+                self.append_shifted_box(stores, diagnostic_effects, node, shift.delta)?;
+                Ok(ReplayStep::Continue)
+            }
+            ScannedBoxShiftPayload::LastBox { error_context } => {
+                let state = &self.command;
+                let node = crate::box_runtime::take_last_box(
+                    &mut self.modes,
+                    stores,
+                    diagnostic_effects,
+                    self.fuel.fuel_mut(),
+                    |stores| render_diagnostic_context(state, stores, **error_context),
+                )?;
+                self.append_shifted_box(stores, diagnostic_effects, node, shift.delta)?;
+                Ok(ReplayStep::Continue)
+            }
+            ScannedBoxShiftPayload::VSplit(split) => {
+                if let Some(context) = &split.missing_to_context {
+                    report_missing_vsplit_to(context, diagnostic_effects, stores)?;
+                }
+                let diagnostic_context =
+                    command_diagnostic_context(&self.command, self.boxes.output_routine_active);
+                let mut geometry =
+                    pack_geometry_sink(&self.command, &mut self.operation_observations);
+                let node = crate::box_runtime::split_vbox_register(
+                    stores,
+                    diagnostic_effects,
+                    &mut geometry,
+                    &diagnostic_context,
+                    split.index,
+                    split.height,
+                    &split.split_context,
+                )?;
+                self.append_shifted_box(stores, diagnostic_effects, node, shift.delta)?;
+                Ok(ReplayStep::Continue)
+            }
+            ScannedBoxShiftPayload::Construction(construction) => {
+                let axis = if matches!(
+                    self.modes.current_mode(),
+                    Mode::Vertical | Mode::InternalVertical
+                ) {
+                    BoxShiftAxis::Horizontal
+                } else {
+                    BoxShiftAxis::Vertical
+                };
+                self.begin_replay_box(*construction, None, false, stores, diagnostic_effects)?;
+                self.boxes
+                    .active_boxes
+                    .last_mut()
+                    .expect("shifted construction opened its box")
+                    .shift = Some(ReplayBoxShift {
+                    delta: shift.delta,
+                    axis,
+                });
+                Ok(ReplayStep::Continue)
+            }
+        }
+    }
+
+    pub(in crate::main_control) fn box_end(
+        &mut self,
+        context: BoxContext,
+        node: Option<Node>,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+    ) -> Result<(), ExecError> {
+        match context {
+            BoxContext::Append(delta) => {
+                self.append_shifted_box(stores, diagnostic_effects, node, delta)
+            }
+            BoxContext::SetBox(pending) => {
+                let boxed = node.map(|node| stores.publish_page_nodes(vec![node]));
+                self.commit_set_box_target(pending, boxed, stores, diagnostic_effects);
+                Ok(())
+            }
+            BoxContext::ShipOut => {
+                if let Some(node) = node {
+                    self.shipout_node_now(node, stores, diagnostic_effects, resource_provider)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(in crate::main_control) fn commit_set_box_target(
+        &mut self,
+        pending: PendingSetBox,
+        boxed: Option<tex_state::page_node_arena::PageListId>,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) {
+        let PendingSetBox { target } = pending;
+        let traced_box = boxed.clone();
+        let receipt = AssignmentCommitter::new(stores, diagnostic_effects).box_register(
+            target.index,
+            traced_box.as_ref(),
+            target.global,
+            |stores| {
+                stores
+                    .assign_page_box(target.index, boxed, assignment_scope(target.global))
+                    .expect("box assignment transfers its admitted construction")
+            },
+        );
+        self.retain_assignment_receipt(receipt);
+    }
+
+    pub(in crate::main_control) fn append_shifted_box(
+        &mut self,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        node: Option<Node>,
+        delta: Scaled,
+    ) -> Result<(), ExecError> {
+        let Some(mut node) = node else {
+            return Ok(());
+        };
+        crate::box_runtime::apply_box_shift_delta(&mut node, delta)?;
+        let _ = crate::box_runtime::append_box_node_to_current_list(
+            &mut self.modes,
+            stores,
+            diagnostic_effects,
+            node,
+            self.fuel.fuel_mut(),
+        )?;
+        crate::vertical::build_page_if_outer_vertical(
+            &self.modes,
+            stores,
+            diagnostic_effects,
+            &self.command,
+        )
+    }
+
+    pub(in crate::main_control) fn apply_scanned_rule(
+        &mut self,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        width: Option<Scaled>,
+        height: Option<Scaled>,
+        depth: Option<Scaled>,
+        horizontal: bool,
+    ) -> Result<ReplayStep, ExecError> {
+        let node = Node::Rule {
+            width,
+            height,
+            depth,
+        };
+        if horizontal {
+            match self.modes.current_mode() {
+                Mode::Vertical | Mode::InternalVertical => {}
+                Mode::Horizontal => {
+                    let diagnostic_context =
+                        command_diagnostic_context(&self.command, self.boxes.output_routine_active);
+                    let mut geometry =
+                        pack_geometry_sink(&self.command, &mut self.operation_observations);
+                    crate::paragraph_end::end_paragraph_with_fuel(
+                        &mut self.modes,
+                        stores,
+                        diagnostic_effects,
+                        &mut geometry,
+                        diagnostic_context,
+                        self.fuel.fuel_mut(),
+                    )?;
+                }
+                Mode::RestrictedHorizontal => unreachable!(
+                    "TeX82 §1095 diagnoses restricted-horizontal hrule before rule scanning"
+                ),
+                mode => {
+                    return Err(ExecError::UnimplementedTypesetting {
+                        mode,
+                        token: Token::Cs(stores.intern_control_sequence("hrule")),
+                        origin: tex_state::token::OriginId::UNKNOWN,
+                        operation: "\\hrule",
+                    });
+                }
+            }
+            crate::vertical::append_vertical_contribution(&mut self.modes, stores, node);
+            self.modes
+                .current_list_mutation()
+                .set_prev_depth(crate::mode::ignored_depth(stores));
+        } else {
+            if matches!(
+                self.modes.current_mode(),
+                Mode::Vertical | Mode::InternalVertical
+            ) {
+                start_paragraph(
+                    &mut self.command,
+                    &mut self.modes,
+                    stores,
+                    diagnostic_effects,
+                    true,
+                )?;
+            }
+            crate::box_runtime::flush_pending_hchars_with_fuel(
+                &mut self.modes,
+                stores,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
+            )?;
+            self.modes.current_list_mutation().push(stores, node);
+            if matches!(
+                self.modes.current_mode(),
+                Mode::Horizontal | Mode::RestrictedHorizontal
+            ) {
+                self.modes.current_list_mutation().set_space_factor(1000);
+            }
+        }
+        Ok(ReplayStep::Continue)
+    }
+
+    pub(in crate::main_control) fn finish_insert_or_adjust_group(
+        &mut self,
+        class: u16,
+        pre: bool,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) -> Result<ReplayStep, ExecError> {
+        let page_error_context = self.command.output_open_context(stores);
+        let diagnostic_context =
+            command_diagnostic_context(&self.command, self.boxes.output_routine_active);
+        let pack_context = diagnostic_context.packing();
+        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
+        crate::paragraph_end::end_paragraph_with_fuel(
+            &mut self.modes,
+            stores,
+            diagnostic_effects,
+            &mut geometry,
+            diagnostic_context,
+            self.fuel.fuel_mut(),
+        )?;
+        let split_top_skip = stores
+            .glue_param(GlueParam::SPLIT_TOP_SKIP)
+            .map(|id| stores.glue(id))
+            .unwrap_or(GlueSpec::ZERO);
+        let split_max_depth = stores.dimen_param(DimenParam::SPLIT_MAX_DEPTH);
+        let floating_penalty = stores.int_param(IntParam::FLOATING_PENALTY);
+        let aftergroup = leave_group_payloads(
+            stores,
+            &mut self.command,
+            diagnostic_effects,
+            GroupKind::Insert,
+        )
+        .map_err(|_| ExecError::MissingToken {
+            context: "insert group",
+        })?;
+        self.schedule_aftergroup_tokens(stores, diagnostic_effects, aftergroup)?;
+        let mut level = crate::box_runtime::commit_current_list(
+            &mut self.modes,
+            stores,
+            diagnostic_effects,
+            self.fuel.fuel_mut(),
+        )?;
+        let content = level.list_mutation().take_nodes();
+        let params = tex_typeset::VpackParams {
+            box_max_depth: Scaled::MAX_DIMEN,
+            ..crate::packing_params::vpack_params(stores)
+        };
+        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
+        let packed = crate::packing_params::vpack(
+            stores,
+            diagnostic_effects,
+            &mut geometry,
+            &pack_context,
+            content.clone(),
+            PackSpec::Natural,
+            params,
+        );
+        crate::box_runtime::flush_pending_hchars_with_fuel(
+            &mut self.modes,
+            stores,
+            diagnostic_effects,
+            self.fuel.fuel_mut(),
+        )?;
+        let node = if class == 255 {
+            Node::Adjust(tex_state::node::AdjustNode { content, pre })
+        } else {
+            let size = packed
+                .node
+                .height
+                .checked_add(packed.node.depth)
+                .ok_or(ExecError::ArithmeticOverflow)?;
+            Node::Ins {
+                class,
+                size,
+                split_top_skip,
+                split_max_depth,
+                floating_penalty,
+                content,
+            }
+        };
+        crate::vertical::append_vertical_contribution(&mut self.modes, stores, node);
+        stores
+            .world_mut()
+            .publish_diagnostic_effects_preserving(diagnostic_effects);
+        crate::vertical::build_page_if_outer_vertical_with_error_context(
+            &self.modes,
+            stores,
+            diagnostic_effects,
+            &page_error_context,
+        )?;
+        Ok(ReplayStep::Continue)
     }
 }
 
-/// TeX82 §1071's `box_context`, for the box constructions §1079's `begin_box`
-/// resolves to a `cur_box` immediately -- `box_code`, `copy_code`,
-/// `last_box_code`, and `vsplit_code`, which all fall through to the shared
-/// `box_end(box_context)` call at the end of `begin_box`.
-///
-/// tex.web encodes the context as one integer and lets `box_end` classify it
-/// (`box_context<box_flag`, `<ship_out_flag`, `=ship_out_flag`, or greater).
-/// Enumerating it here keeps that single classification, so no producer can
-/// silently implement only part of the context space: before this existed,
-/// `\box`/`\copy` and `\lastbox` recognized only the append and `\shipout`
-/// contexts and dropped `\setbox`'s entirely, leaving `\setbox0\lastbox`
-/// re-appending its box and voiding the destination register
-/// (`umber2-johp.263`).
-///
-/// The leader context (`box_context>ship_out_flag`, §1078) is not represented:
-/// §1078 has to scan the *following* glue command before it can build its
-/// node, so the command scanner resolves leader payloads as their own
-/// `ColdOperation`s with the glue already attached.
 #[derive(Debug)]
 pub(in crate::main_control) enum BoxContext {
     /// `box_context<box_flag`: §1076's "Append box `cur_box` to the current
@@ -710,29 +906,7 @@ pub(in crate::main_control) enum BoxContext {
     ShipOut,
 }
 
-pub(in crate::main_control) fn read_box_register(
-    index: u16,
-    copy: bool,
-    stores: &mut tex_state::Universe,
-    _command: &CommandMachine<'_, '_>,
-) -> Option<tex_state::page_node_arena::PageListId> {
-    if !copy {
-        return stores.take_box_to_page(index);
-    }
-    let root = stores.copy_box_to_page(index)?;
-    Some(root)
-}
-
 impl ReplayBoxes {
-    /// Resolves the pending `box_context` for a box that reaches `box_end`
-    /// immediately, consuming it exactly like tex.web's single-use integer.
-    ///
-    /// `\shipout` and `\setbox` cannot both be pending on well-formed input:
-    /// §1084's `scan_box` accepts only a `make_box` command after `\setbox`,
-    /// and `\shipout` is `leader_ship`, so `\setbox0\shipout...` never gets
-    /// past the "A <box> was supposed to be here" recovery. The pending
-    /// `\setbox` target is still consumed either way so a recovered input
-    /// cannot leave it to capture an unrelated later box.
     pub(in crate::main_control) fn take_box_context(&mut self, ships_out: bool) -> BoxContext {
         let target = self.pending_setbox.take();
         if ships_out {
@@ -744,186 +918,6 @@ impl ReplayBoxes {
             None => BoxContext::Append(Scaled::from_raw(0)),
         }
     }
-}
-
-/// TeX82 §1075's `box_end`: the one place a resolved `cur_box` is disposed of
-/// according to its context. `\hbox`/`\vbox`/`\vtop` bodies reach the same
-/// three dispositions through `BoxEndGroup`, which cannot share this entry
-/// point because §1083 defers them to their group's closing brace.
-pub(in crate::main_control) fn box_end(
-    context: BoxContext,
-    node: Option<Node>,
-    modes: &mut ModeNest,
-    stores: &mut tex_state::Universe,
-    _prepared_dvi_pages: &mut PreparedDviPages,
-    command: &mut CommandMachine<'_, '_>,
-) -> Result<(), ExecError> {
-    match context {
-        BoxContext::Append(delta) => append_shifted_box(modes, stores, node, delta, command),
-        // §1077 defines the register unconditionally: a void `cur_box` makes
-        // the destination void, it does not leave the old value in place.
-        BoxContext::SetBox(pending) => {
-            let boxed = node.map(|node| stores.publish_page_nodes(vec![node]));
-            commit_set_box_target(pending, boxed, stores, command);
-            Ok(())
-        }
-        // §1075 guards `ship_out` with `cur_box<>null`.
-        BoxContext::ShipOut => {
-            if let Some(node) = node {
-                debug_assert!(command.prepared_shipout.is_none());
-                *command.prepared_shipout = Some(PreparedShipout {
-                    source: PreparedShipoutSource::Page(node),
-                });
-            }
-            Ok(())
-        }
-    }
-}
-
-/// Commits TeX82 §1077/e-TeX 2.6 [47.1077]'s resolved `box_end` target.
-///
-/// Dense targets use `eq_define` and remain outside the oracle's named
-/// mutation regions. Extended targets use [53a]'s `sa_def`/`gsa_def`, whose
-/// committed sparse-register boundary is observed after §1085 has packaged
-/// and unsaved the box group. Keeping the observation beside the write also
-/// covers immediate `\box`, `\copy`, `\lastbox`, and `\vsplit` operands.
-pub(in crate::main_control) fn commit_set_box_target(
-    pending: PendingSetBox,
-    boxed: Option<tex_state::page_node_arena::PageListId>,
-    stores: &mut tex_state::Universe,
-    command: &mut CommandMachine<'_, '_>,
-) {
-    let PendingSetBox { target } = pending;
-    let traced_box = boxed.clone();
-    let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects).box_register(
-        target.index,
-        traced_box.as_ref(),
-        target.global,
-        |stores| {
-            stores
-                .assign_page_box(target.index, boxed, assignment_scope(target.global))
-                .expect("box assignment transfers its admitted construction")
-        },
-    );
-    command.retain_assignment_receipt(receipt);
-}
-
-/// Applies TeX82 §1073's `shift_amount(cur_box):=box_context` to an already
-/// scanned box, then appends it exactly like an ordinary standalone box
-/// (`\box<n>`'s bare append, or `BoxEndGroup`'s final branch). A void box is
-/// a no-op, matching `box_end`'s `if cur_box<>null` guard.
-pub(in crate::main_control) fn append_shifted_box(
-    modes: &mut ModeNest,
-    stores: &mut tex_state::Universe,
-    node: Option<Node>,
-    delta: Scaled,
-    command: &mut CommandMachine<'_, '_>,
-) -> Result<(), ExecError> {
-    let Some(mut node) = node else {
-        return Ok(());
-    };
-    crate::box_runtime::apply_box_shift_delta(&mut node, delta)?;
-    let _ = crate::box_runtime::append_box_node_to_current_list(
-        modes,
-        stores,
-        command.diagnostic_effects,
-        node,
-        command.fuel,
-    )?;
-    crate::vertical::build_page_if_outer_vertical(
-        modes,
-        stores,
-        command.diagnostic_effects,
-        command.state,
-    )
-}
-
-pub(in crate::main_control) fn apply_scanned_rule(
-    command: &mut CommandMachine<'_, '_>,
-    modes: &mut ModeNest,
-    stores: &mut tex_state::Universe,
-    width: Option<Scaled>,
-    height: Option<Scaled>,
-    depth: Option<Scaled>,
-    horizontal: bool,
-) -> Result<ReplayStep, ExecError> {
-    let node = Node::Rule {
-        width,
-        height,
-        depth,
-    };
-    if horizontal {
-        match modes.current_mode() {
-            Mode::Vertical | Mode::InternalVertical => {}
-            Mode::Horizontal => {
-                let diagnostic_context =
-                    command_diagnostic_context(command.state, command.output_routine_active);
-                let mut geometry = pack_geometry_sink(command.state, command.observations);
-                crate::paragraph_end::end_paragraph_with_fuel(
-                    modes,
-                    stores,
-                    command.diagnostic_effects,
-                    &mut geometry,
-                    diagnostic_context,
-                    command.fuel,
-                )?;
-            }
-            Mode::RestrictedHorizontal => unreachable!(
-                "TeX82 §1095 diagnoses restricted-horizontal hrule before rule scanning"
-            ),
-            mode => {
-                return Err(ExecError::UnimplementedTypesetting {
-                    mode,
-                    token: Token::Cs(stores.intern_control_sequence("hrule")),
-                    origin: tex_state::token::OriginId::UNKNOWN,
-                    operation: "\\hrule",
-                });
-            }
-        }
-        crate::vertical::append_vertical_contribution(modes, stores, node);
-        modes
-            .current_list_mutation()
-            .set_prev_depth(crate::mode::ignored_depth(stores));
-        // TeX82 §1056's `append_rule` stops after `tail_append` and resetting
-        // `prev_depth` in vertical mode. Unlike §1075's box append and §1103's
-        // penalty append, it deliberately does not call `build_page`; the
-        // next command with an explicit page-builder tail owns that visit.
-    } else {
-        if matches!(
-            modes.current_mode(),
-            Mode::Vertical | Mode::InternalVertical
-        ) {
-            start_paragraph(
-                command.state,
-                modes,
-                stores,
-                command.diagnostic_effects,
-                true,
-            )?;
-        }
-        // TeX82 §1054 reaches `append_rule` only after main_control has
-        // finished the current word. Materialize Umber's pending character
-        // run before appending the rule so a `\vrule` cannot split a word and
-        // move its final character behind the rule node.
-        crate::box_runtime::flush_pending_hchars_with_fuel(
-            modes,
-            stores,
-            command.diagnostic_effects,
-            command.fuel,
-        )?;
-        modes.current_list_mutation().push(stores, node);
-        // TeX82 §1056 resets `space_factor` after a rule in either
-        // horizontal mode. This matters when a zero-sfcode closer follows
-        // the rule: it must inherit 1000, not sentence spacing from text
-        // before the rule.
-        if matches!(
-            modes.current_mode(),
-            Mode::Horizontal | Mode::RestrictedHorizontal
-        ) {
-            modes.current_list_mutation().set_space_factor(1000);
-        }
-    }
-    Ok(ReplayStep::Continue)
 }
 
 /// TeX82 §1123's list-building tail, with §1125's kerns.
@@ -1167,103 +1161,6 @@ pub(in crate::main_control) fn start_paragraph(
 /// are still read above (mirroring tex.web's unconditional `q:=...; d:=...;
 /// f:=...` before the branch) but never stored, matching
 /// `delete_glue_ref(q)`'s discard. Either node is appended to whatever list
-/// was open when `\insert`/`\vadjust` began -- the enclosing mode's list, not
-/// a side channel -- exactly like `\mark` and `\penalty` above. `nest_ptr=0`
-/// (`is_outer_vertical`) then invokes `build_page`, matching §1099's `if
-/// nest_ptr=0 then build_page` (`\vadjust` never actually reaches this since
-/// it is forbidden in outer vertical mode).
-pub(in crate::main_control) fn finish_insert_or_adjust_group(
-    class: u16,
-    pre: bool,
-    modes: &mut ModeNest,
-    stores: &mut tex_state::Universe,
-    command: &mut CommandMachine<'_, '_>,
-) -> Result<ReplayStep, ExecError> {
-    // TeX82 §§993/1100: an outer-vertical insertion invokes `build_page`
-    // before main control fetches another command. Preserve this closing
-    // brace's still-live input stack for `ensure_vbox` -> `box_error` -> §82.
-    let page_error_context = command.state.output_open_context(stores);
-    let diagnostic_context =
-        command_diagnostic_context(command.state, command.output_routine_active);
-    let pack_context = diagnostic_context.packing();
-    let mut geometry = pack_geometry_sink(command.state, command.observations);
-    crate::paragraph_end::end_paragraph_with_fuel(
-        modes,
-        stores,
-        command.diagnostic_effects,
-        &mut geometry,
-        diagnostic_context,
-        command.fuel,
-    )?;
-    let split_top_skip = stores
-        .glue_param(GlueParam::SPLIT_TOP_SKIP)
-        .map(|id| stores.glue(id))
-        .unwrap_or(GlueSpec::ZERO);
-    let split_max_depth = stores.dimen_param(DimenParam::SPLIT_MAX_DEPTH);
-    let floating_penalty = stores.int_param(IntParam::FLOATING_PENALTY);
-    let aftergroup = leave_group_payloads(
-        stores,
-        command.state,
-        command.diagnostic_effects,
-        GroupKind::Insert,
-    )
-    .map_err(|_| ExecError::MissingToken {
-        context: "insert group",
-    })?;
-    schedule_aftergroup(command, stores, aftergroup)?;
-    let mut level = crate::box_runtime::commit_current_list(
-        modes,
-        stores,
-        command.diagnostic_effects,
-        command.fuel,
-    )?;
-    let content = level.list_mutation().take_nodes();
-    let params = tex_typeset::VpackParams {
-        box_max_depth: Scaled::MAX_DIMEN,
-        ..crate::packing_params::vpack_params(stores)
-    };
-    let mut geometry = pack_geometry_sink(command.state, command.observations);
-    let packed = crate::packing_params::vpack(
-        stores,
-        command.diagnostic_effects,
-        &mut geometry,
-        &pack_context,
-        content.clone(),
-        PackSpec::Natural,
-        params,
-    );
-    crate::box_runtime::flush_pending_hchars_with_fuel(
-        modes,
-        stores,
-        command.diagnostic_effects,
-        command.fuel,
-    )?;
-    let node = if class == 255 {
-        Node::Adjust(tex_state::node::AdjustNode { content, pre })
-    } else {
-        let size = packed
-            .node
-            .height
-            .checked_add(packed.node.depth)
-            .ok_or(ExecError::ArithmeticOverflow)?;
-        Node::Ins {
-            class,
-            size,
-            split_top_skip,
-            split_max_depth,
-            floating_penalty,
-            content,
-        }
-    };
-    crate::vertical::append_vertical_contribution(modes, stores, node);
-    // §1099 calls `build_page` only after §1100's `unsave` has completed.
-    // The outer operation releases this CommandContext, publishes the
-    // detached group-close/restoration program, then re-admits page building
-    // so its World-facing recovery diagnostics cannot overtake those traces.
-    command.pending_outer_page_build_context = Some(page_error_context);
-    Ok(ReplayStep::Continue)
-}
-
 /// Schedules an every-box list after replay has entered its scoped group and
 /// mode.  The immutable traced list is owned by command state, preserving the
 /// ordinary macro, recovery, retirement, and provenance path for hook tokens.

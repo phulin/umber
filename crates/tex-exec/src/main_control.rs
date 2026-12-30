@@ -194,25 +194,6 @@ fn next_non_blank_x_token_into(
     }
 }
 
-#[derive(Debug)]
-struct ImmediatePrint {
-    sink: PrintSink,
-    text: String,
-    encoded: Option<Vec<u8>>,
-    max_print_line: usize,
-    ensure_line_start: bool,
-}
-
-#[derive(Debug)]
-pub(crate) enum PreparedShipoutSource {
-    Page(Node),
-}
-
-#[derive(Debug)]
-pub(crate) struct PreparedShipout {
-    pub(crate) source: PreparedShipoutSource,
-}
-
 /// The exact parent-list field that TeX82 §1153 saved before `push_math`.
 ///
 /// The target remains in the parent mode level while ordinary main control
@@ -382,8 +363,9 @@ pub struct MainControl {
     /// direct operation. This replay state is published only after its
     /// corresponding World artifact/effect roots commit.
     prepared_dvi_pages: PreparedDviPages,
-    immediate_prints: Vec<ImmediatePrint>,
-    prepared_shipout: Option<PreparedShipout>,
+    /// Detached mutation records collected during an observed step and
+    /// published at the step's settlement seam after named token-list pushes.
+    pending_mutations: Vec<MutationRecord>,
     /// Named safe boundaries committed by the last direct operation. The
     /// host drains these only after `advance` has committed, so a resource
     /// suspension never leaks a checkpoint from its rolled-back operation.
@@ -724,60 +706,6 @@ pub enum DiagnosticStepResult {
 /// needs to build a processor of its own -- rather than being handed one --
 /// takes this instead, so passing the command machine along costs one
 /// parameter instead of four.
-struct CommandMachine<'a, 'provider> {
-    state: &'a mut CommandState,
-    fuel: &'a mut tex_command::CommandFuel,
-    capabilities: &'a mut CommandHostCapabilities,
-    resource_provider: Option<&'provider mut dyn ResourceProvider>,
-    declined_resource_attempt: &'a mut Option<ResourceNeed>,
-    pdf_ignore_depth: Option<tex_state::PrimitiveHandle>,
-    telemetry: &'a mut crate::EpisodeTelemetry,
-    observations: &'a mut ObservationSlot,
-    assignment_receipts: Option<&'a mut Vec<MutationRecord>>,
-    diagnostic_effects: &'a mut DiagnosticEffects,
-    shown_mode: &'a mut Option<Mode>,
-    /// tex.web's `init`/`tini` compile-time split, which Umber carries as a
-    /// session flag: §1252's `\patterns` and §1335's `\dump` are the two
-    /// commands whose whole behavior it selects.
-    initex: bool,
-    emit_dvi_override: Option<bool>,
-    immediate_prints: &'a mut Vec<ImmediatePrint>,
-    prepared_shipout: &'a mut Option<PreparedShipout>,
-    pending_show_completion: Option<PendingShowCompletion>,
-    pending_outer_page_build_context: Option<String>,
-    output_routine_active: bool,
-}
-
-macro_rules! command_machine {
-    ($self:expr, $diagnostic_effects:expr, $resource_provider:expr, $assignment_receipts:expr) => {
-        CommandMachine {
-            state: &mut $self.command,
-            fuel: $self.fuel.fuel_mut(),
-            capabilities: &mut $self.capabilities,
-            resource_provider: $resource_provider,
-            declined_resource_attempt: &mut $self.declined_resource_attempt,
-            pdf_ignore_depth: $self.pdf_ignore_depth,
-            telemetry: &mut $self.episode_telemetry,
-            observations: &mut $self.operation_observations,
-            assignment_receipts: $assignment_receipts,
-            diagnostic_effects: $diagnostic_effects,
-            shown_mode: &mut $self.shown_mode,
-            initex: $self.initex,
-            emit_dvi_override: $self.emit_dvi_override,
-            immediate_prints: &mut $self.immediate_prints,
-            prepared_shipout: &mut $self.prepared_shipout,
-            pending_show_completion: None,
-            pending_outer_page_build_context: None,
-            output_routine_active: $self.boxes.output_routine_active,
-        }
-    };
-}
-
-struct PendingShowCompletion {
-    long: bool,
-    context: String,
-}
-
 fn new_command_state(profile: CommandProfile) -> CommandState {
     CommandState::new(profile)
 }
@@ -800,136 +728,183 @@ fn open_command_processor<'episode>(
     )
 }
 
-impl CommandMachine<'_, '_> {
-    fn with_processor_for_modes<R>(
+impl MainControl {
+    pub(super) fn publish_named_token_list_pushes(
         &mut self,
-        context: &mut tex_state::Universe,
-        modes: &ModeNest,
-        use_processor: impl FnOnce(&mut CommandProcessor<'_>) -> R,
-    ) -> R {
-        with_modes_processor(
-            self.state,
-            self.fuel,
-            self.capabilities,
-            &mut self.resource_provider,
-            self.declined_resource_attempt,
-            self.pdf_ignore_depth,
-            self.telemetry,
-            self.observations,
-            self.diagnostic_effects,
-            self.output_routine_active,
-            context,
-            modes,
-            use_processor,
-        )
-    }
-
-    fn with_processor_for_modes_and_diagnostics<R>(
-        &mut self,
-        context: &mut tex_state::Universe,
-        modes: &ModeNest,
+        stores: &mut tex_state::Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        use_processor: impl FnOnce(&mut CommandProcessor<'_>) -> R,
-    ) -> R {
-        with_modes_processor(
-            self.state,
-            self.fuel,
-            self.capabilities,
-            &mut self.resource_provider,
-            self.declined_resource_attempt,
-            self.pdf_ignore_depth,
-            self.telemetry,
-            self.observations,
-            diagnostic_effects,
-            self.output_routine_active,
-            context,
-            modes,
-            use_processor,
-        )
-    }
-
-    fn publish_named_token_list_pushes(&mut self, context: &mut tex_state::Universe) {
+    ) {
         let observer = self
-            .observations
+            .operation_observations
             .as_mut()
             .map(|buffer| buffer as &mut dyn CommandObserver);
-        self.state
-            .publish_named_token_list_pushes(context, self.diagnostic_effects, observer);
+        self.command
+            .publish_named_token_list_pushes(stores, diagnostic_effects, observer);
     }
 
-    fn defer_show_completion(&mut self, long: bool, context: String) {
-        assert!(
-            self.pending_show_completion.is_none(),
-            "one command operation completes at most one show diagnostic"
-        );
-        self.pending_show_completion = Some(PendingShowCompletion { long, context });
+    pub(super) fn complete_show_now(
+        &mut self,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        long: bool,
+        context: String,
+    ) -> Result<(), ExecError> {
+        stores
+            .world_mut()
+            .publish_diagnostic_effects_preserving(diagnostic_effects);
+        crate::diagnostics::complete_show(stores, diagnostic_effects, long, Some(context))
     }
 
-    fn processor<'episode>(
+    pub(super) fn processor_without_facts<'episode>(
         &'episode mut self,
-        context: &'episode mut tex_state::Universe,
+        stores: &'episode mut tex_state::Universe,
+        diagnostic_effects: &'episode mut DiagnosticEffects,
     ) -> CommandProcessor<'episode> {
         let observer = self
-            .observations
+            .operation_observations
             .as_mut()
             .map(|buffer| buffer as &mut dyn CommandObserver);
         let mut processor = open_command_processor(
-            self.state,
-            context,
-            self.capabilities,
-            self.fuel,
+            &mut self.command,
+            stores,
+            &mut self.capabilities,
+            self.fuel.fuel_mut(),
             observer,
-            self.diagnostic_effects,
+            diagnostic_effects,
         );
-        processor.set_output_routine_active(self.output_routine_active);
+        processor.set_output_routine_active(self.boxes.output_routine_active);
         processor
+    }
+
+    pub(super) fn pack_context(&self) -> crate::pack_report::PackDiagnosticContext {
+        crate::pack_report::PackDiagnosticContext {
+            current_line: i32::try_from(self.command.current_file_line_number())
+                .unwrap_or(i32::MAX),
+            pack_begin_line: 0,
+            output_routine_active: self.boxes.output_routine_active,
+        }
     }
 
     fn shipout_geometry_sink(&mut self) -> MainControlShipoutGeometrySink<'_> {
         MainControlShipoutGeometrySink {
-            command: self.state,
-            observations: self.observations,
+            command: &self.command,
+            observations: &mut self.operation_observations,
         }
     }
 
-    fn retain_assignment_receipt(
+    pub(super) fn retain_assignment_receipt(
         &mut self,
         receipt: crate::assignments::committer::MutationReceipt,
     ) {
-        // Receipt payloads are detached instrumentation.  In particular,
-        // indexed registers defer formatting their canonical key until this
-        // operation actually has an observer; the ordinary execution path
-        // must not pay to serialize a mutation that nobody can consume.
-        if self.assignment_receipts.is_none() && self.observations.is_none() {
+        if self.operation_observations.is_none() {
             return;
         }
-        let Some(record) = receipt.into_record() else {
-            return;
-        };
-        if let Some(receipts) = self.assignment_receipts.as_mut() {
-            receipts.push(record);
-        } else if let Some(observations) = self.observations.as_mut() {
-            observations.committed(CommandObservation::Mutation(record));
+        if let Some(record) = receipt.into_record() {
+            self.pending_mutations.push(record);
         }
     }
 
-    /// Retains one semantic record at the current hot-operation commit seam.
-    ///
-    /// Definition scanning records the replacement text through the command
-    /// processor. e-TeX then installs its protected-macro marker while the
-    /// hot operation owns the live definition, so that marker's canonical
-    /// token-list transition belongs immediately before the meaning mutation.
-    fn retain_hot_observation(&mut self, observation: CommandObservation) {
-        if let Some(observations) = self.observations.as_mut() {
+    pub(super) fn retain_hot_observation(&mut self, observation: CommandObservation) {
+        if let Some(observations) = self.operation_observations.as_mut() {
             observations.committed(observation);
         }
     }
 
-    /// Whether this operation has a consumer for detached mutation evidence.
-    /// Hot semantic handlers consult this before resolving names or walking
-    /// macro bodies; live state and `\tracingassigns` remain unconditional.
-    const fn observes_mutations(&self) -> bool {
-        self.assignment_receipts.is_some() || self.observations.is_some()
+    pub(super) const fn observes_mutations(&self) -> bool {
+        self.operation_observations.is_some()
+    }
+
+    pub(super) fn set_math_char(
+        &mut self,
+        ch: char,
+        origin: tex_state::token::OriginId,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) -> Result<(), ExecError> {
+        let code = stores.mathcode(ch);
+        if code >= 0x8000 {
+            let mut processor = self.processor_without_facts(stores, diagnostic_effects);
+            processor
+                .treat_as_active_character(ch, origin)
+                .map_err(command_error)?;
+            return Ok(());
+        }
+        append_math_char(self.modes.current_list_mutation(), stores, code, origin)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn assign_glue_register(
+        &mut self,
+        muskip: bool,
+        index: u16,
+        value: GlueSpec,
+        source_identity: Option<GlueId>,
+        source_register: Option<(bool, u16)>,
+        global: bool,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) {
+        let reassigning = if global {
+            false
+        } else {
+            let (physical, pointer_sources) = if muskip {
+                (stores.muskip(index), &self.muskip_pointer_sources)
+            } else {
+                (
+                    stores.glue_register(index).ok().flatten(),
+                    &self.skip_pointer_sources,
+                )
+            };
+            match physical {
+                None => false,
+                Some(physical) => {
+                    if stores.glue(physical) == GlueSpec::ZERO && value == GlueSpec::ZERO {
+                        true
+                    } else if let Some(source_identity) = source_identity {
+                        if source_register == Some((muskip, index)) {
+                            true
+                        } else {
+                            let canonical_source = pointer_sources
+                                .get(usize::from(index))
+                                .and_then(|entry| *entry)
+                                .filter(|(recorded_physical, _)| *recorded_physical == physical)
+                                .map_or(Some(physical), |(_, source)| source);
+                            canonical_source == Some(source_identity)
+                        }
+                    } else {
+                        false
+                    }
+                }
+            }
+        };
+        let redundant = stores.int_param(IntParam::ETEX_EXTENDED_MODE) > 0 && reassigning;
+        let receipt = AssignmentCommitter::new(stores, diagnostic_effects).skip(
+            index,
+            value,
+            global,
+            muskip,
+            redundant,
+            reassigning,
+        );
+        self.retain_assignment_receipt(receipt);
+        if !redundant {
+            let physical = if muskip {
+                stores.muskip(index)
+            } else {
+                stores.glue_register(index).ok().flatten()
+            };
+            if let Some(physical) = physical {
+                let pointer_sources = if muskip {
+                    &mut self.muskip_pointer_sources
+                } else {
+                    &mut self.skip_pointer_sources
+                };
+                if pointer_sources.len() <= usize::from(index) {
+                    pointer_sources.resize(usize::from(index) + 1, None);
+                }
+                pointer_sources[usize::from(index)] = Some((physical, source_identity));
+            }
+        }
     }
 }
 
@@ -1077,8 +1052,7 @@ impl Default for MainControl {
             error_operation_committed: false,
             completed_replay_episode: None,
             prepared_dvi_pages: PreparedDviPages::default(),
-            immediate_prints: Vec::new(),
-            prepared_shipout: None,
+            pending_mutations: Vec::new(),
             paragraph_checkpoint_demand: None,
             paragraph_checkpoint_cut: false,
             job_start_eligibility: Some(crate::checkpoint::CheckpointEligibility::job_start()),
@@ -1126,8 +1100,6 @@ impl MainControl {
             && self.active_alignment.is_none()
             && self.operation_observations.is_none()
             && self.operation_receipt_start.is_none()
-            && self.prepared_shipout.is_none()
-            && self.immediate_prints.is_empty()
             && self.pending_resource_site.is_none()
             && !self.resource_replay_required
             && self.pending_first_recoverable_diagnostic.is_none()
@@ -1250,86 +1222,6 @@ impl MainControl {
             .world_mut()
             .publish_diagnostic_effects_preserving(&mut diagnostic_effects);
         result
-    }
-
-    fn local_glue_pointer_reassigned(
-        context: &Universe,
-        scanned: &ColdOperation,
-        skip_pointer_sources: &[GluePointerSource],
-        muskip_pointer_sources: &[GluePointerSource],
-    ) -> bool {
-        let (index, value, source_identity, source_is_target, physical, pointer_sources) =
-            match scanned {
-                ColdOperation::Skip {
-                    index,
-                    value,
-                    source_identity,
-                    source_register,
-                    global: false,
-                    ..
-                } => (
-                    *index,
-                    value,
-                    source_identity,
-                    *source_register == Some((false, *index)),
-                    match context.glue_register(*index).ok().flatten() {
-                        Some(physical) => physical,
-                        None => return false,
-                    },
-                    skip_pointer_sources,
-                ),
-                ColdOperation::Muskip {
-                    index,
-                    value,
-                    source_identity,
-                    source_register,
-                    global: false,
-                    ..
-                } => (
-                    *index,
-                    value,
-                    source_identity,
-                    *source_register == Some((true, *index)),
-                    match context.muskip(*index) {
-                        Some(physical) => physical,
-                        None => return false,
-                    },
-                    muskip_pointer_sources,
-                ),
-                _ => return false,
-            };
-        if context.glue(physical) == GlueSpec::ZERO && *value == GlueSpec::ZERO {
-            // TeX82 §1237's `trap_zero_glue` canonicalizes every scanned
-            // zero specification before e-TeX [19.277] compares pointers.
-            return true;
-        }
-        let Some(source_identity) = source_identity else {
-            return false;
-        };
-        if source_is_target {
-            return true;
-        }
-        let canonical_source = pointer_sources
-            .get(usize::from(index))
-            .and_then(|entry| *entry)
-            .filter(|(recorded_physical, _)| *recorded_physical == physical)
-            .map_or(Some(physical), |(_, source)| source);
-        canonical_source == Some(*source_identity)
-    }
-
-    fn etex_redundant_local_glue_assignment(
-        context: &Universe,
-        scanned: &ColdOperation,
-        skip_pointer_sources: &[GluePointerSource],
-        muskip_pointer_sources: &[GluePointerSource],
-    ) -> bool {
-        context.int_param(IntParam::ETEX_EXTENDED_MODE) > 0
-            && Self::local_glue_pointer_reassigned(
-                context,
-                scanned,
-                skip_pointer_sources,
-                muskip_pointer_sources,
-            )
     }
 
     pub const DEFAULT_FUEL_LIMIT: u64 = tex_command::DEFAULT_COMMAND_FUEL_LIMIT;
@@ -1489,9 +1381,7 @@ impl MainControl {
             || self.set_box_forbidden_depth != 0
             || self.operation_observations.is_some()
             || self.operation_receipt_start.is_some()
-            || self.prepared_shipout.is_some()
             || !self.prepared_dvi_pages.is_empty()
-            || !self.immediate_prints.is_empty()
             || self.pending_resource_site.is_some()
         {
             return Err(crate::FormatDumpError::LiveExecutorState);
@@ -1687,8 +1577,7 @@ impl MainControl {
         self.error_operation_committed = false;
         self.completed_replay_episode = None;
         self.prepared_dvi_pages = PreparedDviPages::default();
-        self.immediate_prints.clear();
-        self.prepared_shipout = None;
+        self.pending_mutations.clear();
         self.paragraph_checkpoint_demand = None;
         self.paragraph_checkpoint_cut = false;
         self.pending_resource_site = None;
@@ -2141,8 +2030,6 @@ impl MainControl {
             && self.active_alignment.is_none()
             && self.operation_observations.is_none()
             && self.operation_receipt_start.is_none()
-            && self.prepared_shipout.is_none()
-            && self.immediate_prints.is_empty()
             && self.pending_resource_site.is_none()
             && !self.resource_replay_required
             && !self.boxes.output_routine_active
@@ -2266,163 +2153,6 @@ impl MainControl {
         true
     }
 
-    /// Applies the scanned steps `MainControl` owns itself instead of
-    /// routing through [`apply_cold_operation`], and hands every other step back
-    /// unchanged.
-    ///
-    /// Every step-delivery entry point -- unobserved, observed, and alignment
-    /// -- routes through this single match, so the host-applied set is stated
-    /// exactly once. It used to be an `if let` chain copied into each entry
-    /// point, and the observed copy was missing [`ColdOperation::MathShift`]:
-    /// an observed `$` fell through to `apply_cold_operation`'s `unreachable!()`
-    /// while the identical unobserved `$` was applied correctly
-    /// (umber2-johp.118). Add a host-applied step here, never at a call site.
-    ///
-    /// Each arm runs nested command-owned episodes whose own last character
-    /// would otherwise leave `main_loop_active` set. None of them is a §1030
-    /// `main_loop` entry, so all of them resume at `big_switch`.
-    fn apply_host_owned_step(
-        &mut self,
-        scanned: &mut ColdOperation,
-        stores: &mut Universe,
-        diagnostic_effects: &mut DiagnosticEffects,
-        resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Option<Result<ReplayStep, ExecError>> {
-        let applied = match scanned {
-            ColdOperation::ReplayCompleted(episode) => {
-                self.completed_replay_episode = Some(*episode);
-                Ok(ReplayStep::Continue)
-            }
-            ColdOperation::Math(request) => {
-                let request = *request;
-                if matches!(request, MathRequest::Choice) {
-                    self.with_transient_command_snapshot(stores, |this, stores| {
-                        this.apply_math_request(
-                            request,
-                            stores,
-                            diagnostic_effects,
-                            resource_provider,
-                        )
-                    })
-                } else {
-                    self.apply_math_request(request, stores, diagnostic_effects, resource_provider)
-                }
-            }
-            ColdOperation::DisplayAlignmentRecovery => {
-                self.recover_display_alignment_closer(stores, diagnostic_effects, resource_provider)
-            }
-            ColdOperation::MathDelimiter(boundary) => {
-                self.apply_math_delimiter(*boundary, stores, diagnostic_effects)
-            }
-            // TeX82 §1137's `hmode+math_shift: init_math` and §1193's
-            // `mmode+math_shift: if cur_group=math_shift_group then
-            // after_math else off_save`. §1090 backs a `vmode+math_shift` up
-            // and runs `new_graf(true)` first, so vertical mode never reaches
-            // this step.
-            ColdOperation::MathShift { pairing } => {
-                self.apply_math_shift(*pairing, stores, diagnostic_effects, resource_provider)
-            }
-            ColdOperation::DiscretionaryOpening(opening) => {
-                self.begin_discretionary(*opening, stores, diagnostic_effects)
-            }
-            ColdOperation::DiscretionaryPartEnd => {
-                self.finish_discretionary_part(stores, diagnostic_effects, resource_provider)
-            }
-            ColdOperation::DiscretionaryHyphen { origin } => {
-                self.apply_discretionary_hyphen(*origin, stores, diagnostic_effects)
-            }
-            // TeX82 §1123's `make_accent` runs §1270's `do_assignments`
-            // between the accent code and §1124's base character, so it
-            // executes whole commands of its own before it can finish.
-            ColdOperation::Accent(accent) => {
-                let accent = *accent;
-                self.with_transient_command_snapshot(stores, |this, stores| {
-                    this.apply_accent(accent, stores, diagnostic_effects, resource_provider)
-                })
-            }
-            ColdOperation::InputStream { request, resource } => match request {
-                tex_command::InputStreamRequest::Open {
-                    stream, file_name, ..
-                } => {
-                    let slot = replay_stream_slot(*stream);
-                    let packed_name = file_name.packed();
-                    stores.world_mut().close_in(slot);
-                    if let Some(resource) = resource {
-                        if let Some(record) = resource.active_world_record() {
-                            if let Err(error) = stores.world_mut().open_in_record(slot, record) {
-                                return Some(Err(error.into()));
-                            }
-                        } else {
-                            if let Err(error) = stores
-                                .world_mut()
-                                .set_memory_file(&packed_name, resource.bytes().to_vec())
-                            {
-                                return Some(Err(error.into()));
-                            }
-                            let content = match InputReadState::read_input_file(
-                                &mut stores.input_open_context(),
-                                std::path::Path::new(&packed_name),
-                            ) {
-                                Ok(content) => content,
-                                Err(error) => return Some(Err(error.into())),
-                            };
-                            if let Err(error) = stores.world_mut().open_in_content(slot, &content) {
-                                return Some(Err(error.into()));
-                            }
-                        }
-                    }
-                    Ok(ReplayStep::Continue)
-                }
-                tex_command::InputStreamRequest::Close { stream, .. } => {
-                    stores.world_mut().close_in(replay_stream_slot(*stream));
-                    Ok(ReplayStep::Continue)
-                }
-                tex_command::InputStreamRequest::Read { .. } => {
-                    return None;
-                }
-            },
-            ColdOperation::PdfSetRandomSeed { seed } => {
-                stores.world_mut().set_pdf_random_seed(*seed);
-                Ok(ReplayStep::Continue)
-            }
-            ColdOperation::PdfResetTimer => {
-                stores.world_mut().reset_pdf_timer();
-                Ok(ReplayStep::Continue)
-            }
-            _ => return None,
-        };
-        // TeX82 §§994/1005 run `fire_up` inside the host-owned operation's
-        // `build_page` call.  In particular, §1200's display resumption has
-        // already installed its horizontal level when page fire-up enters
-        // §1025's output routine.  Do this before handing the completed step
-        // back to any driver: the unobserved driver returns directly here,
-        // while observed drivers have a later publication-only tail.
-        let applied = applied.and_then(|step| {
-            let pending = PendingPageOutputFacts::capture(
-                &stores,
-            );
-            self.fire_pending_page_output(stores, diagnostic_effects, pending)?;
-            Ok(step)
-        });
-        self.main_loop_active = false;
-        Some(applied)
-    }
-
-    /// The page/output tail every step ends with, for the host-owned steps
-    /// [`Self::apply_host_owned_step`] applies instead of `apply_cold_operation`.
-    ///
-    /// tex.web has no deferral here at all: §1005's `fire_up(...)` runs inside
-    /// §994's `build_page`, and §1012's `fire_up` reaches §1025's
-    /// `begin_token_list(output_routine,output_text)` before `build_page`
-    /// returns to whatever contributed. Umber buffers that push and performs it
-    /// in `fire_pending_page_output` at the end of the step instead, so that
-    /// tail is the whole of the mechanism and it has to run after *every*
-    /// step. §1030's math (`init_math`/`after_math`), math-delimiter,
-    /// math-shift, discretionary and replay-completion cases returned before
-    /// it, so a page frozen inside one of them -- §1200's
-    /// `resume_after_display` ends with `if nest_ptr=1 then build_page` -- kept
-    /// `page_fire_up` pending until some later ordinary command's step, and
-    /// `\output` was entered that many deliveries late.
     /// Updates TeX's checked save-stack high-water mark from the admitted context.
     pub(super) fn record_save_stack_usage(&mut self, stores: &Universe) {
         let checked =
@@ -3356,15 +3086,7 @@ impl MainControl {
                     // host-visible. Deferred whatsit diagnostics are added by
                     // the nested shipout transaction at its own pre-commit
                     // boundary.
-                    stores
-                        .world_mut()
-                        .publish_diagnostic_effects_preserving(diagnostic_effects);
-                    let mut command = command_machine!(self, diagnostic_effects, None, None);
-                    let publication = shipout_replay_box(page, stores, &mut command, &self.modes)?;
-                    drop(command);
-                    if let Some(receipt) = publication.and_then(|publication| publication.dvi) {
-                        push_prepared_dvi_page(&mut self.prepared_dvi_pages, receipt);
-                    }
+                    self.shipout_node_now(page, stores, diagnostic_effects, &mut None)?;
                     pending.resume_after_output = true;
                     continue;
                 }
@@ -5480,9 +5202,6 @@ impl MainControl {
         })
     }
 
-    /// Applies a rootless ordinary command in the same long-lived command
-    /// context which delivered it. The operation remains in the caller's
-    /// result slot and no retained command or execution frame is created.
     fn apply_direct_cold_operation(
         &mut self,
         context: &mut Universe,
@@ -5498,29 +5217,18 @@ impl MainControl {
         let effect_count = context.effect_record_count();
         let artifact_count = context.artifact_commit_count();
         let parking = self.suspend_main_control_parking(operation);
-        let mut command = command_machine!(self, diagnostic_effects, None, None);
-        let result = apply_cold_operation(
+        let mut no_provider = None;
+        let result = self.apply_cold_operation(
             operation,
             context,
-            &mut self.modes,
-            &mut self.next_alignment_identity,
-            &mut self.active_alignment,
-            &mut command,
-            &mut self.boxes,
-            &self.active_discretionaries,
-            &self.active_math_choices,
-            &mut self.active_math_fields,
-            &self.active_math_left_boundaries,
-            &self.active_math_shifts,
-            &mut self.prepared_dvi_pages,
+            diagnostic_effects,
+            &mut no_provider,
             None,
         );
         if result.is_ok() {
-            command.publish_named_token_list_pushes(context);
+            self.publish_named_token_list_pushes(context, diagnostic_effects);
         }
-        let checked_save_stack =
-            Self::save_stack_words(context, &self.boxes, command.state, command.state.profile());
-        self.max_save_stack = self.max_save_stack.max(checked_save_stack);
+        self.record_save_stack_usage(context);
         let main_loop_active = parking.post_apply(self.modes.current_mode(), context);
         let mut result = result;
         let settled_in_admission = settles
@@ -5569,10 +5277,8 @@ impl MainControl {
                 pending_page_output: admission.pending_page_output,
                 fires_afterassignment: admission.fires_afterassignment,
                 settled_in_admission: admission.settled_in_admission,
-                command_effect: None,
-                effect_after_stream_effects: false,
+                emit_termination_effect: false,
                 extra_observations: Vec::new(),
-                only_observe_if_output_batch: false,
             },
             stores,
             diagnostic_effects,
@@ -5587,7 +5293,6 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
-        let mut operation_resource_provider = resource_provider.take();
         let ColdExecutionEpisode {
             operation,
             alignment_preamble,
@@ -5595,23 +5300,6 @@ impl MainControl {
             output_start,
         } = episode;
         let parking = self.suspend_main_control_parking(operation);
-        if let Some(applied) = self.apply_host_owned_step(
-            operation,
-            stores,
-            diagnostic_effects,
-            &mut operation_resource_provider,
-        ) {
-            let pending = PendingPageOutputFacts::capture(stores);
-            let result = self.finish_applied_step(
-                applied,
-                output_start,
-                StepSettlement::host_owned(pending),
-                stores,
-                diagnostic_effects,
-            );
-            *resource_provider = operation_resource_provider;
-            return result;
-        }
         if let Some(preamble) = alignment_preamble {
             if preamble.columns.is_empty() {
                 return Err(ExecError::MissingToken {
@@ -5654,40 +5342,11 @@ impl MainControl {
                     | ColdOperation::SetInteractionModeValue { .. }
             )
         {
-            // TeX82 §§1030/1064: command tracing happens when the offending
-            // command is fetched, before `off_save`/`align_error` prints its
-            // balancing-token error. The trace is detached while scanning,
-            // whereas the legacy recovery report writes synchronously during
-            // apply. Publish that already-committed trace before admitting
-            // the one context which stays resident through ordinary semantic
-            // application, so the two mechanisms cannot invert their
-            // canonical order.
-            //
-            // §1279's `\message`/`\errmessage` and §1264's
-            // `new_interaction` are synchronous World-facing boundaries.
-            // Any macro trace produced while scanning the message must be
-            // visible before its expanded text is printed.
-            //
-            // `new_interaction` similarly requires the already-rendered
-            // §1030 command trace to reach the old selector before `print_ln`
-            // and the selector transition. Otherwise the unconditional
-            // `print_ln` overtakes the detached trace, moving TeX's blank line
-            // from after `\batchmode` to before it and routing later output
-            // from the wrong partial-line state.
-            //
-            // §§1243--1244's auxiliary-assignment rejection arms likewise
-            // call the synchronous error reporter after their operand scan.
-            // A conditional expanded as the integer terminator has already
-            // completed both its command and boolean-result traces at this
-            // point, so publish the whole scan program before `int_error` or
-            // `report_illegal_case` can overtake it.
             stores
                 .world_mut()
                 .publish_diagnostic_effects_preserving(diagnostic_effects);
         }
         let scanned = &*operation;
-        let observing = self.operation_observations.is_some();
-        let mut assignment_receipts = observing.then(Vec::new);
         let begins_alignment = matches!(&scanned, ColdOperation::BeginAlignment { .. });
         let suspends_alignment = begins_alignment && self.active_alignment.is_some();
         let begins_alignment_cell =
@@ -5697,8 +5356,6 @@ impl MainControl {
                 alignment,
                 opening: AlignmentCellOpening::Template,
             } => Some(*alignment),
-            // `align_peek` already fetched and backed up the first nonblank
-            // command before it calls TeX82's `init_col`.
             ColdOperation::AlignmentPeekCell {
                 alignment,
                 omit: false,
@@ -5751,7 +5408,10 @@ impl MainControl {
                 | ColdOperation::FontInteger { .. }
                 | ColdOperation::FontDefinition { .. }
                 | ColdOperation::GeneratedFontDefinition { .. }
-                | ColdOperation::InputStream { .. }
+                | ColdOperation::InputStream {
+                    request: tex_command::InputStreamRequest::Read { .. },
+                    ..
+                }
                 | ColdOperation::Arithmetic { .. }
                 | ColdOperation::InvalidArithmeticTarget { .. }
                 | ColdOperation::CharacterDefinition { .. }
@@ -5769,19 +5429,6 @@ impl MainControl {
                 | ColdOperation::HyphenationData { .. }
                 | ColdOperation::SetInteractionMode(..)
         );
-        let glue_assignment = match &scanned {
-            ColdOperation::Skip {
-                index,
-                source_identity,
-                ..
-            } => Some((false, *index, *source_identity)),
-            ColdOperation::Muskip {
-                index,
-                source_identity,
-                ..
-            } => Some((true, *index, *source_identity)),
-            _ => None,
-        };
         let end = match &scanned {
             ColdOperation::End {
                 dump,
@@ -5789,274 +5436,30 @@ impl MainControl {
             } => Some((*dump, incomplete_conditions.clone())),
             _ => None,
         };
-        let output_routine_was_active = self.boxes.output_routine_active;
-        let mut command = command_machine!(
-            self,
+        let mut result = self.apply_cold_operation(
+            operation,
+            stores,
             diagnostic_effects,
-            operation_resource_provider.take(),
-            assignment_receipts.as_mut()
+            resource_provider,
+            font_resource.as_ref(),
         );
-        let (mut result, mut post_apply_facts, redundant_glue, effect) = if matches!(
-            &*operation,
-            ColdOperation::ImmediateExtension(tex_command::ImmediateExtension::PdfForm(_))
-        ) {
-            // Immediate form creation crosses back to the aggregate Universe;
-            // only this uncommon host boundary publishes outside the resident
-            // semantic context admitted below.
-            let provenance_demand = stores.provenance_demand();
-            let provenance_budget_bytes =
-                stores.provenance_budgets().detached_artifact_recipe_bytes;
-            let (form, source_resolver, post_apply_facts, effect) = {
-                let context = &mut *stores;
-                let effect = applied_effect_observation(&*operation, context);
-                let request = match &*operation {
-                    ColdOperation::ImmediateExtension(
-                        tex_command::ImmediateExtension::PdfForm(request),
-                    ) => request,
-                    _ => unreachable!("immediate-form discriminant remains resident"),
-                };
-                let form =
-                    apply_pdf_form_request(request, context, &mut self.modes, &mut command, true)?
-                        .expect("immediate form creation returns a publication record");
-                let form_page = context
-                    .copy_pdf_form_to_page(form.object())
-                    .ok_or(ExecError::PdfXFormVoidBox)?;
-                let source_resolver = DetachedArtifactSourceResolver::capture_page_list(
-                    form_page,
-                    context,
-                    provenance_demand,
-                );
-                let checked_save_stack = Self::save_stack_words(
-                    context,
-                    &self.boxes,
-                    command.state,
-                    command.state.profile(),
-                );
-                self.max_save_stack = self.max_save_stack.max(checked_save_stack);
-                let post_apply_facts =
-                    PostApplyFacts::capture(parking, self.modes.current_mode(), context);
-                Ok::<_, ExecError>((form, source_resolver, post_apply_facts, effect))
-            }?;
-            let mut geometry = DetachedShipoutGeometry::default();
-            publish_immediate_pdf_form(
-                form,
-                &mut command,
-                &self.modes,
-                stores,
-                &source_resolver,
-                provenance_demand,
-                provenance_budget_bytes,
-                &mut geometry,
-            )?;
-            if let Some(geometry) = geometry.0 {
-                crate::shipout::ShipoutGeometrySink::committed_shipout_geometry(
-                    &mut command.shipout_geometry_sink(),
-                    geometry,
-                );
-            }
-            (Ok(ReplayStep::Continue), post_apply_facts, false, effect)
-        } else {
-            {
-                let context = &mut *stores;
-                if let ColdOperation::ShowGroups { diagnostic } = &mut *operation
-                    && diagnostic.is_none()
-                {
-                    *diagnostic = Some(detached_showgroups(
-                        context,
-                        &self.active_alignment,
-                        &self.boxes,
-                        &self.active_discretionaries,
-                        &self.active_math_choices,
-                        &self.active_math_left_boundaries,
-                        &self.active_math_shifts,
-                    ));
-                }
-                let reassigning_glue = Self::local_glue_pointer_reassigned(
-                    context,
-                    &*operation,
-                    &self.skip_pointer_sources,
-                    &self.muskip_pointer_sources,
-                );
-                let redundant_glue = Self::etex_redundant_local_glue_assignment(
-                    context,
-                    &*operation,
-                    &self.skip_pointer_sources,
-                    &self.muskip_pointer_sources,
-                );
-                match &mut *operation {
-                    ColdOperation::Skip {
-                        redundant,
-                        reassigning,
-                        ..
-                    }
-                    | ColdOperation::Muskip {
-                        redundant,
-                        reassigning,
-                        ..
-                    } => {
-                        *redundant = redundant_glue;
-                        *reassigning = reassigning_glue;
-                    }
-                    _ => {}
-                }
-                let effect = applied_effect_observation(&*operation, context);
-                let result = apply_cold_operation(
-                    operation,
-                    context,
-                    &mut self.modes,
-                    &mut self.next_alignment_identity,
-                    &mut self.active_alignment,
-                    &mut command,
-                    &mut self.boxes,
-                    &self.active_discretionaries,
-                    &self.active_math_choices,
-                    &mut self.active_math_fields,
-                    &self.active_math_left_boundaries,
-                    &self.active_math_shifts,
-                    &mut self.prepared_dvi_pages,
-                    font_resource.as_ref(),
-                );
-                if result.is_ok() {
-                    command.publish_named_token_list_pushes(context);
-                }
-                let checked_save_stack = Self::save_stack_words(
-                    context,
-                    &self.boxes,
-                    command.state,
-                    command.state.profile(),
-                );
-                self.max_save_stack = self.max_save_stack.max(checked_save_stack);
-                let post_apply_facts =
-                    PostApplyFacts::capture(parking, self.modes.current_mode(), context);
-                (result, post_apply_facts, redundant_glue, effect)
-            }
-        };
-        if result.is_ok()
-            && let Some(completion) = command.pending_show_completion.take()
-        {
-            // TeX82 §§1293/1298 completes a long `\show` only after
-            // `end_diagnostic` has restored the selector and made the whole
-            // dump visible. The dump is an operation-local detached program,
-            // whereas `error` still owns the live World dialogue, so release
-            // command admission, atomically publish the dump, and only then
-            // enter the synchronous `! OK.` completion. This also preserves
-            // the dump when ErrorStop exits from the dialogue.
-            stores
-                .world_mut()
-                .publish_diagnostic_effects_preserving(command.diagnostic_effects);
-            let completion_result = {
-                let context = &mut *stores;
-                crate::diagnostics::complete_show(
-                    context,
-                    command.diagnostic_effects,
-                    completion.long,
-                    Some(completion.context),
-                )
-            };
-            if let Err(error) = completion_result {
-                result = Err(error);
-            }
-        }
-        if result.is_ok()
-            && let Some(context) = command.pending_outer_page_build_context.take()
-        {
-            // TeX82 §1099 runs `build_page` after §1100 has closed the
-            // insertion group. Group-command and restoration traces are
-            // detached, while §993/§1009 recovery still uses the live error
-            // dialogue. Publish the completed group-close program at this
-            // outer admission boundary before page building can report.
-            stores
-                .world_mut()
-                .publish_diagnostic_effects_preserving(command.diagnostic_effects);
-            crate::vertical::build_page_if_outer_vertical_with_error_context(
-                &self.modes,
-                stores,
-                command.diagnostic_effects,
-                &context,
-            )?;
-            post_apply_facts.page_output = PendingPageOutputFacts::capture(&stores);
-        }
         if result.is_ok() {
-            if let Some(shipout) = command.prepared_shipout.take() {
-                // TeX82 §§367/1006 print the delivered command and page
-                // cost before §638 opens the shipout marker. Both reports
-                // are detached while their respective admitted scanners run,
-                // so move their complete ordered program into World before
-                // the outer shipout transaction can materialize `[`. Any
-                // diagnostics produced by deferred whatsit replay join that
-                // transaction separately at its own pre-commit boundary.
-                stores
-                    .world_mut()
-                    .publish_diagnostic_effects_preserving(command.diagnostic_effects);
-                let staged = shipout_replay_box(shipout, stores, &mut command, &self.modes);
-                if let Some(receipt) = staged?.and_then(|publication| publication.dvi) {
-                    push_prepared_dvi_page(&mut self.prepared_dvi_pages, receipt);
-                }
-            }
-        } else {
-            command.immediate_prints.clear();
-            let _ = command.prepared_shipout.take();
+            self.publish_named_token_list_pushes(stores, diagnostic_effects);
         }
-        let _completed_output_routine =
-            output_routine_was_active && !self.boxes.output_routine_active;
-        operation_resource_provider = command.resource_provider.take();
-        drop(command);
-        if result.is_ok() {
-            self.flush_immediate_prints(stores, diagnostic_effects);
-        }
-        if result.is_ok()
-            && !redundant_glue
-            && let Some((muskip, index, source_identity)) = glue_assignment
-            && let Some((index, physical, source_identity, pointer_sources)) = {
-                let context = &*stores;
-                if muskip {
-                    context.muskip(index).map(|physical| {
-                        (
-                            index,
-                            physical,
-                            source_identity,
-                            &mut self.muskip_pointer_sources,
-                        )
-                    })
-                } else {
-                    context.glue_register(index).ok().flatten().map(|physical| {
-                        (
-                            index,
-                            physical,
-                            source_identity,
-                            &mut self.skip_pointer_sources,
-                        )
-                    })
-                }
-            }
-        {
-            if pointer_sources.len() <= usize::from(index) {
-                pointer_sources.resize(usize::from(index) + 1, None);
-            }
-            pointer_sources[usize::from(index)] = Some((physical, source_identity));
-        }
+        let post_apply_facts =
+            PostApplyFacts::capture(parking, self.modes.current_mode(), stores);
         if result.is_ok() && self.initex && end.as_ref().is_some_and(|(dump, _)| *dump) {
-            let context = &*stores;
             let receipt = crate::job::FormatDumpReceipt::new(
                 self.capabilities.job_name().to_owned(),
-                context.int_param(IntParam::YEAR),
-                context.int_param(IntParam::MONTH),
-                context.int_param(IntParam::DAY),
+                stores.int_param(IntParam::YEAR),
+                stores.int_param(IntParam::MONTH),
+                stores.int_param(IntParam::DAY),
             );
-            // TeX82 §1328 builds and retains `format_ident` before §1309
-            // serializes the string pool. The host publication filename is
-            // made only for display and immediately flushed.
-            stores
-                .make_string_pool_string(&receipt.pool_string());
+            stores.make_string_pool_string(&receipt.pool_string());
             self.dumped_format = Some(receipt);
         }
         if let (Ok(ReplayStep::End), Some((dump, incomplete_conditions))) = (&result, end.as_ref())
         {
-            // TeX82 §1030 traces the delivered `\end` before §1335 starts
-            // final cleanup. The trace was rendered while command state was
-            // admitted, but its detached program must be replayed here,
-            // after that admission has ended and before cleanup writes its
-            // transcript notice directly to World.
             stores
                 .world_mut()
                 .publish_diagnostic_effects_preserving(diagnostic_effects);
@@ -6117,14 +5520,8 @@ impl MainControl {
                     extra_observations.push(CommandObservation::Alignment(resume));
                 }
             }
-            extra_observations.extend(
-                assignment_receipts
-                    .into_iter()
-                    .flatten()
-                    .map(CommandObservation::Mutation),
-            );
         }
-        let result = self.finish_applied_step(
+        self.finish_applied_step(
             result,
             output_start,
             StepSettlement {
@@ -6132,16 +5529,12 @@ impl MainControl {
                 pending_page_output: post_apply_facts.page_output,
                 fires_afterassignment,
                 settled_in_admission: false,
-                command_effect: effect,
-                effect_after_stream_effects: end.is_some(),
+                emit_termination_effect: end.is_some(),
                 extra_observations,
-                only_observe_if_output_batch: false,
             },
             stores,
             diagnostic_effects,
-        );
-        *resource_provider = operation_resource_provider;
-        result
+        )
     }
 
     /// Scans TeX's initial terminal filename through the canonical command
@@ -6405,23 +5798,6 @@ fn append_math_char(
 /// bound `\mathchar` and `\mathaccent` to fifteen bits, and §437's
 /// `scan_twenty_seven_bit_int` bounds `\delimiter`'s `cur_val div @'10000`
 /// to the same range, so those callers append unconditionally.
-fn set_math_char(
-    ch: char,
-    origin: tex_state::token::OriginId,
-    stores: &mut Universe,
-    modes: &mut ModeNest,
-    command: &mut CommandMachine<'_, '_>,
-) -> Result<(), ExecError> {
-    let code = stores.mathcode(ch);
-    if code >= 0x8000 {
-        let mut processor = command.processor(stores);
-        let treated = processor.treat_as_active_character(ch, origin);
-        treated.map_err(command_error)?;
-        return Ok(());
-    }
-    append_math_char(modes.current_list_mutation(), stores, code, origin)
-}
-
 fn noad_kind_for_text(kind: MathTextFieldKind) -> NoadKind {
     match kind {
         MathTextFieldKind::Ord => NoadKind::Normal(NoadClass::Ord),

@@ -113,21 +113,14 @@ pub(in crate::main_control) fn commit_scalar_assignment(
     Some(receipt)
 }
 
+impl MainControl {
 #[allow(clippy::too_many_arguments)] // applies the complete canonical replay state atomically
-pub(in crate::main_control) fn apply(
+pub(in crate::main_control) fn apply_cold_operation(
+    &mut self,
     scanned: &mut ColdOperation,
     stores: &mut tex_state::Universe,
-    modes: &mut ModeNest,
-    next_alignment_identity: &mut u64,
-    active_alignment: &mut Option<ActiveReplayAlignment>,
-    command: &mut CommandMachine<'_, '_>,
-    boxes: &mut ReplayBoxes,
-    active_discretionaries: &[ActiveDiscretionary],
-    active_math_choices: &[usize],
-    active_math_fields: &mut Vec<ActiveMathFieldTarget>,
-    active_math_left_boundaries: &[bool],
-    active_math_shifts: &[MathShiftContext],
-    prepared_dvi_pages: &mut PreparedDviPages,
+    diagnostic_effects: &mut DiagnosticEffects,
+    resource_provider: &mut Option<&mut dyn ResourceProvider>,
     font_resource: Option<&FontResource>,
 ) -> Result<ReplayStep, ExecError> {
     match scanned {
@@ -139,15 +132,15 @@ pub(in crate::main_control) fn apply(
             global,
         } => {
             crate::box_runtime::flush_pending_hchars_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
-            let observed_definition = command.observes_mutations().then_some(*definition);
+            let observed_definition = self.observes_mutations().then_some(*definition);
             assignment_tracing::trace_meaning_write(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 Token::Cs(*target),
                 true,
                 *global,
@@ -167,7 +160,7 @@ pub(in crate::main_control) fn apply(
             if let Some(definition) = observed_definition {
                 let stored = stores.definition(definition);
                 if flags.contains(MeaningFlags::PROTECTED) {
-                    command.retain_hot_observation(CommandObservation::TokenList(
+                    self.retain_hot_observation(CommandObservation::TokenList(
                         TokenListRecord {
                             transition: "complete",
                             purpose: "protected_macro",
@@ -190,7 +183,7 @@ pub(in crate::main_control) fn apply(
                     )),
                     global: *global,
                 };
-                command.retain_assignment_receipt(
+                self.retain_assignment_receipt(
                     crate::assignments::committer::MutationReceipt::observed(record),
                 );
             }
@@ -202,10 +195,10 @@ pub(in crate::main_control) fn apply(
             global,
         } => {
             crate::box_runtime::flush_pending_hchars_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
             let mut meaning = *meaning;
             if *global
@@ -228,7 +221,7 @@ pub(in crate::main_control) fn apply(
             let committed = !redundant;
             assignment_tracing::trace_meaning_write(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 Token::Cs(*target),
                 committed,
                 *global,
@@ -240,14 +233,14 @@ pub(in crate::main_control) fn apply(
                     }
                 },
             );
-            if committed && command.observes_mutations() {
+            if committed && self.observes_mutations() {
                 let record = MutationRecord {
                     target: MutationTarget::Meaning,
                     key: ObservationValue::Name(stores.resolve(*target).to_owned()),
                     value: meaning_mutation_value(meaning, stores),
                     global: *global,
                 };
-                command.retain_assignment_receipt(
+                self.retain_assignment_receipt(
                     crate::assignments::committer::MutationReceipt::observed(record),
                 );
             }
@@ -255,26 +248,26 @@ pub(in crate::main_control) fn apply(
         }
         ColdOperation::EnterGroup(kind) => {
             crate::box_runtime::flush_pending_hchars_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
-            enter_group(stores, command.state, command.diagnostic_effects, *kind);
+            enter_group(stores, &mut self.command, diagnostic_effects, *kind);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::LeaveGroup { kind, context } => {
             crate::box_runtime::flush_pending_hchars_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
-            warn_cross_file_group_close(stores, command);
+            self.warn_cross_file_group_close(stores, diagnostic_effects);
             let aftergroup =
-                leave_group_payloads(stores, command.state, command.diagnostic_effects, *kind)
+                leave_group_payloads(stores, &mut self.command, diagnostic_effects, *kind)
                     .map_err(|_| ExecError::MissingToken { context })?;
-            schedule_aftergroup(command, stores, aftergroup)?;
+            self.schedule_aftergroup_tokens(stores, diagnostic_effects, aftergroup)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::AlignmentTemplateEntered => {
@@ -284,7 +277,7 @@ pub(in crate::main_control) fn apply(
             // body can therefore ligate or kern with the v-template prefix.
             // The run ends at §1131's `endv` below, before `fin_col` advances
             // across a tab or span delimiter.
-            let _active = active_alignment.as_mut().ok_or(ExecError::MissingToken {
+            let _active = self.active_alignment.as_mut().ok_or(ExecError::MissingToken {
                 context: "active replay alignment",
             })?;
             Ok(ReplayStep::Continue)
@@ -295,22 +288,22 @@ pub(in crate::main_control) fn apply(
             // it is still a word boundary: `?\\relax\\char96` must not form
             // the `?`` ligature across the relax.
             crate::box_runtime::flush_pending_hchars_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::TextDirection { direction, enabled } => {
             if *enabled {
                 crate::box_runtime::flush_pending_hchars_with_fuel(
-                    modes,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
-                    command.fuel,
+                    diagnostic_effects,
+                    self.fuel.fuel_mut(),
                 )?;
-                modes
+                self.modes
                     .current_list_mutation()
                     .construct(stores, |destination| {
                         destination.direction(*direction);
@@ -327,10 +320,10 @@ pub(in crate::main_control) fn apply(
                 // etex.ch's `eTeX_enabled`: one report for every optional
                 // feature, so the help names the disabled feature generally
                 // rather than the primitive the message already named.
-                let context = command.state.output_open_context(stores);
+                let context = self.command.output_open_context(stores);
                 report_escaped_error(
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     "Improper ",
                     name,
                     "",
@@ -341,7 +334,7 @@ pub(in crate::main_control) fn apply(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::AlignPeekRestart { alignment } => {
-            let active = active_alignment
+            let active = self.active_alignment
                 .as_mut()
                 .filter(|active| active.identity == *alignment)
                 .ok_or(ExecError::MissingToken {
@@ -355,10 +348,10 @@ pub(in crate::main_control) fn apply(
             // TeX82 §1047's `insert_dollar_sign` diagnostic; the matching
             // input recovery (backing up the offending command behind an
             // inserted `$`) already ran in `recover_missing_math_shift`.
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::error_report::report_error(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 "Missing $ inserted",
                 &[
                     "I've inserted a begin-math/end-math symbol since I think",
@@ -373,10 +366,10 @@ pub(in crate::main_control) fn apply(
             // backed up the brace and frozen `\cr` has been inserted. The
             // open context therefore labels the repair `<inserted text>` and
             // leaves the original brace below it as `<to be read again>`.
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::error_report::report_error(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 "Missing \\cr inserted",
                 &["I'm guessing that you meant to end an alignment here."],
                 context,
@@ -385,16 +378,32 @@ pub(in crate::main_control) fn apply(
         }
         // These are intercepted by `MainControl::apply_operation`, where
         // the owning opaque episode and mutable replay driver are available.
-        ColdOperation::ReplayCompleted(_)
-        | ColdOperation::Math(_)
-        | ColdOperation::DisplayAlignmentRecovery
-        | ColdOperation::MathDelimiter(_) => Ok(ReplayStep::Continue),
+        ColdOperation::ReplayCompleted(episode) => {
+            self.completed_replay_episode = Some(*episode);
+            Ok(ReplayStep::Continue)
+        }
+        ColdOperation::Math(request) => {
+            let request = *request;
+            if matches!(request, MathRequest::Choice) {
+                self.with_transient_command_snapshot(stores, |this, stores| {
+                    this.apply_math_request(request, stores, diagnostic_effects, resource_provider)
+                })
+            } else {
+                self.apply_math_request(request, stores, diagnostic_effects, resource_provider)
+            }
+        }
+        ColdOperation::DisplayAlignmentRecovery => {
+            self.recover_display_alignment_closer(stores, diagnostic_effects, resource_provider)
+        }
+        ColdOperation::MathDelimiter(boundary) => {
+            self.apply_math_delimiter(*boundary, stores, diagnostic_effects)
+        }
         ColdOperation::MathFamily {
             family,
             font,
             global,
         } => {
-            AssignmentCommitter::new(stores, command.diagnostic_effects).try_unscoped(
+            AssignmentCommitter::new(stores, diagnostic_effects).try_unscoped(
                 None,
                 |stores| {
                     assign_math_family_font(
@@ -438,7 +447,7 @@ pub(in crate::main_control) fn apply(
             // discard lists, so the host-side format encoder still rejects
             // genuine page material instead of mistaking `last_penalty` or
             // `last_node_type` for it.
-            if *dump && command.initex && crate::page_output::job_is_all_over(stores) {
+            if *dump && self.initex && crate::page_output::job_is_all_over(stores) {
                 stores.start_new_page();
             }
             // TeX82 §1378 closes every still-open numbered output file after
@@ -468,12 +477,12 @@ pub(in crate::main_control) fn apply(
         | ColdOperation::GlueParam { .. }) => {
             let receipt = commit_scalar_assignment(
                 operation,
-                command.state.profile(),
+                self.command.profile(),
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
             )
             .expect("scalar assignment arms commit through the scalar committer");
-            command.retain_assignment_receipt(receipt);
+            self.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::BoxDimensionAssignment {
@@ -487,7 +496,7 @@ pub(in crate::main_control) fn apply(
             // directly rather than through the save stack, so the assignment
             // prefix does not change which binding level is affected.
             let _ = global;
-            AssignmentCommitter::new(stores, command.diagnostic_effects).unscoped(None, |stores| {
+            AssignmentCommitter::new(stores, diagnostic_effects).unscoped(None, |stores| {
                 assign_box_dimension(stores, *index, *dimension, *value)
             });
             Ok(ReplayStep::Continue)
@@ -495,39 +504,39 @@ pub(in crate::main_control) fn apply(
         ColdOperation::Skip {
             index,
             value,
+            source_identity,
+            source_register,
             global,
-            redundant,
-            reassigning,
-            ..
         } => {
-            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects).skip(
+            self.assign_glue_register(
+                false,
                 *index,
                 *value,
+                *source_identity,
+                *source_register,
                 *global,
-                false,
-                *redundant,
-                *reassigning,
+                stores,
+                diagnostic_effects,
             );
-            command.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::Muskip {
             index,
             value,
+            source_identity,
+            source_register,
             global,
-            redundant,
-            reassigning,
-            ..
         } => {
-            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects).skip(
+            self.assign_glue_register(
+                true,
                 *index,
                 *value,
+                *source_identity,
+                *source_register,
                 *global,
-                true,
-                *redundant,
-                *reassigning,
+                stores,
+                diagnostic_effects,
             );
-            command.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::HorizontalSkip {
@@ -535,24 +544,24 @@ pub(in crate::main_control) fn apply(
             shared_zero_glue,
         } => {
             if matches!(
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Mode::Vertical | Mode::InternalVertical
             ) {
                 start_paragraph(
-                    command.state,
-                    modes,
+                    &mut self.command,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     true,
                 )?;
             }
             crate::box_runtime::flush_pending_hchars_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
-            modes.current_list_mutation().push(
+            self.modes.current_list_mutation().push(
                 stores,
                 Node::Glue {
                     spec: *value,
@@ -578,13 +587,13 @@ pub(in crate::main_control) fn apply(
             // so it still uses the shared contribution splice (contrast
             // `\penalty`, §1103, which also calls `build_page` there).
             crate::box_runtime::flush_pending_hchars_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
             crate::vertical::append_vertical_contribution(
-                modes,
+                &mut self.modes,
                 stores,
                 Node::Kern {
                     amount: *amount,
@@ -601,22 +610,22 @@ pub(in crate::main_control) fn apply(
             // `is_outer_vertical` gate and (unlike `\vskip`'s `append_glue`,
             // §1057) always followed by a page-builder call in that case.
             crate::box_runtime::flush_pending_hchars_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
-            crate::vertical::append_vertical_contribution(modes, stores, Node::Penalty(*amount));
+            crate::vertical::append_vertical_contribution(&mut self.modes, stores, Node::Penalty(*amount));
             crate::vertical::build_page_if_outer_vertical(
-                modes,
+                &self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.state,
+                diagnostic_effects,
+                &mut self.command,
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::DeleteLast { primitive, context } => {
-            let state = &*command.state;
+            let state = &self.command;
             crate::box_runtime::execute_delete_last(
                 *primitive,
                 |stores| {
@@ -624,10 +633,10 @@ pub(in crate::main_control) fn apply(
                         .render_diagnostic_context(*context, stores)
                         .map_err(|_| ExecError::Command(tex_command::CommandError::StaleDelivery))
                 },
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
             Ok(ReplayStep::Continue)
         }
@@ -649,7 +658,7 @@ pub(in crate::main_control) fn apply(
             // alfh.9`): the terminal's stale column then forces an extra,
             // unwanted newline into the log too, the first time anything
             // prints through the restored `term_and_log` selector.
-            AssignmentCommitter::new(stores, command.diagnostic_effects).unscoped(None, |stores| {
+            AssignmentCommitter::new(stores, diagnostic_effects).unscoped(None, |stores| {
                 stores.printer().print_ln();
                 stores.set_interaction_mode(mode);
             });
@@ -662,10 +671,10 @@ pub(in crate::main_control) fn apply(
                 2 => tex_state::InteractionMode::Scroll,
                 3 => tex_state::InteractionMode::ErrorStop,
                 value => {
-                    let context = render_diagnostic_coordinate(command, stores, *context)?;
+                    let context = render_diagnostic_context(&self.command, stores, *context)?;
                     crate::diagnostics::report_bad_interaction_mode_with_context(
                         stores,
-                        command.diagnostic_effects,
+                        diagnostic_effects,
                         *value,
                         context,
                     )?;
@@ -673,20 +682,20 @@ pub(in crate::main_control) fn apply(
                 }
             };
             // See the sibling `SetInteractionMode` arm's comment.
-            AssignmentCommitter::new(stores, command.diagnostic_effects).unscoped(None, |stores| {
+            AssignmentCommitter::new(stores, diagnostic_effects).unscoped(None, |stores| {
                 stores.printer().print_ln();
                 stores.set_interaction_mode(mode);
             });
             Ok(ReplayStep::Continue)
         }
         ColdOperation::ItalicCorrection => {
-            match modes.current_mode() {
+            match self.modes.current_mode() {
                 Mode::Horizontal | Mode::RestrictedHorizontal => {
                     crate::box_runtime::append_italic_correction_with_fuel(
-                        modes,
+                        &mut self.modes,
                         stores,
-                        command.diagnostic_effects,
-                        command.fuel,
+                        diagnostic_effects,
+                        self.fuel.fuel_mut(),
                     )?;
                 }
                 Mode::Math | Mode::DisplayMath => {
@@ -695,7 +704,7 @@ pub(in crate::main_control) fn apply(
                     // overridden here (unlike hmode's italic-correction kern,
                     // or an explicit `\kern`), so it must not become a legal
                     // kern-then-glue line-break point.
-                    modes.current_list_mutation().push(
+                    self.modes.current_list_mutation().push(
                         stores,
                         Node::Kern {
                             amount: Scaled::from_raw(0),
@@ -710,33 +719,33 @@ pub(in crate::main_control) fn apply(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::IllegalItalicCorrection { token } => {
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::report_illegal_case_with_context(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *token,
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Some(context),
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::IllegalMacroParameter { token } => {
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::report_illegal_case_with_context(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *token,
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Some(context),
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::ExtraEndCsName => {
             // TeX82 §1135's `cs_error`.
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             report_escaped_error(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 "Extra ",
                 "endcsname",
                 "",
@@ -748,17 +757,17 @@ pub(in crate::main_control) fn apply(
         ColdOperation::NoBoundary { suppress_right } => {
             if *suppress_right {
                 crate::box_runtime::flush_pending_hchars_without_right_boundary(
-                    modes,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
-                    command.fuel,
+                    diagnostic_effects,
+                    self.fuel.fuel_mut(),
                 )?;
             }
             Ok(ReplayStep::Continue)
         }
         ColdOperation::NonScript => {
             // TeX82 §1171: a zero glue with the `cond_math_glue` subtype.
-            modes.current_list_mutation().push(
+            self.modes.current_list_mutation().push(
                 stores,
                 Node::Glue {
                     origin: tex_state::node::GlueSpecOrigin::SharedZero,
@@ -780,50 +789,50 @@ pub(in crate::main_control) fn apply(
                     value: *value,
                 },
             )?;
-            if matches!(modes.current_mode(), Mode::Math | Mode::DisplayMath) {
+            if matches!(self.modes.current_mode(), Mode::Math | Mode::DisplayMath) {
                 // TeX82 `main_control`'s `mmode+char_num` (§1154) scans the
                 // character number and then calls `set_math_char` (§1155)
                 // with its `math_code`, exactly like the sibling
                 // `mmode+letter`/`mmode+other_char`/`mmode+char_given` cases:
                 // it appends a math-char noad and never begins or continues
                 // a horizontal list from math mode.
-                set_math_char(ch, *origin, stores, modes, command)?;
+                self.set_math_char(ch, *origin, stores, diagnostic_effects)?;
                 return Ok(ReplayStep::Continue);
             }
             if matches!(
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Mode::Vertical | Mode::InternalVertical
             ) {
                 start_paragraph(
-                    command.state,
-                    modes,
+                    &mut self.command,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     true,
                 )?;
             }
-            modes
+            self.modes
                 .current_list_mutation()
                 .set_no_boundary(*suppress_left_boundary);
             crate::box_runtime::append_character_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 ch,
                 *origin,
-                command.state.profile() == CommandProfile::ETEX26,
-                command.fuel,
+                self.command.profile() == CommandProfile::ETEX26,
+                self.fuel.fuel_mut(),
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::ControlSpace => {
-            match modes.current_mode() {
+            match self.modes.current_mode() {
                 Mode::Math | Mode::DisplayMath => {
                     // TeX82 §1030's `mmode+ex_space: goto append_normal_space`
                     // (§1041) appends real interword glue in math mode, unlike
                     // an ordinary `mmode+spacer`, which §1045 makes a no-op.
                     let spec = crate::box_runtime::control_space_glue_spec(stores);
-                    modes.current_list_mutation().push(
+                    self.modes.current_list_mutation().push(
                         stores,
                         Node::Glue {
                             origin: tex_state::node::GlueSpecOrigin::Owned,
@@ -835,25 +844,25 @@ pub(in crate::main_control) fn apply(
                 }
                 Mode::Vertical | Mode::InternalVertical => {
                     start_paragraph(
-                        command.state,
-                        modes,
+                        &mut self.command,
+                        &mut self.modes,
                         stores,
-                        command.diagnostic_effects,
+                        diagnostic_effects,
                         true,
                     )?;
                     crate::box_runtime::append_control_space_with_fuel(
-                        modes,
+                        &mut self.modes,
                         stores,
-                        command.diagnostic_effects,
-                        command.fuel,
+                        diagnostic_effects,
+                        self.fuel.fuel_mut(),
                     )?;
                 }
                 _ => {
                     crate::box_runtime::append_control_space_with_fuel(
-                        modes,
+                        &mut self.modes,
                         stores,
-                        command.diagnostic_effects,
-                        command.fuel,
+                        diagnostic_effects,
+                        self.fuel.fuel_mut(),
                     )?;
                 }
             }
@@ -861,28 +870,28 @@ pub(in crate::main_control) fn apply(
         }
         ColdOperation::PrevDepth { value } => {
             debug_assert!(matches!(
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Mode::Vertical | Mode::InternalVertical
             ));
-            AssignmentCommitter::new(stores, command.diagnostic_effects).unscoped(None, |_| {
-                modes.current_list_mutation().set_prev_depth(*value)
+            AssignmentCommitter::new(stores, diagnostic_effects).unscoped(None, |_| {
+                self.modes.current_list_mutation().set_prev_depth(*value)
             });
             Ok(ReplayStep::Continue)
         }
         ColdOperation::IllegalPrevDepth { token } => {
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::report_illegal_case_with_context(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *token,
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Some(context),
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::SpaceFactor { value } => {
             debug_assert!(matches!(
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Mode::Horizontal | Mode::RestrictedHorizontal
             ));
             // TeX82 §1243's `alter_aux`: `if (cur_val<=0)or(cur_val>32767)
@@ -890,31 +899,31 @@ pub(in crate::main_control) fn apply(
             // out-of-range value is diagnosed and left unchanged rather than
             // clamped.
             if (1..=32767).contains(value) {
-                AssignmentCommitter::new(stores, command.diagnostic_effects).unscoped(None, |_| {
-                    modes.current_list_mutation().set_space_factor(*value);
+                AssignmentCommitter::new(stores, diagnostic_effects).unscoped(None, |_| {
+                    self.modes.current_list_mutation().set_space_factor(*value);
                 });
             } else {
                 // §91's `int_error` appends ` (value)` to the message before
                 // §82 completes the report, so the value is not part of the
                 // `print_err` text.
-                let context = command.state.output_open_context(stores);
+                let context = self.command.output_open_context(stores);
                 let mut report = stores.print_err("Bad space factor");
                 report
                     .help(&["I allow only values in the range 1..32767 here."])
                     .context(context);
                 report
                     .int_error(*value)
-                    .defer_recovery(command.diagnostic_effects)?;
+                    .defer_recovery(diagnostic_effects)?;
             }
             Ok(ReplayStep::Continue)
         }
         ColdOperation::IllegalSpaceFactor { token } => {
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::report_illegal_case_with_context(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *token,
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Some(context),
             )?;
             Ok(ReplayStep::Continue)
@@ -925,7 +934,7 @@ pub(in crate::main_control) fn apply(
             // rather than checking the current mode), unlike `\spacefactor`/
             // `\prevdepth`'s §1243 `report_illegal_case`.
             if *value < 0 {
-                let context = command.state.output_open_context(stores);
+                let context = self.command.output_open_context(stores);
                 let mut report = stores.print_err("Bad ");
                 report
                     .print_esc("prevgraf")
@@ -933,10 +942,10 @@ pub(in crate::main_control) fn apply(
                     .context(context);
                 report
                     .int_error(*value)
-                    .defer_recovery(command.diagnostic_effects)?;
+                    .defer_recovery(diagnostic_effects)?;
             } else {
-                AssignmentCommitter::new(stores, command.diagnostic_effects).unscoped(None, |_| {
-                    modes.set_enclosing_vertical_prev_graf(*value);
+                AssignmentCommitter::new(stores, diagnostic_effects).unscoped(None, |_| {
+                    self.modes.set_enclosing_vertical_prev_graf(*value);
                 });
             }
             Ok(ReplayStep::Continue)
@@ -946,7 +955,7 @@ pub(in crate::main_control) fn apply(
             // `page_so_far[c]:=cur_val` store with no mode check, no
             // diagnostic, and no save-stack entry (§1242: "these definitions
             // are always global"). The page builder reads the same slots.
-            AssignmentCommitter::new(stores, command.diagnostic_effects)
+            AssignmentCommitter::new(stores, diagnostic_effects)
                 .unscoped(None, |stores| stores.set_page_dimension(*dimension, *value));
             Ok(ReplayStep::Continue)
         }
@@ -956,30 +965,30 @@ pub(in crate::main_control) fn apply(
             // §1024's output-routine loop guard compares against
             // `\maxdeadcycles`, so a wrong value here is only visible once a
             // page ships.
-            AssignmentCommitter::new(stores, command.diagnostic_effects)
+            AssignmentCommitter::new(stores, diagnostic_effects)
                 .unscoped(None, |stores| stores.set_page_integer(*integer, *value));
             Ok(ReplayStep::Continue)
         }
         ColdOperation::FixedHorizontalGlue { primitive } => {
             if matches!(
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Mode::Vertical | Mode::InternalVertical
             ) {
                 start_paragraph(
-                    command.state,
-                    modes,
+                    &mut self.command,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     true,
                 )?;
             }
             crate::box_runtime::flush_pending_hchars_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
-            modes.current_list_mutation().push(
+            self.modes.current_list_mutation().push(
                 stores,
                 Node::Glue {
                     origin: tex_state::node::GlueSpecOrigin::Owned,
@@ -1003,9 +1012,9 @@ pub(in crate::main_control) fn apply(
             // a mistake"), unlike `append_penalty` (§1103); no page build
             // follows here.
             crate::box_runtime::append_node_to_current_list(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 Node::Glue {
                     spec: *value,
                     kind: GlueKind::Normal,
@@ -1016,7 +1025,7 @@ pub(in crate::main_control) fn apply(
                     },
                     leader: None,
                 },
-                command.fuel,
+                self.fuel.fuel_mut(),
             )?;
             Ok(ReplayStep::Continue)
         }
@@ -1025,16 +1034,16 @@ pub(in crate::main_control) fn apply(
             // `append_glue`, no paragraph start, no page build.
             let spec = crate::box_runtime::fixed_infinite_glue(*primitive);
             crate::box_runtime::append_node_to_current_list(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 Node::Glue {
                     origin: tex_state::node::GlueSpecOrigin::Owned,
                     spec,
                     kind: GlueKind::Normal,
                     leader: None,
                 },
-                command.fuel,
+                self.fuel.fuel_mut(),
             )?;
             Ok(ReplayStep::Continue)
         }
@@ -1047,23 +1056,23 @@ pub(in crate::main_control) fn apply(
             // paragraph -- so an `\indent` inside a paragraph already under
             // way must not replay `\everypar` a second time.
             if matches!(
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Mode::Vertical | Mode::InternalVertical
             ) {
                 start_paragraph(
-                    command.state,
-                    modes,
+                    &mut self.command,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     *indent,
                 )?;
             } else {
                 crate::box_runtime::indent_in_hmode(
-                    modes,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     *indent,
-                    command.fuel,
+                    self.fuel.fuel_mut(),
                 )?;
             }
             Ok(ReplayStep::Continue)
@@ -1081,7 +1090,7 @@ pub(in crate::main_control) fn apply(
             // straight through and silently ignored a nonzero
             // `\globaldefs`; it was missed by both earlier sweeps because
             // `set_shape` belongs to neither definition family.
-            AssignmentCommitter::new(stores, command.diagnostic_effects).unscoped(None, |stores| {
+            AssignmentCommitter::new(stores, diagnostic_effects).unscoped(None, |stores| {
                 stores
                     .assign_paragraph_shape(lines, assignment_scope(*global))
                     .expect("paragraph shape fits admitted durable storage")
@@ -1110,7 +1119,7 @@ pub(in crate::main_control) fn apply(
                 value: ObservationValue::Tokens(Vec::new()),
                 global: *global,
             };
-            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
+            let receipt = AssignmentCommitter::new(stores, diagnostic_effects)
                 .unscoped_with_effects(Some(record), |stores, diagnostic_effects| {
                     let old = stores.penalty_array(*kind);
                     stores
@@ -1125,7 +1134,7 @@ pub(in crate::main_control) fn apply(
                         values,
                     );
                 });
-            command.retain_assignment_receipt(receipt);
+            self.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::Toks {
@@ -1155,9 +1164,9 @@ pub(in crate::main_control) fn apply(
                     })
                     .unwrap_or_default(),
             );
-            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
+            let receipt = AssignmentCommitter::new(stores, diagnostic_effects)
                 .toks(*index, durable, observed, *global);
-            command.retain_assignment_receipt(receipt);
+            self.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::TokParam {
@@ -1188,13 +1197,13 @@ pub(in crate::main_control) fn apply(
                     .unwrap_or_default(),
             );
             let key = parameter_mutation_key_for_dialect(
-                command.state.profile().dialect(),
+                self.command.profile().dialect(),
                 ParameterClass::Token,
                 *index,
             );
-            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
+            let receipt = AssignmentCommitter::new(stores, diagnostic_effects)
                 .token_parameter(*index, durable, observed, key, *global);
-            command.retain_assignment_receipt(receipt);
+            self.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::PdfFontCode {
@@ -1209,11 +1218,11 @@ pub(in crate::main_control) fn apply(
                 value: ObservationValue::Integer(i64::from(*value)),
                 global: true,
             };
-            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
+            let receipt = AssignmentCommitter::new(stores, diagnostic_effects)
                 .unscoped(Some(record), |stores| {
                     stores.set_pdf_font_code(*table, *font, *character, *value)
                 });
-            command.retain_assignment_receipt(receipt);
+            self.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::PdfNoLigatures { font } => {
@@ -1223,11 +1232,11 @@ pub(in crate::main_control) fn apply(
                 value: ObservationValue::Name(font.raw().to_string()),
                 global: true,
             };
-            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
+            let receipt = AssignmentCommitter::new(stores, diagnostic_effects)
                 .unscoped(Some(record), |stores| {
                     stores.disable_pdf_font_ligatures(*font)
                 });
-            command.retain_assignment_receipt(receipt);
+            self.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::CodeTable {
@@ -1237,17 +1246,17 @@ pub(in crate::main_control) fn apply(
             global,
         } => {
             crate::box_runtime::flush_pending_hchars_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
             // TeX82 §§1230--1234's `def_code` reports an invalid table
             // value after scanning it, substitutes zero, and commits the
             // assignment. In particular, this is not an operation failure:
             // rolling the command snapshot back would reread the operand and
             // lose ownership of the following input.
-            let value = recover_code_table_value(*primitive, *value, stores, command)?;
+            let value = recover_code_table_value(*primitive, *value, stores, &self.command, diagnostic_effects)?;
             match primitive {
                 UnexpandablePrimitive::CatCode => {
                     let catcode = match value {
@@ -1275,7 +1284,7 @@ pub(in crate::main_control) fn apply(
                         }
                     };
                     let old = stores.catcode(*character);
-                    let committed = AssignmentCommitter::new(stores, command.diagnostic_effects)
+                    let committed = AssignmentCommitter::new(stores, diagnostic_effects)
                         .direct_scoped_word(
                             old,
                             catcode,
@@ -1302,7 +1311,7 @@ pub(in crate::main_control) fn apply(
                                 )
                             },
                         );
-                    if committed && command.observes_mutations() {
+                    if committed && self.observes_mutations() {
                         let record = MutationRecord {
                             target: MutationTarget::Catcode,
                             key: ObservationValue::Character(u32::from(*character)),
@@ -1315,7 +1324,7 @@ pub(in crate::main_control) fn apply(
                             ),
                             global: *global,
                         };
-                        command.retain_assignment_receipt(
+                        self.retain_assignment_receipt(
                             crate::assignments::committer::MutationReceipt::observed(record),
                         );
                     }
@@ -1327,7 +1336,7 @@ pub(in crate::main_control) fn apply(
                     })? as LcCode;
                     let old = stores.lccode(*character);
                     let record = code_table_mutation("lccode", *character, value as i64, *global);
-                    let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
+                    let receipt = AssignmentCommitter::new(stores, diagnostic_effects)
                         .scoped_word(
                             old,
                             value,
@@ -1355,13 +1364,13 @@ pub(in crate::main_control) fn apply(
                                 )
                             },
                         );
-                    command.retain_assignment_receipt(receipt);
+                    self.retain_assignment_receipt(receipt);
                 }
                 UnexpandablePrimitive::UcCode => {
                     let value = checked_character_code(value, "\\uccode")? as UcCode;
                     let old = stores.uccode(*character);
                     let record = code_table_mutation("uccode", *character, value as i64, *global);
-                    let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
+                    let receipt = AssignmentCommitter::new(stores, diagnostic_effects)
                         .scoped_word(
                             old,
                             value,
@@ -1389,7 +1398,7 @@ pub(in crate::main_control) fn apply(
                                 )
                             },
                         );
-                    command.retain_assignment_receipt(receipt);
+                    self.retain_assignment_receipt(receipt);
                 }
                 UnexpandablePrimitive::SfCode => {
                     let value = u16::try_from(value)
@@ -1402,7 +1411,7 @@ pub(in crate::main_control) fn apply(
                     let old = stores.sfcode(*character);
                     let record =
                         code_table_mutation("sfcode", *character, i64::from(value), *global);
-                    let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
+                    let receipt = AssignmentCommitter::new(stores, diagnostic_effects)
                         .scoped_word(
                             old,
                             value,
@@ -1430,7 +1439,7 @@ pub(in crate::main_control) fn apply(
                                 )
                             },
                         );
-                    command.retain_assignment_receipt(receipt);
+                    self.retain_assignment_receipt(receipt);
                 }
                 UnexpandablePrimitive::MathCode => {
                     let value = u32::try_from(value)
@@ -1442,7 +1451,7 @@ pub(in crate::main_control) fn apply(
                         })? as MathCode;
                     let old = stores.mathcode(*character);
                     let record = code_table_mutation("mathcode", *character, value as i64, *global);
-                    let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
+                    let receipt = AssignmentCommitter::new(stores, diagnostic_effects)
                         .scoped_word(
                             old,
                             value,
@@ -1470,7 +1479,7 @@ pub(in crate::main_control) fn apply(
                                 )
                             },
                         );
-                    command.retain_assignment_receipt(receipt);
+                    self.retain_assignment_receipt(receipt);
                 }
                 UnexpandablePrimitive::DelCode => {
                     let value = (-1..=0xFF_FFFF)
@@ -1483,7 +1492,7 @@ pub(in crate::main_control) fn apply(
                     let old = stores.delcode(*character);
                     let record =
                         code_table_mutation("delcode", *character, i64::from(value), *global);
-                    let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
+                    let receipt = AssignmentCommitter::new(stores, diagnostic_effects)
                         .scoped_word(
                             old,
                             value,
@@ -1511,7 +1520,7 @@ pub(in crate::main_control) fn apply(
                                 )
                             },
                         );
-                    command.retain_assignment_receipt(receipt);
+                    self.retain_assignment_receipt(receipt);
                 }
                 _ => unreachable!("only code-table primitives are scanned"),
             }
@@ -1522,7 +1531,7 @@ pub(in crate::main_control) fn apply(
             _selector: _,
             global,
         } => {
-            AssignmentCommitter::new(stores, command.diagnostic_effects).unscoped(None, |stores| {
+            AssignmentCommitter::new(stores, diagnostic_effects).unscoped(None, |stores| {
                 stores
                     .assign_current_font(*font, assignment_scope(*global))
                     .expect("current font belongs to admitted state")
@@ -1535,13 +1544,13 @@ pub(in crate::main_control) fn apply(
             // the synthesized string `FONT<char>` rather than their bare
             // control-sequence text.
             let identifier = font_identifier_for_definition(stores, request.target);
-            let observe_font_definition = command.state.profile().capabilities().supports_etex();
+            let observe_font_definition = self.command.profile().capabilities().supports_etex();
             // TeX82 §1258/§1259 report an illegal `at`/`scaled` size and
             // continue with the replaced value; §1257 then loads the font
             // normally. The replacement is the scanner's, the report this
             // seam's.
             if let Some(recovery) = &request.size_recovery {
-                report_font_size_recovery(stores, command.diagnostic_effects, recovery)?;
+                report_font_size_recovery(stores, diagnostic_effects, recovery)?;
             }
             let bind_null_font =
                 |stores: &mut tex_state::Universe,
@@ -1580,7 +1589,7 @@ pub(in crate::main_control) fn apply(
                 let selector_kind = stores.control_sequence_kind(request.target);
                 report_font_not_loadable_with_context(
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     selector_kind,
                     &selector,
                     &request.name,
@@ -1592,8 +1601,8 @@ pub(in crate::main_control) fn apply(
                     },
                     request.error_context.clone(),
                 )?;
-                let receipt = bind_null_font(stores, command.diagnostic_effects);
-                command.retain_assignment_receipt(receipt);
+                let receipt = bind_null_font(stores, diagnostic_effects);
+                self.retain_assignment_receipt(receipt);
                 return Ok(ReplayStep::Continue);
             }
             let loaded = match load_font(request, resource) {
@@ -1607,7 +1616,7 @@ pub(in crate::main_control) fn apply(
                     let selector_kind = stores.control_sequence_kind(request.target);
                     report_font_not_loadable_with_context(
                         stores,
-                        command.diagnostic_effects,
+                        diagnostic_effects,
                         selector_kind,
                         &selector,
                         &request.name,
@@ -1615,8 +1624,8 @@ pub(in crate::main_control) fn apply(
                         FontLoadFailure::MalformedTfm,
                         request.error_context.clone(),
                     )?;
-                    let receipt = bind_null_font(stores, command.diagnostic_effects);
-                    command.retain_assignment_receipt(receipt);
+                    let receipt = bind_null_font(stores, diagnostic_effects);
+                    self.retain_assignment_receipt(receipt);
                     return Ok(ReplayStep::Continue);
                 }
                 Err(error) => return Err(error),
@@ -1629,15 +1638,15 @@ pub(in crate::main_control) fn apply(
                     let selector_kind = stores.control_sequence_kind(request.target);
                     report_font_capacity(
                         stores,
-                        command.diagnostic_effects,
+                        diagnostic_effects,
                         selector_kind,
                         &selector,
                         &request.name,
                         request.size,
                         request.error_context.clone(),
                     )?;
-                    let receipt = bind_null_font(stores, command.diagnostic_effects);
-                    command.retain_assignment_receipt(receipt);
+                    let receipt = bind_null_font(stores, diagnostic_effects);
+                    self.retain_assignment_receipt(receipt);
                     return Ok(ReplayStep::Continue);
                 }
             };
@@ -1646,7 +1655,7 @@ pub(in crate::main_control) fn apply(
             // string, so flushing it would retire an unrelated allocation.
             let record =
                 font_definition_mutation(stores, request.target, *global, observe_font_definition);
-            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects).unscoped(
+            let receipt = AssignmentCommitter::new(stores, diagnostic_effects).unscoped(
                 record,
                 |stores| {
                     stores
@@ -1658,7 +1667,7 @@ pub(in crate::main_control) fn apply(
                         .expect("font selector belongs to admitted state")
                 },
             );
-            command.retain_assignment_receipt(receipt);
+            self.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::GeneratedFontDefinition { definition, global } => {
@@ -1696,7 +1705,7 @@ pub(in crate::main_control) fn apply(
                 }
             };
             let record = font_definition_mutation(stores, definition.target, *global, true);
-            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects).unscoped(
+            let receipt = AssignmentCommitter::new(stores, diagnostic_effects).unscoped(
                 record,
                 |stores| {
                     stores
@@ -1708,17 +1717,34 @@ pub(in crate::main_control) fn apply(
                         .expect("generated-font selector belongs to admitted state")
                 },
             );
-            command.retain_assignment_receipt(receipt);
+            self.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
-        ColdOperation::InputStream {
-            request,
-            resource: _,
-        } => {
+        ColdOperation::InputStream { request, resource } => {
             match request {
-                tex_command::InputStreamRequest::Open { .. }
-                | tex_command::InputStreamRequest::Close { .. } => {
-                    unreachable!("input open/close executes at the MainControl outer barrier")
+                tex_command::InputStreamRequest::Open {
+                    stream, file_name, ..
+                } => {
+                    let slot = replay_stream_slot(*stream);
+                    let packed_name = file_name.packed();
+                    stores.world_mut().close_in(slot);
+                    if let Some(resource) = resource {
+                        if let Some(record) = resource.active_world_record() {
+                            stores.world_mut().open_in_record(slot, record)?;
+                        } else {
+                            stores
+                                .world_mut()
+                                .set_memory_file(&packed_name, resource.bytes().to_vec())?;
+                            let content = InputReadState::read_input_file(
+                                &mut stores.input_open_context(),
+                                std::path::Path::new(&packed_name),
+                            )?;
+                            stores.world_mut().open_in_content(slot, &content)?;
+                        }
+                    }
+                }
+                tex_command::InputStreamRequest::Close { stream, .. } => {
+                    stores.world_mut().close_in(replay_stream_slot(*stream));
                 }
                 // TeX82 §482 has already collected the list inside the
                 // command core, which also reported §1225's missing-`to`
@@ -1742,7 +1768,7 @@ pub(in crate::main_control) fn apply(
                         value: observed,
                         global: *global,
                     };
-                    let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects)
+                    let receipt = AssignmentCommitter::new(stores, diagnostic_effects)
                         .unscoped_with_effects(Some(record), |stores, diagnostic_effects| {
                             assignment_tracing::trace_meaning_write(
                                 stores,
@@ -1766,7 +1792,7 @@ pub(in crate::main_control) fn apply(
                                 },
                             );
                         });
-                    command.retain_assignment_receipt(receipt);
+                    self.retain_assignment_receipt(receipt);
                 }
             }
             Ok(ReplayStep::Continue)
@@ -1820,10 +1846,10 @@ pub(in crate::main_control) fn apply(
                 .ok_or(ExecError::PdfReferencedObjectNotFound)?;
             let dimensions = image.dimensions();
             crate::box_runtime::append_whatsit(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
                 Whatsit::PdfRefXImage {
                     object: image.id().raw(),
                     width: dimensions.width,
@@ -1833,8 +1859,13 @@ pub(in crate::main_control) fn apply(
             )?;
             Ok(ReplayStep::Continue)
         }
-        ColdOperation::PdfSetRandomSeed { .. } | ColdOperation::PdfResetTimer => {
-            unreachable!("PDF clock and random operations execute at the MainControl outer barrier")
+        ColdOperation::PdfSetRandomSeed { seed } => {
+            stores.world_mut().set_pdf_random_seed(*seed);
+            Ok(ReplayStep::Continue)
+        }
+        ColdOperation::PdfResetTimer => {
+            stores.world_mut().reset_pdf_timer();
+            Ok(ReplayStep::Continue)
         }
         ColdOperation::PdfInterwordSpace(control) => {
             if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
@@ -1850,10 +1881,10 @@ pub(in crate::main_control) fn apply(
                 return Err(ExecError::PdfExtensionInDviMode(name));
             }
             crate::box_runtime::append_whatsit(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
                 Whatsit::PdfAccessibility(*control),
             )?;
             Ok(ReplayStep::Continue)
@@ -1867,10 +1898,10 @@ pub(in crate::main_control) fn apply(
                 }));
             }
             crate::box_runtime::append_whatsit(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
                 Whatsit::PdfRunningLink(*enabled),
             )?;
             Ok(ReplayStep::Continue)
@@ -1886,17 +1917,17 @@ pub(in crate::main_control) fn apply(
         ColdOperation::PdfGraphics(request) => apply_pdf_graphics_request(
             request,
             stores,
-            modes,
-            command.state,
-            command.diagnostic_effects,
-            command.fuel,
+            &mut self.modes,
+            &mut self.command,
+            diagnostic_effects,
+            self.fuel.fuel_mut(),
         ),
         ColdOperation::PdfNavigation(request) => apply_pdf_navigation_request(
             request,
             stores,
-            modes,
-            command.diagnostic_effects,
-            command.fuel,
+            &mut self.modes,
+            diagnostic_effects,
+            self.fuel.fuel_mut(),
         ),
         ColdOperation::PdfObject(request) => apply_pdf_object_request(request, stores, false),
         ColdOperation::PdfReferenceObject(request) => {
@@ -1908,16 +1939,16 @@ pub(in crate::main_control) fn apply(
                 .filter(|object| stores.pdf_raw_object(*object).is_some())
                 .ok_or(ExecError::PdfReferencedObjectNotFound)?;
             crate::box_runtime::append_whatsit(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
                 Whatsit::PdfReferenceObject { object },
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::PdfForm(request) => {
-            apply_pdf_form_request(request, stores, modes, command, false).map(|pending| {
+            self.apply_pdf_form_request(request, stores, diagnostic_effects, false).map(|pending| {
                 debug_assert!(pending.is_none());
                 ReplayStep::Continue
             })
@@ -2072,7 +2103,7 @@ pub(in crate::main_control) fn apply(
             match recovery_context {
                 Some(context) => report_font_parameter_recovery(
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     *font,
                     std::mem::take(context),
                     None,
@@ -2080,7 +2111,7 @@ pub(in crate::main_control) fn apply(
                 None => {
                     let number = u32::try_from(*number)
                         .expect("a writable parameter number is a positive u32");
-                    match AssignmentCommitter::new(stores, command.diagnostic_effects)
+                    match AssignmentCommitter::new(stores, diagnostic_effects)
                         .try_unscoped(None, |stores| stores.set_font_dimen(*font, number, *value))
                     {
                         Ok(_) => {}
@@ -2096,7 +2127,7 @@ pub(in crate::main_control) fn apply(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::FontInteger { font, skew, value } => {
-            AssignmentCommitter::new(stores, command.diagnostic_effects).unscoped(None, |stores| {
+            AssignmentCommitter::new(stores, diagnostic_effects).unscoped(None, |stores| {
                 if *skew {
                     stores.set_font_skew_char(*font, *value)
                 } else {
@@ -2107,10 +2138,10 @@ pub(in crate::main_control) fn apply(
         }
         ColdOperation::DeferredOpenOut { stream, file_name } => {
             crate::box_runtime::append_whatsit(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
                 Whatsit::OpenOut {
                     slot: StreamSlot::new(*stream),
                     path: std::mem::take(file_name),
@@ -2120,10 +2151,10 @@ pub(in crate::main_control) fn apply(
         }
         ColdOperation::DeferredCloseOut { stream } => {
             crate::box_runtime::append_whatsit(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
                 Whatsit::CloseOut {
                     slot: stream.stream_slot(),
                 },
@@ -2138,10 +2169,10 @@ pub(in crate::main_control) fn apply(
                         context: "deferred write token list",
                     })?;
             crate::box_runtime::append_whatsit(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
                 Whatsit::DeferredWrite {
                     sink: replay_write_sink(*stream),
                     tokens,
@@ -2160,10 +2191,10 @@ pub(in crate::main_control) fn apply(
                         context: "deferred special token list",
                     })?;
             crate::box_runtime::append_whatsit(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
                 Whatsit::DeferredSpecial {
                     class: "dvi".to_owned(),
                     tokens,
@@ -2184,10 +2215,10 @@ pub(in crate::main_control) fn apply(
                 );
             }
             crate::box_runtime::append_whatsit(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
                 Whatsit::Special {
                     class: "dvi".to_owned(),
                     payload: tex_byte_text(&text),
@@ -2217,17 +2248,17 @@ pub(in crate::main_control) fn apply(
             let right_hyphen_min =
                 crate::box_runtime::norm_min(stores.int_param(IntParam::RIGHT_HYPHEN_MIN));
             crate::box_runtime::append_whatsit(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
                 Whatsit::Language {
                     language: clang,
                     left_hyphen_min,
                     right_hyphen_min,
                 },
             )?;
-            modes.current_list_mutation().set_hyphen_context(
+            self.modes.current_list_mutation().set_hyphen_context(
                 clang,
                 left_hyphen_min,
                 right_hyphen_min,
@@ -2235,12 +2266,12 @@ pub(in crate::main_control) fn apply(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::IllegalSetLanguage { token } => {
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::report_illegal_case_with_context(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *token,
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Some(context),
             )?;
             Ok(ReplayStep::Continue)
@@ -2261,22 +2292,22 @@ pub(in crate::main_control) fn apply(
                 *target,
                 *operand,
                 *global,
-                command.state.profile(),
+                self.command.profile(),
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
             ) {
                 Err(ExecError::ArithmeticOverflow) => {
-                    let context = command.state.output_open_context(stores);
+                    let context = self.command.output_open_context(stores);
                     let mut report = stores.print_err("Arithmetic overflow");
                     report.help(&[
                         "I can't carry out that multiplication or division,",
                         "since the result is out of range.",
                     ]);
                     report.context(context);
-                    report.error().defer_recovery(command.diagnostic_effects)?;
+                    report.error().defer_recovery(diagnostic_effects)?;
                 }
                 Ok(receipt) => {
-                    command.retain_assignment_receipt(receipt);
+                    self.retain_assignment_receipt(receipt);
                 }
                 Err(error) => return Err(error),
             }
@@ -2291,7 +2322,7 @@ pub(in crate::main_control) fn apply(
                 .primitive_name(Meaning::UnexpandablePrimitive(*primitive))
                 .expect("installed arithmetic primitive has a canonical name")
                 .to_owned();
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             let mut report = stores.print_err("You can't use `");
             report
                 .print(&target)
@@ -2299,7 +2330,7 @@ pub(in crate::main_control) fn apply(
                 .print_esc(&primitive);
             report.help(&["I'm forgetting what you said and not changing anything."]);
             report.context(context);
-            report.error().defer_recovery(command.diagnostic_effects)?;
+            report.error().defer_recovery(diagnostic_effects)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::CharacterDefinition {
@@ -2320,7 +2351,7 @@ pub(in crate::main_control) fn apply(
             };
             assignment_tracing::trace_completed_provisional_meaning_write(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 Token::Cs(*target),
                 *provisional_old,
                 Meaning::Relax,
@@ -2331,7 +2362,7 @@ pub(in crate::main_control) fn apply(
                 UnexpandablePrimitive::MathCharDef => ObservationValue::Integer(i64::from(*value)),
                 _ => unreachable!("character-definition step carries only §1224 primitives"),
             };
-            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects).meaning(
+            let receipt = AssignmentCommitter::new(stores, diagnostic_effects).meaning(
                 *target,
                 Token::Cs(*target),
                 meaning,
@@ -2347,7 +2378,7 @@ pub(in crate::main_control) fn apply(
                         .expect("character-definition target belongs to admitted state")
                 },
             );
-            command.retain_assignment_receipt(receipt);
+            self.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::RegisterDefinition {
@@ -2367,14 +2398,14 @@ pub(in crate::main_control) fn apply(
             };
             assignment_tracing::trace_completed_provisional_meaning_write(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 Token::Cs(*target),
                 *provisional_old,
                 Meaning::Relax,
                 *global,
             );
             let observed_name =
-                if command.state.profile().capabilities().supports_etex() && *index > 255 {
+                if self.command.profile().capabilities().supports_etex() && *index > 255 {
                     if *primitive == UnexpandablePrimitive::ToksDef {
                         "toks_register"
                     } else {
@@ -2390,7 +2421,7 @@ pub(in crate::main_control) fn apply(
                         _ => unreachable!("register-definition step carries only §1224 primitives"),
                     }
                 };
-            let receipt = AssignmentCommitter::new(stores, command.diagnostic_effects).meaning(
+            let receipt = AssignmentCommitter::new(stores, diagnostic_effects).meaning(
                 *target,
                 Token::Cs(*target),
                 meaning,
@@ -2406,7 +2437,7 @@ pub(in crate::main_control) fn apply(
                         .expect("register-definition target belongs to admitted state")
                 },
             );
-            command.retain_assignment_receipt(receipt);
+            self.retain_assignment_receipt(receipt);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::HyphenationData {
@@ -2423,24 +2454,24 @@ pub(in crate::main_control) fn apply(
             // and flushes the braced group. Only INITEX reaches §960, whose
             // own `trie_not_ready=false` guard is the "Too late" one, and it
             // does carry help. `\hyphenation` is legal in both binaries.
-            if *patterns && !command.initex {
+            if *patterns && !self.initex {
                 let mut report = stores.print_err("Patterns can be loaded only by INITEX");
                 report.context(std::mem::take(rejection_context));
-                report.error().defer_recovery(command.diagnostic_effects)?;
+                report.error().defer_recovery(diagnostic_effects)?;
                 return Ok(ReplayStep::Continue);
             }
             if *trie_built {
                 let mut report = stores.print_err("Too late for \\patterns");
                 report.help(&["All patterns must be given before typesetting begins."]);
                 report.context(std::mem::take(rejection_context));
-                report.error().defer_recovery(command.diagnostic_effects)?;
+                report.error().defer_recovery(diagnostic_effects)?;
                 return Ok(ReplayStep::Continue);
             }
             // Both halves of §§935/963's diagnostics were already reported by
             // the live scan, where §82 could still show the character that
             // caused them; installing is all that is left here.
             if *patterns {
-                AssignmentCommitter::new(stores, command.diagnostic_effects).try_unscoped(
+                AssignmentCommitter::new(stores, diagnostic_effects).try_unscoped(
                     None,
                     |stores| {
                         crate::paragraph_end::apply_scanned_patterns(
@@ -2450,7 +2481,7 @@ pub(in crate::main_control) fn apply(
                     },
                 )?;
             } else {
-                AssignmentCommitter::new(stores, command.diagnostic_effects).unscoped(
+                AssignmentCommitter::new(stores, diagnostic_effects).unscoped(
                     None,
                     |stores| {
                         crate::paragraph_end::apply_scanned_hyphenation_exceptions(
@@ -2463,7 +2494,7 @@ pub(in crate::main_control) fn apply(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::AfterGroup(token) => {
-            match command.state.save_aftergroup(stores, *token) {
+            match self.command.save_aftergroup(stores, *token) {
                 // TeX82 §280's `save_for_after` consumes the operand at every
                 // level, but creates an `insert_token` save word only when
                 // `cur_level > level_one`. `NoOpenGroup` is therefore the
@@ -2477,8 +2508,7 @@ pub(in crate::main_control) fn apply(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::AfterAssignment(token) => {
-            command
-                .state
+            self.command
                 .set_afterassignment(stores, *token)
                 .expect("afterassignment uses the synchronized command generation");
             Ok(ReplayStep::Continue)
@@ -2488,12 +2518,12 @@ pub(in crate::main_control) fn apply(
             height,
             depth,
             horizontal,
-        } => apply_scanned_rule(command, modes, stores, *width, *height, *depth, *horizontal),
+        } => self.apply_scanned_rule(stores, diagnostic_effects, *width, *height, *depth, *horizontal),
         ColdOperation::HRuleHereExceptLeaders => {
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             report_escaped_error(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 "You can't use `",
                 "hrule",
                 "' here except with leaders",
@@ -2506,112 +2536,119 @@ pub(in crate::main_control) fn apply(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::Message { tokens, error } => {
-            // TeX82 §1279's `issue_message` renders the scanned list through
-            // `token_show` into one string and then hands it to §1280 or
-            // §1283; neither branch formats or routes its own output.
             let text = message_tokens_text(stores, tokens);
+            if self.observes_mutations() {
+                self.observe_committed([CommandObservation::Effect(EffectRecord {
+                    kind: ObservationEffectKind::Message,
+                    channel: "terminal".into(),
+                    value: ObservationValue::Bytes(text.as_bytes().to_vec()),
+                    source: None,
+                })]);
+            }
             if *error {
-                let context = command.state.output_open_context(stores);
-                issue_error_message(stores, command.diagnostic_effects, &text, context)?;
+                let context = self.command.output_open_context(stores);
+                issue_error_message(stores, diagnostic_effects, &text, context)?;
             } else {
                 issue_terminal_message(stores, &text);
             }
             Ok(ReplayStep::Continue)
         }
         ColdOperation::DisplayDiagnostic(diagnostic) => {
-            // TeX82 §§62/1294/1297 begin the display with `print_nl(">␣")`,
-            // which closes a partial selected line but does not add a blank
-            // line when both selected sinks are already at column zero.
-            // The scanned value carries exactly that line's content; replay
-            // owns the selector-sensitive transition and decodes no textual
-            // envelope.
-            let context = command.state.output_open_context(stores);
-            print_display_content(stores, command.diagnostic_effects, &diagnostic.content);
-            command.defer_show_completion(false, context);
+            let context = self.command.output_open_context(stores);
+            print_display_content(stores, diagnostic_effects, &diagnostic.content);
+            self.complete_show_now(stores, diagnostic_effects, false, context)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::ShowBox { index } => {
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::execute_showbox(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *index,
-                command.state.profile(),
+                self.command.profile(),
             );
-            command.defer_show_completion(true, context);
+            self.complete_show_now(stores, diagnostic_effects, true, context)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::ShowLists => {
-            // TeX82 §218 observes the synchronous linked list built by
-            // main_control. Materialize Umber's batched character tail before
-            // traversing its diagnostic physical projection.
             crate::box_runtime::flush_pending_hchars(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::execute_showlists(
                 stores,
-                command.diagnostic_effects,
-                modes,
-                command.state.profile(),
+                diagnostic_effects,
+                &self.modes,
+                self.command.profile(),
             )?;
-            command.defer_show_completion(true, context);
+            self.complete_show_now(stores, diagnostic_effects, true, context)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::ShowTokens { tokens } => {
-            // e-TeX's odd xray modifier reaches `the_toks`, then TeX82
-            // §1297 prints `token_show(temp_head)` and takes the common
-            // `\show` completion path.
-            let context = command.state.output_open_context(stores);
+            if self.observes_mutations() {
+                let observed = tokens
+                    .iter()
+                    .map(|word| observed_macro_token(word.semantic_token(), stores))
+                    .collect();
+                self.observe_committed([CommandObservation::Effect(EffectRecord {
+                    kind: ObservationEffectKind::ShowTokens,
+                    channel: "showtokens".into(),
+                    value: ObservationValue::Tokens(observed),
+                    source: None,
+                })]);
+            }
+            let context = self.command.output_open_context(stores);
             let text = show_tokens_tokens_text(stores, tokens);
-            // §1297 opens with §62's `print_nl(">␣")`, whose break is
-            // conditional on a selected sink already having an open column.
-            // An unconditional newline here left a blank line above the
-            // display whenever the file's own `(` had just closed one.
-            let mut diagnostic = stores.begin_online_diagnostic(command.diagnostic_effects);
+            let mut diagnostic = stores.begin_online_diagnostic(diagnostic_effects);
             diagnostic.print_nl("> ").print_rendered(&text);
             diagnostic.end_open();
-            command.defer_show_completion(false, context);
+            self.complete_show_now(stores, diagnostic_effects, false, context)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::ShowIfs { conditions } => {
-            // etex.ch [17.3720]'s `show_ifs` is a `begin_diagnostic` form
-            // like `\showbox`/`\showlists`/`\showgroups`, not a direct
-            // print: see `tex-exec::diagnostics`'s module doc for why the
-            // dump must be routed through §245's redirection rather than
-            // written straight to both channels.
-            let context = command.state.output_open_context(stores);
-            let mut diagnostic = stores.begin_diagnostic(command.diagnostic_effects);
+            let rendered = render_showifs(conditions);
+            if self.observes_mutations() {
+                self.observe_committed([CommandObservation::Effect(EffectRecord {
+                    kind: ObservationEffectKind::ShowIfs,
+                    channel: "showifs".into(),
+                    value: ObservationValue::Name(rendered.clone()),
+                    source: None,
+                })]);
+            }
+            let context = self.command.output_open_context(stores);
+            let mut diagnostic = stores.begin_diagnostic(diagnostic_effects);
             diagnostic.print_nl("").print_ln();
-            diagnostic.print_rendered(&render_showifs(conditions));
+            diagnostic.print_rendered(&rendered);
             diagnostic.end(true);
-            command.defer_show_completion(true, context);
+            self.complete_show_now(stores, diagnostic_effects, true, context)?;
             Ok(ReplayStep::Continue)
         }
-        ColdOperation::ShowGroups {
-            diagnostic: Some(diagnostic),
-        } => {
-            let context = command.state.output_open_context(stores);
-            crate::diagnostics::execute_showgroups(stores, command.diagnostic_effects, diagnostic);
-            command.defer_show_completion(true, context);
-            Ok(ReplayStep::Continue)
-        }
-        ColdOperation::ShowGroups { diagnostic: None } => {
+        ColdOperation::ShowGroups => {
             let diagnostic = detached_showgroups(
                 stores,
-                active_alignment,
-                boxes,
-                active_discretionaries,
-                active_math_choices,
-                active_math_left_boundaries,
-                active_math_shifts,
+                &self.active_alignment,
+                &self.boxes,
+                &self.active_discretionaries,
+                &self.active_math_choices,
+                &self.active_math_left_boundaries,
+                &self.active_math_shifts,
             );
-            let context = command.state.output_open_context(stores);
-            crate::diagnostics::execute_showgroups(stores, command.diagnostic_effects, &diagnostic);
-            command.defer_show_completion(true, context);
+            if self.observes_mutations() {
+                self.observe_committed([CommandObservation::Effect(EffectRecord {
+                    kind: ObservationEffectKind::ShowGroups,
+                    channel: "showgroups".into(),
+                    value: ObservationValue::Name(crate::diagnostics::render_showgroups(
+                        &diagnostic,
+                    )),
+                    source: None,
+                })]);
+            }
+            let context = self.command.output_open_context(stores);
+            crate::diagnostics::execute_showgroups(stores, diagnostic_effects, &diagnostic);
+            self.complete_show_now(stores, diagnostic_effects, true, context)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::ImmediateExtension(extension) => {
@@ -2629,16 +2666,13 @@ pub(in crate::main_control) fn apply(
                 tex_command::ImmediateExtension::OpenOut { stream, file_name } => {
                     let target = replay_openout_target(file_name.packed());
                     stores.open_output_stream(StreamSlot::new(*stream), target.clone().into());
-                    command
-                        .capabilities
+                    self.capabilities
                         .invalidate_input_unavailability_for_output(&target);
-                    command
-                        .capabilities
+                    self.capabilities
                         .invalidate_font_unavailability_for_output(std::path::Path::new(&target));
-                    command
-                        .capabilities
+                    self.capabilities
                         .invalidate_pdf_images_for_output(std::path::Path::new(&target));
-                    if command.state.engine_semantics().supports_pdftex() {
+                    if self.command.engine_semantics().supports_pdftex() {
                         let tracing_online = stores.int_param(IntParam::TRACING_ONLINE);
                         let (terminal_line_is_open, log_line_is_open) = {
                             let printer = stores.printer();
@@ -2651,18 +2685,35 @@ pub(in crate::main_control) fn apply(
                             *stream,
                             &target,
                         );
-                        super::support::write_preframed_immediate_text(stores, command, sink, text);
+                        super::support::write_preframed_immediate_text(
+                            stores,
+                            diagnostic_effects,
+                            sink,
+                            text,
+                        );
                     }
                 }
                 tex_command::ImmediateExtension::Write { stream, tokens } => {
+                    if self.observes_mutations() {
+                        let observed = tokens
+                            .iter()
+                            .map(|word| observed_macro_token(word.semantic_token(), stores))
+                            .collect();
+                        self.observe_committed([CommandObservation::Effect(EffectRecord {
+                            kind: ObservationEffectKind::Write,
+                            channel: format!("stream:{}", stream.normalized_number()),
+                            value: ObservationValue::Tokens(observed),
+                            source: None,
+                        })]);
+                    }
                     let text = write_text(tokens, stores);
-                    let bytes = command
-                        .state
+                    let bytes = self
+                        .command
                         .profile()
                         .encode_output_text(&text)
                         .expect("write text belongs to the active command character domain");
                     if let Some(sink) = immediate_write_sink(*stream, stores) {
-                        write_immediate_encoded_text(stores, command, sink, text, bytes);
+                        write_immediate_encoded_text(stores, diagnostic_effects, sink, text, bytes);
                     }
                 }
                 tex_command::ImmediateExtension::CloseOut { stream } => {
@@ -2677,11 +2728,15 @@ pub(in crate::main_control) fn apply(
                     apply_pdf_object_request(request, stores, true)?;
                 }
                 tex_command::ImmediateExtension::PdfForm(request) => {
-                    let pending = apply_pdf_form_request(request, stores, modes, command, true)?;
-                    assert!(
-                        pending.is_none(),
-                        "immediate form publication is intercepted before generic cold apply"
-                    );
+                    let form = self
+                        .apply_pdf_form_request(request, stores, diagnostic_effects, true)?
+                        .expect("immediate form creation returns a publication record");
+                    self.publish_immediate_pdf_form(
+                        form,
+                        stores,
+                        diagnostic_effects,
+                        resource_provider,
+                    )?;
                 }
                 tex_command::ImmediateExtension::PdfImage(_) => {
                     unreachable!("immediate image requests are normalized before resolution")
@@ -2704,97 +2759,92 @@ pub(in crate::main_control) fn apply(
             if let ScannedSetBoxPath::Payload(ScannedBoxShiftPayload::LastBox { error_context }) =
                 path
             {
-                let state = &*command.state;
+                let state = &self.command;
                 let node = crate::box_runtime::take_last_box(
-                    modes,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
-                    command.fuel,
+                    diagnostic_effects,
+                    self.fuel.fuel_mut(),
                     |stores| render_diagnostic_context(state, stores, **error_context),
                 )?;
-                boxes.pending_setbox = Some(PendingSetBox { target: *target });
-                let context = boxes.take_box_context(false);
-                box_end(context, node, modes, stores, prepared_dvi_pages, command)?;
+                self.boxes.pending_setbox = Some(PendingSetBox { target: *target });
+                let context = self.boxes.take_box_context(false);
+                self.box_end(context, node, stores, diagnostic_effects, resource_provider)?;
                 return Ok(ReplayStep::Continue);
             }
 
-            boxes.pending_setbox = Some(PendingSetBox { target: *target });
+            self.boxes.pending_setbox = Some(PendingSetBox { target: *target });
             match path {
                 ScannedSetBoxPath::Forbidden { error_context } => {
-                    let _ = boxes.take_box_context(false);
+                    let _ = self.boxes.take_box_context(false);
                     report_improper_setbox(
                         std::mem::take(error_context),
                         stores,
-                        command.diagnostic_effects,
+                        diagnostic_effects,
                     )?;
                 }
                 ScannedSetBoxPath::Payload(payload) => match payload {
                     ScannedBoxShiftPayload::Missing => {
-                        let _ = boxes.take_box_context(false);
-                        let context = command.state.output_open_context(stores);
-                        report_improper_setbox(context, stores, command.diagnostic_effects)?;
+                        let _ = self.boxes.take_box_context(false);
+                        let context = self.command.output_open_context(stores);
+                        report_improper_setbox(context, stores, diagnostic_effects)?;
                     }
                     ScannedBoxShiftPayload::BoxRegister { index, copy } => {
-                        let id = read_box_register(*index, *copy, stores, command);
+                        let id = read_box_register(*index, *copy, stores);
                         let node = crate::box_runtime::first_box_node(stores, id);
-                        let context = boxes.take_box_context(false);
-                        box_end(context, node, modes, stores, prepared_dvi_pages, command)?;
+                        let context = self.boxes.take_box_context(false);
+                        self.box_end(context, node, stores, diagnostic_effects, resource_provider)?;
                     }
                     ScannedBoxShiftPayload::LastBox { .. } => {
                         unreachable!("setbox lastbox is ordered before its destination suffix")
                     }
                     ScannedBoxShiftPayload::VSplit(split) => {
                         if let Some(context) = &split.missing_to_context {
-                            report_missing_vsplit_to(context, command.diagnostic_effects, stores)?;
+                            report_missing_vsplit_to(context, diagnostic_effects, stores)?;
                         }
                         let diagnostic_context = command_diagnostic_context(
-                            command.state,
-                            command.output_routine_active,
+                            &self.command,
+                            self.boxes.output_routine_active,
                         );
-                        let mut geometry = pack_geometry_sink(command.state, command.observations);
+                        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
                         let node = crate::box_runtime::split_vbox_register(
                             stores,
-                            command.diagnostic_effects,
+                            diagnostic_effects,
                             &mut geometry,
                             &diagnostic_context,
                             split.index,
                             split.height,
                             &split.split_context,
                         )?;
-                        let context = boxes.take_box_context(false);
-                        box_end(context, node, modes, stores, prepared_dvi_pages, command)?;
+                        let context = self.boxes.take_box_context(false);
+                        self.box_end(context, node, stores, diagnostic_effects, resource_provider)?;
                     }
-                    ScannedBoxShiftPayload::Construction(construction) => begin_replay_box(
-                        *construction,
-                        boxes.pending_setbox.take(),
-                        false,
-                        modes,
-                        stores,
-                        boxes,
-                        command,
-                    )?,
+                    ScannedBoxShiftPayload::Construction(construction) => {
+                        let pending = self.boxes.pending_setbox.take();
+                        self.begin_replay_box(*construction, pending, false, stores, diagnostic_effects)?;
+                    }
                 },
             }
             Ok(ReplayStep::Continue)
         }
         ColdOperation::VSplit(split) => {
             if let Some(context) = &split.missing_to_context {
-                report_missing_vsplit_to(context, command.diagnostic_effects, stores)?;
+                report_missing_vsplit_to(context, diagnostic_effects, stores)?;
             }
             let diagnostic_context =
-                command_diagnostic_context(command.state, command.output_routine_active);
-            let mut geometry = pack_geometry_sink(command.state, command.observations);
+                command_diagnostic_context(&self.command, self.boxes.output_routine_active);
+            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             let node = crate::box_runtime::split_vbox_register(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 &mut geometry,
                 &diagnostic_context,
                 split.index,
                 split.height,
                 &split.split_context,
             )?;
-            let context = boxes.take_box_context(false);
-            box_end(context, node, modes, stores, prepared_dvi_pages, command)?;
+            let context = self.boxes.take_box_context(false);
+            self.box_end(context, node, stores, diagnostic_effects, resource_provider)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::BoxRegister {
@@ -2811,12 +2861,12 @@ pub(in crate::main_control) fn apply(
             let node = match pinned {
                 Some(node) => Some(node),
                 None => {
-                    let id = read_box_register(*index, *copy, stores, command);
+                    let id = read_box_register(*index, *copy, stores);
                     crate::box_runtime::first_box_node(stores, id)
                 }
             };
-            let context = boxes.take_box_context(*ships_out);
-            box_end(context, node, modes, stores, prepared_dvi_pages, command)?;
+            let context = self.boxes.take_box_context(*ships_out);
+            self.box_end(context, node, stores, diagnostic_effects, resource_provider)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::Unbox {
@@ -2824,14 +2874,14 @@ pub(in crate::main_control) fn apply(
             index,
             error_context,
         } => {
-            let state = &*command.state;
+            let state = &self.command;
             crate::box_runtime::execute_scanned_unbox_with_error_context(
                 *primitive,
                 *index,
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
                 |stores| {
                     state
                         .render_diagnostic_context(*error_context, stores)
@@ -2843,28 +2893,28 @@ pub(in crate::main_control) fn apply(
         ColdOperation::SavedVerticalDiscards(primitive) => {
             crate::box_runtime::execute_scanned_saved_vertical_discards(
                 *primitive,
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::LastBox { error_context } => {
-            let state = &*command.state;
+            let state = &self.command;
             let node = crate::box_runtime::take_last_box(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
                 |stores| {
                     state
                         .render_diagnostic_context(*error_context, stores)
                         .map_err(|_| ExecError::Command(tex_command::CommandError::StaleDelivery))
                 },
             )?;
-            let context = boxes.take_box_context(false);
-            box_end(context, node, modes, stores, prepared_dvi_pages, command)?;
+            let context = self.boxes.take_box_context(false);
+            self.box_end(context, node, stores, diagnostic_effects, resource_provider)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::Leaders {
@@ -2873,11 +2923,11 @@ pub(in crate::main_control) fn apply(
             glue,
             shared_zero_glue,
         } => {
-            boxes.pending_leader = None;
+            self.boxes.pending_leader = None;
             crate::box_runtime::append_leader_contribution(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *kind,
                 payload.clone(),
                 *glue,
@@ -2886,13 +2936,13 @@ pub(in crate::main_control) fn apply(
                 } else {
                     tex_state::node::GlueSpecOrigin::Owned
                 },
-                command.fuel,
+                self.fuel.fuel_mut(),
             )?;
             crate::vertical::build_page_if_outer_vertical(
-                modes,
+                &self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.state,
+                diagnostic_effects,
+                &mut self.command,
             )?;
             Ok(ReplayStep::Continue)
         }
@@ -2906,9 +2956,9 @@ pub(in crate::main_control) fn apply(
             if let Some(payload) = crate::box_runtime::take_register_payload(stores, *index, *copy)
             {
                 crate::box_runtime::append_leader_contribution(
-                    modes,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     *kind,
                     payload,
                     *glue,
@@ -2917,13 +2967,13 @@ pub(in crate::main_control) fn apply(
                     } else {
                         tex_state::node::GlueSpecOrigin::Owned
                     },
-                    command.fuel,
+                    self.fuel.fuel_mut(),
                 )?;
                 crate::vertical::build_page_if_outer_vertical(
-                    modes,
+                    &self.modes,
                     stores,
-                    command.diagnostic_effects,
-                    command.state,
+                    diagnostic_effects,
+                    &mut self.command,
                 )?;
             }
             Ok(ReplayStep::Continue)
@@ -2932,17 +2982,17 @@ pub(in crate::main_control) fn apply(
             // A leader payload is scanned by §1084's `scan_box` like any
             // other box context, so a non-box command there gets §1084's own
             // report, not a leader-specific one.
-            report_missing_box(command.state, command.diagnostic_effects, stores)?;
+            report_missing_box(&mut self.command, diagnostic_effects, stores)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::LeadersNotFollowedByGlue => {
-            boxes.pending_leader = None;
+            self.boxes.pending_leader = None;
             // TeX82 §1078's `back_error`; `scan_leader_glue_command` has
             // already put the command that was not glue back.
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::error_report::report_error(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 "Leaders not followed by proper glue",
                 &[
                     "You should say `\\leaders <box or rule><hskip or vskip>'.",
@@ -2954,21 +3004,13 @@ pub(in crate::main_control) fn apply(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::BeginShipout => {
-            boxes.pending_shipout = true;
+            self.boxes.pending_shipout = true;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::BeginBox(construction) => {
-            let target = boxes.pending_setbox.take();
-            let ships_out = std::mem::take(&mut boxes.pending_shipout);
-            begin_replay_box(
-                *construction,
-                target,
-                ships_out,
-                modes,
-                stores,
-                boxes,
-                command,
-            )?;
+            let target = self.boxes.pending_setbox.take();
+            let ships_out = std::mem::take(&mut self.boxes.pending_shipout);
+            self.begin_replay_box(*construction, target, ships_out, stores, diagnostic_effects)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::BeginInsert(construction) => {
@@ -2990,25 +3032,25 @@ pub(in crate::main_control) fn apply(
                 if let Some(context) = construction.reserved_class_context.take() {
                     report.context(context);
                 }
-                report.error().defer_recovery(command.diagnostic_effects)?;
+                report.error().defer_recovery(diagnostic_effects)?;
                 class = 0;
             }
             let class = class as u16;
             enter_group(
                 stores,
-                command.state,
-                command.diagnostic_effects,
+                &mut self.command,
+                diagnostic_effects,
                 GroupKind::Insert,
             );
-            modes.push_at_line(
+            self.modes.push_at_line(
                 Mode::InternalVertical,
-                i32::try_from(command.state.current_file_line_number()).unwrap_or(i32::MAX),
+                i32::try_from(self.command.current_file_line_number()).unwrap_or(i32::MAX),
             )?;
             // §1099: `normal_paragraph` resets \parshape/\looseness/\hangindent/
             // \hangafter local to the just-opened insert group, exactly like
             // `begin_box` does for `\vbox`/`\vtop` (§1051-2).
-            crate::paragraph_end::normal_paragraph(modes, stores, command.diagnostic_effects);
-            boxes.active_boxes.push(ActiveReplayBox {
+            crate::paragraph_end::normal_paragraph(&mut self.modes, stores, diagnostic_effects);
+            self.boxes.active_boxes.push(ActiveReplayBox {
                 target: None,
                 ships_out: false,
                 kind: ReplayBoxKind::Insert(class, construction.pre),
@@ -3022,34 +3064,34 @@ pub(in crate::main_control) fn apply(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::IllegalInsertOrAdjust { token } => {
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::report_illegal_case_with_context(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *token,
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Some(context),
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::IllegalEqNo { token } => {
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::report_illegal_case_with_context(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *token,
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Some(context),
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::IllegalHAlign { token } => {
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::report_illegal_case_with_context(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *token,
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Some(context),
             )?;
             Ok(ReplayStep::Continue)
@@ -3061,26 +3103,26 @@ pub(in crate::main_control) fn apply(
         } => {
             crate::diagnostics::report_illegal_case_with_site(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *token,
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Some(std::mem::take(context)),
                 Some(site.clone()),
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::MisplacedAlignmentDelimiter { token, context } => {
-            let context = render_diagnostic_coordinate(command, stores, *context)?;
+            let context = render_diagnostic_context(&self.command, stores, *context)?;
             crate::diagnostics::report_misplaced_alignment_delimiter(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *token,
                 Some(context),
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::MisplacedAlignmentCommand { omit } => {
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             let (name, help) = if *omit {
                 (
                     "omit",
@@ -3100,7 +3142,7 @@ pub(in crate::main_control) fn apply(
             };
             crate::diagnostics::report_misplaced_alignment_command(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 name,
                 &help,
                 Some(context),
@@ -3112,10 +3154,10 @@ pub(in crate::main_control) fn apply(
             // TeX82 §1101 and e-TeX 2.6 [26.424]'s `make_mark` append the
             // node in every mode and leave page building to a later trigger.
             crate::box_runtime::flush_pending_hchars_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
             let tokens =
                 stores
@@ -3124,7 +3166,7 @@ pub(in crate::main_control) fn apply(
                         context: "mark token list",
                     })?;
             crate::vertical::append_vertical_contribution(
-                modes,
+                &mut self.modes,
                 stores,
                 Node::Mark {
                     class: *class,
@@ -3145,22 +3187,22 @@ pub(in crate::main_control) fn apply(
             };
             enter_group(
                 stores,
-                command.state,
-                command.diagnostic_effects,
+                &mut self.command,
+                diagnostic_effects,
                 kind.group_kind(),
             );
-            modes.push_at_line(
+            self.modes.push_at_line(
                 if kind.horizontal() {
                     Mode::RestrictedHorizontal
                 } else {
                     Mode::InternalVertical
                 },
-                i32::try_from(command.state.current_file_line_number()).unwrap_or(i32::MAX),
+                i32::try_from(self.command.current_file_line_number()).unwrap_or(i32::MAX),
             )?;
             if !kind.horizontal() {
-                commit_box_normal_paragraph(modes, stores, command);
+                self.commit_box_normal_paragraph(stores, diagnostic_effects);
             }
-            boxes.active_boxes.push(ActiveReplayBox {
+            self.boxes.active_boxes.push(ActiveReplayBox {
                 target: None,
                 ships_out: false,
                 kind,
@@ -3169,17 +3211,17 @@ pub(in crate::main_control) fn apply(
                 leader_kind: Some(*leader_kind),
                 shift: None,
             });
-            schedule_everybox(command.state, stores, kind.horizontal());
+            schedule_everybox(&mut self.command, stores, kind.horizontal());
             Ok(ReplayStep::Continue)
         }
-        ColdOperation::BoxShift(shift) => apply_box_shift(shift, command, modes, stores, boxes),
+        ColdOperation::BoxShift(shift) => self.apply_box_shift(shift, stores, diagnostic_effects),
         ColdOperation::IllegalBoxShift { token } => {
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::report_illegal_case_with_context(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *token,
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Some(context),
             )?;
             Ok(ReplayStep::Continue)
@@ -3187,26 +3229,26 @@ pub(in crate::main_control) fn apply(
         ColdOperation::BeginSimpleGroup => {
             enter_group(
                 stores,
-                command.state,
-                command.diagnostic_effects,
+                &mut self.command,
+                diagnostic_effects,
                 GroupKind::Simple,
             );
-            boxes.recovery_simple_group_pending = false;
-            boxes.recovery_simple_group_open = true;
+            self.boxes.recovery_simple_group_pending = false;
+            self.boxes.recovery_simple_group_open = true;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::EndSimpleGroup => {
             let aftergroup = leave_group_payloads(
                 stores,
-                command.state,
-                command.diagnostic_effects,
+                &mut self.command,
+                diagnostic_effects,
                 GroupKind::Simple,
             )
             .map_err(|_| ExecError::MissingToken {
                 context: "simple recovery group",
             })?;
-            schedule_aftergroup(command, stores, aftergroup)?;
-            boxes.recovery_simple_group_open = false;
+            self.schedule_aftergroup_tokens(stores, diagnostic_effects, aftergroup)?;
+            self.boxes.recovery_simple_group_open = false;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::OutputRoutineOpeningBrace => {
@@ -3215,21 +3257,26 @@ pub(in crate::main_control) fn apply(
             // `scan_left_brace`. Keep the reset at this consumed-opening-brace
             // boundary: doing it in the deferred page-fire tail runs before
             // command control has established the routine's body boundary.
-            crate::paragraph_end::normal_paragraph(modes, stores, command.diagnostic_effects);
-            boxes.output_routine_opening_pending = false;
+            crate::paragraph_end::normal_paragraph(&mut self.modes, stores, diagnostic_effects);
+            self.boxes.output_routine_opening_pending = false;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::EndOutputRoutine => {
-            let output_context = command.state.output_open_context(stores);
-            let unbalanced = command.with_processor_for_modes(stores, modes, |processor| {
-                processor
-                    .finish_selected_output_routine()
-                    .map_err(command_error)
-            })?;
+            let output_context = self.command.output_open_context(stores);
+            let unbalanced = self.with_live_processor(
+                stores,
+                diagnostic_effects,
+                resource_provider,
+                |processor| {
+                    processor
+                        .finish_selected_output_routine()
+                        .map_err(command_error)
+                },
+            )?;
             if unbalanced {
                 crate::error_report::report_error(
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     "Unbalanced output routine",
                     &[
                         "Your sneaky output routine has problematic {'s and/or }'s.",
@@ -3241,34 +3288,34 @@ pub(in crate::main_control) fn apply(
             // TeX82 §1026 has now semantically ended the output token list.
             // Section 1028's subsequent error therefore sees the source
             // level below every retained depleted `<output>` replay.
-            let context = command.state.output_close_context(stores);
+            let context = self.command.output_close_context(stores);
             // TeX82 §1026 retires the output token list, then runs §1096's
             // `end_graf` before it unsaves the output group. A non-null
             // paragraph left open by \output must be line-broken into this
             // internal vertical list; merely popping it discards the paragraph.
             // `end_paragraph` is the shared spelling of §1096: it ignores
-            // non-horizontal modes and pops a null paragraph without a line.
+            // non-horizontal self.modes and pops a null paragraph without a line.
             let diagnostic_context =
-                command_diagnostic_context(command.state, command.output_routine_active);
-            let mut geometry = pack_geometry_sink(command.state, command.observations);
+                command_diagnostic_context(&self.command, self.boxes.output_routine_active);
+            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             crate::paragraph_end::end_paragraph_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 &mut geometry,
                 diagnostic_context,
-                command.fuel,
+                self.fuel.fuel_mut(),
             )?;
             let mut output_level = crate::box_runtime::commit_current_list(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
             let aftergroup = leave_group_payloads(
                 stores,
-                command.state,
-                command.diagnostic_effects,
+                &mut self.command,
+                diagnostic_effects,
                 GroupKind::Output,
             )
             .map_err(|_| ExecError::MissingToken {
@@ -3277,11 +3324,11 @@ pub(in crate::main_control) fn apply(
             // TeX82 §1026 closes `output_group` with §282's `unsave`
             // before resuming `build_page`. `unsave` backs every saved
             // `insert_token` into input, including `\aftergroup` material.
-            schedule_aftergroup(command, stores, aftergroup)?;
-            boxes.output_routine_active = false;
+            self.schedule_aftergroup_tokens(stores, diagnostic_effects, aftergroup)?;
+            self.boxes.output_routine_active = false;
             crate::page_output::resume_page_builder_after_output(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 output_level.list_mutation().take_nodes(),
                 crate::diagnostics::ExecutionDiagnosticContext::source_free(context),
             )?;
@@ -3305,7 +3352,7 @@ pub(in crate::main_control) fn apply(
                 .begin_end_job_ejection()
                 .map_err(|_| ExecError::Fatal(FatalError::confusion("end job page progress")))?;
             crate::page_output::append_end_job_contributions(stores);
-            crate::page_builder::build_page(stores, command.diagnostic_effects, command.state)?;
+            crate::page_builder::build_page(stores, diagnostic_effects, &mut self.command)?;
             if !stores.complete_end_job_ejection(progress) {
                 return Err(ExecError::Fatal(FatalError::confusion(
                     "end job page progress",
@@ -3317,22 +3364,22 @@ pub(in crate::main_control) fn apply(
             // TeX82 §1051's `privileged`: `\end`/`\dump` below outer
             // vertical mode reports and is discarded, exactly like the other
             // Forbidden cases.
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::diagnostics::report_illegal_case_with_context(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 *token,
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Some(context),
             )?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::ExtraRightBrace { forgotten: None } => {
             // TeX82 §1068's `bottom_level` arm of `handle_right_brace`.
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::error_report::report_error(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 "Too many }'s",
                 &[
                     "You've closed more groups than you opened.",
@@ -3347,7 +3394,7 @@ pub(in crate::main_control) fn apply(
         } => {
             // TeX82 §1069's `extra_right_brace` reports and discards the
             // mismatched brace. It does not `unsave` the group it names.
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             let mut report = stores.print_err("Extra }, or forgotten ");
             forgotten.print(&mut report);
             report.help(&[
@@ -3358,21 +3405,21 @@ pub(in crate::main_control) fn apply(
                 "deleted material, e.g., by typing `I$}'.",
             ]);
             report.context(context);
-            report.error().defer_recovery(command.diagnostic_effects)?;
+            report.error().defer_recovery(diagnostic_effects)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::OffSave(closer) => {
             // `scan_off_save` already ran the input recovery (backing up the
             // command behind its chosen closer); this only prints TeX82
             // §1064's report naming what §1065 inserted.
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             let mut report = stores.print_err("Missing ");
             closer.print(&mut report);
             report
                 .print(" inserted")
                 .help(&OFF_SAVE_HELP)
                 .context(context);
-            report.error().defer_recovery(command.diagnostic_effects)?;
+            report.error().defer_recovery(diagnostic_effects)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::OffSaveBottomDrop { token } => {
@@ -3380,10 +3427,10 @@ pub(in crate::main_control) fn apply(
             // cur_chr)". `scan_off_save` already dropped the command itself
             // (no backup, nothing to replay); this only names it.
             let name = tex_command::command_token_text(stores, *token);
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::error_report::report_error(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 &format!("Extra {name}"),
                 &["Things are pretty mixed up, but I think the worst is over."],
                 context,
@@ -3397,24 +3444,24 @@ pub(in crate::main_control) fn apply(
             // scanner that opened the group, so `execute_live_math_group`
             // performs it once its level is gone.
             let aftergroup =
-                leave_group_payloads(stores, command.state, command.diagnostic_effects, *kind)
+                leave_group_payloads(stores, &mut self.command, diagnostic_effects, *kind)
                     .map_err(|_| ExecError::MissingToken {
                         context: "math group",
                     })?;
-            schedule_aftergroup(command, stores, aftergroup)?;
+            self.schedule_aftergroup_tokens(stores, diagnostic_effects, aftergroup)?;
             if *kind == GroupKind::Math {
                 // TeX82 §1186 runs `fin_mlist` in the right-brace command
                 // itself, then writes the result through §1153's saved field
                 // pointer. This is the ordinary main-control closer for the
                 // live group, not a return into a nested executor loop.
-                let target = *active_math_fields.last().ok_or(ExecError::MissingToken {
+                let target = *self.active_math_fields.last().ok_or(ExecError::MissingToken {
                     context: "active math field",
                 })?;
                 let mut level = crate::box_runtime::commit_current_list(
-                    modes,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
-                    command.fuel,
+                    diagnostic_effects,
+                    self.fuel.fuel_mut(),
                 )?;
                 let (nodes, incomplete) = {
                     let mut list = level.list_mutation();
@@ -3422,8 +3469,8 @@ pub(in crate::main_control) fn apply(
                 };
                 let list = finish_math_list(nodes, incomplete, stores)?;
                 let field = collapse_singleton_math_group(stores, list);
-                fill_math_field_target(modes, stores, target, field);
-                active_math_fields.pop();
+                fill_math_field_target(&mut self.modes, stores, target, field);
+                self.active_math_fields.pop();
             }
             Ok(ReplayStep::Continue)
         }
@@ -3437,10 +3484,10 @@ pub(in crate::main_control) fn apply(
                     });
                 }
             };
-            let context = command.state.output_open_context(stores);
+            let context = self.command.output_open_context(stores);
             crate::error_report::report_error(
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 message,
                 &[
                     "I've put in what seems to be necessary to fix",
@@ -3449,7 +3496,7 @@ pub(in crate::main_control) fn apply(
                 ],
                 context,
             )?;
-            boxes.recovery_simple_group_pending = opens_simple_group;
+            self.boxes.recovery_simple_group_pending = opens_simple_group;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::BoxEndGroup {
@@ -3465,7 +3512,7 @@ pub(in crate::main_control) fn apply(
             // would make the retained `BoxEndGroup` retry consume the next
             // enclosing box and eventually classify the original `}` as an
             // extra right brace.
-            let (box_kind, group_kind, packing, leader_kind, shift, has_target) = boxes
+            let (box_kind, group_kind, packing, leader_kind, shift, has_target) = self.boxes
                 .active_boxes
                 .last()
                 .map(|box_state| {
@@ -3482,8 +3529,8 @@ pub(in crate::main_control) fn apply(
                     context: "box group",
                 })?;
             if let ReplayBoxKind::Insert(class, pre) = box_kind {
-                let step = finish_insert_or_adjust_group(class, pre, modes, stores, command)?;
-                boxes
+                let step = self.finish_insert_or_adjust_group(class, pre, stores, diagnostic_effects)?;
+                self.boxes
                     .active_boxes
                     .pop()
                     .expect("successful insert completion retains its active owner");
@@ -3495,28 +3542,28 @@ pub(in crate::main_control) fn apply(
             // immediately. A vertical box whose body still has a paragraph open
             // when its closing brace arrives must therefore line-break that
             // paragraph into the box's own vertical list first. Without this,
-            // `modes.pop()` below took the still-open *horizontal* level for the
+            // `self.modes.pop()` below took the still-open *horizontal* level for the
             // box body and packaged its hlist material directly, so
             // `\vbox{\noindent A}` produced `\vbox(0.0+0.0)x0.0` holding a bare
             // char node -- and left the box's real internal-vertical level open
             // on the mode nest (`umber2-johp.232`).
             if !box_kind.horizontal() {
                 let mut diagnostic_context =
-                    command_diagnostic_context(command.state, command.output_routine_active);
+                    command_diagnostic_context(&self.command, self.boxes.output_routine_active);
                 // The closing brace can exhaust and retire its source before
                 // this cold operation is applied. TeX82 §661 nevertheless
                 // uses the brace's live `line` as the ending line of every
                 // paragraph pack report, so retain that delivered scalar in
                 // `BoxEndGroup` instead of re-reading a now-empty input stack.
                 diagnostic_context.current_line = *current_line;
-                let mut geometry = pack_geometry_sink(command.state, command.observations);
+                let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
                 crate::paragraph_end::end_paragraph_with_fuel(
-                    modes,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     &mut geometry,
                     diagnostic_context,
-                    command.fuel,
+                    self.fuel.fuel_mut(),
                 )?;
             }
             // TeX82's main-control loop appends every character (and its
@@ -3538,10 +3585,10 @@ pub(in crate::main_control) fn apply(
             // becoming node.
 
             let mut level = crate::box_runtime::commit_current_list(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
-                command.fuel,
+                diagnostic_effects,
+                self.fuel.fuel_mut(),
             )?;
             let children = level.list_mutation().take_nodes();
             // TeX82 §1086 snapshots `d:=box_max_depth` before `unsave`.
@@ -3553,28 +3600,28 @@ pub(in crate::main_control) fn apply(
             // every `unsave`, including §1086's hbox/vbox packaging path.
             // Keeping the hook here preserves save-stack order when one
             // nested source closes both a box group and a conditional.
-            warn_cross_file_group_close(stores, command);
+            self.warn_cross_file_group_close(stores, diagnostic_effects);
             let aftergroup = leave_group_payloads(
                 stores,
-                command.state,
-                command.diagnostic_effects,
+                &mut self.command,
+                diagnostic_effects,
                 group_kind,
             )
             .map_err(|_| ExecError::MissingToken {
                 context: "box group",
             })?;
-            schedule_aftergroup(command, stores, aftergroup)?;
+            self.schedule_aftergroup_tokens(stores, diagnostic_effects, aftergroup)?;
             // TeX82 §1086 restores the box group before it calls `hpack` or
             // `vpack`. Besides putting §283's tracing-restores lines ahead of
             // §660/§674 diagnostics, this makes the enclosing h/v badness,
             // fuzz, and overfull-rule parameters authoritative. Max depth is
             // the exception: `package` saved it above before `unsave`.
             let node = if box_kind.horizontal() {
-                let diagnostic_context = command_pack_context(command);
-                let mut geometry = pack_geometry_sink(command.state, command.observations);
+                let diagnostic_context = self.pack_context();
+                let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
                 Node::HList(crate::box_runtime::hpack_with_overfull_rule(
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     &mut geometry,
                     &diagnostic_context,
                     children,
@@ -3583,13 +3630,13 @@ pub(in crate::main_control) fn apply(
             } else {
                 Node::VList(match box_kind {
                     ReplayBoxKind::VBox | ReplayBoxKind::VCenter => {
-                        let diagnostic_context = command_pack_context(command);
+                        let diagnostic_context = self.pack_context();
                         let mut params = crate::packing_params::vpack_params(stores);
                         params.box_max_depth = box_max_depth;
-                        let mut geometry = pack_geometry_sink(command.state, command.observations);
+                        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
                         crate::packing_params::vpack(
                             stores,
-                            command.diagnostic_effects,
+                            diagnostic_effects,
                             &mut geometry,
                             &diagnostic_context,
                             children,
@@ -3599,13 +3646,13 @@ pub(in crate::main_control) fn apply(
                         .node
                     }
                     ReplayBoxKind::VTop => {
-                        let diagnostic_context = command_pack_context(command);
+                        let diagnostic_context = self.pack_context();
                         let mut params = crate::packing_params::vpack_params(stores);
                         params.box_max_depth = box_max_depth;
-                        let mut geometry = pack_geometry_sink(command.state, command.observations);
+                        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
                         crate::packing_params::vtop(
                             stores,
-                            command.diagnostic_effects,
+                            diagnostic_effects,
                             &mut geometry,
                             &diagnostic_context,
                             children,
@@ -3636,11 +3683,11 @@ pub(in crate::main_control) fn apply(
             // context every other branch below classifies is inapplicable.
             if box_kind == ReplayBoxKind::VCenter {
                 let boxed = stores.publish_page_nodes(vec![node]);
-                modes.current_list_mutation().push(
+                self.modes.current_list_mutation().push(
                     stores,
                     Node::MathNoad(MathNoad::new(NoadKind::VCenter, MathField::SubBox(boxed))),
                 );
-                boxes
+                self.boxes
                     .active_boxes
                     .pop()
                     .expect("successful vcenter completion retains its active owner");
@@ -3651,29 +3698,26 @@ pub(in crate::main_control) fn apply(
                     crate::box_runtime::payload_from_node(node).ok_or(ExecError::MissingToken {
                         context: "leader box payload",
                     })?;
-                boxes.pending_leader = Some((kind, payload));
-                boxes
+                self.boxes.pending_leader = Some((kind, payload));
+                self.boxes
                     .active_boxes
                     .pop()
                     .expect("successful leader completion retains its active owner");
             } else if *ships_out {
-                boxes
+                self.boxes
                     .active_boxes
                     .pop()
                     .expect("successful shipout packaging retains its active owner");
-                debug_assert!(command.prepared_shipout.is_none());
-                *command.prepared_shipout = Some(PreparedShipout {
-                    source: PreparedShipoutSource::Page(node),
-                });
+                self.shipout_node_now(node, stores, diagnostic_effects, resource_provider)?;
             } else if has_target {
-                let target = boxes
+                let target = self.boxes
                     .active_boxes
                     .pop()
                     .expect("successful setbox packaging retains its active owner")
                     .target
                     .expect("setbox completion retains its target");
                 let boxed = stores.publish_page_nodes(vec![node]);
-                commit_set_box_target(target, Some(boxed), stores, command);
+                self.commit_set_box_target(target, Some(boxed), stores, diagnostic_effects);
             } else {
                 // TeX82 §1076's `box_end` branch for an ordinary
                 // (non-register, non-shipout, non-leader) box appends the
@@ -3681,7 +3725,7 @@ pub(in crate::main_control) fn apply(
                 // exactly like `\box<n>` (`box_end`'s `BoxContext::Append`
                 // above): baseline-skip insertion, migration extraction, and
                 // (in outer vertical mode) page-builder contribution all
-                // apply. A bare `modes.current_list_mutation().push(node)` here
+                // apply. A bare `self.modes.current_list_mutation().push(node)` here
                 // bypassed all of that, silently dropping every standalone
                 // `\hbox`/`\vbox`/`\vtop` (and macros built on them, such as
                 // plain.tex's `\centerline`) appended directly in vertical
@@ -3699,22 +3743,22 @@ pub(in crate::main_control) fn apply(
                 if let Some(shift) = shift {
                     crate::box_runtime::apply_box_shift_delta(&mut node, shift.delta)?;
                 }
-                boxes
+                self.boxes
                     .active_boxes
                     .pop()
                     .expect("successful box append retains its active owner");
                 crate::box_runtime::append_box_node_to_current_list(
-                    modes,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     node,
-                    command.fuel,
+                    self.fuel.fuel_mut(),
                 )?;
                 crate::vertical::build_page_if_outer_vertical(
-                    modes,
+                    &self.modes,
                     stores,
-                    command.diagnostic_effects,
-                    command.state,
+                    diagnostic_effects,
+                    &mut self.command,
                 )?;
             }
             Ok(ReplayStep::Continue)
@@ -3725,12 +3769,12 @@ pub(in crate::main_control) fn apply(
             // material and an incomplete fraction before `push_nest` opens
             // the alignment list; retaining either here makes §812's display
             // alignment handoff collide with pre-alignment math material.
-            if modes.current_mode() == Mode::DisplayMath {
-                let has_formula = !modes.current_list().nodes(stores).is_empty()
-                    || modes.current_list().incomplete_fraction().is_some();
+            if self.modes.current_mode() == Mode::DisplayMath {
+                let has_formula = !self.modes.current_list().nodes(stores).is_empty()
+                    || self.modes.current_list().incomplete_fraction().is_some();
                 if has_formula {
                     let primitive = if *vertical { "\\valign" } else { "\\halign" };
-                    let context = command.state.output_open_context(stores);
+                    let context = self.command.output_open_context(stores);
                     let mut report = stores.print_err(&format!("Improper {primitive} inside $$'s"));
                     report.help(&[
                         "Displays can use special alignments (like \\eqalignno)",
@@ -3738,25 +3782,23 @@ pub(in crate::main_control) fn apply(
                         "So I've deleted the formulas that preceded this alignment.",
                     ]);
                     report.context(context);
-                    report.error().defer_recovery(command.diagnostic_effects)?;
-                    let mut list = modes.current_list_mutation();
+                    report.error().defer_recovery(diagnostic_effects)?;
+                    let mut list = self.modes.current_list_mutation();
                     list.take_nodes();
                     list.take_incomplete_fraction();
                 }
             }
-            if let Some(outer) = active_alignment.take() {
-                command
-                    .state
+            if let Some(outer) = self.active_alignment.take() {
+                self.command
                     .apply_alignment_request(stores, AlignmentRequest::Suspend(outer.identity))
                     .map_err(|_| ExecError::MissingToken {
                         context: "nested alignment suspension",
                     })?;
-                boxes.suspended_alignments.push(outer);
+                self.boxes.suspended_alignments.push(outer);
             }
-            let identity = AlignmentIdentity::new(*next_alignment_identity);
-            *next_alignment_identity = next_alignment_identity.wrapping_add(1);
-            command
-                .state
+            let identity = AlignmentIdentity::new(self.next_alignment_identity);
+            self.next_alignment_identity = self.next_alignment_identity.wrapping_add(1);
+            self.command
                 .apply_alignment_request(stores, AlignmentRequest::Begin(identity))
                 .map_err(|_| ExecError::MissingToken {
                     context: "alignment lifecycle",
@@ -3770,7 +3812,7 @@ pub(in crate::main_control) fn apply(
                     tex_state::node::GlueSpecOrigin::Owned
                 },
             };
-            *active_alignment = Some(ActiveReplayAlignment {
+            self.active_alignment = Some(ActiveReplayAlignment {
                 identity,
                 kind: if *vertical {
                     AlignmentKind::VAlign
@@ -3806,32 +3848,31 @@ pub(in crate::main_control) fn apply(
             // enclosing vertical list's `prev_depth`. Umber's independent
             // mode levels do not copy either value on push, so select the
             // canonical source explicitly before opening the alignment.
-            let enclosing_prev_depth = if modes.current_mode() == Mode::DisplayMath {
-                modes.enclosing_vertical_prev_depth()
+            let enclosing_prev_depth = if self.modes.current_mode() == Mode::DisplayMath {
+                self.modes.enclosing_vertical_prev_depth()
             } else {
-                modes.current_list().prev_depth()
+                self.modes.current_list().prev_depth()
             };
-            modes.push_at_line(
+            self.modes.push_at_line(
                 replay_alignment_mode(if *vertical {
                     AlignmentKind::VAlign
                 } else {
                     AlignmentKind::HAlign
                 }),
-                i32::try_from(command.state.current_file_line_number()).unwrap_or(i32::MAX),
+                i32::try_from(self.command.current_file_line_number()).unwrap_or(i32::MAX),
             )?;
             if let Some(prev_depth) = enclosing_prev_depth {
-                modes.current_list_mutation().set_prev_depth(prev_depth);
+                self.modes.current_list_mutation().set_prev_depth(prev_depth);
             }
             Ok(ReplayStep::Continue)
         }
         ColdOperation::AlignmentPreambleOpening { alignment, packing } => {
-            command
-                .state
+            self.command
                 .apply_alignment_request(stores, AlignmentRequest::Preamble(*alignment))
                 .map_err(|_| ExecError::MissingToken {
                     context: "alignment preamble lifecycle",
                 })?;
-            if let Some(active) = active_alignment.as_mut()
+            if let Some(active) = self.active_alignment.as_mut()
                 && active.identity == *alignment
             {
                 active.packing = alignment_pack_spec(*packing);
@@ -3844,8 +3885,8 @@ pub(in crate::main_control) fn apply(
             // `fin_align` removes it with the second of its two `unsave`s.
             enter_group(
                 stores,
-                command.state,
-                command.diagnostic_effects,
+                &mut self.command,
+                diagnostic_effects,
                 GroupKind::Align,
             );
             Ok(ReplayStep::Continue)
@@ -3857,7 +3898,7 @@ pub(in crate::main_control) fn apply(
             // In particular, a recovered preamble may be followed directly
             // by `}`, which `align_peek` passes to `fin_align`.
             debug_assert!(
-                active_alignment.as_ref().is_some_and(
+                self.active_alignment.as_ref().is_some_and(
                     |active| active.identity == *alignment && !active.columns.is_empty()
                 )
             );
@@ -3870,8 +3911,8 @@ pub(in crate::main_control) fn apply(
             // removes the last one.
             enter_group(
                 stores,
-                command.state,
-                command.diagnostic_effects,
+                &mut self.command,
+                diagnostic_effects,
                 GroupKind::Align,
             );
             // §774 then runs
@@ -3879,11 +3920,11 @@ pub(in crate::main_control) fn apply(
             // before its own `align_peek`, exactly as §799 does at every later
             // row boundary. The push follows the entry save level, so the hook
             // is scoped to the entry it opens.
-            schedule_everycr(command.state, stores);
+            schedule_everycr(&mut self.command, stores);
             Ok(ReplayStep::Continue)
         }
         ColdOperation::BeginNoAlign { alignment } => {
-            let active = active_alignment
+            let active = self.active_alignment
                 .as_mut()
                 .filter(|active| active.identity == *alignment)
                 .ok_or(ExecError::MissingToken {
@@ -3893,8 +3934,8 @@ pub(in crate::main_control) fn apply(
             active.noalign_open = true;
             enter_group(
                 stores,
-                command.state,
-                command.diagnostic_effects,
+                &mut self.command,
+                diagnostic_effects,
                 GroupKind::NoAlign,
             );
             // TeX82 §785 leaves the alignment's own mode level in place when
@@ -3902,13 +3943,13 @@ pub(in crate::main_control) fn apply(
             // h-alignment's internal-vertical mode; a v-alignment is already
             // in restricted horizontal mode, but that level is the alignment
             // list itself, not a paragraph to pop.
-            if modes.current_mode() == Mode::InternalVertical {
-                crate::paragraph_end::normal_paragraph(modes, stores, command.diagnostic_effects);
+            if self.modes.current_mode() == Mode::InternalVertical {
+                crate::paragraph_end::normal_paragraph(&mut self.modes, stores, diagnostic_effects);
             }
             Ok(ReplayStep::Continue)
         }
         ColdOperation::AlignmentPeekCell { alignment, omit } => {
-            let active = active_alignment
+            let active = self.active_alignment
                 .as_mut()
                 .filter(|active| active.identity == *alignment)
                 .ok_or(ExecError::MissingToken {
@@ -3922,17 +3963,15 @@ pub(in crate::main_control) fn apply(
                     .ok_or(ExecError::MissingToken {
                         context: "next alignment preamble column",
                     })?;
-            command
-                .state
+            self.command
                 .begin_prepared_alignment_cell(*alignment, templates)
                 .map_err(|_| ExecError::MissingToken {
                     context: "alignment next-row lifecycle",
                 })?;
-            begin_replay_alignment_cell(active, modes, stores, command.diagnostic_effects)?;
+            begin_replay_alignment_cell(active, &mut self.modes, stores, diagnostic_effects)?;
             active.align_peek_pending = false;
             if *omit {
-                command
-                    .state
+                self.command
                     .apply_alignment_request(
                         stores,
                         AlignmentRequest::PrepareCellLookahead(*alignment),
@@ -3940,8 +3979,7 @@ pub(in crate::main_control) fn apply(
                     .map_err(|_| ExecError::MissingToken {
                         context: "alignment omit lookahead lifecycle",
                     })?;
-                command
-                    .state
+                self.command
                     .apply_alignment_request(
                         stores,
                         AlignmentRequest::InstallOmitCellTemplate(*alignment),
@@ -3954,8 +3992,7 @@ pub(in crate::main_control) fn apply(
                 // the selected u-template above the command backed up by
                 // `align_peek`. A second lookahead would re-deliver that
                 // command before the template is installed.
-                command
-                    .state
+                self.command
                     .apply_alignment_request(
                         stores,
                         AlignmentRequest::InstallCellTemplate(*alignment),
@@ -3967,7 +4004,7 @@ pub(in crate::main_control) fn apply(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::NoAlignEndGroup { alignment } => {
-            let active = active_alignment
+            let active = self.active_alignment
                 .as_mut()
                 .filter(|active| active.identity == *alignment)
                 .ok_or(ExecError::MissingToken {
@@ -3992,20 +4029,20 @@ pub(in crate::main_control) fn apply(
             // level and `fin_align` popped that level instead of the alignment
             // (`umber2-usol`).
             let diagnostic_context =
-                command_diagnostic_context(command.state, command.output_routine_active);
-            let mut geometry = pack_geometry_sink(command.state, command.observations);
+                command_diagnostic_context(&self.command, self.boxes.output_routine_active);
+            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             crate::paragraph_end::end_paragraph_with_fuel(
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 &mut geometry,
                 diagnostic_context,
-                command.fuel,
+                self.fuel.fuel_mut(),
             )?;
             leave_group_payloads(
                 stores,
-                command.state,
-                command.diagnostic_effects,
+                &mut self.command,
+                diagnostic_effects,
                 GroupKind::NoAlign,
             )
             .map_err(|_| ExecError::MissingToken {
@@ -4014,8 +4051,7 @@ pub(in crate::main_control) fn apply(
             Ok(ReplayStep::Continue)
         }
         ColdOperation::AlignmentCellOpening { alignment, opening } => {
-            command
-                .state
+            self.command
                 .apply_alignment_request(
                     stores,
                     match opening {
@@ -4030,7 +4066,7 @@ pub(in crate::main_control) fn apply(
                 .map_err(|_| ExecError::MissingToken {
                     context: "alignment cell-template lifecycle",
                 })?;
-            if let Some(active) = active_alignment.as_mut()
+            if let Some(active) = self.active_alignment.as_mut()
                 && active.identity == *alignment
             {
                 active.cell_opening_pending = false;
@@ -4040,38 +4076,30 @@ pub(in crate::main_control) fn apply(
         }
         ColdOperation::AlignmentCellFinish { alignment } => {
             if matches!(
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Mode::Horizontal | Mode::RestrictedHorizontal
             ) {
                 crate::box_runtime::flush_pending_hchars_with_fuel(
-                    modes,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
-                    command.fuel,
+                    diagnostic_effects,
+                    self.fuel.fuel_mut(),
                 )?;
             }
-            let mut processor = command.processor(stores);
+            let mut processor = self.processor_without_facts(stores, diagnostic_effects);
             let finished = processor
                 .finish_alignment_cell(*alignment)
                 .map_err(command_error);
             drop(processor);
             let finished = finished?;
-            begin_next_replay_alignment_cell(
-                *alignment,
-                finished.delimiter,
-                finished.delimiter_line,
-                command,
-                active_alignment,
-                modes,
-                stores,
-            )?;
+            self.begin_next_replay_alignment_cell(*alignment, finished.delimiter, finished.delimiter_line, stores, diagnostic_effects)?;
             Ok(ReplayStep::Continue)
         }
         ColdOperation::AlignmentFinish {
             alignment,
             current_line,
         } => {
-            if active_alignment.as_ref().map(|active| active.identity) != Some(*alignment) {
+            if self.active_alignment.as_ref().map(|active| active.identity) != Some(*alignment) {
                 return Err(ExecError::MissingToken {
                     context: "active replay alignment",
                 });
@@ -4081,75 +4109,73 @@ pub(in crate::main_control) fn apply(
             // |align_group| was for the whole alignment" -- before it
             // determines the column widths and packages the prototype box.
             let entry_aftergroup = leave_fin_align_save_level(
-                command.state,
-                command.diagnostic_effects,
+                &mut self.command,
+                diagnostic_effects,
                 stores,
                 "align1",
             )?;
             let alignment_aftergroup = leave_fin_align_save_level(
-                command.state,
-                command.diagnostic_effects,
+                &mut self.command,
+                diagnostic_effects,
                 stores,
                 "align0",
             )?;
-            let active = active_alignment
+            let active = self.active_alignment
                 .as_mut()
                 .expect("active replay alignment was checked");
-            let error_context = command.state.output_open_context(stores);
-            let mut geometry = pack_geometry_sink(command.state, command.observations);
+            let error_context = self.command.output_open_context(stores);
+            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             finish_replay_alignment(
                 active,
-                modes,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 &mut geometry,
-                command.fuel,
+                self.fuel.fuel_mut(),
                 AlignmentFinishSite::new(&error_context, *current_line),
             )?;
-            schedule_aftergroup(command, stores, entry_aftergroup)?;
-            schedule_aftergroup(command, stores, alignment_aftergroup)?;
-            command
-                .state
+            self.schedule_aftergroup_tokens(stores, diagnostic_effects, entry_aftergroup)?;
+            self.schedule_aftergroup_tokens(stores, diagnostic_effects, alignment_aftergroup)?;
+            self.command
                 .apply_alignment_request(stores, AlignmentRequest::Finish(*alignment))
                 .map_err(|_| ExecError::MissingToken {
                     context: "alignment finish lifecycle",
                 })?;
-            *active_alignment = None;
-            if let Some(outer) = boxes.suspended_alignments.pop() {
-                command
-                    .state
+            self.active_alignment = None;
+            if let Some(outer) = self.boxes.suspended_alignments.pop() {
+                self.command
                     .apply_alignment_request(stores, AlignmentRequest::Resume(outer.identity))
                     .map_err(|_| ExecError::MissingToken {
                         context: "nested alignment resumption",
                     })?;
-                *active_alignment = Some(outer);
+                self.active_alignment = Some(outer);
             }
             Ok(ReplayStep::Continue)
         }
         ColdOperation::Paragraph { current_line } => {
             if matches!(
-                modes.current_mode(),
+                self.modes.current_mode(),
                 Mode::Vertical | Mode::InternalVertical
             ) {
-                crate::paragraph_end::normal_paragraph(modes, stores, command.diagnostic_effects);
+                crate::paragraph_end::normal_paragraph(&mut self.modes, stores, diagnostic_effects);
                 crate::vertical::build_page_if_outer_vertical(
-                    modes,
+                    &self.modes,
                     stores,
-                    command.diagnostic_effects,
-                    command.state,
+                    diagnostic_effects,
+                    &mut self.command,
                 )?;
             } else {
                 let mut diagnostic_context =
-                    command_diagnostic_context(command.state, command.output_routine_active);
+                    command_diagnostic_context(&self.command, self.boxes.output_routine_active);
                 diagnostic_context.current_line = *current_line;
-                let mut geometry = pack_geometry_sink(command.state, command.observations);
+                let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
                 crate::paragraph_end::end_paragraph_with_fuel(
-                    modes,
+                    &mut self.modes,
                     stores,
-                    command.diagnostic_effects,
+                    diagnostic_effects,
                     &mut geometry,
                     diagnostic_context,
-                    command.fuel,
+                    self.fuel.fuel_mut(),
                 )?;
             }
             Ok(ReplayStep::Continue)
@@ -4158,15 +4184,15 @@ pub(in crate::main_control) fn apply(
         // command processor's token-list scheduling together, so
         // `MainControl::apply_host_owned_step` applies this step for
         // every delivery entry point before `apply_cold_operation` runs.
-        ColdOperation::MathShift { .. } => {
-            unreachable!("apply_host_owned_step applies canonical math shifts")
+        ColdOperation::MathShift { pairing } => {
+            self.apply_math_shift(*pairing, stores, diagnostic_effects, resource_provider)
         }
         ColdOperation::ParagraphStart => {
             start_paragraph(
-                command.state,
-                modes,
+                &mut self.command,
+                &mut self.modes,
                 stores,
-                command.diagnostic_effects,
+                diagnostic_effects,
                 true,
             )?;
             Ok(ReplayStep::Continue)
@@ -4177,11 +4203,11 @@ pub(in crate::main_control) fn apply(
             origin,
             suppress_left_boundary,
         } => {
-            if matches!(modes.current_mode(), Mode::Math | Mode::DisplayMath) {
+            if matches!(self.modes.current_mode(), Mode::Math | Mode::DisplayMath) {
                 if !matches!(cat, Catcode::Space) {
                     // TeX82 §1154's `mmode+letter,mmode+other_char:
-                    // set_math_char(ho(math_code(cur_chr)))`.
-                    set_math_char(*ch, *origin, stores, modes, command)?;
+                    // self.set_math_char(ho(math_code(cur_chr)))`.
+                    self.set_math_char(*ch, *origin, stores, diagnostic_effects)?;
                 }
                 return Ok(ReplayStep::Continue);
             }
@@ -4195,41 +4221,41 @@ pub(in crate::main_control) fn apply(
                 // itself opens a paragraph here.
                 Catcode::Space => {
                     if matches!(
-                        modes.current_mode(),
+                        self.modes.current_mode(),
                         Mode::Horizontal | Mode::RestrictedHorizontal
                     ) {
                         crate::box_runtime::append_space_with_fuel(
-                            modes,
+                            &mut self.modes,
                             stores,
-                            command.diagnostic_effects,
-                            command.fuel,
+                            diagnostic_effects,
+                            self.fuel.fuel_mut(),
                         )?;
                     }
                 }
                 Catcode::Letter | Catcode::Other => {
                     if matches!(
-                        modes.current_mode(),
+                        self.modes.current_mode(),
                         Mode::Vertical | Mode::InternalVertical
                     ) {
                         start_paragraph(
-                            command.state,
-                            modes,
+                            &mut self.command,
+                            &mut self.modes,
                             stores,
-                            command.diagnostic_effects,
+                            diagnostic_effects,
                             true,
                         )?;
                     }
-                    modes
+                    self.modes
                         .current_list_mutation()
                         .set_no_boundary(*suppress_left_boundary);
                     crate::box_runtime::append_character_with_fuel(
-                        modes,
+                        &mut self.modes,
                         stores,
-                        command.diagnostic_effects,
+                        diagnostic_effects,
                         *ch,
                         *origin,
-                        command.state.profile() == CommandProfile::ETEX26,
-                        command.fuel,
+                        self.command.profile() == CommandProfile::ETEX26,
+                        self.fuel.fuel_mut(),
                     )?;
                 }
                 _ => unreachable!("canonical character scan restricts catcodes"),
@@ -4239,14 +4265,21 @@ pub(in crate::main_control) fn apply(
         // `apply_operation` consumes the command-owned episodes inside the
         // direct operation. Observed replay is not an alternate production
         // execution path, so reaching these arms is an invariant.
-        ColdOperation::DiscretionaryOpening(_) | ColdOperation::DiscretionaryPartEnd => {
-            unreachable!("discretionary is applied by MainControl")
+        ColdOperation::DiscretionaryOpening(opening) => {
+            self.begin_discretionary(*opening, stores, diagnostic_effects)
         }
-        ColdOperation::DiscretionaryHyphen { .. } => {
-            unreachable!("discretionary hyphen is applied by MainControl")
+        ColdOperation::DiscretionaryPartEnd => {
+            self.finish_discretionary_part(stores, diagnostic_effects, resource_provider)
         }
-        ColdOperation::Accent(_) => {
-            unreachable!("accent is applied by MainControl")
+        ColdOperation::DiscretionaryHyphen { origin } => {
+            self.apply_discretionary_hyphen(*origin, stores, diagnostic_effects)
+        }
+        ColdOperation::Accent(accent) => {
+            let accent = *accent;
+            self.with_transient_command_snapshot(stores, |this, stores| {
+                this.apply_accent(accent, stores, diagnostic_effects, resource_provider)
+            })
         }
     }
+}
 }

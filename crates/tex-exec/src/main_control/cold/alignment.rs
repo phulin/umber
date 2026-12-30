@@ -4,184 +4,190 @@ use super::super::*;
 use super::apply::enter_group;
 use super::support::*;
 
-pub(in crate::main_control) fn begin_next_replay_alignment_cell(
-    alignment: AlignmentIdentity,
-    delimiter: AlignmentCellDelimiter,
-    delimiter_line: u32,
-    command: &mut CommandMachine<'_, '_>,
-    active_alignment: &mut Option<ActiveReplayAlignment>,
-    modes: &mut ModeNest,
-    stores: &mut tex_state::Universe,
-) -> Result<(), ExecError> {
-    let active = active_alignment
-        .as_mut()
-        .filter(|active| active.identity == alignment)
-        .ok_or(ExecError::MissingToken {
-            context: "active replay alignment",
-        })?;
-    // Focused lifecycle tests may construct a command-state cell directly,
-    // without replaying a preamble.  There is then no executor template
-    // selection to perform after the otherwise complete command transition,
-    // and no §774 entry save level to replace either.
-    if active.columns.is_empty() {
-        return Ok(());
-    }
-    // TeX82 §1131 runs `end_graf` before §791's `fin_col`, even when the
-    // saved delimiter is `span_code` and `fin_col` keeps the current span
-    // list open. A valign entry can therefore leave horizontal mode before
-    // the following column starts without packaging the spanning cell yet.
-    if active.kind == AlignmentKind::VAlign {
-        let mut error_context = crate::diagnostics::ExecutionDiagnosticContext::source_free(
-            command.state.output_open_context(stores),
-        );
-        // The live delimiter was intercepted before the v-template started;
-        // synthetic `endv` has no source line of its own. TeX82 §§1131/661
-        // nevertheless report the delimiter line as this paragraph's end.
-        error_context.current_line = i32::try_from(delimiter_line).unwrap_or(i32::MAX);
-        let mut geometry = pack_geometry_sink(command.state, command.observations);
-        crate::paragraph_end::end_paragraph_with_context(
-            modes,
-            stores,
-            command.diagnostic_effects,
-            &mut geometry,
-            command.fuel,
-            error_context,
-        )?;
-    }
-    if delimiter == AlignmentCellDelimiter::Span {
-        active.cell_span = active
-            .cell_span
-            .checked_add(1)
-            .ok_or(ExecError::ArithmeticOverflow)?;
-    } else {
-        let mut geometry = pack_geometry_sink(command.state, command.observations);
-        capture_replay_alignment_cell(
-            active,
-            modes,
-            stores,
-            command.diagnostic_effects,
-            &mut geometry,
-            command.fuel,
-        )?;
-    }
-    let next_column = match delimiter {
-        AlignmentCellDelimiter::Tab | AlignmentCellDelimiter::Span => active
-            .column
-            .checked_add(1)
-            .ok_or(ExecError::ArithmeticOverflow)?,
-        AlignmentCellDelimiter::Row => 0,
-    };
-    let extra_tab_recovery = next_column >= active.columns.len()
-        && active.repeat_start.is_none()
-        && matches!(
-            delimiter,
-            AlignmentCellDelimiter::Tab | AlignmentCellDelimiter::Span
-        );
-    if extra_tab_recovery {
-        report_extra_alignment_tab(command.state, command.diagnostic_effects, stores)?;
-    }
-    // TeX82 §791's `if extra_info(cur_align)<>span_code then begin unsave;
-    // new_save_level(align_group)`: every entry that does not continue through
-    // `\span` replaces the §774 entry save level, discarding the cell's local
-    // assignments. §792's extra-tab recovery rewrites `extra_info` to
-    // `cr_code` *before* that test, so a `\span` whose column does not exist
-    // ends the entry -- and its save level -- after all.
-    //
-    // §791 unsaves before `@<Package an unset box for the current column@>`;
-    // here the packaging (`capture_replay_alignment_cell`) runs first because
-    // it also flushes the cell's pending characters, which TeX had already
-    // appended with the in-cell `cur_font`. `hpack`/`vpackage` at natural size
-    // read no restorable parameter, so the two orders agree.
-    if delimiter != AlignmentCellDelimiter::Span || extra_tab_recovery {
-        replace_alignment_entry_save_level(command, stores)?;
-    }
-    if extra_tab_recovery {
-        let recovered = command
-            .state
-            .apply_alignment_request(stores, AlignmentRequest::RecoverExtraTab(alignment))
-            .map_err(|_| ExecError::MissingToken {
-                context: "alignment extra-tab recovery",
-            })?;
-        debug_assert!(matches!(
-            recovered,
-            AlignmentRequestResult::ExtraTabRecovered
-        ));
-        let mut geometry = pack_geometry_sink(command.state, command.observations);
-        finish_replay_alignment_row(
-            active,
-            modes,
-            stores,
-            command.diagnostic_effects,
-            &mut geometry,
-            command.fuel,
-        )?;
-        active.column = 0;
-        // §792's extra-tab recovery rewrites `extra_info` to `cr_code`, so
-        // §791's `fin_col` returns true and §1131's `do_endv` runs `fin_row`
-        // here too -- including its `\everycr` push.
-        schedule_everycr(command.state, stores);
-        active.align_peek_pending = true;
-        return Ok(());
-    }
-    active.column = if next_column < active.columns.len() {
-        next_column
-    } else if let Some(repeat_start) = active.repeat_start {
-        let repeat_len =
-            active
+impl MainControl {
+    pub(in crate::main_control) fn begin_next_replay_alignment_cell(
+        &mut self,
+        alignment: AlignmentIdentity,
+        delimiter: AlignmentCellDelimiter,
+        delimiter_line: u32,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) -> Result<(), ExecError> {
+        let Some(active) = self
+            .active_alignment
+            .as_mut()
+            .filter(|active| active.identity == alignment)
+        else {
+            return Err(ExecError::MissingToken {
+                context: "active replay alignment",
+            });
+        };
+        if active.columns.is_empty() {
+            return Ok(());
+        }
+        if active.kind == AlignmentKind::VAlign {
+            let mut error_context = crate::diagnostics::ExecutionDiagnosticContext::source_free(
+                self.command.output_open_context(stores),
+            );
+            error_context.current_line = i32::try_from(delimiter_line).unwrap_or(i32::MAX);
+            let mut geometry =
+                pack_geometry_sink(&self.command, &mut self.operation_observations);
+            crate::paragraph_end::end_paragraph_with_context(
+                &mut self.modes,
+                stores,
+                diagnostic_effects,
+                &mut geometry,
+                self.fuel.fuel_mut(),
+                error_context,
+            )?;
+        }
+        if delimiter == AlignmentCellDelimiter::Span {
+            active.cell_span = active
+                .cell_span
+                .checked_add(1)
+                .ok_or(ExecError::ArithmeticOverflow)?;
+        } else {
+            let mut geometry =
+                pack_geometry_sink(&self.command, &mut self.operation_observations);
+            capture_replay_alignment_cell(
+                active,
+                &mut self.modes,
+                stores,
+                diagnostic_effects,
+                &mut geometry,
+                self.fuel.fuel_mut(),
+            )?;
+        }
+        let next_column = match delimiter {
+            AlignmentCellDelimiter::Tab | AlignmentCellDelimiter::Span => active
+                .column
+                .checked_add(1)
+                .ok_or(ExecError::ArithmeticOverflow)?,
+            AlignmentCellDelimiter::Row => 0,
+        };
+        let extra_tab_recovery = next_column >= active.columns.len()
+            && active.repeat_start.is_none()
+            && matches!(
+                delimiter,
+                AlignmentCellDelimiter::Tab | AlignmentCellDelimiter::Span
+            );
+        if extra_tab_recovery {
+            report_extra_alignment_tab(&self.command, diagnostic_effects, stores)?;
+        }
+        if delimiter != AlignmentCellDelimiter::Span || extra_tab_recovery {
+            self.replace_alignment_entry_save_level(stores, diagnostic_effects)?;
+        }
+        let active = self
+            .active_alignment
+            .as_mut()
+            .filter(|active| active.identity == alignment)
+            .expect("active alignment remains live");
+        if extra_tab_recovery {
+            let recovered = self
+                .command
+                .apply_alignment_request(stores, AlignmentRequest::RecoverExtraTab(alignment))
+                .map_err(|_| ExecError::MissingToken {
+                    context: "alignment extra-tab recovery",
+                })?;
+            debug_assert!(matches!(
+                recovered,
+                AlignmentRequestResult::ExtraTabRecovered
+            ));
+            let mut geometry =
+                pack_geometry_sink(&self.command, &mut self.operation_observations);
+            finish_replay_alignment_row(
+                active,
+                &mut self.modes,
+                stores,
+                diagnostic_effects,
+                &mut geometry,
+                self.fuel.fuel_mut(),
+            )?;
+            active.column = 0;
+            schedule_everycr(&mut self.command, stores);
+            active.align_peek_pending = true;
+            return Ok(());
+        }
+        active.column = if next_column < active.columns.len() {
+            next_column
+        } else if let Some(repeat_start) = active.repeat_start {
+            let repeat_len = active
                 .columns
                 .len()
                 .checked_sub(repeat_start)
                 .ok_or(ExecError::MissingToken {
                     context: "alignment periodic-preamble boundary",
                 })?;
-        if repeat_len == 0 {
-            return Err(ExecError::MissingToken {
-                context: "alignment periodic-preamble columns",
-            });
-        }
-        repeat_start + (next_column - repeat_start) % repeat_len
-    } else {
-        next_column
-    };
-    let templates = active
-        .columns
-        .get(active.column)
-        .cloned()
-        .ok_or(ExecError::MissingToken {
-            context: "next alignment preamble column",
-        })?;
-    match delimiter {
-        AlignmentCellDelimiter::Row => {
-            let mut geometry = pack_geometry_sink(command.state, command.observations);
-            finish_replay_alignment_row(
-                active,
-                modes,
-                stores,
-                command.diagnostic_effects,
-                &mut geometry,
-                command.fuel,
-            )?;
-            // TeX82 §799 `fin_row` closes with
-            // `if every_cr<>null then begin_token_list(every_cr,every_cr_text);
-            // align_peek`, so the hook is installed before the lookahead that
-            // starts the next row reads a token.
-            schedule_everycr(command.state, stores);
-            active.align_peek_pending = true;
-        }
-        AlignmentCellDelimiter::Tab | AlignmentCellDelimiter::Span => {
-            command
-                .state
-                .begin_prepared_alignment_cell(alignment, templates)
-                .map_err(|_| ExecError::MissingToken {
-                    context: "alignment next-cell lifecycle",
-                })?;
-            if delimiter == AlignmentCellDelimiter::Tab {
-                begin_replay_alignment_cell(active, modes, stores, command.diagnostic_effects)?;
+            if repeat_len == 0 {
+                return Err(ExecError::MissingToken {
+                    context: "alignment periodic-preamble columns",
+                });
             }
-            active.next_cell_opening_pending = true;
+            repeat_start + (next_column - repeat_start) % repeat_len
+        } else {
+            next_column
+        };
+        let templates = active
+            .columns
+            .get(active.column)
+            .cloned()
+            .ok_or(ExecError::MissingToken {
+                context: "next alignment preamble column",
+            })?;
+        match delimiter {
+            AlignmentCellDelimiter::Row => {
+                let mut geometry =
+                    pack_geometry_sink(&self.command, &mut self.operation_observations);
+                finish_replay_alignment_row(
+                    active,
+                    &mut self.modes,
+                    stores,
+                    diagnostic_effects,
+                    &mut geometry,
+                    self.fuel.fuel_mut(),
+                )?;
+                schedule_everycr(&mut self.command, stores);
+                active.align_peek_pending = true;
+            }
+            AlignmentCellDelimiter::Tab | AlignmentCellDelimiter::Span => {
+                self.command
+                    .begin_prepared_alignment_cell(alignment, templates)
+                    .map_err(|_| ExecError::MissingToken {
+                        context: "alignment next-cell lifecycle",
+                    })?;
+                if delimiter == AlignmentCellDelimiter::Tab {
+                    begin_replay_alignment_cell(
+                        active,
+                        &mut self.modes,
+                        stores,
+                        diagnostic_effects,
+                    )?;
+                }
+                active.next_cell_opening_pending = true;
+            }
         }
+        Ok(())
     }
-    Ok(())
+
+    pub(in crate::main_control) fn replace_alignment_entry_save_level(
+        &mut self,
+        stores: &mut tex_state::Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) -> Result<(), ExecError> {
+        let aftergroup = leave_alignment_save_level(
+            &mut self.command,
+            diagnostic_effects,
+            stores,
+            "alignment entry group",
+        )?;
+        enter_group(
+            stores,
+            &mut self.command,
+            diagnostic_effects,
+            GroupKind::Align,
+        );
+        self.schedule_aftergroup_tokens(stores, diagnostic_effects, aftergroup)
+    }
 }
 
 /// TeX82 §792's exhausted-preamble diagnostic for a saved tab or span.
@@ -202,32 +208,6 @@ pub(in crate::main_control) fn report_extra_alignment_tab(
         ],
         context,
     )
-}
-
-/// Applies TeX82 §791 `fin_col`'s `unsave; new_save_level(align_group)`.
-///
-/// The pair is what makes an alignment entry a scope: assignments a cell makes
-/// -- a font selection such as plain.tex's `\bf`, a `\fam`, any local register
-/// -- must not survive the `&` or `\cr` that ends it. §1063's `unsave` also
-/// releases the level's `\aftergroup` tokens, so they are backed up here just
-/// as every other canonical group exit does.
-pub(in crate::main_control) fn replace_alignment_entry_save_level(
-    command: &mut CommandMachine<'_, '_>,
-    stores: &mut tex_state::Universe,
-) -> Result<(), ExecError> {
-    let aftergroup = leave_alignment_save_level(
-        command.state,
-        command.diagnostic_effects,
-        stores,
-        "alignment entry group",
-    )?;
-    enter_group(
-        stores,
-        command.state,
-        command.diagnostic_effects,
-        GroupKind::Align,
-    );
-    schedule_aftergroup(command, stores, aftergroup)
 }
 
 /// One of TeX82 §800 `fin_align`'s `unsave`s, or §791's.
