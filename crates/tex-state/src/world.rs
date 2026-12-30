@@ -17,8 +17,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(feature = "profiling")]
-use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 pub use tex_content::{ContentDomain, ContentHash, ContentIdentity, SharedBytes};
 
@@ -48,21 +46,6 @@ pub enum RetainedOutputOpenOutcome {
     Available,
     Unavailable,
     DeferredToCommit,
-}
-
-/// A process-local elapsed-time sample obtained through the host-effect boundary.
-///
-/// Profiling data is deliberately separate from the snapshot-owned pdfTeX
-/// clock: it is neither semantic state nor replayable engine input.
-#[cfg(feature = "profiling")]
-pub struct ProfilingTimer(Instant);
-
-#[cfg(feature = "profiling")]
-impl ProfilingTimer {
-    #[must_use]
-    pub fn elapsed(&self) -> Duration {
-        self.0.elapsed()
-    }
 }
 
 /// Host-materialization policy for one engine timeline.
@@ -1912,78 +1895,6 @@ impl PartialEq for World {
 impl Eq for World {}
 
 impl World {
-    /// Starts a process-local profiling timer through the `World` clock boundary.
-    #[cfg(feature = "profiling")]
-    #[must_use]
-    pub fn start_profiling_timer() -> ProfilingTimer {
-        ProfilingTimer(Instant::now())
-    }
-
-    /// Publishes one deterministic artifact for the aggregate-checkpoint
-    /// profiling fixture without exposing artifact-ledger internals.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_publish_artifact(&mut self, bytes: Vec<u8>) {
-        let artifact = VerifiedArtifact::new(bytes);
-        self.store_verified_artifact(&artifact)
-            .expect("profiling artifact stores in the memory backend");
-        let hash = artifact.hash();
-        let (bytes, provenance, occurrences) = artifact.into_parts();
-        self.record_artifact_commit(hash, bytes, provenance, occurrences);
-    }
-
-    /// Opaque World mark capture used by the standalone checkpoint gate.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    #[must_use]
-    pub fn profile_checkpoint_capture(&self) -> WorldSnapshot {
-        self.snapshot()
-    }
-
-    /// Same-lineage World restore used by the standalone checkpoint gate.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_checkpoint_restore(&mut self, snapshot: &WorldSnapshot) {
-        self.rollback(snapshot);
-    }
-
-    /// Candidate-lineage World fork used by the standalone checkpoint gate.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    #[must_use]
-    pub fn profile_checkpoint_fork(&self, snapshot: &WorldSnapshot) -> Self {
-        self.fork_checkpoint(snapshot)
-    }
-
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_retained_checkpoint_bytes(&self) -> usize {
-        let effects = self
-            .effects
-            .iter()
-            .map(effect_retained_bytes)
-            .sum::<usize>();
-        let inputs = self
-            .inputs
-            .iter()
-            .map(|record| {
-                std::mem::size_of::<InputRecord>()
-                    .saturating_add(record.path.as_os_str().len())
-                    .saturating_add(
-                        self.input_contents
-                            .get(&record.hash)
-                            .map_or(0, |bytes| bytes.len()),
-                    )
-            })
-            .sum::<usize>();
-        effects.saturating_add(inputs).saturating_add(
-            self.committed_artifacts
-                .iter()
-                .map(|artifact| artifact.bytes().len())
-                .sum::<usize>(),
-        )
-    }
-
     pub(crate) fn checkpoint_retained_bytes(&self) -> usize {
         let effect_rows = self.effects.len();
         let input_rows = self.inputs.len();
@@ -2005,13 +1916,6 @@ impl World {
             )
     }
 
-    /// Enables rollback-capable ownership for the standalone checkpoint gate.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_begin_retained_session(&mut self) {
-        self.begin_retained_session()
-            .expect("profiling World is rollback-capable");
-    }
     /// Creates a deterministic in-memory world for tests and hermetic runs.
     #[must_use]
     pub fn memory() -> Self {

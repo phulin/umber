@@ -242,8 +242,6 @@ fn dense_control_sequence_row_writes_the_actual_command_slot_once() {
         let mut command = HotCommand::empty();
         let slot = core::ptr::from_ref(&command);
         let context = universe.command_context().expect("command context");
-        #[cfg(feature = "profiling")]
-        let before = tex_state::meaning::direct_command_delivery_counters();
 
         let resolution = command.write_resolved_delivery(
             TokenWord::pack(Token::Cs(symbol.symbol())),
@@ -256,21 +254,9 @@ fn dense_control_sequence_row_writes_the_actual_command_slot_once() {
             false,
             &context,
         );
-        #[cfg(feature = "profiling")]
-        let after = tex_state::meaning::direct_command_delivery_counters();
 
         assert_eq!(core::ptr::from_ref(&command), slot);
         assert!(resolution.meaning_lookup());
-        #[cfg(feature = "profiling")]
-        {
-            assert_eq!(after.dense_row_accesses - before.dense_row_accesses, 1);
-            assert_eq!(after.dense_row_decodes - before.dense_row_decodes, 1);
-            assert_eq!(after.meaning_word_clones - before.meaning_word_clones, 0);
-            assert_eq!(
-                after.resolved_meaning_clones - before.resolved_meaning_clones,
-                0
-            );
-        }
         let command = command.materialize();
         assert_eq!(command.meaning(), Meaning::CountRegister(32_767));
         assert_eq!(command.control_sequence(), Some(symbol.symbol()));

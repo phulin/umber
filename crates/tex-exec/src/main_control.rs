@@ -779,12 +779,6 @@ struct PendingShowCompletion {
 }
 
 fn new_command_state(profile: CommandProfile) -> CommandState {
-    #[cfg(feature = "profiling")]
-    tex_state::measurement::record_hot_core_interpreter_construction();
-    #[cfg(feature = "profiling")]
-    let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-        tex_state::measurement::HotCoreAllocationOwner::InterpreterConstruction,
-    );
     CommandState::new(profile)
 }
 
@@ -796,12 +790,6 @@ fn open_command_processor<'episode, 'admission>(
     observer: Option<&'episode mut dyn CommandObserver>,
     diagnostic_effects: &'episode mut DiagnosticEffects,
 ) -> CommandProcessor<'episode, 'admission> {
-    #[cfg(feature = "profiling")]
-    tex_state::measurement::record_hot_core_interpreter_operation_entry();
-    #[cfg(feature = "profiling")]
-    let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-        tex_state::measurement::HotCoreAllocationOwner::InterpreterBorrow,
-    );
     CommandProcessor::new(command, state, host, fuel, observer, diagnostic_effects)
 }
 
@@ -2506,10 +2494,6 @@ impl MainControl {
                 self.discard_direct_operation(stores, operation_mark);
                 if record_resource_rollback {
                     self.advance_telemetry.rollbacks += 1;
-                    #[cfg(feature = "profiling")]
-                    self.episode_telemetry
-                        .record_rollback(crate::SemanticEpisodeBarrier::Resource, 1);
-                    #[cfg(not(feature = "profiling"))]
                     self.episode_telemetry
                         .record_rollback(crate::SemanticEpisodeBarrier::Resource);
                 }
@@ -2905,10 +2889,6 @@ impl MainControl {
                             self.discard_direct_operation(stores, operation_mark);
                             self.retain_first_recoverable_for_retry(&mut diagnostic_effects);
                             self.advance_telemetry.rollbacks += 1;
-                            #[cfg(feature = "profiling")]
-                            self.episode_telemetry
-                                .record_rollback(crate::SemanticEpisodeBarrier::Resource, 1);
-                            #[cfg(not(feature = "profiling"))]
                             self.episode_telemetry
                                 .record_rollback(crate::SemanticEpisodeBarrier::Resource);
                         }
@@ -5282,14 +5262,6 @@ impl MainControl {
                 crate::page_output::job_is_all_over(context),
             );
             {
-                #[cfg(feature = "profiling")]
-                tex_state::measurement::record_hot_core_phase(
-                    tex_state::measurement::HotCorePhase::DeliveryAndScan,
-                );
-                #[cfg(feature = "profiling")]
-                let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-                    tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan,
-                );
                 let mut host_facts = ExecutorHostFacts {
                     modes: &self.modes,
                     pdf_ignore_depth: self.pdf_ignore_depth,
@@ -5401,10 +5373,6 @@ impl MainControl {
                 if frame.command.is_none() {
                     frame.clear_preflight();
                 }
-                #[cfg(feature = "profiling")]
-                tex_state::measurement::record_hot_core_materialization(
-                    tex_state::measurement::HotCoreMaterialization::ScannedStep,
-                );
                 diagnostics.extend(
                     processor
                         .take_semantic_diagnostics()
@@ -5529,10 +5497,6 @@ impl MainControl {
                 })
             })
             .transpose()?;
-        #[cfg(feature = "profiling")]
-        tex_state::measurement::record_hot_core_materialization(
-            tex_state::measurement::HotCoreMaterialization::PreparedOperation,
-        );
         Ok(ColdExecutionEpisode {
             operation,
             alignment_preamble,
@@ -5637,14 +5601,6 @@ impl MainControl {
         if result.is_ok() {
             self.fire_pending_page_output(stores, diagnostic_effects, pending_page_output)?;
         }
-        #[cfg(feature = "profiling")]
-        tex_state::measurement::record_hot_core_phase(
-            tex_state::measurement::HotCorePhase::EvidencePublication,
-        );
-        #[cfg(feature = "profiling")]
-        let _evidence_allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::EvidencePublication,
-        );
         if result.is_ok() && !settled_in_admission {
             let mut context = stores.command_context().expect("live generation");
             publish_named_token_list_pushes(
@@ -5737,14 +5693,6 @@ impl MainControl {
             })
             .transpose()?;
         let parking = self.suspend_main_control_parking(operation);
-        #[cfg(feature = "profiling")]
-        tex_state::measurement::record_hot_core_phase(
-            tex_state::measurement::HotCorePhase::SemanticApply,
-        );
-        #[cfg(feature = "profiling")]
-        let _semantic_allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::SemanticApply,
-        );
         if let Some(applied) = self.apply_host_owned_step(
             operation,
             stores,
@@ -6294,14 +6242,6 @@ impl MainControl {
             .ok()
             .filter(|_| completes_alignment_cell)
             .and_then(|_| self.command.take_alignment_extra_tab_recovery_observation());
-        #[cfg(feature = "profiling")]
-        tex_state::measurement::record_hot_core_phase(
-            tex_state::measurement::HotCorePhase::EvidencePublication,
-        );
-        #[cfg(feature = "profiling")]
-        let _evidence_allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::EvidencePublication,
-        );
         if result.is_ok() {
             // These records are produced by applying the step, after the
             // command-processor episode's own borrow has ended. Named token

@@ -172,7 +172,6 @@ pub struct CommandProcessor<'episode, 'admission> {
     pub(crate) scanned_glue_shared_zero: bool,
     /// Nesting of TeX82's artificial deferred-write expansion episode.
     /// This is operational call-stack state, never snapshot state.
-    pub(crate) write_expansion_depth: u32,
     command_trace_mode_prefix: Option<String>,
     command_trace_printed: bool,
     command_trace_count: usize,
@@ -204,18 +203,6 @@ impl Drop for CommandProcessor<'_, '_> {
 pub struct CommandDeliveryCursor(u64);
 
 impl CommandProcessor<'_, '_> {
-    /// Number of transient matched-argument word reads in this generation.
-    ///
-    /// The profiling gate asserts that ordinary successful macro matching
-    /// does not increase this counter: paragraph and removable-outer-group
-    /// decisions consume first-scan facts instead. Tracing, diagnostics, and
-    /// external observation may intentionally materialize token text and do
-    /// increase it.
-    #[cfg(feature = "profiling")]
-    pub fn macro_argument_match_word_reads(&self) -> u64 {
-        self.command.scratch.match_word_reads()
-    }
-
     /// Captures the next observation delivery sequence for the next episode.
     #[must_use]
     pub const fn delivery_cursor(&self) -> CommandDeliveryCursor {
@@ -633,7 +620,6 @@ impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
             scanned_glue_identity: None,
             scanned_glue_register: None,
             scanned_glue_shared_zero: false,
-            write_expansion_depth: 0,
             command_trace_mode_prefix: None,
             command_trace_printed: false,
             command_trace_count: 0,
@@ -664,16 +650,6 @@ impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
 
     pub(crate) fn charge_command_action(&mut self) -> Result<(), crate::CommandError> {
         self.fuel.charge()
-    }
-
-    #[cfg(feature = "profiling")]
-    pub(crate) fn record_expanded_delivery(&mut self) {
-        self.fuel.record_expanded_delivery();
-    }
-
-    #[cfg(feature = "profiling")]
-    pub(crate) fn record_write_expansion(&mut self) {
-        self.fuel.record_write_expansion();
     }
 
     /// Claims command-owned semantic diagnostics in detection order.

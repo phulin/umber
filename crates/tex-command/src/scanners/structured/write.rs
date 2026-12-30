@@ -165,13 +165,7 @@ impl CommandProcessor<'_, '_> {
         &mut self,
         tokens: &[TokenWord],
     ) -> Result<ExpandedWriteText, CommandError> {
-        self.write_expansion_depth = self
-            .write_expansion_depth
-            .checked_add(1)
-            .ok_or_else(|| CommandError::input_invariant())?;
-        let result = self.expand_write_text_inner(WriteSource::Words(tokens));
-        self.write_expansion_depth -= 1;
-        result
+        self.expand_write_text_inner(WriteSource::Words(tokens))
     }
 
     /// Expands one generation-durable write payload inside the artificial
@@ -180,13 +174,7 @@ impl CommandProcessor<'_, '_> {
         &mut self,
         tokens: tex_state::TokenListId,
     ) -> Result<ExpandedWriteText, CommandError> {
-        self.write_expansion_depth = self
-            .write_expansion_depth
-            .checked_add(1)
-            .ok_or_else(|| CommandError::input_invariant())?;
-        let result = self.expand_write_text_inner(WriteSource::Durable(tokens));
-        self.write_expansion_depth -= 1;
-        result
+        self.expand_write_text_inner(WriteSource::Durable(tokens))
     }
 
     fn expand_write_text_inner(

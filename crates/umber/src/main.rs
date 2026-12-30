@@ -13,11 +13,6 @@ use tex_state::{FileContent, FormatError, Universe, World, WorldError};
 use umber::EngineMode as RunEngine;
 use umber::{DriverFile, PlannedFinalization};
 
-#[cfg(feature = "profiling")]
-#[global_allocator]
-static HOT_CORE_ALLOCATOR: tex_state::measurement::HotCoreAllocator =
-    tex_state::measurement::HotCoreAllocator;
-
 mod bib;
 mod classic_bib;
 mod expand_dump;
@@ -132,255 +127,8 @@ fn lex_dump_generation(stores: &mut Universe, content: FileContent) -> Result<()
     Ok(())
 }
 
-#[cfg(feature = "profiling")]
-struct HotCoreProfilingReport {
-    enabled: bool,
-    hot_core_before: tex_state::measurement::HotCoreCensus,
-    retained_generations_before: tex_state::measurement::RetainedGenerationCensus,
-    node_graph_before: tex_state::measurement::NodeGraphCensus,
-}
-
-#[cfg(feature = "profiling")]
-impl HotCoreProfilingReport {
-    fn new(enabled: bool) -> Self {
-        Self {
-            enabled,
-            hot_core_before: tex_state::measurement::hot_core_census(),
-            retained_generations_before: tex_state::measurement::retained_generation_census(),
-            node_graph_before: tex_state::measurement::node_graph_census(),
-        }
-    }
-}
-
-#[cfg(feature = "profiling")]
-impl Drop for HotCoreProfilingReport {
-    fn drop(&mut self) {
-        if !self.enabled {
-            return;
-        }
-        let hot_core =
-            tex_state::measurement::hot_core_census().saturating_sub(self.hot_core_before);
-        eprintln!("HOT_CORE_CENSUS {}", hot_core_census_json(&hot_core));
-        let generations = tex_state::measurement::retained_generation_census()
-            .saturating_sub(self.retained_generations_before);
-        eprintln!(
-            "RETAINED_GENERATION_CENSUS created={} dropped={} live={} peak_live={} retired_explicitly={}",
-            generations.created,
-            generations.dropped,
-            generations.live,
-            generations.peak_live,
-            generations.retired_explicitly,
-        );
-        let journal = tex_state::measurement::save_journal_census();
-        eprintln!(
-            "SAVE_JOURNAL_CENSUS entries={} capacity={} peak_entries={} entry_size={} mutation_size={} group_frame_size={} semantic_live_bytes={} spare_capacity_bytes={} group_entries={} group_capacity={} group_entry_size={} checkpoint_entries={} checkpoint_capacity={} checkpoint_entry_size={} operation_entries={} operation_capacity={} operation_entry_size={} stamp_entries={} stamp_capacity={} mutations={} mutation_words={:?} group_enters={} group_exits={} append_calls={} growths={} bytes_moved_by_growth={} maximum_group_depth={} entries_at_maximum_group_depth={}",
-            journal.entries,
-            journal.capacity,
-            journal.peak_entries,
-            journal.entry_size,
-            journal.mutation_size,
-            journal.group_frame_size,
-            journal
-                .group_entries
-                .saturating_mul(journal.group_entry_size)
-                .saturating_add(
-                    journal
-                        .checkpoint_entries
-                        .saturating_mul(journal.checkpoint_entry_size)
-                )
-                .saturating_add(
-                    journal
-                        .operation_entries
-                        .saturating_mul(journal.operation_entry_size)
-                ),
-            journal
-                .group_capacity
-                .saturating_sub(journal.group_entries)
-                .saturating_mul(journal.group_entry_size)
-                .saturating_add(
-                    journal
-                        .checkpoint_capacity
-                        .saturating_sub(journal.checkpoint_entries)
-                        .saturating_mul(journal.checkpoint_entry_size)
-                )
-                .saturating_add(
-                    journal
-                        .operation_capacity
-                        .saturating_sub(journal.operation_entries)
-                        .saturating_mul(journal.operation_entry_size)
-                ),
-            journal.group_entries,
-            journal.group_capacity,
-            journal.group_entry_size,
-            journal.checkpoint_entries,
-            journal.checkpoint_capacity,
-            journal.checkpoint_entry_size,
-            journal.operation_entries,
-            journal.operation_capacity,
-            journal.operation_entry_size,
-            journal.stamp_entries,
-            journal.stamp_capacity,
-            journal.mutations,
-            journal.mutation_words,
-            journal.group_enters,
-            journal.group_exits,
-            journal.append_calls,
-            journal.growths,
-            journal.bytes_moved_by_growth,
-            journal.maximum_group_depth,
-            journal.entries_at_maximum_group_depth,
-        );
-        let nodes =
-            tex_state::measurement::node_graph_census().saturating_sub(self.node_graph_before);
-        eprintln!(
-            "NODE_GRAPH_CENSUS rows_published={} nodes_published={} coordinate_transfers={} logical_aliases={} physical_copy_rows={} physical_copy_nodes={} external_materialization_rows={} external_materialization_nodes={} diagnostic_projection_rows={} diagnostic_projection_nodes={} checkpoint_sidecar_rows={} checkpoint_sidecar_nodes={} checkpoint_shared_rows={}",
-            nodes.rows_published,
-            nodes.nodes_published,
-            nodes.coordinate_transfers,
-            nodes.logical_aliases,
-            nodes.physical_copy_rows,
-            nodes.physical_copy_nodes,
-            nodes.external_materialization_rows,
-            nodes.external_materialization_nodes,
-            nodes.diagnostic_projection_rows,
-            nodes.diagnostic_projection_nodes,
-            nodes.checkpoint_sidecar_rows,
-            nodes.checkpoint_sidecar_nodes,
-            nodes.checkpoint_shared_rows,
-        );
-    }
-}
-
-#[cfg(feature = "profiling")]
-fn hot_core_census_json(census: &tex_state::measurement::HotCoreCensus) -> String {
-    use std::fmt::Write as _;
-
-    fn separator(output: &mut String, first: &mut bool) {
-        if !std::mem::replace(first, false) {
-            output.push(',');
-        }
-    }
-
-    let mut output = String::from("{\"schema\":4,\"allocations\":{");
-    let mut first = true;
-    for (name, measurement) in tex_state::measurement::HotCoreAllocationOwner::NAMES
-        .into_iter()
-        .zip(census.allocations)
-    {
-        separator(&mut output, &mut first);
-        write!(
-            output,
-            "\"{name}\":{{\"calls\":{},\"requested_bytes\":{}}}",
-            measurement.calls, measurement.requested_bytes
-        )
-        .expect("writing to a String cannot fail");
-    }
-    output.push_str("},\"episode_lengths\":{");
-    first = true;
-    for (length, count) in census.episode_lengths.iter().copied().enumerate() {
-        if count == 0 {
-            continue;
-        }
-        separator(&mut output, &mut first);
-        write!(output, "\"{length}\":{count}").expect("writing to a String cannot fail");
-    }
-    output.push_str("},\"stop_reasons\":{");
-    first = true;
-    for (name, count) in tex_state::measurement::HotCoreStopReason::NAMES
-        .into_iter()
-        .zip(census.stop_reasons)
-    {
-        separator(&mut output, &mut first);
-        write!(output, "\"{name}\":{count}").expect("writing to a String cannot fail");
-    }
-    output.push_str("},\"command_families\":{");
-    first = true;
-    for (name, count) in tex_state::measurement::HotCoreCommandFamily::NAMES
-        .into_iter()
-        .zip(census.command_families)
-    {
-        separator(&mut output, &mut first);
-        write!(output, "\"{name}\":{count}").expect("writing to a String cannot fail");
-    }
-    output.push_str("},\"main_control_meanings\":{");
-    first = true;
-    for (name, count) in tex_state::measurement::HotCoreMeaningFamily::NAMES
-        .into_iter()
-        .zip(census.main_control_meanings)
-    {
-        separator(&mut output, &mut first);
-        write!(output, "\"{name}\":{count}").expect("writing to a String cannot fail");
-    }
-    write!(
-        output,
-        "}},\"expansion_opcodes\":{{\"macro\":{},\"undefined\":{},\"primitives\":{{",
-        census.macro_expansions, census.undefined_expansions,
-    )
-    .expect("writing to a String cannot fail");
-    first = true;
-    for (operand, count) in census.expandable_opcodes.into_iter().enumerate() {
-        if count == 0 {
-            continue;
-        }
-        let primitive = tex_state::meaning::ExpandablePrimitive::from_operand(operand as u64)
-            .expect("census operand names an expandable primitive");
-        separator(&mut output, &mut first);
-        write!(output, "\"{operand}:{primitive:?}\":{count}")
-            .expect("writing to a String cannot fail");
-    }
-    output.push_str("}},\"dispatch_opcodes\":{\"unexpandable_primitives\":{");
-    first = true;
-    for (operand, count) in census.unexpandable_opcodes.into_iter().enumerate() {
-        if count == 0 {
-            continue;
-        }
-        let primitive = tex_state::meaning::UnexpandablePrimitive::from_operand(operand as u64)
-            .expect("census operand names an unexpandable primitive");
-        separator(&mut output, &mut first);
-        write!(output, "\"{operand}:{primitive:?}\":{count}")
-            .expect("writing to a String cannot fail");
-    }
-    output.push_str("}},\"materializations\":{");
-    first = true;
-    for (name, count) in tex_state::measurement::HotCoreMaterialization::NAMES
-        .into_iter()
-        .zip(census.materializations)
-    {
-        separator(&mut output, &mut first);
-        write!(output, "\"{name}\":{count}").expect("writing to a String cannot fail");
-    }
-    output.push_str("},\"page_builder_transitions\":{");
-    first = true;
-    for (name, count) in tex_state::measurement::HotCorePageBuilderTransition::NAMES
-        .into_iter()
-        .zip(census.page_builder_transitions)
-    {
-        separator(&mut output, &mut first);
-        write!(output, "\"{name}\":{count}").expect("writing to a String cannot fail");
-    }
-    write!(
-        output,
-        "}},\"interpreter\":{{\"constructions\":{},\"operation_entries\":{}}},\"phase_boundaries\":{{",
-        census.interpreter_constructions,
-        census.interpreter_operation_entries,
-    )
-    .expect("writing to a String cannot fail");
-    first = true;
-    for (name, count) in tex_state::measurement::HotCorePhase::NAMES
-        .into_iter()
-        .zip(census.phase_boundaries)
-    {
-        separator(&mut output, &mut first);
-        write!(output, "\"{name}\":{count}").expect("writing to a String cannot fail");
-    }
-    output.push_str("}}");
-    output
-}
-
 #[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
 fn run_tex(opts: &RunCliOptions) -> Result<(), CliError> {
-    #[cfg(feature = "profiling")]
-    let _hot_core_profiling_report = HotCoreProfilingReport::new(opts.profiling_stats);
     let run_started = std::time::Instant::now();
     let mut outputs = if opts.dvi.is_some() {
         umber::OutputCapabilitySet::DVI
@@ -548,46 +296,8 @@ fn finalize_run(
     let pdf_raw_object_file_receipt = finalization.pdf_raw_object_file_receipt;
     let completion = finalization.completion;
     let format_dump = finalization.format_dump;
-    #[cfg_attr(not(feature = "profiling"), allow(unused_variables))]
-    let expansion_stats = finalization.expansion_stats;
     if opts.format_out.is_some() && format_dump.is_none() {
         return Err(CliError::MissingFormatDump);
-    }
-    #[cfg(feature = "profiling")]
-    if opts.profiling_stats {
-        let stats = expansion_stats;
-        eprintln!(
-            "EXPANSION_STATS token_frame_steps={} provenance_resolutions={} character_tokens={} character_fraction={:.6} meaning_lookups={} meaning_cache_hits={} meaning_cache_misses={} literal_spans={} literal_tokens={} mean_literal_run={:.6} segmentation_cache_hits={} segmentation_cache_misses={} builder_appends={} source_text_span_attempts={} source_text_spans={} source_text_tokens={} mean_source_text_run={:.6}",
-            stats.token_frame_steps,
-            stats.provenance_resolutions,
-            stats.character_tokens,
-            stats.character_fraction(),
-            stats.meaning_lookups,
-            stats.meaning_cache_hits,
-            stats.meaning_cache_misses,
-            stats.literal_spans,
-            stats.literal_tokens,
-            stats.mean_literal_run(),
-            stats.segmentation_cache_hits,
-            stats.segmentation_cache_misses,
-            stats.builder_appends,
-            stats.source_text_span_attempts,
-            stats.source_text_spans,
-            stats.source_text_tokens,
-            stats.mean_source_text_run(),
-        );
-        eprintln!(
-            "EXPANSION_TIMERS_NS frame_step={} frame_step_samples={} provenance={} provenance_samples={} classification_meaning={} classification_meaning_samples={} builder_append={} builder_append_samples={} attributed_total={}",
-            stats.frame_step_nanos,
-            stats.frame_step_timer_samples,
-            stats.provenance_nanos,
-            stats.provenance_timer_samples,
-            stats.classification_meaning_nanos,
-            stats.classification_meaning_timer_samples,
-            stats.builder_append_nanos,
-            stats.builder_append_timer_samples,
-            stats.attributed_nanos(),
-        );
     }
     let mut driver_files = Vec::new();
     if let Some(path) = &opts.dvi {
@@ -719,8 +429,6 @@ struct RunCliOptions {
     offline: bool,
     expansion_fuel: Option<u64>,
     execution_steps: Option<u64>,
-    #[cfg(feature = "profiling")]
-    profiling_stats: bool,
 }
 
 impl RunCliOptions {
@@ -742,8 +450,6 @@ impl RunCliOptions {
         let mut offline = env::var_os("UMBER_OFFLINE").is_some_and(|value| value == "1");
         let mut expansion_fuel = None;
         let mut execution_steps = None;
-        #[cfg(feature = "profiling")]
-        let mut profiling_stats = false;
         let mut args = args.peekable();
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -818,10 +524,6 @@ impl RunCliOptions {
                         return Err(CliError::Usage("run accepts only one engine mode flag"));
                     }
                     engine = RunEngine::PdfLatex;
-                }
-                #[cfg(feature = "profiling")]
-                "--profiling-stats" => {
-                    profiling_stats = true;
                 }
                 "--dvi" => {
                     if dvi.is_some() {
@@ -983,8 +685,6 @@ impl RunCliOptions {
             offline,
             expansion_fuel,
             execution_steps,
-            #[cfg(feature = "profiling")]
-            profiling_stats,
         })
     }
 

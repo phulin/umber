@@ -223,17 +223,7 @@ impl std::fmt::Display for CommandError {
                     work.meaning_lookups,
                     work.scanner_tokens,
                     work.write_expansions,
-                )?;
-                #[cfg(feature = "profiling")]
-                write!(
-                    formatter,
-                    " raw_source_deliveries={} raw_stored_token_deliveries={} raw_macro_argument_deliveries={} raw_synthetic_end_v_deliveries={}",
-                    work.raw_delivery_kinds[0],
-                    work.raw_delivery_kinds[1],
-                    work.raw_delivery_kinds[2],
-                    work.raw_delivery_kinds[3],
-                )?;
-                Ok(())
+                )
             }
             Self::InputInvariant(origin) => {
                 write!(

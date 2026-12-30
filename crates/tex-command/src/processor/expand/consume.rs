@@ -6,8 +6,6 @@ use super::{
 };
 use crate::command::HotCommand;
 use crate::input::InputLevel;
-#[cfg(any(test, feature = "profiling"))]
-use crate::input::ResidentTokenStorage;
 use crate::{CommandError, CommandProcessor, DeliveryStatus};
 use std::ops::ControlFlow;
 use tex_state::interner::Symbol;
@@ -210,8 +208,6 @@ impl CommandProcessor<'_, '_> {
         else {
             return None;
         };
-        #[cfg(any(test, feature = "profiling"))]
-        let argument = matches!(row.storage, ResidentTokenStorage::MacroArgument(_));
         // A `\noexpand`-marked frame settles its control sequence through
         // the ordinary reader; every other resident control sequence is
         // classified by one meaning lookup below.
@@ -267,24 +263,6 @@ impl CommandProcessor<'_, '_> {
         }
         if consumed != 0 {
             self.enter_resident_delivery();
-            #[cfg(test)]
-            if argument {
-                self.command
-                    .raw_delivery_path_counters
-                    .macro_argument_direct += u64::from(consumed);
-            } else {
-                self.command.raw_delivery_path_counters.stored_direct += u64::from(consumed);
-            }
-            #[cfg(feature = "profiling")]
-            self.fuel.record_raw_run(
-                self.command.delivery_mode.scanner_active(),
-                if argument {
-                    crate::fuel::RawDeliveryKind::MacroArgument
-                } else {
-                    crate::fuel::RawDeliveryKind::StoredToken
-                },
-                consumed,
-            );
         }
         Some(selected)
     }
@@ -357,7 +335,6 @@ impl CommandProcessor<'_, '_> {
             ResidentColdOutcome::Retry => unreachable!("reader settles transitions"),
         };
         let (meaning, resolution) = self.resolve_read(&word);
-        self.record_consumed_read(&word, resolution.meaning_lookup());
         if !OBSERVED
             && !self
                 .command
@@ -405,45 +382,7 @@ impl CommandProcessor<'_, '_> {
     }
 
     #[inline(always)]
-    pub(super) fn record_consumed_read(&mut self, word: &ResidentWord, lookup: bool) {
-        #[cfg(test)]
-        match word.storage_kind {
-            super::ResidentStorageKind::Stored => {
-                self.command.raw_delivery_path_counters.stored_direct += 1;
-                self.command.stored_token_advance_counters.meaning_lookups += u64::from(lookup);
-            }
-            super::ResidentStorageKind::MacroArgument => {
-                self.command
-                    .raw_delivery_path_counters
-                    .macro_argument_direct += 1;
-            }
-            _ => {}
-        }
-        #[cfg(feature = "profiling")]
-        self.fuel.record_raw_delivery(
-            self.command.delivery_mode.scanner_active(),
-            lookup,
-            word.raw_kind,
-        );
-        #[cfg(not(any(test, feature = "profiling")))]
-        let _ = (word, lookup);
-    }
-
-    #[inline(always)]
     pub(super) fn admit_materialized_read(&mut self, word: &ResidentWord, command: &HotCommand) {
-        #[cfg(test)]
-        match word.storage_kind {
-            super::ResidentStorageKind::Stored => {
-                self.command.stored_token_advance_counters.command_writes += 1
-            }
-            super::ResidentStorageKind::MacroBody => {
-                self.command.macro_kernel_counters.body_command_writes += 1
-            }
-            super::ResidentStorageKind::MacroArgument => {
-                self.command.macro_kernel_counters.argument_command_writes += 1
-            }
-            _ => {}
-        }
         match word.site {
             ReadSite::Resident => self.enter_resident_delivery(),
             ReadSite::Source(_) | ReadSite::Synthetic => {
@@ -545,7 +484,6 @@ impl CommandProcessor<'_, '_> {
         name: Symbol,
     ) -> Result<(), CommandError> {
         self.invalidate_delivery_freshness();
-        self.record_macro_expansion();
         match self.macro_call_parts(flags, definition, name, spelling.origin(), |processor| {
             processor.report_unobserved_macro_prefix_mismatch(spelling, flags, definition, name);
         }) {

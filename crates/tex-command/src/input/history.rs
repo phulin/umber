@@ -10,31 +10,6 @@ use crate::observation::{
 
 use super::{CompactSourceTokenizationStep, InputLevel, InputLevelId, SourceLevel, SourceSlot};
 
-/// Profiling-only proof that active-source delivery is independent of input
-/// depth. Shipping builds contain neither the counters nor their updates.
-#[cfg(any(test, feature = "profiling"))]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct InputSourceContextCounters {
-    pub(crate) top_reads: u64,
-    pub(crate) ancestry_rows: u64,
-    pub(crate) owner_slot_lookups: u64,
-    pub(crate) source_lex_slot_borrows: u64,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct InputCursorMutationCounters {
-    pub(crate) typed_top_accesses: u64,
-    pub(crate) source_branch_entries: u64,
-    pub(crate) stored_token_branch_entries: u64,
-    pub(crate) macro_argument_branch_entries: u64,
-    pub(crate) replay_domain_dispatches: u64,
-    pub(crate) durable_domain_dispatches: u64,
-    pub(crate) macro_body_domain_dispatches: u64,
-    pub(crate) exposure_captures: u64,
-    pub(crate) closure_dispatches: u64,
-}
-
 pub(crate) struct ResidentSourceTop<'a> {
     pub(crate) source: &'a mut SourceLevel,
 }
@@ -82,7 +57,6 @@ impl ResidentSourceTop<'_> {
         state: &mut tex_state::CommandContext<'_>,
         create_control_sequences: bool,
     ) -> Result<ResidentSourceAdvance, ()> {
-        record_source_lex_slot_borrow();
         let identity = self.source.identity();
         let step = {
             let mut queries = super::stack::LiveSourceQueries {
@@ -138,48 +112,6 @@ impl ResidentSourceTop<'_> {
             CompactSourceTokenizationStep::End => Ok(ResidentSourceAdvance::Exhausted(identity)),
         }
     }
-}
-
-#[cfg(any(test, feature = "profiling"))]
-thread_local! {
-    static INPUT_SOURCE_CONTEXT_COUNTERS: core::cell::Cell<InputSourceContextCounters> =
-        const { core::cell::Cell::new(InputSourceContextCounters {
-            top_reads: 0,
-            ancestry_rows: 0,
-            owner_slot_lookups: 0,
-            source_lex_slot_borrows: 0,
-        }) };
-}
-
-#[cfg(any(test, feature = "profiling"))]
-pub(crate) fn input_source_context_counters() -> InputSourceContextCounters {
-    INPUT_SOURCE_CONTEXT_COUNTERS.with(core::cell::Cell::get)
-}
-
-#[cfg(any(test, feature = "profiling"))]
-pub(crate) fn reset_input_source_context_counters() {
-    INPUT_SOURCE_CONTEXT_COUNTERS
-        .with(|counters| counters.set(InputSourceContextCounters::default()));
-}
-
-#[inline(always)]
-fn record_source_context_read() {
-    #[cfg(any(test, feature = "profiling"))]
-    INPUT_SOURCE_CONTEXT_COUNTERS.with(|slot| {
-        let mut counters = slot.get();
-        counters.top_reads = counters.top_reads.saturating_add(1);
-        slot.set(counters);
-    });
-}
-
-#[inline(always)]
-fn record_source_lex_slot_borrow() {
-    #[cfg(any(test, feature = "profiling"))]
-    INPUT_SOURCE_CONTEXT_COUNTERS.with(|slot| {
-        let mut counters = slot.get();
-        counters.source_lex_slot_borrows = counters.source_lex_slot_borrows.saturating_add(1);
-        slot.set(counters);
-    });
 }
 
 /// Allocation-free identity of the one mutable input row that can affect a
@@ -280,8 +212,6 @@ pub(crate) struct InputStack {
     row_admissions: u64,
     source_owner_swaps: u64,
     pub(crate) restores: u64,
-    #[cfg(test)]
-    pub(crate) cursor_mutations: InputCursorMutationCounters,
 }
 
 impl core::fmt::Debug for InputStack {
@@ -535,7 +465,6 @@ impl InputStack {
     /// External file or `\scantokens` context of the semantic top.
     #[inline(always)]
     pub(crate) fn current_source_context(&self) -> Option<tex_state::packed_input::SourceContext> {
-        record_source_context_read();
         self.rows.last().and_then(InputLevel::source_context)
     }
 
@@ -547,24 +476,8 @@ impl InputStack {
         let InputLevel::Source(source) = self.rows.last_mut()? else {
             return None;
         };
-        record_source_lex_slot_borrow();
         let identity = source.identity();
         Some(mutate(identity, &mut source.slot))
-    }
-
-    #[cfg(feature = "profiling")]
-    pub(crate) fn set_top_token_retirement(
-        &mut self,
-        retirement: super::RetirementBehavior,
-    ) -> bool {
-        let Some(row) = self.rows.last_mut() else {
-            return false;
-        };
-        let Some(cursor) = row.stored_common_mut() else {
-            return false;
-        };
-        cursor.set_retirement(retirement);
-        true
     }
 
     pub(crate) fn retain_top_v_template(&mut self) -> bool {
@@ -595,22 +508,6 @@ impl InputStack {
         };
         *cursor = replay_cursor;
         Some(header.frame.extend_limit(additional).is_some())
-    }
-
-    #[cfg(feature = "profiling")]
-    pub(crate) fn toggle_top_token_retirement(&mut self) -> bool {
-        let Some(current) = self
-            .rows
-            .last()
-            .and_then(|row| row.stored_common().map(|cursor| cursor.retirement()))
-        else {
-            return false;
-        };
-        let retirement = match current {
-            super::RetirementBehavior::Pop => super::RetirementBehavior::StopAtEnd,
-            _ => super::RetirementBehavior::Pop,
-        };
-        self.set_top_token_retirement(retirement)
     }
 
     pub(crate) fn push(&mut self, value: InputLevel) {
@@ -751,16 +648,6 @@ impl InputStack {
             .saturating_add(source_slots)
     }
 
-    #[cfg(test)]
-    pub(crate) const fn cursor_mutation_counters(&self) -> InputCursorMutationCounters {
-        self.cursor_mutations
-    }
-
-    #[cfg(test)]
-    pub(crate) fn reset_cursor_mutation_counters(&mut self) {
-        self.cursor_mutations = InputCursorMutationCounters::default();
-    }
-
     fn replace_source_buffer_slots(&mut self, prior: usize, current: usize) {
         self.occupied_source_buffer_slots = self
             .occupied_source_buffer_slots
@@ -824,7 +711,7 @@ impl crate::CommandState {
         }
         let mut body_run = false;
         let mut parameter_next = false;
-        let (consumed, argument_source) = match &mut row.storage {
+        let consumed = match &mut row.storage {
             super::ResidentTokenStorage::MacroBody(body) => {
                 let mut append_error = None;
                 let consumed = body.body.with_contiguous_span(|span| {
@@ -852,25 +739,20 @@ impl crate::CommandState {
                 if consumed != 0 {
                     body_run = true;
                 }
-                (consumed, false)
+                consumed
             }
-            super::ResidentTokenStorage::MacroArgument(argument) => {
-                let consumed = writer
-                    .append_argument_span(
-                        scratch,
-                        argument.range,
-                        position,
-                        &mut argument.origin_run,
-                        available,
-                        &mut admission,
-                    )
-                    .map_err(|_| crate::CommandError::input_invariant())?;
-                (consumed, true)
-            }
+            super::ResidentTokenStorage::MacroArgument(argument) => writer
+                .append_argument_span(
+                    scratch,
+                    argument.range,
+                    position,
+                    &mut argument.origin_run,
+                    available,
+                    &mut admission,
+                )
+                .map_err(|_| crate::CommandError::input_invariant())?,
             _ => return Ok(ResidentRun::default()),
         };
-        #[cfg(not(any(test, feature = "profiling")))]
-        let _ = argument_source;
         if consumed == 0 {
             return Ok(ResidentRun {
                 consumed: 0,
@@ -898,38 +780,6 @@ impl crate::CommandState {
             self.roots.alignment.align_state += admission.brace_delta();
         }
         fuel.charge_run(consumed)?;
-        #[cfg(feature = "profiling")]
-        fuel.record_raw_run(
-            true,
-            if argument_source {
-                crate::fuel::RawDeliveryKind::MacroArgument
-            } else {
-                crate::fuel::RawDeliveryKind::StoredToken
-            },
-            consumed,
-        );
-        #[cfg(test)]
-        {
-            if argument_source {
-                self.macro_kernel_counters.argument_words = self
-                    .macro_kernel_counters
-                    .argument_words
-                    .saturating_add(u64::from(consumed));
-                self.macro_kernel_counters.argument_cursor_advances = self
-                    .macro_kernel_counters
-                    .argument_cursor_advances
-                    .saturating_add(1);
-            } else {
-                self.macro_kernel_counters.body_words = self
-                    .macro_kernel_counters
-                    .body_words
-                    .saturating_add(u64::from(consumed));
-                self.macro_kernel_counters.body_frame_advances = self
-                    .macro_kernel_counters
-                    .body_frame_advances
-                    .saturating_add(1);
-            }
-        }
         Ok(ResidentRun {
             consumed,
             at_transition: parameter_next || exhausted,

@@ -769,8 +769,6 @@ impl<'a> CommandContext<'a> {
     /// acquire an owner only when constructing the final owned command.
     #[inline(always)]
     pub fn compact_control_sequence_meaning_word(&self, symbol: Symbol) -> &MeaningWord {
-        #[cfg(any(test, feature = "profiling"))]
-        crate::meaning::record_dense_meaning_row_access();
         self.admitted
             .state_ref()
             .meaning_word(symbol)
@@ -1039,25 +1037,6 @@ impl<'a> CommandContext<'a> {
         definition: DefinitionRef,
     ) -> Result<DefinitionRef, crate::DefinitionAllocationError> {
         self.admitted.promote_definition_global(definition)
-    }
-
-    #[cfg(any(test, feature = "profiling"))]
-    #[doc(hidden)]
-    pub fn profile_reserve_definition_arena(
-        &mut self,
-        rows: usize,
-        words: usize,
-    ) -> Result<(), crate::DefinitionAllocationError> {
-        self.admitted.reserve_definition_arena(rows, words)
-    }
-
-    #[cfg(any(test, feature = "profiling"))]
-    #[doc(hidden)]
-    pub fn profile_reserve_provenance_arena(
-        &mut self,
-        rows: usize,
-    ) -> Result<(), crate::DurableAllocationError> {
-        self.admitted.reserve_provenance_arena(rows)
     }
 
     #[inline(always)]

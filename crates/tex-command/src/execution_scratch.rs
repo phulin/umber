@@ -6,14 +6,14 @@
 //! child match. Retirement truncates the shared word buffer back to the
 //! frame's reclaim mark once no pending child sits above it.
 
-#[cfg(any(test, feature = "profiling"))]
+#[cfg(test)]
 use core::cell::Cell;
 use core::num::NonZeroU64;
 
 use tex_state::token::{Catcode, OriginId, TokenWord, TracedTokenWord};
 
 use crate::command::HotCommand;
-#[cfg(any(test, feature = "profiling"))]
+#[cfg(test)]
 use crate::token_collector::ClassifiedToken;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -208,7 +208,7 @@ pub(crate) struct ExecutionScratch {
     match_writer_slot_validations: u64,
     /// Successful matching should append and classify, never read its stored
     /// words back for paragraph or outer-group decisions.
-    #[cfg(any(test, feature = "profiling"))]
+    #[cfg(test)]
     match_word_reads: Cell<u64>,
 }
 
@@ -232,7 +232,7 @@ impl Default for ExecutionScratch {
             match_writer_fact_updates: 0,
             #[cfg(test)]
             match_writer_slot_validations: 0,
-            #[cfg(any(test, feature = "profiling"))]
+            #[cfg(test)]
             match_word_reads: Cell::new(0),
         }
     }
@@ -342,7 +342,7 @@ impl ExecutionScratch {
         })
     }
 
-    #[cfg(any(test, feature = "profiling"))]
+    #[cfg(test)]
     #[inline]
     pub(crate) fn append_argument_token(
         &mut self,
@@ -785,21 +785,6 @@ impl ExecutionScratch {
             .ok_or(ScratchError::InvalidCoordinate)
     }
 
-    #[cfg(any(test, feature = "profiling"))]
-    pub(crate) fn admitted_argument_word_at(
-        &self,
-        range: MacroArgumentRange,
-        absolute: u32,
-    ) -> Result<TracedTokenWord, ScratchError> {
-        if absolute < range.start || absolute >= range.end {
-            return Err(ScratchError::InvalidCoordinate);
-        }
-        self.words
-            .get(absolute as usize)
-            .copied()
-            .ok_or(ScratchError::InvalidCoordinate)
-    }
-
     pub(crate) fn admitted_argument_origin_run(
         &self,
         range: MacroArgumentRange,
@@ -890,11 +875,6 @@ impl ExecutionScratch {
         self.frames.len() + usize::from(self.pending.is_some())
     }
 
-    #[cfg(all(test, feature = "profiling"))]
-    pub(crate) fn retained_word_capacity(&self) -> usize {
-        self.words.capacity()
-    }
-
     pub(crate) fn is_quiescent(&self) -> bool {
         self.frames.is_empty() && self.pending.is_none()
     }
@@ -915,7 +895,7 @@ impl ExecutionScratch {
         )
     }
 
-    #[cfg(any(test, feature = "profiling"))]
+    #[cfg(test)]
     pub(crate) fn match_word_reads(&self) -> u64 {
         self.match_word_reads.get()
     }
@@ -1672,139 +1652,6 @@ mod tests {
         scratch
             .release_argument_set(replacement)
             .expect("replacement retirement");
-    }
-
-    #[cfg(feature = "profiling")]
-    #[test]
-    fn warmed_empty_one_64_and_large_writers_allocate_zero() {
-        let mut scratch = ExecutionScratch::default();
-        let write = |scratch: &mut ExecutionScratch, token_count: usize| {
-            let matching = scratch.begin_macro_match().expect("macro match");
-            let mut writer = scratch
-                .begin_argument_writer(&matching)
-                .expect("resident match writer");
-            for index in 0..token_count {
-                let token_word = match index % 4 {
-                    0 => word('w'),
-                    1 => brace('{', Catcode::BeginGroup),
-                    2 => word('p'),
-                    _ => brace('}', Catcode::EndGroup),
-                };
-                scratch
-                    .append_argument_token(
-                        &mut writer,
-                        ClassifiedToken::from_word(token_word, Some(word('p').token_word())),
-                        true,
-                    )
-                    .expect("fused classified-token settlement");
-            }
-            scratch
-                .publish_argument(writer)
-                .expect("single writer finalization");
-            let frame = scratch.commit_macro_match(matching).expect("sealed frame");
-            scratch
-                .release_argument_set(frame)
-                .expect("frame retirement");
-        };
-        write(&mut scratch, LARGE_ARGUMENT_WORDS + 1);
-        let owner = tex_state::measurement::HotCoreAllocationOwner::AttemptScratch;
-        let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        {
-            let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-            write(&mut scratch, 0);
-            write(&mut scratch, 1);
-            write(&mut scratch, 64);
-            write(&mut scratch, LARGE_ARGUMENT_WORDS);
-            write(&mut scratch, LARGE_ARGUMENT_WORDS + 1);
-        }
-        let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        assert_eq!(after.calls - before.calls, 0);
-        assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-    }
-
-    #[cfg(feature = "profiling")]
-    #[test]
-    fn warmed_8192_same_depth_replacements_allocate_zero_heap() {
-        let mut scratch = ExecutionScratch::default();
-        let warm = seal_argument(
-            &mut scratch,
-            (0..(LARGE_ARGUMENT_WORDS * 2 + 1)).map(|_| word('w')),
-        );
-        scratch
-            .release_argument_set(warm)
-            .expect("warm lane retirement");
-        let mut frame = seal_argument(&mut scratch, [word('a')]);
-        let replace = |scratch: &mut ExecutionScratch, frame: ArgumentSetId| {
-            let matching = scratch.begin_macro_match().expect("replacement match");
-            let mut buffer = scratch
-                .begin_argument_writer(&matching)
-                .expect("replacement buffer");
-            scratch
-                .append_argument_token(
-                    &mut buffer,
-                    ClassifiedToken::from_word(word('b'), None),
-                    true,
-                )
-                .expect("replacement word");
-            scratch.publish_argument(buffer).expect("replacement range");
-            scratch
-                .release_argument_set(frame)
-                .expect("prior retirement");
-            scratch
-                .commit_macro_match(matching)
-                .expect("replacement frame")
-        };
-        for _ in 0..64 {
-            frame = replace(&mut scratch, frame);
-        }
-        let owner = tex_state::measurement::HotCoreAllocationOwner::AttemptScratch;
-        let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        {
-            let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-            for _ in 0..8_192 {
-                frame = replace(&mut scratch, frame);
-            }
-        }
-        let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        assert_eq!(after.calls - before.calls, 0);
-        assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-        scratch
-            .release_argument_set(frame)
-            .expect("final retirement");
-    }
-
-    #[cfg(feature = "profiling")]
-    #[test]
-    fn ten_million_warmed_complete_calls_plateau_without_allocation() {
-        let mut scratch = ExecutionScratch::default();
-        for _ in 0..64 {
-            let frame = seal_argument(&mut scratch, [word('a')]);
-            scratch
-                .release_argument_set(frame)
-                .expect("warm retirement");
-        }
-        let capacity = scratch.retained_word_capacity();
-        let owner = tex_state::measurement::HotCoreAllocationOwner::AttemptScratch;
-        let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        {
-            let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-            for _ in 0..10_000_000 {
-                let frame = seal_argument(&mut scratch, [word('b')]);
-                let range = scratch
-                    .argument_range(frame, 1)
-                    .expect("live frame")
-                    .expect("argument");
-                let _ = scratch.argument_word_ref(range, 0).expect("direct word");
-                scratch
-                    .release_argument_set(frame)
-                    .expect("call retirement");
-            }
-        }
-        let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        assert_eq!(after.calls - before.calls, 0);
-        assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-        assert_eq!(scratch.retained_word_capacity(), capacity);
-        assert!(scratch.is_quiescent());
     }
 
     #[test]

@@ -43,8 +43,6 @@ mod vertical;
 #[cfg(test)]
 mod test_harness;
 
-#[cfg(feature = "profiling")]
-pub use align::{AlignmentTemplateMeasurement, alignment_template_measurement};
 pub use assignments::{
     install_etex_unexpandable_primitives, install_unexpandable_primitives,
     register_etex_unexpandable_primitives, register_unexpandable_primitives,

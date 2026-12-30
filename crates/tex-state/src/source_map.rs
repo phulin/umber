@@ -734,29 +734,6 @@ impl SourceMap {
             reachable_state_identity: mark.reachable_state_identity,
         }
     }
-
-    #[cfg(feature = "profiling")]
-    pub(crate) fn retained_payload_bytes(&self) -> usize {
-        let region_bytes = self
-            .regions
-            .iter()
-            .map(|region| {
-                std::mem::size_of::<SourceRegion>()
-                    + self
-                        .registration_roots
-                        .get(region.identity.slot() as usize)
-                        .map_or(0, |registration| {
-                            registration.0.line_starts.len() * std::mem::size_of::<usize>()
-                        })
-            })
-            .sum::<usize>();
-        let generated_bytes = self
-            .generated
-            .iter()
-            .map(GeneratedSource::len)
-            .sum::<usize>();
-        region_bytes.saturating_add(generated_bytes)
-    }
 }
 
 fn source_descriptor_identity(descriptor: &SourceDescriptor) -> Option<u64> {

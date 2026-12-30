@@ -17,8 +17,6 @@ pub(crate) use history::{
     InputStack, InputStackContextCoordinate, ResidentRun, ResidentSourceAdvance, ResidentSourceTop,
     observed_retirement_reason,
 };
-#[cfg(any(test, feature = "profiling"))]
-pub(crate) use history::{input_source_context_counters, reset_input_source_context_counters};
 pub(crate) use levels::{
     BackedUpToken, BackupTreatment, InputLevel, InputLevelId, MacroArgumentCursor, MacroBodyCursor,
     PackedInputFrame, PackedTokenOwnership, PackedTokenSources, PackedTokenSpanHandle,
@@ -27,14 +25,7 @@ pub(crate) use levels::{
     SourceOpenDepths, SourceRetirement, SourceSlot, StoredReplayReason, TokenBehavior,
     TokenRowHeader, packed_token_frame,
 };
-#[cfg(feature = "profiling")]
-pub use levels::{
-    LongMacroArgumentCursorBenchmark, LongMacroArgumentCursorReceipt, MixedPackedCursorBenchmark,
-    MixedPackedCursorReceipt,
-};
 pub(crate) use source::{LineBackingRegistry, RegisteredSource, SourceCursor};
-#[cfg(test)]
-pub(crate) use stack::source_registration_counters;
 #[allow(unused_imports)] // consumed by the ordered raw-delivery implementation issues
 pub(crate) use stack::{
     FileWarningBoundary, InputRetirement, InputRetirementAction, InputRetirementError,
@@ -100,34 +91,6 @@ pub(crate) struct InputScalarContextCoordinate {
     pending_source_frontier: u64,
     pending_source_count: usize,
     force_eof: bool,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct DiagnosticContextMeasurement {
-    pub(crate) renders: usize,
-    pub(crate) owned_allocations: usize,
-    pub(crate) owned_bytes: usize,
-}
-
-#[cfg(test)]
-thread_local! {
-    static DIAGNOSTIC_CONTEXT_MEASUREMENT: std::cell::Cell<DiagnosticContextMeasurement> =
-        const { std::cell::Cell::new(DiagnosticContextMeasurement {
-            renders: 0,
-            owned_allocations: 0,
-            owned_bytes: 0,
-        }) };
-}
-
-#[cfg(test)]
-pub(crate) fn reset_diagnostic_context_measurement() {
-    DIAGNOSTIC_CONTEXT_MEASUREMENT.set(DiagnosticContextMeasurement::default());
-}
-
-#[cfg(test)]
-pub(crate) fn diagnostic_context_measurement() -> DiagnosticContextMeasurement {
-    DIAGNOSTIC_CONTEXT_MEASUREMENT.get()
 }
 
 impl InputState {
@@ -322,18 +285,7 @@ impl InputState {
         stores: &tex_state::CommandContext<'_>,
         scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
-        let rendered = self.render_context_for_levels(&self.levels, None, stores, scratch);
-        #[cfg(test)]
-        DIAGNOSTIC_CONTEXT_MEASUREMENT.with(|measurement| {
-            let mut measurement = measurement.get();
-            measurement.renders = measurement.renders.saturating_add(1);
-            measurement.owned_allocations = measurement
-                .owned_allocations
-                .saturating_add(usize::from(rendered.capacity() != 0));
-            measurement.owned_bytes = measurement.owned_bytes.saturating_add(rendered.capacity());
-            DIAGNOSTIC_CONTEXT_MEASUREMENT.set(measurement);
-        });
-        rendered
+        self.render_context_for_levels(&self.levels, None, stores, scratch)
     }
 
     /// Whether §312's first displayed level enters §314's unconditional

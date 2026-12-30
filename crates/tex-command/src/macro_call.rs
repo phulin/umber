@@ -80,52 +80,6 @@ enum MacroActivationClass {
     Exceptional,
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct MacroActivationCounters {
-    simple: u64,
-    matching: u64,
-    exceptional: u64,
-    empty_rows_elided: u64,
-}
-
-#[cfg(test)]
-thread_local! {
-    static MACRO_ACTIVATION_COUNTERS: core::cell::Cell<MacroActivationCounters> =
-        const { core::cell::Cell::new(MacroActivationCounters {
-            simple: 0,
-            matching: 0,
-            exceptional: 0,
-            empty_rows_elided: 0,
-        }) };
-}
-
-#[cfg(test)]
-fn macro_activation_counters() -> MacroActivationCounters {
-    MACRO_ACTIVATION_COUNTERS.with(core::cell::Cell::get)
-}
-
-fn record_macro_activation_class(activation: MacroActivationClass) {
-    #[cfg(not(test))]
-    let _ = activation;
-    #[cfg(test)]
-    MACRO_ACTIVATION_COUNTERS.with(|slot| {
-        let mut counters = slot.get();
-        match activation {
-            MacroActivationClass::Simple => {
-                counters.simple = counters.simple.saturating_add(1);
-            }
-            MacroActivationClass::Matching => {
-                counters.matching = counters.matching.saturating_add(1);
-            }
-            MacroActivationClass::Exceptional => {
-                counters.exceptional = counters.exceptional.saturating_add(1);
-            }
-        }
-        slot.set(counters);
-    });
-}
-
 impl CommandProcessor<'_, '_> {
     /// TeX82 §323's diagnostic for a named token-list parameter installed by
     /// `begin_token_list`. Unlike ordinary macro calls, these lists trace only
@@ -198,7 +152,6 @@ impl CommandProcessor<'_, '_> {
             tex_state::AdmittedMacroDefinition::SimpleMacro { pattern, body } => {
                 let activation = self.classify_macro_activation(true, body.is_none());
                 if activation == MacroActivationClass::Simple {
-                    record_macro_activation_class(activation);
                     return self.activate_simple_macro(macro_name, call_site, body);
                 }
                 let body = match body {
@@ -233,7 +186,6 @@ impl CommandProcessor<'_, '_> {
             pattern,
             body,
         };
-        record_macro_activation_class(activation);
         self.trace_macro_invocation(plan.macro_name, &plan.definition);
         // TeX82 §389 calls the §391 parameter matcher only when the macro's
         // parameter text does not begin with `end_match`. A parameterless
@@ -502,12 +454,6 @@ impl CommandProcessor<'_, '_> {
         } else {
             self.conserve_input_stack()?;
             self.command.record_empty_macro_activation();
-            #[cfg(test)]
-            MACRO_ACTIVATION_COUNTERS.with(|slot| {
-                let mut counters = slot.get();
-                counters.empty_rows_elided = counters.empty_rows_elided.saturating_add(1);
-                slot.set(counters);
-            });
         }
         Ok(true)
     }

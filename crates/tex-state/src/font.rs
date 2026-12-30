@@ -660,7 +660,7 @@ impl FontStore {
         Ok(id)
     }
 
-    #[cfg(any(test, feature = "profiling"))]
+    #[cfg(test)]
     pub(crate) fn intern(&mut self, font: LoadedFont) -> Result<FontId, FontStoreCapacityError> {
         let mut font = Some(font);
         self.intern_staged(&mut font)
@@ -1014,11 +1014,6 @@ impl FontStore {
 
     pub(crate) fn reachable_state_identity_root(&self) -> Option<u64> {
         self.reachable_state_identity.map(|root| root.root())
-    }
-
-    #[cfg(feature = "profiling")]
-    pub(crate) fn retained_payload_bytes(&self) -> usize {
-        self.font_payload_bytes()
     }
 
     #[cfg(test)]

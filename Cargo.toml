@@ -1,7 +1,6 @@
 [workspace]
 members = [
   "crates/*",
-  "crates/tex-state/profiling-allocator",
   "tools/parity-harness",
   "tools/profile-analyzer",
   "tools/tex-command-stream",
@@ -31,7 +30,6 @@ default-members = [
   "crates/tex-observe",
   "crates/tex-out",
   "crates/tex-state",
-  "crates/tex-state/profiling-allocator",
   "crates/tex-typeset",
   "crates/umber-hash",
   "crates/umber",

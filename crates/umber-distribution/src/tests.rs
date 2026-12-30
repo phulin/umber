@@ -4,10 +4,6 @@ use std::sync::OnceLock;
 
 use test_support::closed_case::FixtureCase;
 
-#[global_allocator]
-static ALLOCATOR: tex_state_profiling_allocator::HotCoreAllocator =
-    tex_state_profiling_allocator::HotCoreAllocator;
-
 const CASE_PATH: &str = "tests/corpus/distribution/cross-frontend-v1";
 
 struct Fixture {
@@ -719,33 +715,6 @@ fn packed_validator_uses_exact_table_load_arithmetic() {
     let error = ValidatedPackedShard::new(saturated_load, &empty_packed_root(), 0)
         .expect_err("saturated packed table load");
     assert_eq!(error.to_string(), "invalid packed shard table size");
-}
-
-#[test]
-fn warmed_packed_lookup_allocates_zero_bytes() {
-    let manifest = Manifest::parse(&fixture().manifest).expect("monolithic fixture");
-    let catalog = shard_manifest(&manifest, 0).expect("one packed shard");
-    let packed = pack_shard(&catalog.shards[0]).expect("packed shard");
-    let validated =
-        ValidatedPackedShard::new(packed, &catalog.root, 0).expect("validated packed shard");
-    let key = catalog.shards[0].files.keys().next().expect("file key");
-    assert!(validated.lookup(key).is_some());
-    assert!(validated.lookup("tex:authoritative-absence.sty").is_none());
-
-    const OWNER: usize = 0;
-    let before = tex_state_profiling_allocator::thread_measurement(OWNER);
-    {
-        let _scope = tex_state_profiling_allocator::scope(OWNER);
-        for _ in 0..10_000 {
-            std::hint::black_box(validated.lookup(std::hint::black_box(key)));
-            std::hint::black_box(
-                validated.lookup(std::hint::black_box("tex:authoritative-absence.sty")),
-            );
-        }
-    }
-    let after = tex_state_profiling_allocator::thread_measurement(OWNER);
-    assert_eq!(after.calls, before.calls);
-    assert_eq!(after.requested_bytes, before.requested_bytes);
 }
 
 #[test]

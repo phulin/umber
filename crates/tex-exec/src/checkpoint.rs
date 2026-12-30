@@ -548,59 +548,6 @@ impl EngineCheckpoint {
         ))
     }
 
-    /// Exercises only the mode/page owner fork, first mutation, and rejection
-    /// seams.  The standalone gate uses this to distinguish their work from
-    /// the independently owned command, core, and World fork families.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_mode_page_owner_cycle(
-        &self,
-        source: &mut Universe,
-    ) -> Result<[u64; 9], CheckpointRestoreError> {
-        let mode_before = self.modes.replay_work();
-        let mut modes =
-            ModeNest::fork_checkpoint(&self.modes).map_err(CheckpointRestoreError::Mode)?;
-        let mut context = source
-            .command_context()
-            .expect("profile mode/page admission");
-        modes.push_current_node(&mut context, tex_state::node::Node::Penalty(11));
-        modes.push_current_node(&mut context, tex_state::node::Node::Penalty(12));
-        let mode_replace = u64::from(
-            modes
-                .current_list_mutation()
-                .with_node_mut(&mut context, 0, |node| {
-                    *node = tex_state::node::Node::Penalty(13)
-                })
-                .is_some(),
-        );
-        let mode_private_pop = u64::from(
-            modes
-                .current_list_mutation()
-                .pop_last_node(&mut context)
-                .is_some(),
-        );
-        let mode_root_pop = u64::from(
-            modes
-                .current_list_mutation()
-                .pop_last_node(&mut context)
-                .is_some(),
-        );
-        drop(modes);
-        drop(context);
-        let mode_work = self.modes.replay_work().saturating_sub(mode_before);
-        Ok([
-            mode_work,
-            mode_replace,
-            mode_private_pop,
-            mode_root_pop,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ])
-    }
-
     /// Captures a named boundary. Command publication proves that no scanner,
     /// macro matcher, alignment delivery, or attempt arena remains live.
     pub(crate) fn capture_checkpoint(
@@ -618,71 +565,6 @@ impl EngineCheckpoint {
             budget_counters,
             false,
         )
-    }
-
-    /// Runs the demanded-identity capture path for the standalone allocation
-    /// gate. Production demand is selected through [`CheckpointSink`].
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_capture_checkpoint_with_identity_demand(
-        boundary: EngineBoundary,
-        command: &mut CommandState,
-        nest: &mut ModeNest,
-        universe: &mut Universe,
-        budget_counters: crate::ExecutionBudgetCounters,
-    ) -> Result<Self, CommandSummaryError> {
-        let eligibility = match boundary {
-            EngineBoundary::JobStart => CheckpointEligibility::job_start(),
-            EngineBoundary::OuterParagraphEnd => CheckpointEligibility::named(boundary),
-        };
-        Self::capture_checkpoint_with_identity_demand(
-            eligibility,
-            command,
-            nest,
-            universe,
-            budget_counters,
-            true,
-        )
-    }
-
-    /// Runs ordinary restart-root capture for the standalone aggregate gate.
-    /// Production eligibility remains private; the profiling seam accepts
-    /// every named boundary kind which can carry restart state.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_capture_checkpoint(
-        boundary: EngineBoundary,
-        command: &mut CommandState,
-        nest: &mut ModeNest,
-        universe: &mut Universe,
-        budget_counters: crate::ExecutionBudgetCounters,
-    ) -> Result<Self, CommandSummaryError> {
-        let eligibility = match boundary {
-            EngineBoundary::JobStart => CheckpointEligibility::job_start(),
-            EngineBoundary::OuterParagraphEnd => CheckpointEligibility::named(boundary),
-        };
-        Self::capture_checkpoint(eligibility, command, nest, universe, budget_counters)
-    }
-
-    /// Adds the output owner's bounded mark to a profiling-only checkpoint.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_attach_output_ledger(&mut self, output: &mut crate::OutputLedger) {
-        self.set_output_ledger(output.checkpoint());
-    }
-
-    /// Executes the production aggregate fork and drop cycle.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_fork_and_reject(
-        &self,
-        source: &mut Universe,
-        command_owner: &mut Option<CommandState>,
-        output: &mut crate::OutputLedger,
-    ) -> Result<u64, CheckpointRestoreError> {
-        let (_candidate, control, _forked_output) =
-            self.fork_state(source, command_owner.as_ref(), output)?;
-        Ok(control.command_profile().fingerprint().get())
     }
 
     pub(crate) fn capture_checkpoint_with_identity_demand(
@@ -770,16 +652,6 @@ impl EngineCheckpoint {
         self.reachable_state_identity.is_some()
             && self.reachable_state_identity == prior.reachable_state_identity
             && universe.definitions_match_accepted_checkpoint(&prior.runtime)
-    }
-
-    /// Exposes owner-published component roots to the focused checkpoint gate.
-    #[cfg(feature = "profiling")]
-    #[must_use]
-    pub fn profile_mode_page_identity_roots(&self) -> (Option<u64>, Option<u64>) {
-        (
-            self.modes.reachable_state_identity_root(),
-            self.runtime.reachable_state_identity_roots().page(),
-        )
     }
 
     #[must_use]

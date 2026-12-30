@@ -179,20 +179,7 @@ impl CommandProcessor<'_, '_> {
         &mut self,
         destination: &mut Option<HotCommand>,
     ) -> Result<super::DeliveryStatus, CommandError> {
-        let delivery = self.get_token_hot_into(destination);
-        #[cfg(test)]
-        if matches!(delivery, Ok(super::DeliveryStatus::Command)) {
-            // Keep the existing matcher-path metric: one compact
-            // classification per raw token accepted by the scalar matcher.
-            self.command
-                .token_collector_path_counters
-                .raw_classifications = self
-                .command
-                .token_collector_path_counters
-                .raw_classifications
-                .saturating_add(1);
-        }
-        delivery
+        self.get_token_hot_into(destination)
     }
 
     /// Delivers one raw token into compact caller-owned storage.  This is the

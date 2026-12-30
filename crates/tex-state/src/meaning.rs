@@ -208,54 +208,6 @@ pub enum MeaningWord {
     },
 }
 
-/// Profiling-only structural census for direct command delivery.
-#[cfg(any(test, feature = "profiling"))]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct DirectCommandDeliveryCounters {
-    pub dense_row_accesses: u64,
-    pub dense_row_decodes: u64,
-    pub macro_owner_acquisitions: u64,
-    pub meaning_word_clones: u64,
-    pub resolved_meaning_clones: u64,
-}
-
-#[cfg(any(test, feature = "profiling"))]
-thread_local! {
-    static DIRECT_COMMAND_DELIVERY_COUNTERS: core::cell::Cell<DirectCommandDeliveryCounters> =
-        const { core::cell::Cell::new(DirectCommandDeliveryCounters {
-            dense_row_accesses: 0,
-            dense_row_decodes: 0,
-            macro_owner_acquisitions: 0,
-            meaning_word_clones: 0,
-            resolved_meaning_clones: 0,
-        }) };
-}
-
-#[cfg(any(test, feature = "profiling"))]
-fn update_direct_command_delivery_counters(
-    update: impl FnOnce(&mut DirectCommandDeliveryCounters),
-) {
-    DIRECT_COMMAND_DELIVERY_COUNTERS.with(|slot| {
-        let mut counters = slot.get();
-        update(&mut counters);
-        slot.set(counters);
-    });
-}
-
-/// Returns the current thread's profiling-only direct-delivery census.
-#[cfg(any(test, feature = "profiling"))]
-#[must_use]
-pub fn direct_command_delivery_counters() -> DirectCommandDeliveryCounters {
-    DIRECT_COMMAND_DELIVERY_COUNTERS.with(core::cell::Cell::get)
-}
-
-#[cfg(any(test, feature = "profiling"))]
-pub(crate) fn record_dense_meaning_row_access() {
-    update_direct_command_delivery_counters(|counters| {
-        counters.dense_row_accesses = counters.dense_row_accesses.saturating_add(1);
-    });
-}
-
 impl Clone for MeaningWord {
     fn clone(&self) -> Self {
         *self
@@ -385,21 +337,12 @@ impl MeaningWord {
     /// non-owning definition key.
     #[inline(always)]
     pub(crate) fn write_command_into(&self, target: &mut impl crate::token::PackedCommandTarget) {
-        #[cfg(any(test, feature = "profiling"))]
-        update_direct_command_delivery_counters(|counters| {
-            counters.dense_row_decodes = counters.dense_row_decodes.saturating_add(1);
-        });
         match self {
             MeaningWord::Static(word) => {
                 target.write_static_meaning_word(*word);
             }
             MeaningWord::Font(font) => target.write_font_meaning(*font),
             MeaningWord::Macro { flags, definition } => {
-                #[cfg(any(test, feature = "profiling"))]
-                update_direct_command_delivery_counters(|counters| {
-                    counters.macro_owner_acquisitions =
-                        counters.macro_owner_acquisitions.saturating_add(1);
-                });
                 target.write_macro_meaning(*flags, *definition);
             }
         }

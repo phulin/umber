@@ -30,37 +30,6 @@ use crate::token_collector::{
     TokenCollectorPhase,
 };
 
-#[cfg(all(test, feature = "profiling"))]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct CaseShiftPathCounters {
-    final_writes: u64,
-    table_lookups: u64,
-    source_payload_copies: u64,
-    second_traversals: u64,
-}
-
-#[cfg(all(test, feature = "profiling"))]
-thread_local! {
-    static CASE_SHIFT_PATH_COUNTERS: std::cell::RefCell<CaseShiftPathCounters> =
-        const { std::cell::RefCell::new(CaseShiftPathCounters {
-            final_writes: 0,
-            table_lookups: 0,
-            source_payload_copies: 0,
-            second_traversals: 0,
-        }) };
-}
-
-#[cfg(all(test, feature = "profiling"))]
-fn reset_case_shift_path_counters() {
-    CASE_SHIFT_PATH_COUNTERS
-        .with(|counters| *counters.borrow_mut() = CaseShiftPathCounters::default());
-}
-
-#[cfg(all(test, feature = "profiling"))]
-fn case_shift_path_counters() -> CaseShiftPathCounters {
-    CASE_SHIFT_PATH_COUNTERS.with(|counters| *counters.borrow())
-}
-
 /// The two canonical `scan_toks` collection forms.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum ScanToksMode {
@@ -534,12 +503,6 @@ impl CommandProcessor<'_, '_> {
                 return Err(CommandError::input_invariant());
             }
         };
-        #[cfg(test)]
-        {
-            self.command
-                .token_collector_path_counters
-                .collectors_started += 1;
-        }
         Ok(())
     }
 
@@ -658,10 +621,6 @@ impl CommandProcessor<'_, '_> {
                         ReplayWordTransform::Uppercase | ReplayWordTransform::Lowercase,
                         Token::Char { ch, cat },
                     ) => {
-                        #[cfg(all(test, feature = "profiling"))]
-                        CASE_SHIFT_PATH_COUNTERS.with(|counters| {
-                            counters.borrow_mut().table_lookups += 1;
-                        });
                         let code = if transform == ReplayWordTransform::Uppercase {
                             self.state.uccode(ch)
                         } else {
@@ -684,21 +643,10 @@ impl CommandProcessor<'_, '_> {
                     .replay
                     .push_input_builder_word(*builder, final_word)
                     .map_err(scratch_command_error)?;
-                if transform != ReplayWordTransform::Identity {
-                    #[cfg(all(test, feature = "profiling"))]
-                    CASE_SHIFT_PATH_COUNTERS.with(|counters| {
-                        counters.borrow_mut().final_writes += 1;
-                    });
-                }
                 Ok(())
             }
         };
-        result?;
-        #[cfg(test)]
-        {
-            self.command.token_collector_path_counters.collector_appends += 1;
-        }
-        Ok(())
+        result
     }
 
     fn finish_scan_toks_parameters(
@@ -720,10 +668,6 @@ impl CommandProcessor<'_, '_> {
         collector
             .begin_replacement()
             .map_err(|()| CommandError::input_invariant())?;
-        #[cfg(test)]
-        {
-            self.command.token_collector_path_counters.phase_transitions += 1;
-        }
         Ok(())
     }
 
@@ -778,10 +722,6 @@ impl CommandProcessor<'_, '_> {
         collector
             .complete()
             .map_err(|()| CommandError::input_invariant())?;
-        #[cfg(test)]
-        {
-            self.command.token_collector_path_counters.settlements += 1;
-        }
         Ok(storage)
     }
 
@@ -1570,15 +1510,7 @@ impl CommandProcessor<'_, '_> {
             .settle_balanced_brace(token)
             .map_err(|()| CommandError::input_invariant())?
         {
-            #[cfg(test)]
-            {
-                self.command.token_collector_path_counters.state_updates += 1;
-            }
             return Ok(true);
-        }
-        #[cfg(test)]
-        {
-            self.command.token_collector_path_counters.state_updates += 1;
         }
         self.push_replacement_token(collector, spelling)?;
         Ok(false)

@@ -165,16 +165,9 @@ All production mutation of live TeX state should pass through `Universe` or simi
   macro definition keys and the canonical dense-row writer which decodes one
   borrowed row directly into its caller's final command fields.
 - `src/meaning/tests.rs`: Static codec, primitive, and typed macro-meaning tests.
-- `src/measurement.rs` and `src/measurement/hot_core.rs`: Profiling-feature-only
-  allocation attribution, structural dispatch census, and coarse retained
-  generation lifetime counters. Ordinary builds compile neither the module nor
-  any associated fields, branches, or atomics.
 - `src/memory_accounting.rs`: Generation-local constant-time TeX main-memory
   totals updated by immutable payload publication/final release and node-arena
   publication/release; it contains no root registry or liveness index.
-- `profiling-allocator/`: isolated profiling-only `GlobalAlloc` forwarding
-  shim used by executable profiling builds to attribute allocation calls and
-  requested bytes to nested hot-core owner scopes.
 - `src/node.rs`: Storage-independent TeX node and box values with copy-only
   provenance, directly owned glue, compact generation token coordinates, and
   typed list coordinates. `NodeTokenKey` is the sole page-node token-list

@@ -96,11 +96,6 @@ collector (see `src/conditionals.rs`).
   value retains only source-role policy and direct-line facts. The executor then borrows the one caller-owned value through preflight and scanning,
   and moves it only into another semantic owner; it never
   enters a durable snapshot or format boundary.
-- `src/direct_command_delivery.rs`: profiling-only mixed-meaning structural
-  harness for direct dense-row writes into the caller-owned command. Its
-  one/4,096-round gate counts row accesses, row decodes, final macro-owner
-  acquisitions, whole-meaning/command copies, and warmed allocations without
-  adding production state or an alternate delivery path.
 - `src/processor/expand/tests/kernel.rs`: nested reader resumption, every
   bounded fuel cut under observed/unobserved delivery, observer attachment
   between calls, live meaning resolution after backup, and clearing a reused

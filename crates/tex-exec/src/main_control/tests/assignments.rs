@@ -912,7 +912,6 @@ fn local_definition_region_survives_active_body_and_global_let_escape() {
         }));
     });
 }
-#[cfg(feature = "profiling")]
 #[test]
 fn synchronous_assignment_mode_and_list_families_preserve_semantics_without_frames() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {

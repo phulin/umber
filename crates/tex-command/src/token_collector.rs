@@ -34,12 +34,6 @@ impl crate::CommandProcessor<'_, '_> {
         command: &HotCommand,
         paragraph_token: Option<TokenWord>,
     ) -> ClassifiedToken {
-        #[cfg(test)]
-        {
-            self.command
-                .token_collector_path_counters
-                .raw_classifications += 1;
-        }
         ClassifiedToken::from_hot(command, paragraph_token)
     }
 }
@@ -100,7 +94,7 @@ impl ClassifiedToken {
         matches!(self.spelling().literal_catcode(), Some(Catcode::Parameter))
     }
 
-    #[cfg(any(test, feature = "profiling"))]
+    #[cfg(test)]
     pub(crate) const fn rejects_non_long_paragraph(&self, paragraph_checked: bool) -> bool {
         paragraph_checked && self.paragraph
     }

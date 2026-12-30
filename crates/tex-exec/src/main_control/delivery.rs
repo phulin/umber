@@ -301,15 +301,6 @@ impl MainControl {
                                 innermost_group,
                             );
                         if !needs_barrier {
-                            #[cfg(feature = "profiling")]
-                            tex_state::measurement::record_hot_core_phase(
-                                tex_state::measurement::HotCorePhase::DeliveryAndScan,
-                            );
-                            #[cfg(feature = "profiling")]
-                            let _allocation_scope =
-                                tex_state::measurement::hot_core_allocation_scope(
-                                    tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan,
-                                );
                             let scanned = dispatch_main_control_command(
                                 &mut processor,
                                 frame,
@@ -1775,76 +1766,6 @@ pub(super) fn dispatch_main_control_command(
     .map_err(|error| error.capture_command_origin(origin))
 }
 
-#[cfg(feature = "profiling")]
-pub(super) fn hot_core_command_family(
-    meaning: &ResolvedMeaning,
-) -> tex_state::measurement::HotCoreCommandFamily {
-    use tex_state::measurement::HotCoreCommandFamily as Family;
-
-    match meaning {
-        ResolvedMeaning::Static(
-            Meaning::CharGiven(_) | Meaning::CharToken { .. } | Meaning::MathCharGiven(_),
-        ) => Family::Character,
-        ResolvedMeaning::Static(Meaning::Relax) => Family::Relax,
-        ResolvedMeaning::Static(Meaning::Undefined) => Family::Undefined,
-        ResolvedMeaning::Macro { .. } => Family::Macro,
-        ResolvedMeaning::Static(Meaning::ExpandablePrimitive(_)) => Family::ExpandablePrimitive,
-        ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(_)) => Family::UnexpandablePrimitive,
-        ResolvedMeaning::Static(
-            Meaning::CountRegister(_)
-            | Meaning::DimenRegister(_)
-            | Meaning::SkipRegister(_)
-            | Meaning::MuskipRegister(_)
-            | Meaning::ToksRegister(_)
-            | Meaning::IntParam(_)
-            | Meaning::DimenParam(_)
-            | Meaning::GlueParam(_)
-            | Meaning::MuGlueParam(_)
-            | Meaning::TokParam(_)
-            | Meaning::PageDimension(_)
-            | Meaning::PageInteger(_),
-        ) => Family::RegisterOrParameter,
-        ResolvedMeaning::Static(Meaning::Font(_)) => Family::Font,
-        ResolvedMeaning::Static(Meaning::InternalInteger(_)) => Family::InternalQuantity,
-        ResolvedMeaning::Static(Meaning::EndV) => Family::EndTemplate,
-        ResolvedMeaning::Static(Meaning::Unknown(_)) => Family::Unknown,
-    }
-}
-
-#[cfg(feature = "profiling")]
-fn hot_core_meaning_family(
-    meaning: &ResolvedMeaning,
-) -> tex_state::measurement::HotCoreMeaningFamily {
-    use tex_state::measurement::HotCoreMeaningFamily as Family;
-
-    match meaning {
-        ResolvedMeaning::Static(Meaning::Undefined) => Family::Undefined,
-        ResolvedMeaning::Static(Meaning::Relax) => Family::Relax,
-        ResolvedMeaning::Macro { .. } => Family::Macro,
-        ResolvedMeaning::Static(Meaning::CharGiven(_)) => Family::CharGiven,
-        ResolvedMeaning::Static(Meaning::CharToken { .. }) => Family::CharToken,
-        ResolvedMeaning::Static(Meaning::MathCharGiven(_)) => Family::MathCharGiven,
-        ResolvedMeaning::Static(Meaning::CountRegister(_)) => Family::CountRegister,
-        ResolvedMeaning::Static(Meaning::DimenRegister(_)) => Family::DimenRegister,
-        ResolvedMeaning::Static(Meaning::SkipRegister(_)) => Family::SkipRegister,
-        ResolvedMeaning::Static(Meaning::MuskipRegister(_)) => Family::MuskipRegister,
-        ResolvedMeaning::Static(Meaning::ToksRegister(_)) => Family::ToksRegister,
-        ResolvedMeaning::Static(Meaning::IntParam(_)) => Family::IntParam,
-        ResolvedMeaning::Static(Meaning::DimenParam(_)) => Family::DimenParam,
-        ResolvedMeaning::Static(Meaning::GlueParam(_)) => Family::GlueParam,
-        ResolvedMeaning::Static(Meaning::MuGlueParam(_)) => Family::MuGlueParam,
-        ResolvedMeaning::Static(Meaning::TokParam(_)) => Family::TokParam,
-        ResolvedMeaning::Static(Meaning::PageDimension(_)) => Family::PageDimension,
-        ResolvedMeaning::Static(Meaning::PageInteger(_)) => Family::PageInteger,
-        ResolvedMeaning::Static(Meaning::InternalInteger(_)) => Family::InternalInteger,
-        ResolvedMeaning::Static(Meaning::Font(_)) => Family::Font,
-        ResolvedMeaning::Static(Meaning::ExpandablePrimitive(_)) => Family::ExpandablePrimitive,
-        ResolvedMeaning::Static(Meaning::EndV) => Family::EndV,
-        ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(_)) => Family::UnexpandablePrimitive,
-        ResolvedMeaning::Static(Meaning::Unknown(_)) => Family::Unknown,
-    }
-}
-
 #[allow(clippy::too_many_arguments)] // carries command-owned replay facts
 pub(super) fn dispatch_main_control_command_inner(
     processor: &mut CommandProcessor<'_, '_>,
@@ -1913,23 +1834,6 @@ pub(super) fn dispatch_main_control_command_inner(
                         site,
                     ));
                     return retain_cold_operation(command, cold, ColdOperation::Continue);
-                }
-            }
-            #[cfg(feature = "profiling")]
-            {
-                let meaning = command.current().meaning_ref();
-                tex_state::measurement::record_hot_core_command_family(hot_core_command_family(
-                    meaning,
-                ));
-                tex_state::measurement::record_hot_core_main_control_meaning(
-                    hot_core_meaning_family(meaning),
-                );
-                if let ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(primitive)) = meaning
-                {
-                    tex_state::measurement::record_hot_core_unexpandable_opcode(
-                        usize::try_from(primitive.operand())
-                            .expect("unexpandable primitive operand fits usize"),
-                    );
                 }
             }
             match command.current().meaning() {

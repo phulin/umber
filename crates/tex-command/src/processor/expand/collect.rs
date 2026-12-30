@@ -82,17 +82,14 @@ impl CommandProcessor<'_, '_> {
             // Literal spelling already supplies all collection facts. Active
             // characters and control sequences still need live outer validity.
             let mut meaning = None;
-            let mut lookup = false;
             let outer = if literal.is_some_and(|cat| cat != Catcode::Active) && !OBSERVED {
                 false
             } else {
-                let (resolved, resolution) = self.resolve_read(&word);
-                lookup = resolution.meaning_lookup();
+                let (resolved, _) = self.resolve_read(&word);
                 let outer = resolved.is_outer();
                 meaning = Some(resolved);
                 outer
             };
-            self.record_consumed_read(&word, lookup);
             let exceptional = OBSERVED
                 || self
                     .command
@@ -130,12 +127,6 @@ impl CommandProcessor<'_, '_> {
                 TracedTokenWord::from_parts(word.word, word.origin),
                 None,
             );
-            #[cfg(test)]
-            {
-                self.command
-                    .token_collector_path_counters
-                    .raw_classifications += 1;
-            }
             if self.accept_replacement_word(parameters, collector, token, |processor| {
                 // Only illegal parameter recovery needs a backed-up command.
                 // A control-sequence meaning is retained from its single lookup;

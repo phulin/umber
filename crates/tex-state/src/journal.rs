@@ -301,14 +301,7 @@ impl SaveSequence {
             .and_then(|chunk| chunk.entries.get(slot))
     }
 
-    #[cfg(feature = "profiling")]
-    #[inline]
-    fn capacity_slots(&self) -> usize {
-        self.chunks.capacity().saturating_mul(SAVE_CHUNK_SLOTS)
-    }
-
-    fn append(&mut self, entry: JournalEntry) -> bool {
-        let mut grew = false;
+    fn append(&mut self, entry: JournalEntry) {
         let chunk_index = self.len / SAVE_CHUNK_SLOTS;
         if chunk_index == self.chunks.len() {
             let before = self.chunks.capacity();
@@ -327,7 +320,6 @@ impl SaveSequence {
                 .saturating_add(
                     SAVE_CHUNK_SLOTS.saturating_mul(core::mem::size_of::<JournalEntry>()),
                 );
-            grew = true;
         }
         debug_assert_eq!(
             self.chunks[chunk_index].entries.len(),
@@ -340,9 +332,6 @@ impl SaveSequence {
             .entries
             .push(entry);
         self.len = self.len.saturating_add(1);
-        #[cfg(not(feature = "profiling"))]
-        let _ = grew;
-        grew
     }
 
     fn truncate(&mut self, target: usize) {
@@ -410,24 +399,6 @@ pub(crate) struct SaveJournal {
     group_capacity_bytes: usize,
     #[cfg(test)]
     group_entry_visits: Cell<usize>,
-    #[cfg(feature = "profiling")]
-    profile: SaveJournalProfile,
-}
-
-#[cfg(feature = "profiling")]
-#[derive(Clone, Default)]
-struct SaveJournalProfile {
-    mutations: u64,
-    mutation_words: [u64; 7],
-    group_enters: u64,
-    group_exits: u64,
-    append_calls: u64,
-    growths: u64,
-    bytes_moved_by_growth: u64,
-    peak_entries: usize,
-    group_depth: usize,
-    maximum_group_depth: usize,
-    entries_at_maximum_group_depth: usize,
 }
 
 impl SaveJournal {
@@ -444,8 +415,6 @@ impl SaveJournal {
             group_capacity_bytes: 0,
             #[cfg(test)]
             group_entry_visits: Cell::new(0),
-            #[cfg(feature = "profiling")]
-            profile: SaveJournalProfile::default(),
         }
     }
 
@@ -471,8 +440,6 @@ impl SaveJournal {
     }
 
     pub(crate) fn record_mutation(&mut self, mutation: Mutation) {
-        #[cfg(feature = "profiling")]
-        self.record_profile_mutation(&mutation);
         let cell = mutation.cell();
         let saved_at = mutation.saved_at();
         if saved_at.is_some() {
@@ -490,21 +457,7 @@ impl SaveJournal {
                 };
                 self.transaction_entries.push(mutation.clone());
             }
-            #[cfg(feature = "profiling")]
-            self.record_profile_group_append();
-            let grew = self.active_sequence.append(entry);
-            #[cfg(feature = "profiling")]
-            if grew {
-                self.record_profile_growth(
-                    self.active_sequence.len.saturating_sub(1),
-                    self.active_sequence
-                        .capacity_slots()
-                        .saturating_sub(SAVE_CHUNK_SLOTS),
-                    core::mem::size_of::<JournalEntry>(),
-                );
-            }
-            #[cfg(not(feature = "profiling"))]
-            let _ = grew;
+            self.active_sequence.append(entry);
             let group = self
                 .active_groups
                 .last_mut()
@@ -519,8 +472,6 @@ impl SaveJournal {
             self.transaction_entries.push(mutation);
         }
         self.refresh_group_capacity_bytes();
-        #[cfg(feature = "profiling")]
-        self.record_profile_peak();
     }
 
     /// Whether this assignment needs any retained inverse at all.
@@ -628,17 +579,7 @@ impl SaveJournal {
     }
 
     pub(crate) fn record_group_enter(&mut self, frame: GroupFrame) {
-        #[cfg(feature = "profiling")]
-        self.record_profile_group_enter();
         let marker = self.active_sequence.len;
-        #[cfg(feature = "profiling")]
-        if self.active_sequence.len % SAVE_CHUNK_SLOTS == 0 {
-            self.record_profile_growth(
-                self.active_sequence.len,
-                self.active_sequence.capacity_slots(),
-                core::mem::size_of::<JournalEntry>(),
-            );
-        }
         self.active_sequence.append(JournalEntry::GroupEnter(frame));
         self.active_groups.push(GroupMark {
             frame,
@@ -653,8 +594,6 @@ impl SaveJournal {
         self.save_position =
             u32::try_from(marker.saturating_add(1)).expect("group save stack exceeds u32 entries");
         self.refresh_group_capacity_bytes();
-        #[cfg(feature = "profiling")]
-        self.record_profile_peak();
     }
 
     #[cfg(test)]
@@ -663,8 +602,6 @@ impl SaveJournal {
     }
 
     pub(crate) fn record_group_exit_with_records(&mut self, frame: GroupFrame) {
-        #[cfg(feature = "profiling")]
-        self.record_profile_group_exit();
         let mark = self
             .active_groups
             .pop()
@@ -677,8 +614,6 @@ impl SaveJournal {
         self.save_position =
             u32::try_from(self.active_sequence.len).expect("group save stack exceeds u32 entries");
         self.refresh_group_capacity_bytes();
-        #[cfg(feature = "profiling")]
-        self.record_profile_peak();
     }
 
     #[must_use]
@@ -739,18 +674,6 @@ impl SaveJournal {
         self.active_sequence.len
     }
 
-    #[cfg(feature = "profiling")]
-    fn group_mutation_len(&self) -> usize {
-        self.active_groups.iter().map(|group| group.entries).sum()
-    }
-
-    #[cfg(feature = "profiling")]
-    fn group_mutation_capacity(&self) -> usize {
-        self.active_sequence
-            .capacity_slots()
-            .saturating_add(self.sparse_scratch.capacity())
-    }
-
     #[cfg(test)]
     fn retained_bytes_census(&self) -> usize {
         self.group_capacity_bytes_census().saturating_add(
@@ -790,105 +713,6 @@ impl SaveJournal {
                     .capacity()
                     .saturating_mul(core::mem::size_of::<(usize, Mutation)>()),
             );
-    }
-
-    #[cfg(feature = "profiling")]
-    fn record_profile_mutation(&mut self, mutation: &Mutation) {
-        self.profile.append_calls = self.profile.append_calls.saturating_add(1);
-        self.profile.mutations = self.profile.mutations.saturating_add(1);
-        let word = match &mutation.before {
-            StateWord::Meaning(_) => 0,
-            StateWord::Integer(_) => 1,
-            StateWord::Dimension(_) => 2,
-            StateWord::TokenList(_) => 3,
-            StateWord::Glue(_) => 4,
-            StateWord::Font(_) => 5,
-            StateWord::Code(_) => 6,
-        };
-        self.profile.mutation_words[word] = self.profile.mutation_words[word].saturating_add(1);
-    }
-
-    #[cfg(feature = "profiling")]
-    fn record_profile_group_append(&mut self) {
-        self.profile.append_calls = self.profile.append_calls.saturating_add(1);
-    }
-
-    #[cfg(feature = "profiling")]
-    fn record_profile_group_enter(&mut self) {
-        self.profile.append_calls = self.profile.append_calls.saturating_add(1);
-        self.profile.group_enters = self.profile.group_enters.saturating_add(1);
-        self.profile.group_depth = self.profile.group_depth.saturating_add(1);
-        if self.profile.group_depth > self.profile.maximum_group_depth {
-            self.profile.maximum_group_depth = self.profile.group_depth;
-            self.profile.entries_at_maximum_group_depth = self.retained_len() + 1;
-        }
-    }
-
-    #[cfg(feature = "profiling")]
-    fn record_profile_group_exit(&mut self) {
-        self.profile.append_calls = self.profile.append_calls.saturating_add(1);
-        self.profile.group_exits = self.profile.group_exits.saturating_add(1);
-        self.profile.group_depth = self.profile.group_depth.saturating_sub(1);
-    }
-
-    #[cfg(feature = "profiling")]
-    fn record_profile_growth(&mut self, len: usize, capacity: usize, entry_size: usize) {
-        if len == capacity {
-            self.profile.growths = self.profile.growths.saturating_add(1);
-            self.profile.bytes_moved_by_growth = self.profile.bytes_moved_by_growth.saturating_add(
-                u64::try_from(len).unwrap_or(u64::MAX)
-                    * u64::try_from(entry_size).unwrap_or(u64::MAX),
-            );
-        }
-    }
-
-    #[cfg(feature = "profiling")]
-    fn record_profile_peak(&mut self) {
-        self.profile.peak_entries = self.profile.peak_entries.max(self.retained_len());
-    }
-}
-
-#[cfg(feature = "profiling")]
-impl Drop for SaveJournal {
-    fn drop(&mut self) {
-        crate::measurement::record_save_journal_census(crate::measurement::SaveJournalCensus {
-            entries: u64::try_from(self.retained_len()).unwrap_or(u64::MAX),
-            capacity: u64::try_from(
-                self.group_mutation_capacity()
-                    .saturating_add(self.transaction_entries.capacity()),
-            )
-            .unwrap_or(u64::MAX),
-            peak_entries: u64::try_from(self.profile.peak_entries).unwrap_or(u64::MAX),
-            entry_size: u64::try_from(core::mem::size_of::<JournalEntry>()).unwrap_or(u64::MAX),
-            mutation_size: u64::try_from(core::mem::size_of::<Mutation>()).unwrap_or(u64::MAX),
-            group_frame_size: u64::try_from(core::mem::size_of::<GroupFrame>()).unwrap_or(u64::MAX),
-            group_entries: u64::try_from(self.group_mutation_len()).unwrap_or(u64::MAX),
-            group_capacity: u64::try_from(self.group_mutation_capacity()).unwrap_or(u64::MAX),
-            group_entry_size: u64::try_from(core::mem::size_of::<Mutation>()).unwrap_or(u64::MAX),
-            checkpoint_entries: 0,
-            checkpoint_capacity: 0,
-            checkpoint_entry_size: 0,
-            operation_entries: u64::try_from(self.transaction_entries.len()).unwrap_or(u64::MAX),
-            operation_capacity: u64::try_from(self.transaction_entries.capacity())
-                .unwrap_or(u64::MAX),
-            operation_entry_size: u64::try_from(core::mem::size_of::<Mutation>())
-                .unwrap_or(u64::MAX),
-            stamp_entries: 0,
-            stamp_capacity: 0,
-            mutations: self.profile.mutations,
-            mutation_words: self.profile.mutation_words,
-            group_enters: self.profile.group_enters,
-            group_exits: self.profile.group_exits,
-            append_calls: self.profile.append_calls,
-            growths: self.profile.growths,
-            bytes_moved_by_growth: self.profile.bytes_moved_by_growth,
-            maximum_group_depth: u64::try_from(self.profile.maximum_group_depth)
-                .unwrap_or(u64::MAX),
-            entries_at_maximum_group_depth: u64::try_from(
-                self.profile.entries_at_maximum_group_depth,
-            )
-            .unwrap_or(u64::MAX),
-        });
     }
 }
 

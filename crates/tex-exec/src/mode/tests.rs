@@ -8,14 +8,6 @@ use tex_state::math::FractionThickness;
 use tex_state::node::{KernKind, Node};
 use tex_state::scaled::Scaled;
 
-#[cfg(feature = "profiling")]
-#[global_allocator]
-static ALLOCATOR: tex_state::measurement::HotCoreAllocator =
-    tex_state::measurement::HotCoreAllocator;
-
-#[cfg(feature = "profiling")]
-static ALLOCATION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 fn kern(value: i32) -> Node {
     Node::Kern {
         amount: Scaled::from_raw(value),
@@ -39,41 +31,6 @@ fn list_nodes(list: &super::ModeList, context: &tex_state::CommandContext<'_>) -
 fn nest_nodes(nest: &ModeNest, context: &tex_state::CommandContext<'_>) -> Vec<Node> {
     let list = nest.current_list();
     list_nodes(list, context)
-}
-
-#[cfg(feature = "profiling")]
-fn semantic_apply_allocations() -> tex_state::measurement::HotCoreAllocationMeasurement {
-    tex_state::measurement::hot_core_thread_allocation_measurement(
-        tex_state::measurement::HotCoreAllocationOwner::SemanticApply,
-    )
-}
-
-#[cfg(feature = "profiling")]
-#[test]
-fn warmed_mode_journal_begin_and_commit_allocate_nothing() {
-    let _serial = ALLOCATION_TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut nest = ModeNest::new();
-    let warm = nest.begin_journal();
-    nest.commit_journal(warm).expect("warm journal commit");
-    drop(tex_state::measurement::hot_core_allocation_scope(
-        tex_state::measurement::HotCoreAllocationOwner::SemanticApply,
-    ));
-
-    let before = semantic_apply_allocations();
-    {
-        let _scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::SemanticApply,
-        );
-        for _ in 0..16_384 {
-            let cursor = nest.begin_journal();
-            nest.commit_journal(cursor).expect("journal commit");
-        }
-    }
-    let after = semantic_apply_allocations();
-    assert_eq!(after.calls - before.calls, 0);
-    assert_eq!(after.requested_bytes - before.requested_bytes, 0);
 }
 
 #[test]
@@ -161,64 +118,6 @@ fn identity_enabled_pending_accumulation_does_not_capture_mode_identity() {
     }
     assert_eq!(super::mode_identity_capture_calls_for_test(), 0);
     assert!(nest.current_list_mutation().clear_pending_hchars());
-}
-
-#[cfg(feature = "profiling")]
-#[test]
-fn warmed_pending_source_flushes_allocate_nothing() {
-    let _serial = ALLOCATION_TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut nest = ModeNest::new();
-    nest.push(Mode::Horizontal).expect("horizontal mode");
-    for _ in 0..2 {
-        let cursor = nest.begin_journal();
-        let mut list = nest.current_list_mutation();
-        list.begin_pending_hchars(
-            FontId::testing_new(2),
-            'a',
-            tex_state::token::OriginId::UNKNOWN,
-        );
-        for ch in ['b', 'c', 'd', 'e'] {
-            list.append_pending_hchar(
-                FontId::testing_new(2),
-                ch,
-                tex_state::token::OriginId::UNKNOWN,
-                None,
-            );
-        }
-        assert!(list.clear_pending_hchars());
-        drop(list);
-        nest.commit_journal(cursor).expect("warm pending flush");
-    }
-
-    let before = semantic_apply_allocations();
-    {
-        let _scope = tex_state::measurement::hot_core_allocation_scope(
-            tex_state::measurement::HotCoreAllocationOwner::SemanticApply,
-        );
-        for _ in 0..16_384 {
-            let cursor = nest.begin_journal();
-            let mut list = nest.current_list_mutation();
-            list.begin_pending_hchars(
-                FontId::testing_new(2),
-                'a',
-                tex_state::token::OriginId::UNKNOWN,
-            );
-            list.append_pending_hchar(
-                FontId::testing_new(2),
-                'b',
-                tex_state::token::OriginId::UNKNOWN,
-                None,
-            );
-            assert!(list.clear_pending_hchars());
-            drop(list);
-            nest.commit_journal(cursor).expect("pending flush");
-        }
-    }
-    let after = semantic_apply_allocations();
-    assert_eq!(after.calls - before.calls, 0);
-    assert_eq!(after.requested_bytes - before.requested_bytes, 0);
 }
 
 #[test]

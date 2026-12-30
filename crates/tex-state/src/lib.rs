@@ -78,8 +78,6 @@ pub(crate) mod journal;
 pub mod macro_definition;
 pub mod math;
 pub mod meaning;
-#[cfg(feature = "profiling")]
-pub mod measurement;
 mod memory_accounting;
 pub mod node;
 mod node_destination;
@@ -89,11 +87,6 @@ pub mod packed_input;
 pub mod page;
 pub mod page_node_arena;
 mod pdf;
-#[cfg(all(feature = "profiling", feature = "testing"))]
-pub use pdf::{
-    PdfForkProfileFamily, PdfForkProfileMeasurement, PdfUndoDistanceMeasurement,
-    PdfUndoDistancePhase, profile_pdf_fork_family, profile_pdf_undo_distance,
-};
 mod primitive;
 pub mod print;
 pub mod provenance;
@@ -154,22 +147,10 @@ pub use command_context::{
     BoxDimension, CommandBoxKind, CommandContext, CommandLineSource, EngineUsageStatistics,
     FontIdentifier, ParagraphShapeLine, PenaltyArrayKind, PrepareMagDiagnostic,
 };
-#[cfg(any(test, feature = "profiling", feature = "testing"))]
-pub use definition_arena::definition_retain_count;
 pub use definition_arena::{
     AdmittedMacroDefinition, DefinitionAllocationError, DefinitionBuildError, DefinitionBuildKey,
     DefinitionBuildPhase, DefinitionBuildWriter, DefinitionBuilder, DefinitionDestination,
     DefinitionRef, DefinitionView, DefinitionWords, ResidentMacroBody,
-};
-#[cfg(any(test, feature = "profiling", feature = "testing"))]
-pub use definition_arena::{
-    DefinitionBuildWriteCounters, definition_build_write_counters,
-    reset_definition_build_write_counters,
-};
-#[cfg(any(test, feature = "testing"))]
-pub use definition_arena::{
-    ResidentMacroBodyReadCounters, reset_resident_macro_body_read_counters,
-    resident_macro_body_read_counters,
 };
 pub use durable_arena::{
     DurableAllocationError, GlueId, ProvenanceId, TokenListBuilder, TokenListCursor, TokenListId,
@@ -211,15 +192,11 @@ pub use source_fragments::{
 pub use universe::{
     DefinitionPromotion, EngineBoundaryHasher, InteractionMode, NodePromotionError,
     PreparedRuntimeCheckpointReplay, PromotionError, PromotionReceipt, RetainedStateRetirement,
-    RuntimeCheckpoint, RuntimeCheckpointFontScanCounters, RuntimeCheckpointIdentityRoots,
-    RuntimeCheckpointRetention, ShipoutTransaction, StateCheckpoint, StateCheckpointMark,
-    TokenListPromotion, Universe, UniverseError, UniverseRetirement, with_universe,
-    with_universe_for_profile, with_universe_in_epoch,
+    RuntimeCheckpoint, RuntimeCheckpointIdentityRoots, RuntimeCheckpointRetention,
+    ShipoutTransaction, StateCheckpoint, StateCheckpointMark, TokenListPromotion, Universe,
+    UniverseError, UniverseRetirement, with_universe, with_universe_for_profile,
+    with_universe_in_epoch,
 };
-#[cfg(feature = "profiling")]
-pub use universe::{SourceFontCheckpointHarness, SourceFontCheckpointMark};
-#[cfg(feature = "profiling")]
-pub use world::ProfilingTimer;
 pub use world::{
     ArtifactOrigin, CommittedArtifact, ContentDomain, ContentHash, ContentIdentity,
     DetachedEffectPublicationError, EffectPos, EffectRecord, EffectRetrySafety, EffectRootIdentity,

@@ -392,25 +392,6 @@ impl AlignmentDelimiter {
     }
 }
 
-#[cfg(all(test, feature = "profiling"))]
-impl crate::CommandState {
-    pub(crate) fn classify_alignment_delivery(
-        &mut self,
-        command: &mut CurrentCommand,
-        literal_catcode: Option<Catcode>,
-    ) {
-        let mut hot = crate::command::HotCommand::from_current_ref(command);
-        if !self
-            .roots
-            .alignment
-            .account_literal_brace(&mut hot, literal_catcode)
-        {
-            self.roots.alignment.classify_delimiter(&mut hot);
-        }
-        *command = hot.materialize();
-    }
-}
-
 impl AlignmentDeliveryState {
     /// Literal braces mutate `align_state` on the ordinary path; delimiter
     /// interception is intentionally separate and cold.

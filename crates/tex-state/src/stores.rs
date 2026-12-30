@@ -523,15 +523,6 @@ impl<'a> AdmittedStateMut<'a> {
         self.generation.definitions_mut().promote_global(definition)
     }
 
-    #[cfg(any(test, feature = "profiling"))]
-    pub(crate) fn reserve_definition_arena(
-        &mut self,
-        rows: usize,
-        words: usize,
-    ) -> Result<(), DefinitionAllocationError> {
-        self.generation.definitions_mut().reserve_batch(rows, words)
-    }
-
     pub(crate) fn begin_definition_group(&mut self) -> Result<(), DefinitionAllocationError> {
         self.generation.definitions_mut().begin_group()
     }
@@ -599,14 +590,6 @@ impl<'a> AdmittedStateMut<'a> {
         value: OriginRecord,
     ) -> Result<ProvenanceId, DurableAllocationError> {
         self.generation.provenance_mut().allocate(value)
-    }
-
-    #[cfg(any(test, feature = "profiling"))]
-    pub(crate) fn reserve_provenance_arena(
-        &mut self,
-        rows: usize,
-    ) -> Result<(), DurableAllocationError> {
-        self.generation.provenance_mut().reserve_batch(rows)
     }
 
     /// Promotes one already-validated batch while this unique admitted borrow

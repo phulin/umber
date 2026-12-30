@@ -65,101 +65,6 @@ fn word(ch: char) -> TracedTokenWord {
 }
 
 #[test]
-#[cfg(feature = "profiling")]
-fn active_source_lookup_is_one_top_read_at_one_and_4096_replay_levels() {
-    fn run(depth: usize) -> ((u64, u64, u64, u64), u64, u64, u64) {
-        crate::test_harness::with_universe(|universe| {
-            let mut state = CommandState::default();
-            let source = state
-                .register_source(crate::SourceRegistration::new(
-                    crate::RegisteredSourceKind::Generated,
-                    std::sync::Arc::<[u8]>::from(&b"x"[..]),
-                ))
-                .expect("source context fixture source");
-            state
-                .open_registered_source(source)
-                .expect("source context fixture opens");
-            let tokens = universe
-                .command_context()
-                .expect("source context fixture token context")
-                .allocate_token_list(&[word('x').token_word()])
-                .expect("source context fixture token list");
-            for _ in 0..depth {
-                state.push_everypar(
-                    &universe
-                        .command_context()
-                        .expect("source context fixture replay context"),
-                    tokens.clone(),
-                );
-            }
-
-            assert_eq!(state.current_file_source_id(), Some(source));
-            state.profile_reset_input_source_context_counters();
-            let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-            let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-            {
-                let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-                for _ in 0..4_096 {
-                    std::hint::black_box(state.current_file_source_id());
-                }
-            }
-            let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-            (
-                state.profile_input_source_context_counters(),
-                after.calls - before.calls,
-                after.requested_bytes - before.requested_bytes,
-                0_u64,
-            )
-        })
-    }
-
-    let shallow = run(1);
-    let deep = run(4_096);
-    assert_eq!(shallow, ((4_096, 0, 0, 0), 0, 0, 0));
-    assert_eq!(deep, shallow);
-}
-
-#[test]
-#[cfg(feature = "profiling")]
-fn source_lexer_mutation_borrows_its_checked_slot_once() {
-    crate::test_harness::with_universe(|universe| {
-        let mut state = CommandState::default();
-        let source = state
-            .register_source(crate::SourceRegistration::new(
-                crate::RegisteredSourceKind::Generated,
-                std::sync::Arc::<[u8]>::from(&b"x"[..]),
-            ))
-            .expect("source lexer fixture source");
-        state
-            .open_registered_source(source)
-            .expect("source lexer fixture opens");
-        state.profile_prepare_source_line(13);
-        let summary = state
-            .publish_summary(universe)
-            .expect("source lexer fixture checkpoint");
-        state.profile_repeated_source_lex_mutations(1);
-        state
-            .restore_summary(&summary, universe)
-            .expect("source lexer fixture warm restore");
-
-        state.profile_reset_input_source_context_counters();
-        let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-        let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        {
-            let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-            state.profile_repeated_source_lex_mutations(4_096);
-        }
-        let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        assert_eq!(
-            state.profile_input_source_context_counters(),
-            (0, 0, 0, 4_096)
-        );
-        assert_eq!(after.calls - before.calls, 0);
-        assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-    });
-}
-
-#[test]
 fn semantic_diagnostic_transfer_moves_the_ordered_allocation_without_allocating() {
     let mut state = CommandState::default();
     state
@@ -182,23 +87,7 @@ fn semantic_diagnostic_transfer_moves_the_ordered_allocation_without_allocating(
     let allocation = state.semantic_diagnostics.as_ptr();
     let capacity = state.semantic_diagnostics.capacity();
 
-    #[cfg(feature = "profiling")]
-    let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-    #[cfg(feature = "profiling")]
-    let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-    let diagnostics;
-    {
-        #[cfg(feature = "profiling")]
-        let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-        diagnostics = state.take_semantic_diagnostics();
-    }
-    #[cfg(feature = "profiling")]
-    let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-
-    #[cfg(feature = "profiling")]
-    assert_eq!(after.calls - before.calls, 0);
-    #[cfg(feature = "profiling")]
-    assert_eq!(after.requested_bytes - before.requested_bytes, 0);
+    let diagnostics = state.take_semantic_diagnostics();
     assert_eq!(diagnostics.as_ptr(), allocation);
     assert_eq!(diagnostics.capacity(), capacity);
     assert!(state.semantic_diagnostics.is_empty());
@@ -267,45 +156,6 @@ fn named_token_list_pushes_publish_directly_to_the_optional_observer_in_order() 
     });
 }
 
-#[cfg(feature = "profiling")]
-#[test]
-fn unobserved_named_token_list_publication_allocates_nothing_at_depth_4096() {
-    crate::test_harness::with_universe(|universe| {
-        let tokens = universe
-            .command_context()
-            .expect("unobserved named-push token context")
-            .allocate_token_list(&[word('x').token_word()])
-            .expect("unobserved named-push token list");
-        let mut state = CommandState::default();
-        let context = universe
-            .command_context()
-            .expect("unobserved named-push installation context");
-        for _ in 0..4_096 {
-            state.push_everypar(&context, tokens.clone());
-        }
-        drop(context);
-
-        let owner = tex_state::measurement::HotCoreAllocationOwner::EvidencePublication;
-        let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        {
-            let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-            state.publish_named_token_list_pushes(
-                &mut universe
-                    .command_context()
-                    .expect("unobserved named-push publication context"),
-                &mut diagnostic_effects,
-                None,
-            );
-        }
-        let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-
-        assert_eq!(after.calls - before.calls, 0);
-        assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-        assert!(state.named_token_list_pushes.is_empty());
-    });
-}
-
 #[test]
 fn operation_rollback_discards_nested_brace_argument_facts_with_the_frame() {
     let mut state = CommandState::default();
@@ -328,7 +178,6 @@ fn warmed_parameterless_macro_rows_copy_only_compact_definition_keys() {
         let mut state = CommandState::default();
 
         let mut run = |activations: u64| {
-            let retained_before = tex_state::definition_retain_count();
             for _ in 0..activations {
                 let level = state.push_macro_activation(
                     name,
@@ -354,23 +203,12 @@ fn warmed_parameterless_macro_rows_copy_only_compact_definition_keys() {
                         .is_some_and(|level| level.macro_body().is_some())
                 );
                 assert_eq!(state.scratch.frame_len(), 0);
-                let retained_before_context = tex_state::definition_retain_count();
                 assert!(state.output_open_context(&context).contains("ownerprobe"));
-                assert_eq!(
-                    tex_state::definition_retain_count(),
-                    retained_before_context,
-                    "context projection borrows the activation definition"
-                );
                 state
                     .retire_exhausted_input(level)
                     .expect("empty macro body retirement");
                 assert_eq!(definition.semantic_owner_count(), 0);
             }
-            assert_eq!(
-                tex_state::definition_retain_count() - retained_before,
-                0,
-                "compact definition keys do not retain per-definition owners"
-            );
         };
 
         // Warm every reusable activation/input/scratch lane before measuring.

@@ -45,46 +45,6 @@ fn authority_scale_limits_publish_exact_terminal_counts() {
 }
 
 #[test]
-#[cfg(feature = "profiling")]
-fn published_work_derives_fuel_without_mutating_detail_counters() {
-    assert_eq!(
-        std::mem::size_of::<CommandFuel>(),
-        10 * std::mem::size_of::<u64>()
-    );
-    let mut fuel = CommandFuel::new(2).expect("valid test limit");
-    fuel.record_raw_delivery(true, true, RawDeliveryKind::StoredToken);
-    fuel.record_expanded_delivery();
-    fuel.record_write_expansion();
-    fuel.charge().expect("first charge");
-
-    assert_eq!(
-        fuel.work(),
-        CommandWorkCounters {
-            fuel_charges: 1,
-            token_frame_steps: 1,
-            expanded_deliveries: 1,
-            meaning_lookups: 1,
-            scanner_tokens: 1,
-            write_expansions: 1,
-            raw_delivery_kinds: [0, 1, 0, 0],
-        }
-    );
-    assert_eq!(
-        fuel.work().raw_delivery_kinds.into_iter().sum::<u64>(),
-        fuel.work().token_frame_steps,
-    );
-    assert_eq!(fuel.remaining, 1);
-    fuel.charge().expect("second charge");
-    let published = fuel.charge().expect_err("third charge exhausts fuel");
-    assert!(
-        published
-            .to_string()
-            .contains("raw_source_deliveries=0 raw_stored_token_deliveries=1 raw_macro_argument_deliveries=0 raw_synthetic_end_v_deliveries=0")
-    );
-}
-
-#[test]
-#[cfg(not(feature = "profiling"))]
 fn production_ledger_stores_only_the_runaway_guard() {
     assert_eq!(
         std::mem::size_of::<CommandFuel>(),

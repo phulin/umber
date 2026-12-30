@@ -12,54 +12,6 @@ use tex_state::token::{Catcode, OriginId, PackedCommandTarget, Token, TokenWord,
 
 use crate::SourceProvenance;
 
-/// Profiling-only proof of how current-command ownership changes.
-///
-/// The counter is thread-local and absent from shipping builds. It records
-/// only explicit ownership operations, never semantic command state.
-#[cfg(any(test, feature = "profiling"))]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct CommandOwnershipCounters {
-    pub(crate) clones: u64,
-    pub(crate) backup_copies: u64,
-    pub(crate) expansion_moves_in: u64,
-    pub(crate) expansion_moves_out: u64,
-    pub(crate) slot_initializations: u64,
-    pub(crate) resolved_writes: u64,
-    pub(crate) delivery_stamp_writes: u64,
-    pub(crate) rich_materializations: u64,
-    pub(crate) hot_reconstructions: u64,
-}
-
-#[cfg(any(test, feature = "profiling"))]
-thread_local! {
-    static COMMAND_OWNERSHIP_COUNTERS: core::cell::Cell<CommandOwnershipCounters> =
-        const { core::cell::Cell::new(CommandOwnershipCounters {
-            clones: 0,
-            backup_copies: 0,
-            expansion_moves_in: 0,
-            expansion_moves_out: 0,
-            slot_initializations: 0,
-            resolved_writes: 0,
-            delivery_stamp_writes: 0,
-            rich_materializations: 0,
-            hot_reconstructions: 0,
-        }) };
-}
-
-#[cfg(any(test, feature = "profiling"))]
-pub(crate) fn command_ownership_counters() -> CommandOwnershipCounters {
-    COMMAND_OWNERSHIP_COUNTERS.with(core::cell::Cell::get)
-}
-
-#[cfg(any(test, feature = "profiling"))]
-fn update_command_ownership_counters(update: impl FnOnce(&mut CommandOwnershipCounters)) {
-    COMMAND_OWNERSHIP_COUNTERS.with(|slot| {
-        let mut counters = slot.get();
-        update(&mut counters);
-        slot.set(counters);
-    });
-}
-
 /// TeX's directly branchable `cur_cmd` class.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum CommandClass {
@@ -369,10 +321,6 @@ impl CommandDeliveryFlags {
 
 impl Clone for CurrentCommand {
     fn clone(&self) -> Self {
-        #[cfg(test)]
-        update_command_ownership_counters(|counters| {
-            counters.clones = counters.clones.saturating_add(1);
-        });
         Self {
             spelling: self.spelling,
             meaning: self.meaning,
@@ -674,11 +622,6 @@ impl HotCommand {
         direct_source_line: Option<u32>,
         suppress_expandable: bool,
     ) -> Self {
-        #[cfg(any(test, feature = "profiling"))]
-        update_command_ownership_counters(|counters| {
-            counters.resolved_writes = counters.resolved_writes.saturating_add(1);
-            counters.delivery_stamp_writes = counters.delivery_stamp_writes.saturating_add(1);
-        });
         Self {
             token: HotToken {
                 word,
@@ -738,11 +681,6 @@ impl HotCommand {
         suppress_expandable: bool,
         state: &CommandContext<'_>,
     ) -> tex_state::token::PackedMeaningResolution {
-        #[cfg(test)]
-        update_command_ownership_counters(|counters| {
-            counters.resolved_writes = counters.resolved_writes.saturating_add(1);
-            counters.delivery_stamp_writes = counters.delivery_stamp_writes.saturating_add(1);
-        });
         self.token = HotToken {
             word,
             origin,
@@ -791,13 +729,12 @@ impl HotCommand {
         }
     }
 
-    #[allow(dead_code)] // profiling-only direct-delivery harness
-    pub(crate) fn resolved_meaning(&self) -> ResolvedMeaning {
-        self.command.resolved_meaning(self.font)
-    }
-
     pub(crate) const fn spelling_word(&self) -> TokenWord {
         self.token.word
+    }
+
+    pub(crate) fn resolved_meaning(&self) -> ResolvedMeaning {
+        self.command.resolved_meaning(self.font)
     }
 
     pub(crate) const fn spelling(&self) -> TracedTokenWord {
@@ -949,10 +886,6 @@ impl HotCommand {
     }
 
     pub(crate) fn materialize(&self) -> CurrentCommand {
-        #[cfg(any(test, feature = "profiling"))]
-        update_command_ownership_counters(|counters| {
-            counters.rich_materializations = counters.rich_materializations.saturating_add(1);
-        });
         let meaning = self.command.resolved_meaning(self.font);
         CurrentCommand {
             spelling: TracedTokenWord::from_parts(self.token.word, self.token.origin),
@@ -982,10 +915,6 @@ impl HotCommand {
     }
 
     pub(crate) fn from_current(command: CurrentCommand) -> Self {
-        #[cfg(any(test, feature = "profiling"))]
-        update_command_ownership_counters(|counters| {
-            counters.hot_reconstructions = counters.hot_reconstructions.saturating_add(1);
-        });
         let (command_word, font) = CommandWord::from_meaning(command.meaning);
         Self {
             token: HotToken {
@@ -1006,10 +935,6 @@ impl HotCommand {
     }
 
     pub(crate) fn from_current_ref(command: &CurrentCommand) -> Self {
-        #[cfg(any(test, feature = "profiling"))]
-        update_command_ownership_counters(|counters| {
-            counters.hot_reconstructions = counters.hot_reconstructions.saturating_add(1);
-        });
         let (command_word, font) = CommandWord::from_meaning(command.meaning);
         Self {
             token: HotToken {
@@ -1076,10 +1001,6 @@ impl CurrentCommand {
     #[inline(always)]
     #[cfg(test)]
     pub(crate) fn empty() -> Self {
-        #[cfg(test)]
-        update_command_ownership_counters(|counters| {
-            counters.slot_initializations = counters.slot_initializations.saturating_add(1);
-        });
         Self {
             spelling: TracedTokenWord::INITIALIZED_PLACEHOLDER,
             meaning: ResolvedMeaning::Static(Meaning::Undefined),
@@ -1244,10 +1165,6 @@ impl CurrentCommand {
     /// Makes a fresh copy for the input backup path. `CurrentCommand` itself
     /// remains deliberately non-`Clone` at the public boundary.
     pub(crate) fn copy_for_backup(&self) -> Self {
-        #[cfg(any(test, feature = "profiling"))]
-        update_command_ownership_counters(|counters| {
-            counters.backup_copies = counters.backup_copies.saturating_add(1);
-        });
         Self {
             spelling: self.spelling,
             meaning: self.meaning,

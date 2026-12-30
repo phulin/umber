@@ -1677,11 +1677,6 @@ impl std::fmt::Debug for ModeCheckpoint {
 }
 
 impl ModeCheckpoint {
-    #[cfg(feature = "profiling")]
-    pub(crate) fn replay_work(&self) -> u64 {
-        0
-    }
-
     pub(crate) fn retention_owner_address(&self) -> usize {
         self.owner
     }

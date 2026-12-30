@@ -11,22 +11,13 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use tex_command::SourceRegistration;
-#[cfg(feature = "profiling")]
-use tex_exec::{AlignmentTemplateMeasurement, alignment_template_measurement};
 use tex_exec::{Cancellation, CheckpointSink, EngineCheckpoint};
 use tex_incr::{
     AcceptedOutput, BoundaryKey, Edit, ReuseMetrics, RevisionCandidateResult, RevisionId,
     SameHistoryStop, Session, new_reachability_store,
 };
 use tex_state::{ContentHash, JobClock, World};
-#[cfg(feature = "profiling")]
-use umber::ExpansionStats;
 use umber::{EngineSession, FileSessionResolvers, dvi_from_page_plans};
-
-#[cfg(feature = "profiling")]
-#[global_allocator]
-static HOT_CORE_ALLOCATOR: tex_state::measurement::HotCoreAllocator =
-    tex_state::measurement::HotCoreAllocator;
 
 const JOB_DIR: &str = "/gentle-profile";
 const JOB_FILE: &str = "profile-job.tex";
@@ -140,8 +131,6 @@ struct RunOutput {
     pages: usize,
     checkpoints: usize,
     checkpoint_hash: u64,
-    #[cfg(feature = "profiling")]
-    expansion_stats: ExpansionStats,
 }
 
 struct ProfileTemplate {
@@ -225,8 +214,6 @@ fn run() -> Result<(), String> {
         }
     }
 
-    #[cfg(feature = "profiling")]
-    let alignment_template_before = alignment_template_measurement();
     let started = Instant::now();
     let mut last = execute_once(&template, options.checkpoints)?;
     let _ = black_box(last.pages);
@@ -244,52 +231,7 @@ fn run() -> Result<(), String> {
     }
 
     print_summary(&options, &last, elapsed);
-    #[cfg(feature = "profiling")]
-    {
-        let templates =
-            alignment_template_delta(alignment_template_measurement(), alignment_template_before);
-        println!(
-            "gentle-profile alignment u-templates: invocations={} delivered_tokens={} character_tokens={} control_sequence_tokens={} relax_commands={} font_commands={} unexpandable_commands={} inert_glue_commands={} other_commands={}",
-            templates.invocations,
-            templates.delivered_tokens,
-            templates.character_tokens,
-            templates.control_sequence_tokens,
-            templates.relax_commands,
-            templates.font_commands,
-            templates.unexpandable_commands,
-            templates.inert_glue_commands,
-            templates.other_commands,
-        );
-    }
     Ok(())
-}
-
-#[cfg(feature = "profiling")]
-fn alignment_template_delta(
-    after: AlignmentTemplateMeasurement,
-    before: AlignmentTemplateMeasurement,
-) -> AlignmentTemplateMeasurement {
-    AlignmentTemplateMeasurement {
-        invocations: after.invocations.saturating_sub(before.invocations),
-        delivered_tokens: after
-            .delivered_tokens
-            .saturating_sub(before.delivered_tokens),
-        character_tokens: after
-            .character_tokens
-            .saturating_sub(before.character_tokens),
-        control_sequence_tokens: after
-            .control_sequence_tokens
-            .saturating_sub(before.control_sequence_tokens),
-        relax_commands: after.relax_commands.saturating_sub(before.relax_commands),
-        font_commands: after.font_commands.saturating_sub(before.font_commands),
-        unexpandable_commands: after
-            .unexpandable_commands
-            .saturating_sub(before.unexpandable_commands),
-        inert_glue_commands: after
-            .inert_glue_commands
-            .saturating_sub(before.inert_glue_commands),
-        other_commands: after.other_commands.saturating_sub(before.other_commands),
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1157,7 +1099,7 @@ fn run_incremental_edit(options: &Options, template: &ProfileTemplate) -> Result
         fixture.edits.len(),
         options.iterations,
         options.warmups,
-        cfg!(feature = "profiling"),
+        false,
     );
     print_duration_stats(
         &format!("{baseline_name} priming"),
@@ -1784,8 +1726,6 @@ fn execute_once(
             pages: run.artifacts.len(),
             checkpoints: checkpoints.count,
             checkpoint_hash: checkpoints.hash,
-            #[cfg(feature = "profiling")]
-            expansion_stats: _expansion_stats,
         })
     })
     .map_err(|error| format!("{error:?}"))?
@@ -1802,40 +1742,6 @@ fn print_summary(options: &Options, output: &RunOutput, elapsed: Duration) {
         output.pages,
         output.dvi.len(),
         output.checkpoints
-    );
-    #[cfg(feature = "profiling")]
-    println!(
-        "gentle-profile expansion: token_frame_steps={} provenance_resolutions={} character_tokens={} character_fraction={:.6} meaning_lookups={} meaning_cache_hits={} meaning_cache_misses={} literal_spans={} literal_tokens={} mean_literal_run={:.6} segmentation_cache_hits={} segmentation_cache_misses={} builder_appends={} source_text_span_attempts={} source_text_spans={} source_text_tokens={} mean_source_text_run={:.6}",
-        output.expansion_stats.token_frame_steps,
-        output.expansion_stats.provenance_resolutions,
-        output.expansion_stats.character_tokens,
-        output.expansion_stats.character_fraction(),
-        output.expansion_stats.meaning_lookups,
-        output.expansion_stats.meaning_cache_hits,
-        output.expansion_stats.meaning_cache_misses,
-        output.expansion_stats.literal_spans,
-        output.expansion_stats.literal_tokens,
-        output.expansion_stats.mean_literal_run(),
-        output.expansion_stats.segmentation_cache_hits,
-        output.expansion_stats.segmentation_cache_misses,
-        output.expansion_stats.builder_appends,
-        output.expansion_stats.source_text_span_attempts,
-        output.expansion_stats.source_text_spans,
-        output.expansion_stats.source_text_tokens,
-        output.expansion_stats.mean_source_text_run(),
-    );
-    #[cfg(feature = "profiling")]
-    println!(
-        "gentle-profile expansion timers (ns): frame_step={} frame_step_samples={} provenance={} provenance_samples={} classification_meaning={} classification_meaning_samples={} builder_append={} builder_append_samples={} attributed_total={}",
-        output.expansion_stats.frame_step_nanos,
-        output.expansion_stats.frame_step_timer_samples,
-        output.expansion_stats.provenance_nanos,
-        output.expansion_stats.provenance_timer_samples,
-        output.expansion_stats.classification_meaning_nanos,
-        output.expansion_stats.classification_meaning_timer_samples,
-        output.expansion_stats.builder_append_nanos,
-        output.expansion_stats.builder_append_timer_samples,
-        output.expansion_stats.attributed_nanos(),
     );
 }
 

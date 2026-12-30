@@ -4,9 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-[features]
-profiling = []
-
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

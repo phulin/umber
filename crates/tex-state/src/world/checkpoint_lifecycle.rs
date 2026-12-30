@@ -153,7 +153,7 @@ impl World {
     }
 
     /// Builds one isolated revision fork from a retained mark.
-    #[cfg(any(test, feature = "profiling"))]
+    #[cfg(test)]
     pub(crate) fn fork_checkpoint(&self, snapshot: &WorldSnapshot) -> Self {
         self.fork_for_candidate(snapshot)
     }

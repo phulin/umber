@@ -1435,10 +1435,6 @@ pub fn with_materialized_format<R>(
     use_universe: impl FnOnce(&mut Universe) -> R,
 ) -> Result<R, FormatError> {
     with_format_destination(budget, world, |destination| {
-        #[cfg(feature = "profiling")]
-        let _allocation_scope = crate::measurement::hot_core_allocation_scope(
-            crate::measurement::HotCoreAllocationOwner::ColdMaterialization,
-        );
         let staging = destination.stage(image)?;
         destination
             .materialize(staging, use_universe)

@@ -28,15 +28,6 @@ enum ResidentColdOutcome {
     Word(ResidentWord),
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy)]
-enum ResidentStorageKind {
-    Stored,
-    MacroBody,
-    MacroArgument,
-    Source,
-    Synthetic,
-}
 enum InputFrameTransition {
     Boundary(ResidentBoundary),
     ResidentExhausted {
@@ -82,10 +73,6 @@ struct ResidentWord {
     active_source: Option<tex_state::packed_input::SourceContext>,
     suppress_expandable: bool,
     site: ReadSite,
-    #[cfg(test)]
-    storage_kind: ResidentStorageKind,
-    #[cfg(feature = "profiling")]
-    raw_kind: crate::fuel::RawDeliveryKind,
 }
 
 #[derive(Clone, Copy)]
@@ -115,20 +102,8 @@ pub(crate) enum ExpansionDispatch {
     Undefined,
 }
 
-#[cfg(test)]
-thread_local! {
-    static EXPANDED_CLASSIFICATIONS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-#[cfg(test)]
-fn expanded_classifications() -> u64 {
-    EXPANDED_CLASSIFICATIONS.with(core::cell::Cell::get)
-}
-
 #[inline(always)]
 fn classify_hot_command(command: &HotCommand) -> ExpandedCommandAction {
-    #[cfg(test)]
-    EXPANDED_CLASSIFICATIONS.with(|counter| counter.set(counter.get().saturating_add(1)));
-
     let word = command.command_word();
     match word.class() {
         CommandClass::Macro => ExpandedCommandAction::Expand(ExpansionDispatch::Macro),
@@ -184,48 +159,7 @@ impl CommandProcessor<'_, '_> {
             active_source,
             suppress_expandable,
             site,
-            #[cfg(test)]
-            storage_kind,
-            #[cfg(feature = "profiling")]
-            raw_kind,
         } = selected;
-        #[cfg(test)]
-        match storage_kind {
-            ResidentStorageKind::Stored => {
-                self.command.stored_token_advance_counters.command_writes = self
-                    .command
-                    .stored_token_advance_counters
-                    .command_writes
-                    .saturating_add(1);
-                self.command.raw_delivery_path_counters.stored_direct = self
-                    .command
-                    .raw_delivery_path_counters
-                    .stored_direct
-                    .saturating_add(1);
-            }
-            ResidentStorageKind::MacroBody => {
-                self.command.macro_kernel_counters.body_command_writes = self
-                    .command
-                    .macro_kernel_counters
-                    .body_command_writes
-                    .saturating_add(1);
-            }
-            ResidentStorageKind::MacroArgument => {
-                self.command.macro_kernel_counters.argument_command_writes = self
-                    .command
-                    .macro_kernel_counters
-                    .argument_command_writes
-                    .saturating_add(1);
-                self.command
-                    .raw_delivery_path_counters
-                    .macro_argument_direct = self
-                    .command
-                    .raw_delivery_path_counters
-                    .macro_argument_direct
-                    .saturating_add(1);
-            }
-            ResidentStorageKind::Source | ResidentStorageKind::Synthetic => {}
-        }
         let direct_source_line = match site {
             ReadSite::Source(line) => line,
             _ => None,
@@ -241,20 +175,6 @@ impl CommandProcessor<'_, '_> {
             direct_source_line,
             suppress_expandable,
             self.state,
-        );
-        #[cfg(test)]
-        if matches!(storage_kind, ResidentStorageKind::Stored) {
-            self.command.stored_token_advance_counters.meaning_lookups = self
-                .command
-                .stored_token_advance_counters
-                .meaning_lookups
-                .saturating_add(u64::from(resolution.meaning_lookup()));
-        }
-        #[cfg(feature = "profiling")]
-        self.fuel.record_raw_delivery(
-            self.command.delivery_mode.scanner_active(),
-            resolution.meaning_lookup(),
-            raw_kind,
         );
         match site {
             ReadSite::Resident => self.enter_resident_delivery(),
@@ -626,7 +546,6 @@ impl CommandProcessor<'_, '_> {
     ) -> Result<(), CommandError> {
         match action {
             ExpansionDispatch::Macro => {
-                self.record_macro_expansion();
                 if let Err(failure) = self.macro_call_hot(hot_command).map(|_| ()) {
                     match failure {
                         CommandError::ParagraphInMacroArgument
@@ -643,17 +562,6 @@ impl CommandProcessor<'_, '_> {
             }
         }
         Ok(())
-    }
-
-    #[inline(always)]
-    fn record_macro_expansion(&mut self) {
-        #[cfg(feature = "profiling")]
-        {
-            tex_state::measurement::record_hot_core_macro_expansion();
-            if self.write_expansion_depth != 0 {
-                self.record_write_expansion();
-            }
-        }
     }
 
     /// Replay-aware raw delivery is a cold entry for the same raw owner. The
@@ -1081,18 +989,8 @@ impl CommandProcessor<'_, '_> {
                 ExpandablePrimitive::EndTemplate,
                 report_trace,
             ),
-            ExpandedCommandAction::Expand(ExpansionDispatch::Macro) => {
-                #[cfg(feature = "profiling")]
-                {
-                    tex_state::measurement::record_hot_core_macro_expansion();
-                    if self.write_expansion_depth != 0 {
-                        self.record_write_expansion();
-                    }
-                }
-                self.with_expansion_depth(|processor| {
-                    processor.macro_call_hot(&mut command).map(|_| ())
-                })
-            }
+            ExpandedCommandAction::Expand(ExpansionDispatch::Macro) => self
+                .with_expansion_depth(|processor| processor.macro_call_hot(&mut command).map(|_| ())),
             ExpandedCommandAction::Expand(ExpansionDispatch::Undefined) => {
                 self.expand_undefined_hot(&command, report_trace)
             }
@@ -1132,18 +1030,8 @@ impl CommandProcessor<'_, '_> {
                 ExpandablePrimitive::EndTemplate,
                 report_trace,
             ),
-            ExpandedCommandAction::Expand(ExpansionDispatch::Macro) => {
-                #[cfg(feature = "profiling")]
-                {
-                    tex_state::measurement::record_hot_core_macro_expansion();
-                    if self.write_expansion_depth != 0 {
-                        self.record_write_expansion();
-                    }
-                }
-                self.with_expansion_depth(|processor| {
-                    processor.macro_call_hot(&mut command).map(|_| ())
-                })
-            }
+            ExpandedCommandAction::Expand(ExpansionDispatch::Macro) => self
+                .with_expansion_depth(|processor| processor.macro_call_hot(&mut command).map(|_| ())),
             ExpandedCommandAction::Expand(ExpansionDispatch::Undefined) => {
                 self.expand_undefined_hot(&command, report_trace)
             }
@@ -1577,8 +1465,6 @@ impl CommandProcessor<'_, '_> {
         command: &HotCommand,
         delivery_expanded: bool,
     ) -> DeliveryStatus {
-        #[cfg(feature = "profiling")]
-        self.record_expanded_delivery();
         if OBSERVED {
             self.observe_expanded_hot_delivery(command);
         }
@@ -1706,16 +1592,6 @@ impl CommandProcessor<'_, '_> {
         _primitive: ExpandablePrimitive,
         kind: crate::conditionals::ConditionalKind,
     ) -> Result<(), CommandError> {
-        #[cfg(feature = "profiling")]
-        {
-            tex_state::measurement::record_hot_core_expandable_opcode(
-                usize::try_from(_primitive.operand())
-                    .expect("expandable primitive operand fits usize"),
-            );
-            if self.write_expansion_depth != 0 {
-                self.record_write_expansion();
-            }
-        }
         let result = self.expand_conditional_primitive(kind, false);
         if result
             .as_ref()
@@ -1750,16 +1626,6 @@ impl CommandProcessor<'_, '_> {
         primitive: ExpandablePrimitive,
         report_trace: bool,
     ) -> Result<(), CommandError> {
-        #[cfg(feature = "profiling")]
-        {
-            tex_state::measurement::record_hot_core_expandable_opcode(
-                usize::try_from(primitive.operand())
-                    .expect("expandable primitive operand fits usize"),
-            );
-            if self.write_expansion_depth != 0 {
-                self.record_write_expansion();
-            }
-        }
         // TeX82 §367 traces a primitive before its scanner consumes an
         // operand. `EndTemplate` is handled by the delivery loop's sentinel
         // branch and has no primitive trace of its own.
@@ -1968,8 +1834,6 @@ impl CommandProcessor<'_, '_> {
         if report_trace && self.command.delivery_mode.tracing() {
             self.print_hot_command_trace(command);
         }
-        #[cfg(feature = "profiling")]
-        tex_state::measurement::record_hot_core_undefined_expansion();
         let context = self.command.output_open_context(self.state);
         let site = Some(self.complete_diagnostic_site(self.capture_hot_diagnostic_site(command)));
         self.command

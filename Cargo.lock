@@ -1389,7 +1389,6 @@ dependencies = [
  "tex-fonts",
  "ttf-parser",
  "umber-hash",
- "umber-hot-core-allocator",
  "woff2-patched",
 ]
 
@@ -1410,7 +1409,6 @@ dependencies = [
  "tex-content",
  "tex-dense-prefix",
  "tex-fonts",
- "umber-hot-core-allocator",
  "unicode-width",
 ]
 
@@ -1560,7 +1558,6 @@ version = "0.1.0"
 dependencies = [
  "test-support",
  "umber-hash",
- "umber-hot-core-allocator",
 ]
 
 [[package]]
@@ -1577,10 +1574,6 @@ dependencies = [
 [[package]]
 name = "umber-hash"
 version = "0.1.0"
-
-[[package]]
-name = "umber-hot-core-allocator"
-version = "0.0.0"
 
 [[package]]
 name = "umber-interrupt"

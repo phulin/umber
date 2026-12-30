@@ -302,16 +302,6 @@ pub struct RuntimeCheckpointRetention {
 
 /// Whole-root font work performed by ordinary runtime checkpoint operations.
 ///
-/// These counters are intentionally zero-only. Font-bearing meanings, nodes,
-/// and PDF records validate their coordinates at publication, before the
-/// monotonic font watermark can be captured. Capture and restore therefore
-/// validate fixed owner/cursor marks and never revisit those payloads.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct RuntimeCheckpointFontScanCounters {
-    pub capture_root_visits: u64,
-    pub restore_root_visits: u64,
-}
-
 impl RuntimeCheckpointRetention {
     #[must_use]
     pub const fn core_owner(self) -> crate::CheckpointOwnerId {
@@ -404,87 +394,6 @@ impl RuntimeCheckpoint {
 impl std::fmt::Debug for RuntimeCheckpoint {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("RuntimeCheckpoint(..)")
-    }
-}
-
-/// Standalone source/font ownership fixture for the deterministic checkpoint
-/// allocation gate. It deliberately excludes dense engine state so the gate
-/// attributes only these two coarse stores.
-#[cfg(feature = "profiling")]
-pub struct SourceFontCheckpointHarness {
-    sources: SourceMap,
-    fonts: FontStore,
-}
-
-#[cfg(feature = "profiling")]
-#[derive(Clone, Copy)]
-pub struct SourceFontCheckpointMark {
-    sources: SourceMapMark,
-    fonts: FontStoreMark,
-}
-
-#[cfg(feature = "profiling")]
-impl SourceFontCheckpointHarness {
-    #[must_use]
-    pub fn with_units(units: usize) -> Self {
-        let mut harness = Self {
-            sources: SourceMap::default(),
-            fonts: FontStore::new(),
-        };
-        for index in 0..units {
-            harness.append_unit(index);
-        }
-        harness
-    }
-
-    pub fn append_unit(&mut self, index: usize) {
-        let source = crate::input::SourceId::new(index as u32);
-        let bytes: std::sync::Arc<[u8]> = vec![index as u8; 96].into();
-        self.sources
-            .register_without_line_starts(
-                source,
-                crate::source_map::SourceDescriptor::named_generated(
-                    format!("checkpoint-{index:04}.tex"),
-                    bytes,
-                ),
-            )
-            .expect("profiling source fits the logical position space");
-        let font = tex_fonts::LoadedFont::new(
-            format!("checkpoint-font-{index:04}"),
-            std::path::PathBuf::from(format!("checkpoint-font-{index:04}.tfm")),
-            tex_fonts::font_content_hash(&[index as u8; 32]),
-            index as u32,
-            Scaled::from_raw(10 * Scaled::UNITY),
-            Scaled::from_raw(10 * Scaled::UNITY),
-            vec![Scaled::from_raw(0); 7],
-            tex_fonts::FontMetrics::default(),
-        );
-        self.fonts
-            .intern(font)
-            .expect("profiling font fits the store");
-    }
-
-    #[must_use]
-    pub fn checkpoint(&self) -> SourceFontCheckpointMark {
-        SourceFontCheckpointMark {
-            sources: self.sources.watermark(),
-            fonts: self.fonts.watermark(),
-        }
-    }
-
-    #[must_use]
-    pub fn fork(&self, mark: SourceFontCheckpointMark) -> Self {
-        Self {
-            sources: self.sources.fork_at(mark.sources),
-            fonts: self.fonts.fork_at(mark.fonts),
-        }
-    }
-
-    #[must_use]
-    pub fn retained_payload_bytes(&self) -> usize {
-        self.sources
-            .retained_payload_bytes()
-            .saturating_add(self.fonts.retained_payload_bytes())
     }
 }
 
@@ -796,9 +705,6 @@ pub struct Universe {
     pub(crate) provenance_budgets: crate::ProvenanceBudgets,
     command_generation_owner: Option<GenerationOwner>,
     restore_owner: Option<GenerationOwner>,
-    checkpoint_font_scan_counters: RuntimeCheckpointFontScanCounters,
-    #[cfg(feature = "profiling")]
-    _retained_lifetime: Option<crate::measurement::RetainedGenerationLifetime>,
 }
 
 impl Universe {
@@ -876,65 +782,6 @@ impl Universe {
             core.close_open_definition_groups();
         }
         self.durable_boxes.restore(mark.durable());
-        Ok(())
-    }
-    /// Direct PDF mark loop used by the focused profiling gate. Other
-    /// aggregate checkpoint owners are deliberately excluded.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_pdf_checkpoint_capture(&self, iterations: usize) -> u64 {
-        let mut checksum = 0_u64;
-        for _ in 0..iterations {
-            let mark = std::hint::black_box(self.command_retained.pdf.snapshot());
-            checksum ^= mark.form_count() as u64;
-        }
-        checksum
-    }
-
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_pdf_checkpoint_restore(&mut self, iterations: usize) -> u64 {
-        let mark = self.command_retained.pdf.snapshot();
-        let mut checksum = 0_u64;
-        for _ in 0..iterations {
-            self.command_retained.pdf.rollback(mark.clone());
-            checksum ^= self.command_retained.pdf.form_count() as u64;
-        }
-        checksum
-    }
-
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_pdf_payload_bytes(&self) -> usize {
-        self.command_retained.pdf.payload_bytes()
-    }
-
-    /// Exercises only the definition-region group substrate for allocator
-    /// scaling gates; the independently owned TeX save and durable-box stacks
-    /// are intentionally outside this measurement boundary.
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_definition_region_group_cycle(
-        &mut self,
-        depth: usize,
-        sequential_history: usize,
-    ) -> Result<(), UniverseError> {
-        let core = self.core.as_mut().ok_or(UniverseError::Retired)?;
-        let mut admitted = core.admit_mut()?;
-        for _ in 0..depth {
-            admitted
-                .begin_definition_group()
-                .map_err(|_| StateError::GroupDepthExhausted)?;
-        }
-        for _ in 0..depth {
-            admitted.end_definition_group();
-        }
-        for _ in 0..sequential_history {
-            admitted
-                .begin_definition_group()
-                .map_err(|_| StateError::GroupDepthExhausted)?;
-            admitted.end_definition_group();
-        }
         Ok(())
     }
 
@@ -1016,9 +863,6 @@ impl Universe {
             provenance_budgets: self.provenance_budgets,
             command_generation_owner: Some(destination_owner),
             restore_owner: None,
-            checkpoint_font_scan_counters: self.checkpoint_font_scan_counters,
-            #[cfg(feature = "profiling")]
-            _retained_lifetime: Some(crate::measurement::RetainedGenerationLifetime::begin()),
         };
         Ok(fork)
     }
@@ -1028,10 +872,6 @@ impl Universe {
         epoch: &SessionInternerEpoch,
         world: World,
     ) -> Result<Self, SessionEpochError> {
-        #[cfg(feature = "profiling")]
-        let _allocation_scope = crate::measurement::hot_core_allocation_scope(
-            crate::measurement::HotCoreAllocationOwner::GenerationBoundary,
-        );
         let interner = epoch.lease()?;
         let meaning_capacity = usize::try_from(interner.physical_slot_capacity())
             .expect("interner Symbol capacity fits native usize");
@@ -1040,11 +880,6 @@ impl Universe {
             .map_err(|_| SessionEpochError::Retired)?;
         let mut universe = Self::new(interner, core);
         *universe.world_mut() = world;
-        #[cfg(feature = "profiling")]
-        {
-            universe._retained_lifetime =
-                Some(crate::measurement::RetainedGenerationLifetime::begin());
-        }
         drop(universe.release_session_epoch());
         Ok(universe)
     }
@@ -1056,10 +891,6 @@ impl Universe {
         image: crate::DetachedFormatImage,
         wants_page_node_semantic_identity: bool,
     ) -> Result<Self, crate::FormatError> {
-        #[cfg(feature = "profiling")]
-        let _allocation_scope = crate::measurement::hot_core_allocation_scope(
-            crate::measurement::HotCoreAllocationOwner::ColdMaterialization,
-        );
         let interner = epoch.lease().map_err(|error| {
             crate::FormatError::InvalidState(format!("session epoch is not available: {error:?}"))
         })?;
@@ -1071,11 +902,6 @@ impl Universe {
             image,
             wants_page_node_semantic_identity,
         )?;
-        #[cfg(feature = "profiling")]
-        {
-            universe._retained_lifetime =
-                Some(crate::measurement::RetainedGenerationLifetime::begin());
-        }
         drop(universe.release_session_epoch());
         Ok(universe)
     }
@@ -1120,8 +946,6 @@ impl Universe {
         };
         drop(self.release_session_epoch());
         let retired = retired?;
-        #[cfg(feature = "profiling")]
-        crate::measurement::record_retained_generation_retirement();
         Ok(RetainedStateRetirement {
             definitions: retired.generation.definitions,
             token_lists: retired.generation.token_lists,
@@ -1132,10 +956,6 @@ impl Universe {
             allocated_overflow_pages: retired.allocated_overflow_pages,
         })
     }
-
-    #[doc(hidden)]
-    #[cfg(feature = "profiling")]
-    pub fn profile_commit_checkpoint_candidate(&mut self) {}
 
     pub(crate) fn interner_mut(&mut self) -> &mut Interner {
         self.command_session
@@ -1283,16 +1103,7 @@ impl Universe {
             provenance_budgets: crate::ProvenanceBudgets::default(),
             command_generation_owner: Some(command_generation_owner),
             restore_owner: None,
-            checkpoint_font_scan_counters: RuntimeCheckpointFontScanCounters::default(),
-            #[cfg(feature = "profiling")]
-            _retained_lifetime: None,
         }
-    }
-
-    /// Reports the structural zero-scan checkpoint contract for fonts.
-    #[must_use]
-    pub const fn runtime_checkpoint_font_scan_counters(&self) -> RuntimeCheckpointFontScanCounters {
-        self.checkpoint_font_scan_counters
     }
 
     /// Observes one TeX82 §259 lookup outside every group and rollback cursor,

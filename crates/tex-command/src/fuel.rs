@@ -11,11 +11,6 @@ pub const DEFAULT_COMMAND_FUEL_LIMIT: u64 = 100_000_000;
 pub const MAX_COMMAND_FUEL_LIMIT: u64 = 100_000_000_000;
 
 /// Published scalar-work accounting for one canonical command session.
-///
-/// Fuel is present in every build because it is the runaway guard. The five
-/// detailed census fields are populated only by the `profiling` resolution;
-/// production publication leaves them zero rather than charging the command
-/// path for measurement that cannot affect execution.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CommandWorkCounters {
     /// Successful charges against the canonical command-work guard.
@@ -36,21 +31,6 @@ pub struct CommandWorkCounters {
 }
 
 impl CommandWorkCounters {
-    #[cfg(feature = "profiling")]
-    const fn with_fuel_charges(fuel_charges: u64, detail: CommandWorkDetail) -> Self {
-        let [source, stored, argument, synthetic_end_v] = detail.raw_delivery_kinds;
-        Self {
-            fuel_charges,
-            token_frame_steps: source + stored + argument + synthetic_end_v,
-            expanded_deliveries: detail.expanded_deliveries,
-            meaning_lookups: detail.meaning_lookups,
-            scanner_tokens: detail.scanner_tokens,
-            write_expansions: detail.write_expansions,
-            raw_delivery_kinds: detail.raw_delivery_kinds,
-        }
-    }
-
-    #[cfg(not(feature = "profiling"))]
     const fn with_fuel_charges(fuel_charges: u64) -> Self {
         Self {
             fuel_charges,
@@ -62,41 +42,6 @@ impl CommandWorkCounters {
             raw_delivery_kinds: [0; 4],
         }
     }
-}
-
-/// Work telemetry that is independent of the command-fuel countdown.
-///
-/// Fuel consumption has no second stored representation: publication derives
-/// it from the immutable admitted limit and the one mutable remaining count.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[cfg(feature = "profiling")]
-struct CommandWorkDetail {
-    expanded_deliveries: u64,
-    meaning_lookups: u64,
-    scanner_tokens: u64,
-    write_expansions: u64,
-    raw_delivery_kinds: [u64; 4],
-}
-
-#[cfg(feature = "profiling")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub(crate) enum RawDeliveryKind {
-    Source,
-    StoredToken,
-    MacroArgument,
-    SyntheticEndV,
-}
-
-#[cfg(feature = "profiling")]
-impl CommandWorkDetail {
-    const ZERO: Self = Self {
-        expanded_deliveries: 0,
-        meaning_lookups: 0,
-        scanner_tokens: 0,
-        write_expansions: 0,
-        raw_delivery_kinds: [0; 4],
-    };
 }
 
 /// Invalid command-work budget supplied by a host.
@@ -133,8 +78,6 @@ impl std::error::Error for CommandFuelLimitError {}
 pub struct CommandFuel {
     limit: u64,
     remaining: u64,
-    #[cfg(feature = "profiling")]
-    work: CommandWorkDetail,
 }
 
 impl CommandFuel {
@@ -145,8 +88,6 @@ impl CommandFuel {
         Ok(Self {
             limit,
             remaining: limit,
-            #[cfg(feature = "profiling")]
-            work: CommandWorkDetail::ZERO,
         })
     }
 
@@ -162,14 +103,7 @@ impl CommandFuel {
 
     #[must_use]
     pub const fn work(&self) -> CommandWorkCounters {
-        #[cfg(feature = "profiling")]
-        {
-            CommandWorkCounters::with_fuel_charges(self.burned(), self.work)
-        }
-        #[cfg(not(feature = "profiling"))]
-        {
-            CommandWorkCounters::with_fuel_charges(self.burned())
-        }
+        CommandWorkCounters::with_fuel_charges(self.burned())
     }
 
     /// Charges one bounded command-machine transition.
@@ -221,50 +155,6 @@ impl CommandFuel {
             work,
         }
     }
-
-    /// Commits the exact work produced by one resolved raw delivery.
-    ///
-    /// Resolution knows all three facts at once, so the hot pipeline updates
-    /// the singular ledger once instead of repeatedly reborrowing it. The raw
-    /// owner vector is also the complete token-frame census; publication sums
-    /// it instead of storing another per-delivery total. The preceding fuel
-    /// charge remains separate and happens before input work.
-    #[cfg(feature = "profiling")]
-    pub(crate) fn record_raw_delivery(
-        &mut self,
-        scanner: bool,
-        meaning_lookup: bool,
-        kind: RawDeliveryKind,
-    ) {
-        self.work.raw_delivery_kinds[kind as usize] =
-            self.work.raw_delivery_kinds[kind as usize].saturating_add(1);
-        if scanner {
-            self.work.scanner_tokens = self.work.scanner_tokens.saturating_add(1);
-        }
-        if meaning_lookup {
-            self.work.meaning_lookups = self.work.meaning_lookups.saturating_add(1);
-        }
-    }
-
-    #[cfg(feature = "profiling")]
-    pub(crate) fn record_raw_run(&mut self, scanner: bool, kind: RawDeliveryKind, count: u32) {
-        let count = u64::from(count);
-        self.work.raw_delivery_kinds[kind as usize] =
-            self.work.raw_delivery_kinds[kind as usize].saturating_add(count);
-        if scanner {
-            self.work.scanner_tokens = self.work.scanner_tokens.saturating_add(count);
-        }
-    }
-
-    #[cfg(feature = "profiling")]
-    pub(crate) fn record_expanded_delivery(&mut self) {
-        self.work.expanded_deliveries = self.work.expanded_deliveries.saturating_add(1);
-    }
-
-    #[cfg(feature = "profiling")]
-    pub(crate) fn record_write_expansion(&mut self) {
-        self.work.write_expansions = self.work.write_expansions.saturating_add(1);
-    }
 }
 
 /// Top-level owner of one canonical command session's monotonic work ledger.
@@ -314,8 +204,6 @@ impl Default for CommandFuelLedger {
             fuel: CommandFuel {
                 limit: DEFAULT_COMMAND_FUEL_LIMIT,
                 remaining: DEFAULT_COMMAND_FUEL_LIMIT,
-                #[cfg(feature = "profiling")]
-                work: CommandWorkDetail::ZERO,
             },
         }
     }

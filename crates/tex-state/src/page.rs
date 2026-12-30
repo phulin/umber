@@ -570,29 +570,14 @@ impl PageBuilderState {
     ) -> Result<PageBuilderProgressToken, PageBuilderProgressToken> {
         let position = self.progress;
         if self.end_job_ejection == Some(position) {
-            #[cfg(feature = "profiling")]
-            crate::measurement::record_hot_core_page_builder_transition(
-                crate::measurement::HotCorePageBuilderTransition::EndJobIdenticalState,
-            );
             return Err(position);
         }
         self.end_job_ejection = Some(position);
-        #[cfg(feature = "profiling")]
-        crate::measurement::record_hot_core_page_builder_transition(
-            crate::measurement::HotCorePageBuilderTransition::EndJobEjectionStarted,
-        );
         Ok(position)
     }
 
     pub(crate) fn complete_end_job_ejection(&mut self, started: PageBuilderProgressToken) -> bool {
-        let progressed = self.progress.0 != started.0;
-        #[cfg(feature = "profiling")]
-        crate::measurement::record_hot_core_page_builder_transition(if progressed {
-            crate::measurement::HotCorePageBuilderTransition::EndJobEjectionProgressed
-        } else {
-            crate::measurement::HotCorePageBuilderTransition::EndJobIdenticalState
-        });
-        progressed
+        self.progress.0 != started.0
     }
 
     pub(crate) fn finish_end_job(&mut self) {
@@ -609,10 +594,6 @@ impl PageBuilderState {
             return false;
         }
         self.resume_after_output = false;
-        #[cfg(feature = "profiling")]
-        crate::measurement::record_hot_core_page_builder_transition(
-            crate::measurement::HotCorePageBuilderTransition::OutputBuilderResumed,
-        );
         true
     }
 

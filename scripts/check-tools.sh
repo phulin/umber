@@ -30,7 +30,7 @@ done
 OPTIONAL_CHECK_ARGS="${selected_args[*]}" optional_check_begin check-tools.sh \
   arxiv-corpus arxiv-census texlive-parity-tools oracle-contract \
   parity-harness fixturegen texlive-wasm-publish \
-  profiling-command-tests profiling-cli copy-attribution clippy-reference-tools \
+  copy-attribution clippy-reference-tools \
   clippy-profiling-runner clippy-dvi-tools
 
 optional_check_step_requiring "python3 tar gzip" arxiv-corpus \
@@ -71,29 +71,6 @@ optional_check_step_requiring "cargo python3" fixturegen check_fixturegen
 optional_check_step_requiring "cargo" texlive-wasm-publish \
   cargo test -q --tests --manifest-path tools/texlive-wasm-publish/Cargo.toml
 
-# A dependent Umber target enables tex-command's profiling library resolution,
-# but Cargo does not compile that dependency's feature-only unit-test bodies.
-# Keep the command core's profiling test target current with its production
-# input owners before testing the user-facing binary. Selecting the focused
-# resident fixture still compiles the complete unit-test target without running
-# unrelated allocation-budget tests.
-profiling_command_tests() {
-  python3 scripts/check-selected-rust-suites.py --verify-feature tex-command &&
-    cargo test -q --tests -p tex-command --features profiling \
-      one_and_4096_deliveries_derive_ordinary_freshness_without_a_coordinate_mirror
-}
-
-optional_check_step_requiring "cargo python3" profiling-command-tests \
-  profiling_command_tests
-
-# Build the user-facing binary in its real profiling profile and prove that
-# the feature-only flag publishes a non-empty command census.
-profiling_cli() {
-  python3 scripts/check-selected-rust-suites.py --verify-feature umber &&
-    cargo test -q --profile profiling -p umber --test it --features profiling \
-      profiling_stats_flag_reports_feature_only_census
-}
-optional_check_step_requiring "cargo python3" profiling-cli profiling_cli
 optional_check_step_requiring "cc rustc addr2line python3 cargo" copy-attribution \
   scripts/test-copy-attribution.sh
 
@@ -107,7 +84,7 @@ optional_check_step_requiring "cargo" clippy-reference-tools tools_clippy \
   --all-targets --features parity-harness/reference-tools -- -D warnings
 optional_check_step_requiring "cargo" clippy-profiling-runner tools_clippy \
   -p umber --bin gentle-profile \
-  --features profiling-runner,profiling -- -D warnings
+  --features profiling-runner -- -D warnings
 optional_check_step_requiring "cargo" clippy-dvi-tools tools_clippy \
   -p tex-out --bin texout-dvitype --features dvi-tools -- -D warnings
 

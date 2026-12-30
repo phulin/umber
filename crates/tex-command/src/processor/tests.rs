@@ -1,11 +1,6 @@
 use tex_state::meaning::Meaning;
 use tex_state::token::{Catcode, OriginId, Token, TokenWord, TracedTokenWord};
 
-#[cfg(feature = "profiling")]
-use crate::input::{
-    InputLevel, MacroArgumentCursor, ResidentTokenRow, ResidentTokenStorage, TokenRowHeader,
-    packed_token_frame,
-};
 use crate::input::{
     PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, StoredReplayReason, TokenBehavior,
 };
@@ -25,115 +20,6 @@ impl CommandObserver for RecordingObserver {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct RetirementHandoffEvidence {
-    top_source_checks: u64,
-    slot_initializations: u64,
-    resolved_writes: u64,
-    command_clones: u64,
-    backup_copies: u64,
-    expansion_moves_in: u64,
-    expansion_moves_out: u64,
-}
-
-fn retirement_handoff_evidence(empty_levels: usize) -> RetirementHandoffEvidence {
-    crate::test_harness::with_universe(|universe| {
-        let token = Token::Char {
-            ch: 'x',
-            cat: Catcode::Letter,
-        };
-        let mut command = CommandState::default();
-        crate::test_harness::push(&mut command, [token]);
-        for _ in 0..empty_levels {
-            command.push_token_level(
-                PackedTokenSpanHandle::transient([]),
-                TokenBehavior::Ordinary,
-                RetirementBehavior::Pop,
-                ReplayTrace::Inserted,
-            );
-        }
-        let before_checks = crate::state::retirement_top_source_checks();
-        let before_ownership = crate::command::command_ownership_counters();
-        let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = crate::CommandFuelLedger::default();
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
-        let mut processor = crate::test_harness::processor(
-            &mut command,
-            &mut context,
-            &mut capabilities,
-            &mut fuel,
-            &mut diagnostic_effects,
-        );
-        let mut destination = None;
-
-        #[cfg(feature = "profiling")]
-        let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-        #[cfg(feature = "profiling")]
-        let before_allocations =
-            tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        let status = {
-            #[cfg(feature = "profiling")]
-            let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-            processor
-                .get_next_into(&mut destination)
-                .expect("delivery through exhausted levels")
-        };
-        #[cfg(feature = "profiling")]
-        let after_allocations =
-            tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-
-        assert_eq!(status, DeliveryStatus::Command);
-        assert_eq!(
-            destination
-                .as_ref()
-                .expect("final caller slot")
-                .spelling()
-                .semantic_token(),
-            token
-        );
-        #[cfg(feature = "profiling")]
-        {
-            assert_eq!(after_allocations.calls - before_allocations.calls, 0);
-            assert_eq!(
-                after_allocations.requested_bytes - before_allocations.requested_bytes,
-                0
-            );
-        }
-
-        let after_ownership = crate::command::command_ownership_counters();
-        RetirementHandoffEvidence {
-            top_source_checks: crate::state::retirement_top_source_checks() - before_checks,
-            slot_initializations: after_ownership.slot_initializations
-                - before_ownership.slot_initializations,
-            resolved_writes: after_ownership.resolved_writes - before_ownership.resolved_writes,
-            command_clones: after_ownership.clones - before_ownership.clones,
-            backup_copies: after_ownership.backup_copies - before_ownership.backup_copies,
-            expansion_moves_in: after_ownership.expansion_moves_in
-                - before_ownership.expansion_moves_in,
-            expansion_moves_out: after_ownership.expansion_moves_out
-                - before_ownership.expansion_moves_out,
-        }
-    })
-}
-
-#[test]
-fn one_and_4096_resident_retirements_skip_source_checks_and_reuse_one_command_slot() {
-    let one = retirement_handoff_evidence(1);
-    let many = retirement_handoff_evidence(4_096);
-
-    assert_eq!(one.top_source_checks, 0);
-    assert_eq!(many.top_source_checks, 0);
-    for evidence in [one, many] {
-        assert_eq!(evidence.slot_initializations, 0);
-        assert_eq!(evidence.resolved_writes, 1);
-        assert_eq!(evidence.command_clones, 0);
-        assert_eq!(evidence.backup_copies, 0);
-        assert_eq!(evidence.expansion_moves_in, 0);
-        assert_eq!(evidence.expansion_moves_out, 0);
-    }
-}
-
 #[test]
 fn replay_completion_is_published_by_its_direct_retirement() {
     crate::test_harness::with_universe(|universe| {
@@ -149,7 +35,6 @@ fn replay_completion_is_published_by_its_direct_retirement() {
             let context = universe.command_context().expect("command context");
             command.push_discretionary_episode(&context, tokens)
         };
-        command.profile_reset_raw_delivery_path_counters();
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
@@ -184,65 +69,6 @@ fn replay_completion_is_published_by_its_direct_retirement() {
             DeliveryStatus::ReplayCompleted(episode)
         );
         assert!(destination.is_none());
-        assert_eq!(
-            processor.command.profile_replay_completion_counters(),
-            (1, 1, 0)
-        );
-    });
-}
-
-#[test]
-#[cfg(feature = "profiling")]
-fn ordinary_4096_resident_deliveries_perform_zero_replay_completion_checks() {
-    crate::test_harness::with_universe(|universe| {
-        let token = Token::Char {
-            ch: 'x',
-            cat: Catcode::Letter,
-        };
-        let mut command = CommandState::default();
-        crate::test_harness::push(&mut command, std::iter::repeat_n(token, 4_096));
-        command.profile_reset_raw_delivery_path_counters();
-        let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = crate::CommandFuelLedger::default();
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
-        let mut processor = crate::test_harness::processor(
-            &mut command,
-            &mut context,
-            &mut capabilities,
-            &mut fuel,
-            &mut diagnostic_effects,
-        );
-        let mut destination = None;
-        let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-        let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        {
-            let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-            for _ in 0..4_096 {
-                assert_eq!(
-                    processor
-                        .get_next_into(&mut destination)
-                        .expect("ordinary resident delivery"),
-                    DeliveryStatus::Command
-                );
-                assert_eq!(
-                    destination
-                        .take()
-                        .expect("ordinary command")
-                        .spelling()
-                        .semantic_token(),
-                    token
-                );
-            }
-        }
-        let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-
-        assert_eq!(
-            processor.command.profile_replay_completion_counters(),
-            (0, 0, 0)
-        );
-        assert_eq!(after.calls - before.calls, 0);
-        assert_eq!(after.requested_bytes - before.requested_bytes, 0);
     });
 }
 
@@ -258,7 +84,6 @@ fn stack_conservation_remains_an_explicit_counted_retirement_branch() {
                 ReplayTrace::Inserted,
             );
         }
-        command.profile_reset_raw_delivery_path_counters();
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
@@ -276,11 +101,6 @@ fn stack_conservation_remains_an_explicit_counted_retirement_branch() {
             .expect("explicit conservation drains exhausted levels");
 
         assert_eq!(processor.command.input_level_count(), 0);
-        // Ordinary popped rows retire through the shared resident primitive.
-        assert_eq!(
-            processor.command.profile_resident_retirement_counters(),
-            (2, 0, 0, 0, 0, 0, 2)
-        );
     });
 }
 
@@ -778,114 +598,6 @@ fn resident_stopper_stamp_retires_exact_level_and_invalidates_freshness() {
     });
 }
 
-#[cfg(feature = "profiling")]
-#[test]
-fn one_and_4096_deliveries_derive_ordinary_freshness_without_a_coordinate_mirror() {
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    struct Evidence {
-        ordinary_coordinate_mirror_fields: usize,
-        explicit_exception_coordinate_fields: usize,
-        command_coordinate_writes: u64,
-        resolved_command_writes: u64,
-        work: crate::CommandWorkCounters,
-        allocation_calls: u64,
-        requested_bytes: u64,
-    }
-
-    fn census(deliveries: usize) -> Evidence {
-        crate::test_harness::with_universe(|universe| {
-            let token = Token::Char {
-                ch: 'x',
-                cat: Catcode::Letter,
-            };
-            let mut command = CommandState::default();
-            crate::test_harness::push(&mut command, std::iter::repeat_n(token, deliveries));
-            let mut capabilities = CommandHostCapabilities::default();
-            let mut fuel = crate::CommandFuelLedger::default();
-            let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-            let mut context = universe.command_context().expect("command context");
-            let commands_before = crate::command::command_ownership_counters();
-            let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-            let allocations_before =
-                tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-            {
-                let mut processor = crate::test_harness::processor(
-                    &mut command,
-                    &mut context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                );
-                let mut destination = None;
-                {
-                    let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-                    for _ in 0..deliveries {
-                        assert_eq!(
-                            processor
-                                .get_next_into(&mut destination)
-                                .expect("resident raw delivery"),
-                            DeliveryStatus::Command
-                        );
-                        assert_eq!(
-                            destination
-                                .take()
-                                .expect("resident command")
-                                .spelling()
-                                .semantic_token(),
-                            token
-                        );
-                    }
-                }
-            }
-            let allocations_after =
-                tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-            let commands_after = crate::command::command_ownership_counters();
-            let ordinary_coordinate_mirror_fields = include_str!("mod.rs")
-                .matches("immediate_delivery_stamp: Option<crate::DeliveryStamp>")
-                .count();
-            let explicit_exception_coordinate_fields = include_str!("mod.rs")
-                .matches("Explicit(crate::DeliveryStamp)")
-                .count();
-            Evidence {
-                ordinary_coordinate_mirror_fields,
-                explicit_exception_coordinate_fields,
-                command_coordinate_writes: commands_after.delivery_stamp_writes
-                    - commands_before.delivery_stamp_writes,
-                resolved_command_writes: commands_after.resolved_writes
-                    - commands_before.resolved_writes,
-                work: fuel.work(),
-                allocation_calls: allocations_after.calls - allocations_before.calls,
-                requested_bytes: allocations_after.requested_bytes
-                    - allocations_before.requested_bytes,
-            }
-        })
-    }
-
-    for deliveries in [1_usize, 4_096] {
-        let count = deliveries as u64;
-        assert_eq!(
-            census(deliveries),
-            Evidence {
-                ordinary_coordinate_mirror_fields: 0,
-                explicit_exception_coordinate_fields: 1,
-                command_coordinate_writes: count,
-                resolved_command_writes: count,
-                work: crate::CommandWorkCounters {
-                    fuel_charges: count,
-                    token_frame_steps: count,
-                    expanded_deliveries: 0,
-                    meaning_lookups: 0,
-                    scanner_tokens: 0,
-                    write_expansions: 0,
-                    raw_delivery_kinds: [0, count, 0, 0],
-                },
-                allocation_calls: 0,
-                requested_bytes: 0,
-            }
-        );
-    }
-}
-
 #[test]
 fn scalar_and_surface_alignment_handoffs_consume_coordinate_freshness() {
     crate::test_harness::with_universe(|universe| {
@@ -1006,122 +718,6 @@ fn scalar_and_surface_alignment_handoffs_consume_coordinate_freshness() {
     });
 }
 
-#[cfg(feature = "profiling")]
-#[test]
-fn alignment_journal_attempts_follow_literal_braces_and_skip_delimiters() {
-    crate::test_harness::with_universe(|universe| {
-        let ordinary = Token::Char {
-            ch: 'x',
-            cat: Catcode::Letter,
-        };
-        let begin = Token::Char {
-            ch: '{',
-            cat: Catcode::BeginGroup,
-        };
-        let end = Token::Char {
-            ch: '}',
-            cat: Catcode::EndGroup,
-        };
-        let tab = Token::Char {
-            ch: '&',
-            cat: Catcode::AlignmentTab,
-        };
-        let mut command = CommandState::default();
-        crate::test_harness::push(&mut command, [ordinary, begin, ordinary, end, tab]);
-        let initial_align_state = command.alignment.align_state;
-        let snapshot = command.snapshot(universe).expect("delivery checkpoint");
-        let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = crate::CommandFuelLedger::default();
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        {
-            let mut context = universe.command_context().expect("command context");
-            let mut processor = crate::test_harness::processor(
-                &mut command,
-                &mut context,
-                &mut capabilities,
-                &mut fuel,
-                &mut diagnostic_effects,
-            );
-            for expected in [ordinary, begin, ordinary, end, tab] {
-                let delivered = crate::test_harness::expect_raw_command(&mut processor);
-                assert_eq!(delivered.spelling().semantic_token(), expected);
-            }
-        }
-        assert_eq!(command.alignment.align_state, initial_align_state);
-
-        command
-            .rollback(&snapshot, universe)
-            .expect("brace journal restores");
-        assert_eq!(command.alignment.align_state, initial_align_state);
-
-        let empty_template = universe
-            .command_context()
-            .expect("command context")
-            .allocate_token_list(&[])
-            .expect("empty v-template");
-        let alignment = AlignmentIdentity::new(9);
-        command.begin_alignment(alignment);
-        command
-            .begin_prepared_alignment_cell(
-                alignment,
-                crate::PreparedAlignmentCellTemplates {
-                    u_template: None,
-                    v_template: empty_template,
-                },
-            )
-            .expect("active cell");
-        command
-            .install_alignment_omit_cell_template(alignment)
-            .expect("omit cell template");
-        {
-            let context = universe.command_context().expect("command context");
-            let mut delivered = crate::CurrentCommand::resolve(
-                TracedTokenWord::pack(tab, OriginId::UNKNOWN),
-                crate::command::DeliveryStamp::new(1, 0),
-                None,
-                false,
-                None,
-                &context,
-            );
-            command.classify_alignment_delivery(&mut delivered, Some(Catcode::AlignmentTab));
-            assert!(matches!(
-                delivered.alignment_adjustment(),
-                super::AlignmentDeliveryAdjustment::Delimiter(_)
-            ));
-            assert_eq!(
-                command.alignment.align_state,
-                super::alignment::CELL_ALIGN_STATE
-            );
-        }
-
-        let delimiter_snapshot = command.snapshot(universe).expect("active-cell checkpoint");
-        crate::test_harness::push(&mut command, [tab]);
-        {
-            let mut context = universe.command_context().expect("command context");
-            let mut processor = crate::test_harness::processor(
-                &mut command,
-                &mut context,
-                &mut capabilities,
-                &mut fuel,
-                &mut diagnostic_effects,
-            );
-            let delivered = crate::test_harness::expect_raw_command(&mut processor);
-            assert_ne!(delivered.spelling().semantic_token(), tab);
-            assert_eq!(
-                processor.command.alignment.align_state,
-                super::alignment::TEMPLATE_ALIGN_STATE
-            );
-        }
-        command
-            .rollback(&delimiter_snapshot, universe)
-            .expect("alignment-owned delimiter lifecycle rolls back");
-        assert_eq!(
-            command.alignment.align_state,
-            super::alignment::CELL_ALIGN_STATE
-        );
-    });
-}
-
 #[test]
 fn failed_raw_delivery_clears_its_partially_written_final_slot() {
     crate::test_harness::with_universe(|universe| {
@@ -1188,13 +784,6 @@ fn ordinary_raw_delivery_bypasses_out_parameter_interception() {
                     cat: Catcode::Letter,
                 }
             );
-            processor.command.profile_reset_raw_delivery_path_counters();
-            processor
-                .command
-                .profile_reset_input_cursor_mutation_counters();
-            processor
-                .command
-                .profile_reset_input_source_context_counters();
             assert_eq!(
                 crate::test_harness::expect_raw_command(&mut processor)
                     .spelling()
@@ -1204,18 +793,6 @@ fn ordinary_raw_delivery_bypasses_out_parameter_interception() {
                     cat: Catcode::Letter,
                 }
             );
-            assert_eq!(
-                processor.command.profile_raw_delivery_path_counters(),
-                (1, 0, 0, 0)
-            );
-            assert_eq!(
-                processor.command.profile_input_cursor_mutation_counters(),
-                (1, 0, 0)
-            );
-            assert_eq!(
-                processor.command.profile_input_source_context_counters(),
-                (0, 0, 0, 1)
-            );
         }
 
         let ordinary = Token::Char {
@@ -1224,8 +801,6 @@ fn ordinary_raw_delivery_bypasses_out_parameter_interception() {
         };
         let mut command = CommandState::default();
         crate::test_harness::push(&mut command, [ordinary, Token::Param(1)]);
-        command.profile_reset_raw_delivery_path_counters();
-        command.profile_reset_input_cursor_mutation_counters();
         let mut processor = crate::test_harness::processor(
             &mut command,
             &mut context,
@@ -1242,270 +817,7 @@ fn ordinary_raw_delivery_bypasses_out_parameter_interception() {
         let mut destination = None;
         assert!(processor.get_next_into(&mut destination).is_err());
         assert!(destination.is_none());
-        assert_eq!(
-            processor.command.profile_raw_delivery_path_counters(),
-            (0, 1, 0, 1)
-        );
-        assert_eq!(
-            processor.command.profile_input_cursor_mutation_counters(),
-            (2, 0, 0)
-        );
     });
-}
-
-#[test]
-#[cfg(feature = "profiling")]
-fn mixed_resident_delivery_has_one_transition_and_no_result_redispatch() {
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    struct Evidence {
-        path: (u64, u64, u64, u64),
-        branches: (u64, u64, u64, u64),
-        transitions: (u64, u64, u64),
-        macro_kernel: (u64, u64, u64, u64, u64, u64, u64),
-        retirements: (u64, u64, u64, u64, u64, u64, u64),
-        allocation_calls: u64,
-        requested_bytes: u64,
-        whole_frame_copies: u64,
-        whole_command_copies: u64,
-        resolved_writes: u64,
-    }
-
-    fn run(operations: usize, expanded: bool) -> Evidence {
-        crate::test_harness::with_universe(|universe| {
-            let token = Token::Char {
-                ch: 'x',
-                cat: Catcode::Letter,
-            };
-            let words = vec![tex_state::token::TokenWord::pack(token); operations];
-            let traced = vec![TracedTokenWord::pack(token, OriginId::UNKNOWN); operations];
-            let durable = universe
-                .command_context()
-                .expect("mixed delivery context")
-                .allocate_token_list(&words)
-                .expect("mixed delivery durable list");
-            let definition = universe
-                .allocate_definition(&[], &words)
-                .expect("mixed delivery macro replacement");
-
-            let mut command = CommandState::default();
-            let source = command
-                .register_source(
-                    crate::SourceRegistration::new(
-                        crate::RegisteredSourceKind::Generated,
-                        std::sync::Arc::<[u8]>::from(vec![b'x'; operations]),
-                    )
-                    .with_role(crate::SourceRole::UserDocumentInclude),
-                )
-                .expect("mixed delivery source registration");
-            command
-                .open_registered_source(source)
-                .expect("mixed delivery source opening");
-            command.profile_prepare_source_line(1);
-            {
-                let context = universe.command_context().expect("mixed durable context");
-                command.push_token_level(
-                    PackedTokenSpanHandle::durable(context.token_list(durable)),
-                    TokenBehavior::Ordinary,
-                    RetirementBehavior::Pop,
-                    ReplayTrace::Stored(StoredReplayReason::EveryPar),
-                );
-            }
-            command.push_token_level(
-                PackedTokenSpanHandle::transient(traced.iter().copied()),
-                TokenBehavior::Ordinary,
-                RetirementBehavior::Pop,
-                ReplayTrace::Inserted,
-            );
-            let matching = command.scratch.begin_macro_match().expect("macro match");
-            let mut writer = command
-                .scratch
-                .begin_argument_writer(&matching)
-                .expect("macro writer");
-            for spelling in &traced {
-                command
-                    .scratch
-                    .append_argument_token(
-                        &mut writer,
-                        crate::token_collector::ClassifiedToken::from_word(*spelling, None),
-                        true,
-                    )
-                    .expect("macro argument word");
-            }
-            command
-                .scratch
-                .publish_argument(writer)
-                .expect("macro argument range");
-            let argument_set = command
-                .scratch
-                .commit_macro_match(matching)
-                .expect("macro frame");
-            let macro_name = universe
-                .intern("mixeddelivery")
-                .expect("mixed delivery macro name")
-                .symbol();
-            let body = universe
-                .command_context()
-                .expect("mixed delivery definition context")
-                .admit_macro_body(definition)
-                .expect("resident mixed delivery definition")
-                .2;
-            command.push_macro_activation(macro_name, body, Some(argument_set), OriginId::UNKNOWN);
-            let range = command
-                .scratch
-                .argument_range(argument_set, 1)
-                .expect("live macro frame")
-                .expect("macro argument");
-            let identity = command.allocate_input_level_identity();
-            let active_source = command.input.levels.current_source_context();
-            let origin_run = command
-                .scratch
-                .admitted_argument_origin_run(range)
-                .expect("argument provenance run");
-            let behavior = TokenBehavior::Parameter;
-            let retirement = RetirementBehavior::Pop;
-            let trace = ReplayTrace::MacroParameter { slot: 1 };
-            let mut frame = packed_token_frame(
-                identity,
-                range.len() as usize,
-                &behavior,
-                retirement,
-                &trace,
-            );
-            frame.set_source_context(active_source);
-            command.push_input_level(InputLevel::Resident(ResidentTokenRow {
-                header: TokenRowHeader::new(behavior, retirement, trace, frame),
-                storage: ResidentTokenStorage::MacroArgument(MacroArgumentCursor::new(
-                    range, 1, origin_run,
-                )),
-            }));
-
-            let mut capabilities = CommandHostCapabilities::default();
-            let mut fuel = crate::CommandFuelLedger::default();
-            let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-            let mut context = universe.command_context().expect("mixed command context");
-            let mut destination = None;
-            command.profile_reset_raw_delivery_path_counters();
-            command.profile_reset_macro_kernel_counters();
-            let commands_before = crate::command::command_ownership_counters();
-            let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-            let allocations_before =
-                tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-            {
-                let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-                let mut processor = crate::test_harness::processor(
-                    &mut command,
-                    &mut context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                );
-                for _ in 0..operations.saturating_mul(5) {
-                    let delivery = if expanded {
-                        processor.get_x_token_into(&mut destination)
-                    } else {
-                        processor.get_next_into(&mut destination)
-                    };
-                    assert_eq!(
-                        delivery.expect("mixed resident delivery"),
-                        DeliveryStatus::Command
-                    );
-                    let delivered = destination.take().expect("mixed resident command");
-                    assert_eq!(delivered.spelling().semantic_token(), token);
-                    assert_eq!(
-                        delivered.active_source_role(),
-                        Some(crate::SourceRole::UserDocumentInclude)
-                    );
-                }
-            }
-            let allocations_after =
-                tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-            {
-                let mut processor = crate::test_harness::processor(
-                    &mut command,
-                    &mut context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                );
-                assert_eq!(
-                    processor
-                        .get_next_into(&mut destination)
-                        .expect("normalized source terminator delivery"),
-                    DeliveryStatus::Command
-                );
-                let terminator = destination.take().expect("normalized source terminator");
-                assert_eq!(
-                    terminator.active_source_role(),
-                    Some(crate::SourceRole::UserDocumentInclude)
-                );
-                assert_eq!(
-                    processor
-                        .get_next_into(&mut destination)
-                        .expect("mixed source exhaustion"),
-                    DeliveryStatus::End
-                );
-            }
-            let commands_after = crate::command::command_ownership_counters();
-            Evidence {
-                path: command.profile_raw_delivery_path_counters(),
-                branches: command.profile_resident_input_branch_counters(),
-                transitions: command.profile_resident_delivery_transition_counters(),
-                macro_kernel: command.profile_macro_kernel_counters(),
-                retirements: command.profile_resident_retirement_counters(),
-                allocation_calls: allocations_after.calls - allocations_before.calls,
-                requested_bytes: allocations_after.requested_bytes
-                    - allocations_before.requested_bytes,
-                whole_frame_copies: 0,
-                whole_command_copies: commands_after
-                    .clones
-                    .saturating_sub(commands_before.clones)
-                    .saturating_add(
-                        commands_after
-                            .backup_copies
-                            .saturating_sub(commands_before.backup_copies),
-                    ),
-                resolved_writes: commands_after.resolved_writes - commands_before.resolved_writes,
-            }
-        })
-    }
-
-    let one = run(1, false);
-    assert_eq!(
-        one,
-        Evidence {
-            path: (2, 2, 1, 0),
-            branches: (11, 3, 4, 2),
-            transitions: (11, 0, 0),
-            macro_kernel: (1, 1, 0, 1, 1, 1, 1),
-            retirements: (3, 0, 0, 0, 0, 1, 0),
-            allocation_calls: 0,
-            requested_bytes: 0,
-            whole_frame_copies: 0,
-            whole_command_copies: 0,
-            resolved_writes: 6,
-        }
-    );
-    let four_k = run(4_096, false);
-    assert_eq!(four_k.path, (4_097, 8_192, 4_096, 0));
-    assert_eq!(four_k.branches, (20_486, 4_098, 8_194, 4_097));
-    assert_eq!(four_k.transitions, (20_486, 0, 0));
-    assert_eq!(
-        four_k.macro_kernel,
-        (4_096, 4_096, 0, 4_096, 4_096, 4_096, 4_096)
-    );
-    assert_eq!(four_k.retirements, (3, 0, 0, 0, 0, 1, 0));
-    assert_eq!(four_k.allocation_calls, 0);
-    assert_eq!(four_k.requested_bytes, 0);
-    assert_eq!(four_k.whole_frame_copies, 0);
-    assert_eq!(four_k.whole_command_copies, 0);
-    assert_eq!(four_k.resolved_writes, 20_481);
-
-    let expanded_four_k = run(4_096, true);
-    assert_eq!(expanded_four_k.macro_kernel, four_k.macro_kernel);
-    assert_eq!(expanded_four_k.allocation_calls, 0);
-    assert_eq!(expanded_four_k.requested_bytes, 0);
-    assert_eq!(expanded_four_k.whole_frame_copies, 0);
-    assert_eq!(expanded_four_k.whole_command_copies, 0);
 }
 
 #[test]
@@ -1792,7 +1104,6 @@ fn failed_source_map_registration_does_not_mark_cursor_registered() {
                 )),
             )
             .expect("conflicting source id seed");
-        let before = crate::input::source_registration_counters();
         {
             let mut processor = crate::test_harness::processor(
                 &mut command,
@@ -1811,8 +1122,6 @@ fn failed_source_map_registration_does_not_mark_cursor_registered() {
                 }
             );
         }
-        let after_acquisition = crate::input::source_registration_counters();
-        assert_eq!(after_acquisition.calls - before.calls, 2);
         let (_, source) = command
             .input
             .levels
@@ -1839,152 +1148,6 @@ fn failed_source_map_registration_does_not_mark_cursor_registered() {
                 assert!(destination.is_none());
             };
         }
-        let after_retirement = crate::input::source_registration_counters();
-        assert_eq!(after_retirement.calls - after_acquisition.calls, 1);
-    });
-}
-
-#[test]
-fn warmed_source_token_transition_performs_no_registration_checks_or_calls() {
-    crate::test_harness::with_universe(|universe| {
-        let mut command = CommandState::default();
-        let source = command
-            .register_source(crate::SourceRegistration::new(
-                crate::RegisteredSourceKind::Generated,
-                &b"ab"[..],
-            ))
-            .expect("source registration");
-        command
-            .open_registered_source(source)
-            .expect("source opening");
-        let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = crate::CommandFuelLedger::default();
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
-        let before_acquisition = crate::input::source_registration_counters();
-        let mut processor = crate::test_harness::processor(
-            &mut command,
-            &mut context,
-            &mut capabilities,
-            &mut fuel,
-            &mut diagnostic_effects,
-        );
-
-        assert_eq!(
-            crate::test_harness::expect_raw_command(&mut processor)
-                .spelling()
-                .semantic_token(),
-            Token::Char {
-                ch: 'a',
-                cat: Catcode::Letter,
-            }
-        );
-        let after_acquisition = crate::input::source_registration_counters();
-        assert_eq!(after_acquisition.calls - before_acquisition.calls, 1);
-
-        assert_eq!(
-            crate::test_harness::expect_raw_command(&mut processor)
-                .spelling()
-                .semantic_token(),
-            Token::Char {
-                ch: 'b',
-                cat: Catcode::Letter,
-            }
-        );
-        let after_warmed_token = crate::input::source_registration_counters();
-        assert_eq!(after_warmed_token, after_acquisition);
-
-        loop {
-            let mut destination = None;
-            match processor
-                .get_next_into(&mut destination)
-                .expect("source retirement")
-            {
-                crate::DeliveryStatus::Command => assert!(destination.is_some()),
-                crate::DeliveryStatus::End => {
-                    assert!(destination.is_none());
-                    break;
-                }
-                status => panic!("unexpected raw delivery status: {status:?}"),
-            }
-        }
-        let after_retirement = crate::input::source_registration_counters();
-        assert_eq!(after_retirement.calls, after_acquisition.calls);
-        assert!(after_retirement.checks > after_warmed_token.checks);
-    });
-}
-
-#[test]
-fn failed_replacement_registration_retries_at_next_physical_acquisition() {
-    crate::test_harness::with_universe(|universe| {
-        universe.set_interaction_mode(tex_state::InteractionMode::ErrorStop);
-        universe
-            .world_mut()
-            .push_memory_terminal_line("ab")
-            .expect("terminal replacement");
-        universe
-            .assign_int_param(
-                tex_state::env::banks::IntParam::PAUSING,
-                1,
-                tex_state::env::AssignmentScope::Global,
-            )
-            .expect("enable pausing");
-        let mut command = CommandState::default();
-        let source = command
-            .register_source(crate::SourceRegistration::new(
-                crate::RegisteredSourceKind::Generated,
-                &b"physical\nz"[..],
-            ))
-            .expect("source registration");
-        command
-            .open_registered_source(source)
-            .expect("source opening");
-        let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = crate::CommandFuelLedger::default();
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
-        context
-            .register_source(
-                tex_state::SourceId::new(1),
-                tex_state::source_map::SourceDescriptor::generated(std::sync::Arc::from(
-                    &b"conflict"[..],
-                )),
-            )
-            .expect("replacement source id conflict");
-        let before = crate::input::source_registration_counters();
-        let mut processor = crate::test_harness::processor(
-            &mut command,
-            &mut context,
-            &mut capabilities,
-            &mut fuel,
-            &mut diagnostic_effects,
-        );
-
-        for expected in ['a', 'b'] {
-            assert_eq!(
-                crate::test_harness::expect_raw_command(&mut processor)
-                    .spelling()
-                    .semantic_token(),
-                Token::Char {
-                    ch: expected,
-                    cat: Catcode::Letter,
-                }
-            );
-        }
-        let after_replacement = crate::input::source_registration_counters();
-        assert_eq!(after_replacement.calls - before.calls, 2);
-
-        assert_eq!(
-            crate::test_harness::expect_raw_command(&mut processor)
-                .spelling()
-                .semantic_token(),
-            Token::Char {
-                ch: 'z',
-                cat: Catcode::Letter,
-            }
-        );
-        let after_next_line = crate::input::source_registration_counters();
-        assert_eq!(after_next_line.calls - after_replacement.calls, 1);
     });
 }
 
@@ -2291,65 +1454,6 @@ fn direct_source_control_sequences_preserve_creation_policy_after_compact_delive
     });
 }
 
-#[cfg(feature = "profiling")]
-fn assert_warmed_single_character_control_sequence_is_allocation_free(
-    universe: &mut tex_state::Universe,
-    name: &str,
-    profile: crate::CommandProfile,
-    create_control_sequences: bool,
-) {
-    let expected = universe
-        .command_context()
-        .expect("command context")
-        .intern_control_sequence(name);
-    let source_text = format!(r"\{name}\{name}");
-    let mut command = CommandState::new(profile);
-    let source = command
-        .register_source(crate::SourceRegistration::new(
-            crate::RegisteredSourceKind::Generated,
-            source_text.into_bytes(),
-        ))
-        .expect("source registration");
-    command
-        .open_registered_source(source)
-        .expect("source opening");
-    let mut capabilities = CommandHostCapabilities::default();
-    let mut fuel = crate::CommandFuelLedger::default();
-    let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-    let mut context = universe.command_context().expect("command context");
-    let mut processor = crate::test_harness::processor(
-        &mut command,
-        &mut context,
-        &mut capabilities,
-        &mut fuel,
-        &mut diagnostic_effects,
-    );
-
-    let first = if create_control_sequences {
-        crate::test_harness::expect_token_command(&mut processor)
-    } else {
-        crate::test_harness::expect_raw_command(&mut processor)
-    };
-    assert_eq!(first.spelling().semantic_token(), Token::Cs(expected));
-    drop(first);
-
-    let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-    let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-    let second = {
-        let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-        if create_control_sequences {
-            crate::test_harness::expect_token_command(&mut processor)
-        } else {
-            crate::test_harness::expect_raw_command(&mut processor)
-        }
-    };
-    let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-
-    assert_eq!(second.spelling().semantic_token(), Token::Cs(expected));
-    assert_eq!(after.calls - before.calls, 0);
-    assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-}
-
 fn assert_superscript_control_word_identity(profile: crate::CommandProfile, source_text: &str) {
     crate::test_harness::with_universe(|universe| {
         universe
@@ -2412,163 +1516,6 @@ fn superscript_control_words_share_literal_identity_in_exact_and_unicode_paths()
         crate::CommandProfile::unicode_extended(crate::CommandDialect::Tex82),
         r"\^^^^0061bc \abc \^^^^0061bc \abc",
     );
-}
-
-#[cfg(feature = "profiling")]
-fn assert_warmed_control_word_delivery_allocates_zero(create: bool) {
-    crate::test_harness::with_universe(|universe| {
-        const WARMUP_DELIVERIES: usize = 1_025;
-        const MEASURED_DELIVERIES: usize = 257;
-        let source_text = r"\warmedname "
-            .repeat(WARMUP_DELIVERIES + MEASURED_DELIVERIES)
-            .into_bytes()
-            .into_boxed_slice();
-        let mut command = CommandState::default();
-        let source = command
-            .register_source(crate::SourceRegistration::new(
-                crate::RegisteredSourceKind::Generated,
-                std::sync::Arc::<[u8]>::from(source_text),
-            ))
-            .expect("source registration");
-        command
-            .open_registered_source(source)
-            .expect("source opening");
-        let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = crate::CommandFuelLedger::default();
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
-        let expected = Token::Cs(context.intern_hash_control_sequence("warmedname"));
-        let mut processor = crate::test_harness::processor(
-            &mut command,
-            &mut context,
-            &mut capabilities,
-            &mut fuel,
-            &mut diagnostic_effects,
-        );
-
-        let deliver = |processor: &mut crate::CommandProcessor<'_, '_>| {
-            let delivered = if create {
-                crate::test_harness::expect_token_command(processor)
-            } else {
-                crate::test_harness::expect_raw_command(processor)
-            };
-            assert_eq!(delivered.spelling().semantic_token(), expected);
-        };
-        for _ in 0..WARMUP_DELIVERIES {
-            deliver(&mut processor);
-        }
-
-        let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-        let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        {
-            let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-            for _ in 0..MEASURED_DELIVERIES {
-                deliver(&mut processor);
-            }
-        }
-        let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        assert_eq!(after.calls - before.calls, 0);
-        assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-    });
-}
-
-#[cfg(feature = "profiling")]
-#[test]
-fn warmed_ascii_single_character_control_sequence_lookup_is_allocation_free() {
-    for create_control_sequences in [false, true] {
-        crate::test_harness::with_universe(|universe| {
-            assert_warmed_single_character_control_sequence_is_allocation_free(
-                universe,
-                "!",
-                crate::CommandProfile::TEX82,
-                create_control_sequences,
-            );
-        });
-    }
-}
-
-#[cfg(feature = "profiling")]
-#[test]
-fn warmed_mutable_multiletter_control_word_delivery_allocates_zero_heap() {
-    assert_warmed_control_word_delivery_allocates_zero(true);
-}
-
-#[cfg(feature = "profiling")]
-#[test]
-fn warmed_unicode_single_character_control_sequence_lookup_is_allocation_free() {
-    for create_control_sequences in [false, true] {
-        crate::test_harness::with_universe(|universe| {
-            assert_warmed_single_character_control_sequence_is_allocation_free(
-                universe,
-                "🦀",
-                crate::CommandProfile::unicode_extended(crate::CommandDialect::Tex82),
-                create_control_sequences,
-            );
-        });
-    }
-}
-
-#[cfg(feature = "profiling")]
-#[test]
-fn warmed_readonly_multiletter_control_word_delivery_allocates_zero_heap() {
-    assert_warmed_control_word_delivery_allocates_zero(false);
-}
-
-#[cfg(feature = "profiling")]
-#[test]
-fn warmed_stored_raw_delivery_allocates_zero_heap() {
-    crate::test_harness::with_universe(|universe| {
-        let token = Token::Char {
-            ch: 'x',
-            cat: Catcode::Letter,
-        };
-        let list = universe
-            .command_context()
-            .expect("command context")
-            .allocate_token_list(&[
-                tex_state::token::TokenWord::pack(token),
-                tex_state::token::TokenWord::pack(token),
-            ])
-            .expect("stored list");
-        let mut command = CommandState::default();
-        {
-            let context = universe.command_context().expect("command context");
-            command.push_token_level(
-                PackedTokenSpanHandle::durable(context.token_list(list)),
-                TokenBehavior::Ordinary,
-                RetirementBehavior::Pop,
-                ReplayTrace::Stored(StoredReplayReason::EveryPar),
-            );
-        }
-        let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = crate::CommandFuelLedger::default();
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
-        let mut processor = crate::test_harness::processor(
-            &mut command,
-            &mut context,
-            &mut capabilities,
-            &mut fuel,
-            &mut diagnostic_effects,
-        );
-        assert_eq!(
-            crate::test_harness::expect_raw_command(&mut processor)
-                .spelling()
-                .semantic_token(),
-            token
-        );
-
-        let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-        let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        let delivered = {
-            let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-            crate::test_harness::expect_raw_command(&mut processor)
-        };
-        let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-        assert_eq!(delivered.spelling().semantic_token(), token);
-        assert_eq!(after.calls - before.calls, 0);
-        assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-    });
 }
 
 #[test]

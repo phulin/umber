@@ -216,12 +216,6 @@ pub struct DefinitionRef {
     packed: NonZeroU64,
 }
 
-#[cfg(any(test, feature = "profiling", feature = "testing"))]
-#[must_use]
-pub fn definition_retain_count() -> u64 {
-    0
-}
-
 impl core::fmt::Debug for DefinitionRef {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("DefinitionRef(..)")
@@ -277,53 +271,6 @@ pub enum DefinitionAllocationError {
     CapacityOverflow,
     AllocationFailed,
     InvalidDefinition,
-}
-
-/// Structural work counters for resident macro body reads.
-#[cfg(any(test, feature = "testing"))]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ResidentMacroBodyReadCounters {
-    pub admission_chunk_lookups: u64,
-    pub region_owner_acquisitions: u64,
-    pub direct_chunk_slot_reads: u64,
-    pub chunk_boundary_transitions: u64,
-    pub whole_body_copies: u64,
-}
-
-#[cfg(any(test, feature = "testing"))]
-#[doc(hidden)]
-pub fn reset_resident_macro_body_read_counters() {}
-
-#[cfg(any(test, feature = "testing"))]
-#[doc(hidden)]
-#[must_use]
-pub fn resident_macro_body_read_counters() -> ResidentMacroBodyReadCounters {
-    ResidentMacroBodyReadCounters::default()
-}
-
-/// Structural work counters for definition build episodes.
-#[cfg(any(test, feature = "profiling", feature = "testing"))]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct DefinitionBuildWriteCounters {
-    pub episode_admissions: u64,
-    pub serial_validations: u64,
-    pub phase_validations: u64,
-    pub region_validations: u64,
-    pub replacement_validations: u64,
-    pub direct_stores: u64,
-    pub chunk_transitions: u64,
-    pub episode_releases: u64,
-}
-
-#[cfg(any(test, feature = "profiling", feature = "testing"))]
-#[doc(hidden)]
-pub fn reset_definition_build_write_counters() {}
-
-#[cfg(any(test, feature = "profiling", feature = "testing"))]
-#[doc(hidden)]
-#[must_use]
-pub fn definition_build_write_counters() -> DefinitionBuildWriteCounters {
-    DefinitionBuildWriteCounters::default()
 }
 
 struct StoredDefinition {
@@ -472,7 +419,7 @@ impl ResidentMacroBody {
         (!slice.is_empty()).then(|| consume(slice))
     }
 
-    #[cfg(any(test, feature = "profiling", feature = "testing"))]
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     #[must_use]
     pub fn profile_region_owner_count(&self) -> usize {

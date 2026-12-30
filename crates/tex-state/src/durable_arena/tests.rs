@@ -194,31 +194,6 @@ fn discarded_builder_reuses_its_slot_after_publication() {
     });
 }
 
-#[cfg(feature = "profiling")]
-#[test]
-fn warmed_alias_and_read_cycles_allocate_zero_heap() {
-    with_generation(|mut generation| {
-        let arena = generation.token_lists_mut();
-        let id = arena
-            .allocate(&[TokenWord::from_raw(7)])
-            .expect("published list");
-        let owner = crate::measurement::HotCoreAllocationOwner::ArenaGrowth;
-        let before = crate::measurement::hot_core_thread_allocation_measurement(owner);
-        {
-            let _scope = crate::measurement::hot_core_allocation_scope(owner);
-            for _ in 0..8_192 {
-                let alias = id.clone();
-                assert_eq!(arena.get(alias).iter().next(), Some(TokenWord::from_raw(7)));
-            }
-        }
-        let after = crate::measurement::hot_core_thread_allocation_measurement(owner);
-        assert_eq!(after.calls - before.calls, 0);
-        assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-        assert_eq!(arena.len(), 1);
-        assert_eq!(arena.retained_builder_slot_len(), 0);
-    });
-}
-
 #[test]
 fn token_list_aliases_release_exactly_on_owner_drop() {
     with_generation(|mut generation| {
@@ -239,40 +214,6 @@ fn token_list_aliases_release_exactly_on_owner_drop() {
         drop(cursor);
         drop(view);
         assert_eq!(id.semantic_owner_count(), 2);
-    });
-}
-
-#[cfg(feature = "profiling")]
-#[test]
-fn node_key_publication_and_copy_allocate_zero_heap() {
-    with_generation(|mut generation| {
-        let id = generation
-            .token_lists_mut()
-            .allocate(&[TokenWord::from_raw(7), TokenWord::from_raw(9)])
-            .expect("published list");
-        let owner = crate::measurement::HotCoreAllocationOwner::SemanticApply;
-        let before = crate::measurement::hot_core_thread_allocation_measurement(owner);
-        let key = {
-            let _scope = crate::measurement::hot_core_allocation_scope(owner);
-            let key = generation
-                .token_lists()
-                .node_key(&id)
-                .expect("published token list has a node coordinate");
-            for _ in 0..8_192 {
-                let copy = key;
-                core::hint::black_box(copy);
-            }
-            key
-        };
-        let after = crate::measurement::hot_core_thread_allocation_measurement(owner);
-
-        assert_eq!(after.calls - before.calls, 0);
-        assert_eq!(after.requested_bytes - before.requested_bytes, 0);
-        assert_eq!(id.semantic_owner_count(), 2);
-        assert_eq!(
-            generation.token_lists().node_words(key),
-            Some([TokenWord::from_raw(7), TokenWord::from_raw(9)].as_slice())
-        );
     });
 }
 

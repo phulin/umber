@@ -3,9 +3,6 @@ name = "tex-exec"
 version.workspace = true
 edition.workspace = true
 
-[features]
-profiling = ["tex-command/profiling", "tex-state/profiling"]
-
 [dependencies]
 ahash.workspace = true
 smallvec.workspace = true

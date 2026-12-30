@@ -287,10 +287,6 @@ impl MainControl {
         initial_diagnostic: bool,
         initial_error_count: i32,
     ) -> Option<crate::EpisodeCommitBoundary> {
-        #[cfg(feature = "profiling")]
-        tex_state::measurement::record_hot_core_phase(
-            tex_state::measurement::HotCorePhase::BarrierDecision,
-        );
         if applied.is_err() {
             return None;
         }
@@ -587,14 +583,6 @@ impl MainControl {
             || (pending_page_output.fire_up.is_some() && !self.boxes.output_routine_active);
         self.fire_pending_page_output(stores, diagnostic_effects, pending_page_output)?;
         {
-            #[cfg(feature = "profiling")]
-            tex_state::measurement::record_hot_core_phase(
-                tex_state::measurement::HotCorePhase::EvidencePublication,
-            );
-            #[cfg(feature = "profiling")]
-            let _allocation_scope = tex_state::measurement::hot_core_allocation_scope(
-                tex_state::measurement::HotCoreAllocationOwner::EvidencePublication,
-            );
             // Host-owned transitions are still complete main-control steps.
             // In particular, §1145's display-math `init_math` installs
             // `every_display` here, and §323 traces that list before the next

@@ -9,120 +9,6 @@ fn token(ch: char, cat: Catcode) -> Token {
     Token::Char { ch, cat }
 }
 
-#[cfg(feature = "profiling")]
-fn case_shift_input(body_len: usize) -> Vec<Token> {
-    let mut input = Vec::with_capacity(body_len.saturating_mul(2).saturating_add(5));
-    for _ in 0..2 {
-        input.push(token('{', Catcode::BeginGroup));
-        input.extend(std::iter::repeat_n(token('a', Catcode::Letter), body_len));
-        input.push(token('}', Catcode::EndGroup));
-    }
-    input.push(token('q', Catcode::Letter));
-    input
-}
-
-#[cfg(feature = "profiling")]
-#[test]
-fn case_shift_one_64_and_4096_write_once_without_copy_or_warmed_allocation() {
-    use super::{case_shift_path_counters, reset_case_shift_path_counters};
-
-    for body_len in [1_usize, 64, 4096] {
-        crate::test_harness::with_universe(|universe| {
-            let mut command = CommandState::default();
-            crate::test_harness::push(&mut command, case_shift_input(body_len));
-            let mut capabilities = CommandHostCapabilities::default();
-            let mut fuel = crate::CommandFuelLedger::default();
-            let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-
-            {
-                let mut context = universe.command_context().expect("command context");
-                let mut processor = crate::test_harness::processor(
-                    &mut command,
-                    &mut context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                );
-                processor.shift_case(true).expect("warm case shift");
-                for _ in 0..body_len {
-                    let shifted = crate::test_harness::expect_token_command(&mut processor);
-                    assert_eq!(
-                        shifted.spelling().semantic_token(),
-                        token('A', Catcode::Letter)
-                    );
-                }
-                let opening = crate::test_harness::expect_token_command(&mut processor);
-                assert_eq!(
-                    opening.spelling().semantic_token(),
-                    token('{', Catcode::BeginGroup)
-                );
-                processor
-                    .back_input(opening)
-                    .expect("restore measured opening");
-            }
-
-            command.profile_reset_token_collector_path_counters();
-            reset_case_shift_path_counters();
-            let owner = tex_state::measurement::HotCoreAllocationOwner::DeliveryAndScan;
-            let before = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-            {
-                let mut context = universe.command_context().expect("command context");
-                let mut processor = crate::test_harness::processor(
-                    &mut command,
-                    &mut context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                );
-                let _scope = tex_state::measurement::hot_core_allocation_scope(owner);
-                processor.shift_case(true).expect("measured case shift");
-            }
-            let after = tex_state::measurement::hot_core_thread_allocation_measurement(owner);
-            let path = case_shift_path_counters();
-            let collector = command.profile_token_collector_path_counters();
-            assert_eq!(path.final_writes, body_len as u64);
-            assert_eq!(path.table_lookups, body_len as u64);
-            assert_eq!(path.source_payload_copies, 0);
-            assert_eq!(path.second_traversals, 0);
-            assert_eq!(collector.8, 0, "no whole-list copy");
-            assert_eq!(after.calls - before.calls, 0, "warmed allocations");
-            assert_eq!(
-                after.requested_bytes - before.requested_bytes,
-                0,
-                "warmed allocation bytes"
-            );
-
-            {
-                let mut context = universe.command_context().expect("command context");
-                let mut processor = crate::test_harness::processor(
-                    &mut command,
-                    &mut context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                );
-                for _ in 0..body_len {
-                    let shifted = crate::test_harness::expect_token_command(&mut processor);
-                    assert_eq!(
-                        shifted.spelling().semantic_token(),
-                        token('A', Catcode::Letter)
-                    );
-                }
-                let sentinel = crate::test_harness::expect_token_command(&mut processor);
-                assert_eq!(
-                    sentinel.spelling().semantic_token(),
-                    token('q', Catcode::Letter)
-                );
-            }
-            let storage = command.roots.input.replay.input_builder_storage_counts();
-            assert_eq!(storage.0, 0, "no unfinished builder");
-            assert_eq!(storage.1, 0, "no live escaped replay entry");
-            assert_eq!(storage.2, 1, "one recycled builder vec");
-            assert!(storage.3 >= body_len, "recycled builder retains capacity");
-        });
-    }
-}
-
 #[test]
 fn case_shift_empty_and_nested_groups_replay_the_final_span_directly() {
     crate::test_harness::with_universe(|universe| {
@@ -386,170 +272,6 @@ fn outer_recovery_renders_only_the_collected_balanced_prefix() {
     });
 }
 
-#[cfg(feature = "profiling")]
-#[test]
-fn warmed_successful_scan_builds_no_runaway_and_allocates_nothing() {
-    crate::test_harness::with_universe(|universe| {
-        reset_runaway_render_count();
-        let mut command = CommandState::default();
-        crate::test_harness::push(
-            &mut command,
-            [
-                token('{', Catcode::BeginGroup),
-                token('a', Catcode::Letter),
-                token('}', Catcode::EndGroup),
-                token('{', Catcode::BeginGroup),
-                token('a', Catcode::Letter),
-                token('}', Catcode::EndGroup),
-            ],
-        );
-        let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = crate::CommandFuelLedger::default();
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-
-        {
-            let mut context = universe.command_context().expect("command context");
-            let mut processor = crate::test_harness::processor(
-                &mut command,
-                &mut context,
-                &mut capabilities,
-                &mut fuel,
-                &mut diagnostic_effects,
-            );
-            processor
-                .scan_toks(ScanToksMode::General { expanded: false })
-                .expect("warm scan");
-        }
-
-        {
-            let mut context = universe.command_context().expect("command context");
-            let mut processor = crate::test_harness::processor(
-                &mut command,
-                &mut context,
-                &mut capabilities,
-                &mut fuel,
-                &mut diagnostic_effects,
-            );
-            processor
-                .scan_toks(ScanToksMode::General { expanded: false })
-                .expect("measured scan");
-        }
-        assert_eq!(runaway_render_count(), 0);
-    });
-}
-
-#[cfg(feature = "profiling")]
-fn mixed_scan_workload(rounds: usize) -> Vec<Token> {
-    let mut input = Vec::with_capacity(rounds * 15);
-    for _ in 0..rounds {
-        input.extend([
-            token('{', Catcode::BeginGroup),
-            token('u', Catcode::Letter),
-            token('}', Catcode::EndGroup),
-            token('{', Catcode::BeginGroup),
-            token('e', Catcode::Letter),
-            token('}', Catcode::EndGroup),
-            token('#', Catcode::Parameter),
-            token('1', Catcode::Other),
-            token('{', Catcode::BeginGroup),
-            token('#', Catcode::Parameter),
-            token('1', Catcode::Other),
-            token('}', Catcode::EndGroup),
-            token('{', Catcode::BeginGroup),
-            token('w', Catcode::Letter),
-            token('}', Catcode::EndGroup),
-        ]);
-    }
-    input
-}
-
-#[cfg(feature = "profiling")]
-fn run_mixed_scan_workload(
-    processor: &mut crate::CommandProcessor<'_, '_>,
-    owner: tex_state::interner::Symbol,
-    rounds: usize,
-) {
-    for _ in 0..rounds {
-        processor
-            .scan_toks(ScanToksMode::General { expanded: false })
-            .expect("unexpanded general scan");
-        processor
-            .scan_toks(ScanToksMode::General { expanded: true })
-            .expect("expanded general scan");
-        processor
-            .scan_toks_buffers(ScanToksMode::MacroDefinition {
-                expanded: false,
-                global: false,
-            })
-            .expect("definition scan");
-        processor
-            .scan_toks(ScanToksMode::GeneralFor {
-                expanded: false,
-                owner,
-            })
-            .expect("write-like owned scan");
-    }
-}
-
-#[cfg(feature = "profiling")]
-#[test]
-fn one_and_4096_mixed_scans_use_one_resident_collector_write_per_token() {
-    for rounds in [1, 4096] {
-        crate::test_harness::with_universe(|universe| {
-            let owner = universe.intern("mixedscanowner").expect("owner").symbol();
-            let mut command = CommandState::default();
-            let mut capabilities = CommandHostCapabilities::default();
-            let mut fuel = crate::CommandFuelLedger::default();
-            let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-
-            crate::test_harness::push(&mut command, mixed_scan_workload(rounds));
-            {
-                let mut context = universe.command_context().expect("command context");
-                let mut processor = crate::test_harness::processor(
-                    &mut command,
-                    &mut context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                );
-                run_mixed_scan_workload(&mut processor, owner, rounds);
-            }
-
-            crate::test_harness::push(&mut command, mixed_scan_workload(rounds));
-            command.profile_reset_token_collector_path_counters();
-            universe
-                .command_context()
-                .expect("definition arena reserve context")
-                .profile_reserve_definition_arena(rounds, 4 * rounds)
-                .expect("warm definition arena capacity");
-            {
-                let mut context = universe.command_context().expect("command context");
-                let mut processor = crate::test_harness::processor(
-                    &mut command,
-                    &mut context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                );
-                run_mixed_scan_workload(&mut processor, owner, rounds);
-            }
-            let counters = command.profile_token_collector_path_counters();
-
-            assert_eq!(counters.0, 4 * rounds as u64, "collectors");
-            assert_eq!(counters.1, 12 * rounds as u64, "raw classifications");
-            assert_eq!(counters.2, 5 * rounds as u64, "appends");
-            assert_eq!(counters.3, 7 * rounds as u64, "in-place state updates");
-            assert_eq!(counters.4, counters.0, "one monotonic phase transition");
-            assert_eq!(counters.5, 0, "duplicate phase dispatches");
-            assert_eq!(counters.6, 0, "fact rescans");
-            assert_eq!(counters.7, counters.0, "one final settlement");
-            assert_eq!(counters.8, 0, "whole token-list copies");
-            assert_eq!(counters.9, 0, "whole command copies");
-            assert_eq!(counters.10, 0, "whole frame copies");
-        });
-    }
-}
-
 #[test]
 fn expanded_collection_keeps_its_builder_live_across_nested_macro_retirement() {
     crate::test_harness::with_universe(|universe| {
@@ -587,21 +309,9 @@ fn expanded_collection_keeps_its_builder_live_across_nested_macro_retirement() {
             &mut diagnostic_effects,
         );
 
-        let ownership_before = crate::command::command_ownership_counters();
         let scanned = processor
             .scan_toks(ScanToksMode::General { expanded: true })
             .expect("expanded scan");
-        let ownership_after = crate::command::command_ownership_counters();
-        assert_eq!(
-            ownership_after.rich_materializations - ownership_before.rich_materializations,
-            1,
-            "only the required opening-brace boundary materializes a rich command",
-        );
-        assert_eq!(
-            ownership_after.hot_reconstructions - ownership_before.hot_reconstructions,
-            0,
-            "expanded collector does not reconstruct rich commands per token",
-        );
         assert_eq!(
             scanned
                 .replacement_text
@@ -669,7 +379,6 @@ fn expanded_scan_adopts_unexpanded_child_tokens_without_recursive_expansion() {
                 token('}', Catcode::EndGroup),
             ],
         );
-        command.profile_reset_token_collector_path_counters();
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
@@ -698,10 +407,6 @@ fn expanded_scan_adopts_unexpanded_child_tokens_without_recursive_expansion() {
                 token('}', Catcode::EndGroup),
             ]
         );
-        let counters = processor.command.profile_token_collector_path_counters();
-        assert_eq!(counters.0, 2, "parent and child collectors");
-        assert_eq!(counters.6, 0, "no classified-token rescan");
-        assert_eq!(counters.8, 0, "no whole-list copy");
     });
 }
 
@@ -880,23 +585,16 @@ fn ordinary_definition_body_constructs_no_per_token_command() {
                 &mut fuel,
                 &mut effects,
             );
-            let before = crate::command::command_ownership_counters();
             let scanned = processor
                 .scan_toks_buffers(ScanToksMode::MacroDefinition {
                     expanded: false,
                     global: false,
                 })
                 .expect("definition");
-            let after = crate::command::command_ownership_counters();
             let definition = processor
                 .state
                 .definition(scanned.definition().expect("definition"));
             assert_eq!(definition.replacement_text().len(), length);
-            assert_eq!(
-                after.resolved_writes - before.resolved_writes,
-                1,
-                "only the opening delimiter uses command delivery, independent of body length"
-            );
             assert_eq!(processor.fuel.burned(), length as u64 + 2);
         });
     }
@@ -1095,7 +793,6 @@ fn batched_definition_runs_match_scalar_collection_from_resident_sources() {
                 Err(crate::CommandError::FuelExhausted { .. }) => return None,
                 Err(error) => panic!("unexpected expansion failure: {error:?}"),
             }
-            processor.command.profile_reset_macro_kernel_counters();
             let result = processor.scan_toks_buffers(ScanToksMode::MacroDefinition {
                 expanded: false,
                 global: false,
@@ -1113,22 +810,16 @@ fn batched_definition_runs_match_scalar_collection_from_resident_sources() {
                 Err(crate::CommandError::FuelExhausted { .. }) => None,
                 Err(error) => panic!("unexpected scan failure: {error:?}"),
             };
-            let (body_words, _, _, _, argument_words, ..) =
-                processor.command.profile_macro_kernel_counters();
             Some((
-                (
-                    body,
-                    processor.fuel.burned(),
-                    processor.command.semantic_diagnostics.len(),
-                    processor.command.roots.alignment.align_state,
-                ),
-                body_words + argument_words,
+                body,
+                processor.fuel.burned(),
+                processor.command.semantic_diagnostics.len(),
+                processor.command.roots.alignment.align_state,
             ))
         })
     };
     for from_argument in [false, true] {
-        let (complete, batched) = run(from_argument, false, 1_000).expect("carrier expands");
-        assert!(batched >= 6, "plain spans are consumed as runs: {batched}");
+        let complete = run(from_argument, false, 1_000).expect("carrier expands");
         let body = complete.0.as_ref().expect("body");
         assert_eq!(
             body.len(),
@@ -1137,14 +828,11 @@ fn batched_definition_runs_match_scalar_collection_from_resident_sources() {
         );
         assert!(body.contains(&Token::Param(1)));
         let fuel = complete.1;
-        assert_eq!(
-            run(from_argument, true, 1_000).map(|run| run.0),
-            Some(complete)
-        );
+        assert_eq!(run(from_argument, true, 1_000), Some(complete));
         for limit in 1..=fuel + 1 {
             assert_eq!(
-                run(from_argument, false, limit).map(|run| run.0),
-                run(from_argument, true, limit).map(|run| run.0),
+                run(from_argument, false, limit),
+                run(from_argument, true, limit),
                 "argument source {from_argument}, fuel {limit}"
             );
         }

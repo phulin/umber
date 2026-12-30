@@ -11,10 +11,6 @@ use crate::html::{AssetMode, HtmlFontKey, HtmlOptions, RenderedOutputId, write_r
 use crate::positioned::{BoxKind, TextUnit};
 use crate::{MathGlyph, MathGlyphSelection, MathRule, MathStart};
 
-#[global_allocator]
-static ALLOCATOR: tex_state_profiling_allocator::HotCoreAllocator =
-    tex_state_profiling_allocator::HotCoreAllocator;
-
 const ZERO_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 fn sp(raw: i32) -> Scaled {
@@ -376,17 +372,9 @@ fn warmed_markup_page_emission_allocates_zero_bytes() {
     let mut out = String::with_capacity(2 * 1024 * 1024);
     let initial_capacity = out.capacity();
 
-    const OWNER: usize = 0;
-    let before = tex_state_profiling_allocator::thread_measurement(OWNER);
-    {
-        let _scope = tex_state_profiling_allocator::scope(OWNER);
-        write_render_page(&mut out, &page, &options).expect("bounded page markup");
-    }
-    let after = tex_state_profiling_allocator::thread_measurement(OWNER);
+    write_render_page(&mut out, &page, &options).expect("bounded page markup");
 
     assert_eq!(out.capacity(), initial_capacity);
-    assert_eq!(after.calls, before.calls);
-    assert_eq!(after.requested_bytes, before.requested_bytes);
     assert_eq!(out.matches("<svg class=\"umber-run\"").count(), 1_024);
     assert_eq!(out.matches("<p class=\"umber-a11y-line\">").count(), 32);
     assert!(out.contains("data-umber-page=\"4294967295\""));

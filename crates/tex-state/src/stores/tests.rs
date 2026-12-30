@@ -6,11 +6,6 @@ use crate::interner::{Interner, InternerBudget};
 use crate::meaning::{MeaningFlags, MeaningWord, ResolvedMeaning};
 use crate::token::{Token, TokenWord};
 
-#[cfg(feature = "profiling")]
-#[global_allocator]
-static PROFILING_ALLOCATOR: crate::measurement::HotCoreAllocator =
-    crate::measurement::HotCoreAllocator;
-
 #[test]
 fn admitted_view_resolves_every_generation_typed_value_directly() {
     with_generation(|generation| {

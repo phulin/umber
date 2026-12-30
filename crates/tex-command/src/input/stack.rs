@@ -27,42 +27,6 @@ pub(crate) enum ResidentBoundary {
     Empty,
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct SourceRegistrationCounters {
-    pub(crate) checks: u64,
-    pub(crate) calls: u64,
-}
-
-#[cfg(test)]
-thread_local! {
-    static SOURCE_REGISTRATION_COUNTERS: std::cell::Cell<SourceRegistrationCounters> =
-        const { std::cell::Cell::new(SourceRegistrationCounters { checks: 0, calls: 0 }) };
-}
-
-#[cfg(test)]
-pub(crate) fn source_registration_counters() -> SourceRegistrationCounters {
-    SOURCE_REGISTRATION_COUNTERS.with(std::cell::Cell::get)
-}
-
-#[cfg(test)]
-fn record_source_registration_check() {
-    SOURCE_REGISTRATION_COUNTERS.with(|slot| {
-        let mut counters = slot.get();
-        counters.checks += 1;
-        slot.set(counters);
-    });
-}
-
-#[cfg(test)]
-fn record_source_registration_call() {
-    SOURCE_REGISTRATION_COUNTERS.with(|slot| {
-        let mut counters = slot.get();
-        counters.calls += 1;
-        slot.set(counters);
-    });
-}
-
 /// One committed input-lifecycle transition.
 ///
 /// `trace` explains the replay that ended but does not select `action`.
@@ -334,14 +298,6 @@ impl CommandState {
                 unreachable!("cold retirement returned before resident pop")
             }
         };
-        #[cfg(test)]
-        {
-            self.raw_delivery_path_counters
-                .resident_ordinary_retirements = self
-                .raw_delivery_path_counters
-                .resident_ordinary_retirements
-                .saturating_add(1);
-        }
         Ok(self.settle_resident_retirement(
             identity,
             action,
@@ -865,11 +821,7 @@ fn register_pending_source_backings(
     state: &mut tex_state::CommandContext<'_>,
     cursor: &mut super::SourceCursor,
 ) {
-    #[cfg(test)]
-    record_source_registration_check();
     if !cursor.backing_registered || cursor.backing_capability.is_none() {
-        #[cfg(test)]
-        record_source_registration_call();
         let _ = state
             .register_source_capability(cursor.backing.id, cursor.backing.source_descriptor())
             .map(|capability| {
@@ -877,13 +829,9 @@ fn register_pending_source_backings(
                 cursor.backing_registered = true;
             });
     }
-    #[cfg(test)]
-    record_source_registration_check();
     if (!cursor.line_backing_registered || cursor.line_backing_capability.is_none())
         && let Some(backing) = cursor.line_backing.as_ref()
     {
-        #[cfg(test)]
-        record_source_registration_call();
         let _ = state
             .register_source_capability(backing.id, backing.source_descriptor())
             .map(|capability| {

@@ -11,13 +11,12 @@ covers each resolution, see
 
 ## 1. The rule
 
-A Cargo feature in this workspace may only do one of three things, and the
-thing it does is named by which of three axes it belongs to. Every feature is
-declared by exactly one owning crate. Every other crate that needs it declares
-a pass-through with the same name and nothing else:
+A Cargo feature in this workspace may only belong to one of the active axes
+below. Every feature is declared by exactly one owning crate. Every other crate
+that needs it declares a pass-through with the same name and nothing else:
 
 ```toml
-profiling = ["tex-state/profiling"]
+shadow = ["tex-state/shadow"]
 ```
 
 A feature that does two things at once, or that is spelled differently in two
@@ -27,9 +26,8 @@ named an axis in a way that read like a pair with `profiling-runner`, which
 is not an axis at all (see §3).
 
 The strongest form of the rule is that the best feature is the one that does
-not exist. `observe` -- the renamed `instrumentation` -- was deleted outright
-rather than kept tidy, because what it gated could be decided at runtime for
-the price of one `Option` test. See §2.1.
+not exist. Both `observe` (the renamed `instrumentation`) and `profiling` were
+deleted outright rather than kept tidy. See §2.1.
 
 Two axes are deliberately _not_ merged. `shadow` and `testing` both mean
 "this build may check itself in ways a shipped engine must not", but they
@@ -40,25 +38,7 @@ gates additional replay tests. Folding them into one name would switch that
 mirror on for the whole routine test tier and change which tests run there.
 Same sentence, different price; two axes.
 
-## 2. The three axes
-
-### `profiling` -- owner `tex-state`
-
-Enables the compile-time counters dedicated profiling builds read. These are
-ephemeral process-wide counters that never participate in engine state. The
-axis also selects the isolated `tex-state/profiling-allocator` shim; profiling
-executables install it as their global allocator so named hot-core scopes can
-count real allocation requests without allowing unsafe code in an engine
-crate. This was `profiling-stats`. The similar-looking `profiling-runner` is
-not part of this axis and is not an axis: it is `required-features` on the
-`gentle-profile` binary (see §3).
-
-Pass-throughs: `tex-dense-prefix`, `tex-command`, `tex-exec`, `umber`.
-
-The `umber run --profiling-stats` CLI flag keeps its name. It is a command
-line surface, not a feature, and renaming it would break invocations in
-`scripts/measure-allocation-owners.sh` and `scripts/measure-node-arena.sh`
-for no gain.
+## 2. The active axes
 
 ### `shadow` -- owner `tex-state`
 
@@ -87,7 +67,13 @@ and a manifest edit that pulls either into that resolution fails the gate.
 
 `testing` is now the only reason those two clippy passes differ.
 
-### 2.1 The deleted axis: `observe`
+### 2.1 Deleted axes: `observe` and `profiling`
+
+`profiling` gated compile-time hot-core micro-counters, `tex-state/src/measurement`,
+and the `tex-state/profiling-allocator` `GlobalAlloc` shim across `tex-dense-prefix`,
+`tex-state`, `tex-command`, `tex-exec`, and `umber`. It was deleted outright so
+shipping and profiling code share a single compiled engine without white-box
+counter scaffolding.
 
 `observe` gated the canonical semantic observation vocabulary -- the
 `CommandObservation` types, their spelling resolution, and the
