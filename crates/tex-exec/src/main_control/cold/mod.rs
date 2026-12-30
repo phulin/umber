@@ -43,10 +43,6 @@ impl ScannedCommand {
             .take()
             .expect("scanned command slot owns its delivered command")
     }
-
-    pub(super) fn replace_current(&mut self, command: tex_command::CurrentCommand) {
-        self.0 = Some(command);
-    }
 }
 
 impl std::ops::Deref for ScannedCommand {

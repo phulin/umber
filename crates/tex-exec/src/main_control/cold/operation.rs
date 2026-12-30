@@ -338,17 +338,6 @@ pub(in crate::main_control) enum ColdOperation {
         value: i32,
         global: bool,
     },
-    /// pdftex.web §§468--470's globally owned per-font byte-code assignment.
-    PdfFontCode {
-        table: tex_state::PdfFontCode,
-        font: FontId,
-        character: u8,
-        value: i32,
-    },
-    /// pdftex.web §471 suppresses ligature construction for one live font.
-    PdfNoLigatures {
-        font: FontId,
-    },
     FontSelect {
         font: FontId,
         _selector: Option<Symbol>,
@@ -366,40 +355,6 @@ pub(in crate::main_control) enum ColdOperation {
         request: tex_command::InputStreamRequest,
         resource: Option<SourceRegistration>,
     },
-    PdfXImage {
-        request: tex_command::PdfImageRequest,
-        resource: PdfImageResource,
-    },
-    PdfRefXImage {
-        object: i32,
-    },
-    /// pdftex.web §1585's `\pdfsetrandomseed`: the command scanner has
-    /// consumed one ordinary integer and normalized its sign; application
-    /// replaces the ungrouped job RNG state atomically.
-    PdfSetRandomSeed {
-        seed: i32,
-    },
-    /// pdftex.web §1586's `\pdfresettimer`: there is no operand; application
-    /// atomically rebases the ungrouped job timer to the deterministic
-    /// monotonic sample already held by `World`.
-    PdfResetTimer,
-    /// pdftex.web §§1594–1596's operand-free interword-space controls.
-    /// Application appends an ordered whatsit after flushing any pending
-    /// horizontal character run; shipout traversal owns the toggle state.
-    PdfInterwordSpace(tex_state::node::PdfAccessibilityControl),
-    /// pdftex.web §§1597–1598's operand-free running-link shipout controls.
-    /// Application appends an ordered whatsit; PDF traversal owns the
-    /// initially-enabled policy for continuation annotations.
-    PdfRunningLink(bool),
-    /// pdftex.web §1599's expanded balanced text selecting the global,
-    /// job-owned fallback font name used by accessible-space PDF output.
-    PdfSpaceFont(Vec<tex_state::token::TokenWord>),
-    PdfGraphics(tex_command::PdfGraphicsRequest),
-    PdfObject(tex_command::PdfObjectRequest),
-    PdfReferenceObject(PdfReferenceObjectRequest),
-    PdfForm(tex_command::PdfFormRequest),
-    PdfDocumentFragment(tex_command::PdfDocumentFragmentRequest),
-    PdfNavigation(tex_command::PdfNavigationRequest),
     FontDimen {
         font: FontId,
         /// tex.web §578's `n`, unrecovered. A number at or below zero
@@ -417,35 +372,6 @@ pub(in crate::main_control) enum ColdOperation {
         font: FontId,
         skew: bool,
         value: i32,
-    },
-    /// pdftex.web §§1680--1682's font expansion configuration.
-    PdfFontExpand {
-        font: FontId,
-        spec: tex_typeset::expansion::FontExpansionSpec,
-    },
-    /// pdftex.web §§1601--1607's font and map extension actions.  Operand
-    /// expansion belongs to the command processor; host-neutral state
-    /// mutation remains at the apply seam.
-    PdfFontAction {
-        primitive: UnexpandablePrimitive,
-        font: Option<FontId>,
-        first: Option<Vec<tex_state::token::TokenWord>>,
-        second: Option<Vec<tex_state::token::TokenWord>>,
-    },
-    DeferredOpenOut {
-        stream: u8,
-        file_name: String,
-    },
-    DeferredCloseOut {
-        stream: tex_command::WriteStreamSelector,
-    },
-    DeferredWrite {
-        stream: tex_command::WriteStreamSelector,
-        tokens: Vec<tex_state::token::TokenWord>,
-    },
-    DeferredSpecial {
-        deferred: bool,
-        tokens: Vec<tex_state::token::TokenWord>,
     },
     /// TeX82 §1377's `@<Implement \setlanguage@>`, reached from §1348's
     /// `do_extension` on `set_language_code` (§1344's `extension` modifier
@@ -559,7 +485,6 @@ pub(in crate::main_control) enum ColdOperation {
     /// e-TeX 2.6 [49.1292]'s operand-free, any-mode `\showgroups`.
     ShowGroups,
     VSplit(ScannedVSplit),
-    ImmediateExtension(tex_command::ImmediateExtension),
     BoxRegister {
         index: u16,
         copy: bool,

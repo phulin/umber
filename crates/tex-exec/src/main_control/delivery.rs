@@ -393,6 +393,10 @@ impl ForgottenGroupOpener {
 /// main control. Alignment preamble setup validates and backs up its opening
 /// brace twice through successive command-owned backup levels; only the second
 /// replay reaches TeX82's live preamble scanner.
+///
+/// Returns `Ok(Some((command, alignment)))` when a substantive command was
+/// fetched from a `\noalign` or cell body and should run through the unified
+/// main-control command executor outside any open [`CommandProcessor`].
 #[allow(clippy::too_many_arguments)] // owns the replay-only command/input seam
 pub(super) fn scan_alignment_step(
     processor: &mut CommandProcessor<'_>,
@@ -400,13 +404,11 @@ pub(super) fn scan_alignment_step(
     boxes: &ReplayBoxes,
     alignment_preamble: (AlignmentIdentity, AlignmentPreamblePhase),
     innermost_group: Option<GroupKind>,
-    job_is_all_over: bool,
     main_loop_active: bool,
     shown_mode: &mut Option<Mode>,
-    diagnostics: &mut Vec<PendingDiagnostic>,
     frame: &mut ScannedCommand,
     cold: &mut ColdOperationSlot,
-) -> Result<(), ExecError> {
+) -> Result<Option<(tex_command::CurrentCommand, Option<AlignmentIdentity>)>, ExecError> {
     let (alignment, phase) = alignment_preamble;
     match phase {
         AlignmentPreamblePhase::Opening => {
@@ -421,7 +423,8 @@ pub(super) fn scan_alignment_step(
                 frame,
                 cold,
                 ColdOperation::AlignmentPreambleOpening { alignment, packing },
-            )
+            )?;
+            Ok(None)
         }
         AlignmentPreamblePhase::Start { owner } => {
             prepare_command_trace(processor, mode, *shown_mode);
@@ -435,7 +438,8 @@ pub(super) fn scan_alignment_step(
                 frame,
                 cold,
                 ColdOperation::AlignmentPreambleStart { alignment },
-            )
+            )?;
+            Ok(None)
         }
         AlignmentPreamblePhase::CellOpening => {
             let opening = processor
@@ -445,7 +449,8 @@ pub(super) fn scan_alignment_step(
                 frame,
                 cold,
                 ColdOperation::AlignmentCellOpening { alignment, opening },
-            )
+            )?;
+            Ok(None)
         }
         AlignmentPreamblePhase::NextCellOpening => {
             let opening = processor
@@ -455,10 +460,12 @@ pub(super) fn scan_alignment_step(
                 frame,
                 cold,
                 ColdOperation::AlignmentCellOpening { alignment, opening },
-            )
+            )?;
+            Ok(None)
         }
         AlignmentPreamblePhase::AlignPeek { after_noalign } => {
-            scan_alignment_peek(cold, processor, alignment, after_noalign)
+            scan_alignment_peek(cold, processor, alignment, after_noalign)?;
+            Ok(None)
         }
         AlignmentPreamblePhase::NoAlignBody => scan_noalign_body(
             processor,
@@ -466,25 +473,23 @@ pub(super) fn scan_alignment_step(
             boxes,
             innermost_group,
             mode,
-            job_is_all_over,
             shown_mode,
-            diagnostics,
             frame,
             cold,
-        ),
+        )
+        .map(|command| command.map(|command| (command, None))),
         AlignmentPreamblePhase::CellDelivery => scan_alignment_delivery_step(
             processor,
             alignment,
             boxes,
             innermost_group,
             mode,
-            job_is_all_over,
             main_loop_active,
             shown_mode,
-            diagnostics,
             frame,
             cold,
-        ),
+        )
+        .map(|command| command.map(|command| (command, Some(alignment)))),
     }
 }
 
@@ -612,12 +617,10 @@ pub(super) fn scan_noalign_body(
     boxes: &ReplayBoxes,
     innermost_group: Option<GroupKind>,
     mode: Mode,
-    job_is_all_over: bool,
     shown_mode: &mut Option<Mode>,
-    diagnostics: &mut Vec<PendingDiagnostic>,
     frame: &mut ScannedCommand,
     cold: &mut ColdOperationSlot,
-) -> Result<(), ExecError> {
+) -> Result<Option<tex_command::CurrentCommand>, ExecError> {
     prepare_command_trace(processor, mode, *shown_mode);
     let mut destination = None;
     if processor
@@ -625,7 +628,8 @@ pub(super) fn scan_noalign_body(
         .map_err(command_error)?
         != tex_command::DeliveryStatus::Command
     {
-        return retain_cold_operation(frame, cold, ColdOperation::EndOfInput);
+        retain_cold_operation(frame, cold, ColdOperation::EndOfInput)?;
+        return Ok(None);
     }
     let command = destination
         .take()
@@ -640,30 +644,13 @@ pub(super) fn scan_noalign_body(
                 processor
                     .insert_partoken_before(command)
                     .map_err(command_error)?;
-                return retain_cold_operation(frame, cold, ColdOperation::Continue);
+                retain_cold_operation(frame, cold, ColdOperation::Continue)?;
+                return Ok(None);
             }
-            retain_cold_operation(frame, cold, ColdOperation::NoAlignEndGroup { alignment })
+            retain_cold_operation(frame, cold, ColdOperation::NoAlignEndGroup { alignment })?;
+            Ok(None)
         }
-        // A `\noalign` body is ordinary main control between its braces
-        // (TeX82 §785's `no_align_group`), so it dispatches through the same
-        // §1030 `reswitch:`/§1211 prefix path as any other step.
-        _ => {
-            frame.replace_current(command);
-            dispatch_main_control_command(
-                processor,
-                frame,
-                cold,
-                mode,
-                boxes,
-                innermost_group,
-                job_is_all_over,
-                false,
-                shown_mode,
-                diagnostics,
-                None,
-                true,
-            )
-        }
+        _ => Ok(Some(command)),
     }
 }
 
@@ -678,13 +665,11 @@ pub(super) fn scan_alignment_delivery_step(
     boxes: &ReplayBoxes,
     innermost_group: Option<GroupKind>,
     mode: Mode,
-    job_is_all_over: bool,
     main_loop_active: bool,
     shown_mode: &mut Option<Mode>,
-    diagnostics: &mut Vec<PendingDiagnostic>,
     frame: &mut ScannedCommand,
     cold: &mut ColdOperationSlot,
-) -> Result<(), ExecError> {
+) -> Result<Option<tex_command::CurrentCommand>, ExecError> {
     prepare_command_trace(processor, mode, *shown_mode);
     let mut destination = None;
     let delivery = processor
@@ -692,35 +677,18 @@ pub(super) fn scan_alignment_delivery_step(
         .map_err(command_error)?;
     match delivery {
         tex_command::DeliveryStatus::End => {
-            retain_cold_operation(frame, cold, ColdOperation::EndOfInput)
+            retain_cold_operation(frame, cold, ColdOperation::EndOfInput)?;
+            Ok(None)
         }
-        // An executor-owned replay episode (a math field/group/choice branch
-        // or discretionary part) retired mid-cell. This must be reported
-        // exactly like ordinary `scan_step`'s `ReplayCompleted` case, rather
-        // than falling through to interpret whatever the cascade found next
-        // as this cell's own content: that next token can belong to the
-        // *enclosing* cell/field context, not the just-retired episode.
         tex_command::DeliveryStatus::ReplayCompleted(episode) => {
-            retain_cold_operation(frame, cold, ColdOperation::ReplayCompleted(episode))
+            retain_cold_operation(frame, cold, ColdOperation::ReplayCompleted(episode))?;
+            Ok(None)
         }
         tex_command::DeliveryStatus::Command => {
             let command = destination.expect("command status initializes destination");
-            // TeX82 §§1034/1038 keeps an adjacent character fetched by
-            // `main_loop_lookahead` inside `main_loop`, even when §789's
-            // u-template/body handoff lies between the two characters. The
-            // lookahead is a raw delivery owned by alignment control, but it
-            // does not create a second §1030 `reswitch` trace boundary.
             if !command_continues_main_loop(main_loop_active, &command) {
                 report_main_control_command_trace(processor, mode, &command, boxes, shown_mode);
             }
-            // TeX82 §1132 dispatches every right brace seen with an active
-            // `align_group` through the missing-\cr recovery, independent of
-            // `align_state`. The command-owned fast path emits a structural
-            // ClosingBrace event at the ordinary cell depth, but §1096's
-            // `off_save` can insert the brace after `align_state` is already
-            // negative. That brace must still back up behind frozen `\cr`;
-            // treating it as an ordinary extra brace makes `\par` repeat
-            // `off_save` forever while recovery input levels accumulate.
             if innermost_group == Some(GroupKind::Align)
                 && matches!(
                     command.meaning(),
@@ -735,78 +703,52 @@ pub(super) fn scan_alignment_delivery_step(
                         tex_command::AlignmentDeliveryEvent::ClosingBrace(command),
                     )
                     .map_err(command_error)?;
-                return retain_cold_operation(frame, cold, ColdOperation::MissingAlignmentCr);
+                retain_cold_operation(frame, cold, ColdOperation::MissingAlignmentCr)?;
+                return Ok(None);
             }
             if matches!(command.meaning(), ResolvedMeaning::Static(Meaning::EndV)) {
-                // TeX82 §§1046-1047 route `mmode+endv` through
-                // `insert_dollar_sign`, just like every other command that
-                // reaches an alignment v-template before its math mode has
-                // closed. The synthesized `$` closes math first; the backed
-                // up `endv` is then redelivered in the cell's h/v mode and
-                // reaches §1131 below.
                 if matches!(mode, Mode::Math | Mode::DisplayMath) {
                     processor
                         .recover_missing_math_shift(command)
                         .map_err(command_error)?;
-                    return retain_cold_operation(frame, cold, ColdOperation::MissingMathShift);
+                    retain_cold_operation(frame, cold, ColdOperation::MissingMathShift)?;
+                    return Ok(None);
                 }
                 if partoken_context_replays(processor, mode, 2) {
                     processor
                         .insert_partoken_before(command)
                         .map_err(command_error)?;
-                    return retain_cold_operation(frame, cold, ColdOperation::Continue);
+                    retain_cold_operation(frame, cold, ColdOperation::Continue)?;
+                    return Ok(None);
                 }
-                // TeX82 §1131 accepts end-v only when `cur_group=align_group`.
-                // The replay driver tracks align-error's inserted `{`
-                // separately because its structural alignment boundary is
-                // executor-owned. Ordinary `\begingroup` is nevertheless a
-                // real `semi_simple_group` save-stack level, and must close
-                // through §§1064--1065 `off_save` before the same end-v is
-                // replayed. Other intervening groups are intercepted by their
-                // owning mode/box delivery paths before reaching this cell
-                // finish boundary.
                 if boxes.recovery_simple_group_open
                     || innermost_group == Some(GroupKind::SemiSimple)
                 {
-                    return scan_off_save(cold, processor, command, innermost_group);
+                    scan_off_save(cold, processor, command, innermost_group)?;
+                    return Ok(None);
                 }
-                return retain_cold_operation(
+                retain_cold_operation(
                     frame,
                     cold,
                     ColdOperation::AlignmentCellFinish { alignment },
-                );
+                )?;
+                return Ok(None);
             }
-            // An alignment cell's body is ordinary main control bounded by
-            // §1130's `vmode+endv,hmode+endv: do_endv`, not a dispatcher of
-            // its own, so it takes
-            // the same §1030 `reswitch:`/§1211 prefix path as any other step.
-            frame.replace_current(command);
-            dispatch_main_control_command(
-                processor,
-                frame,
-                cold,
-                mode,
-                boxes,
-                innermost_group,
-                job_is_all_over,
-                false,
-                shown_mode,
-                diagnostics,
-                Some(alignment),
-                true,
-            )
+            Ok(Some(command))
         }
         tex_command::DeliveryStatus::AlignmentEndTemplate => {
             let event = tex_command::AlignmentDeliveryEvent::EndTemplate(
                 destination.expect("alignment status initializes destination"),
             );
-            scan_alignment_delivery_event(cold, processor, alignment, event)
+            scan_alignment_delivery_event(cold, processor, alignment, event)?;
+            Ok(None)
         }
         tex_command::DeliveryStatus::AlignmentClosingBrace => {
             let event = tex_command::AlignmentDeliveryEvent::ClosingBrace(
                 destination.expect("alignment status initializes destination"),
             );
-            scan_alignment_delivery_event(cold, processor, alignment, event)
+            scan_alignment_delivery_event(cold, processor, alignment, event)?;
+            Ok(None)
         }
         tex_command::DeliveryStatus::PendingExpanded => {
             unreachable!("alignment delivery commits terminal observations")
@@ -1026,19 +968,6 @@ pub(super) fn scan_unary_scalar_operation(
             let amount = processor.scan_integer().map_err(command_error)?.value;
             complete_cold_scan!(cold, ColdOperation::Penalty { amount })
         }
-        Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfRefXImage) => {
-            let object = processor.scan_integer().map_err(command_error)?.value;
-            complete_cold_scan!(cold, ColdOperation::PdfRefXImage { object })
-        }
-        Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfSetRandomSeed) => {
-            let seed = processor.scan_integer().map_err(command_error)?.value;
-            complete_cold_scan!(
-                cold,
-                ColdOperation::PdfSetRandomSeed {
-                    seed: seed.saturating_abs(),
-                }
-            )
-        }
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::SetLanguage) => {
             let language = processor.scan_integer().map_err(command_error)?.value;
             complete_cold_scan!(cold, ColdOperation::SetLanguage { language })
@@ -1233,80 +1162,6 @@ pub(super) fn scan_code_table_operands(
     Ok((character, value))
 }
 
-pub(super) fn scan_pdf_font_code_assignment(
-    cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_>,
-    primitive: UnexpandablePrimitive,
-) -> Result<(), ExecError> {
-    let font = processor.scan_font_selector().map_err(command_error)?;
-    let character = processor
-        .scan_restricted_integer(RestrictedIntegerClass::CharacterCode)
-        .map_err(command_error)?
-        .value;
-    let character = u8::try_from(character).expect("pdfTeX character scanner is byte bounded");
-    let _ = processor.scan_optional_equals().map_err(command_error)?;
-    let value = processor.scan_integer().map_err(command_error)?.value;
-    complete_cold_scan!(
-        cold,
-        ColdOperation::PdfFontCode {
-            table: pdf_font_code_table(primitive),
-            font,
-            character,
-            value,
-        }
-    )
-}
-
-pub(super) fn scan_pdf_font_expand_assignment(
-    cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_>,
-) -> Result<(), ExecError> {
-    let font = processor.scan_font_selector().map_err(command_error)?;
-    let _ = processor.scan_optional_equals().map_err(command_error)?;
-    let stretch = processor.scan_integer().map_err(command_error)?.value;
-    let shrink = processor.scan_integer().map_err(command_error)?.value;
-    let step = processor.scan_integer().map_err(command_error)?.value;
-    let auto_expand = processor
-        .scan_keyword("autoexpand")
-        .map_err(command_error)?
-        .value;
-    let spec = tex_typeset::expansion::FontExpansionSpec::new(stretch, shrink, step, auto_expand)?;
-    complete_cold_scan!(cold, ColdOperation::PdfFontExpand { font, spec })
-}
-
-pub(super) fn scan_font_only_operation(
-    cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_>,
-    meaning: Meaning,
-) -> Result<(), ExecError> {
-    let font = processor.scan_font_selector().map_err(command_error)?;
-    match meaning {
-        Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfNoLigatures) => {
-            complete_cold_scan!(cold, ColdOperation::PdfNoLigatures { font })
-        }
-        _ => unreachable!("font-only descriptor restricts command meanings"),
-    }
-}
-
-pub(super) fn scan_open_out_operation(
-    cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_>,
-) -> Result<(), ExecError> {
-    let stream = processor
-        .scan_restricted_integer(RestrictedIntegerClass::FourBit)
-        .map_err(command_error)?
-        .value as u8;
-    let _ = processor.scan_optional_equals().map_err(command_error)?;
-    let file_name = processor.scan_file_name().map_err(command_error)?;
-    complete_cold_scan!(
-        cold,
-        ColdOperation::DeferredOpenOut {
-            stream,
-            file_name: file_name.packed(),
-        }
-    )
-}
-
 pub(super) fn scan_marks_operation(
     cold: &mut ColdOperationSlot,
     processor: &mut CommandProcessor<'_>,
@@ -1366,362 +1221,6 @@ pub(super) fn scan_math_family_assignment(
 ///   accumulation point, but only if every dispatch path runs it.
 /// - §1045's `any_mode(ignore_spaces): begin <Get the next non-blank non-call
 ///   token>; goto reswitch; end`.
-#[allow(clippy::too_many_arguments)] // carries command-owned replay facts
-pub(super) fn dispatch_main_control_command(
-    processor: &mut CommandProcessor<'_>,
-    command: &mut ScannedCommand,
-    cold: &mut ColdOperationSlot,
-    mode: Mode,
-    boxes: &ReplayBoxes,
-    innermost_group: Option<GroupKind>,
-    job_is_all_over: bool,
-    display_eq_no: bool,
-    shown_mode: &mut Option<Mode>,
-    diagnostics: &mut Vec<PendingDiagnostic>,
-    alignment: Option<AlignmentIdentity>,
-    set_box_allowed: bool,
-) -> Result<(), ExecError> {
-    // TeX82 §1078 uses §404's non-blank, non-relax fetch after every leader
-    // payload. Constructed boxes close in a separate replay step, so the first
-    // token after the box has already reached this dispatcher. Finish §404
-    // here without exposing its filler to main control or command tracing.
-    if boxes.pending_leader.is_some()
-        && matches!(
-            command.current().meaning(),
-            ResolvedMeaning::Static(
-                Meaning::CharToken {
-                    cat: Catcode::Space,
-                    ..
-                } | Meaning::Relax
-            )
-        )
-    {
-        let mut destination = None;
-        if next_non_blank_non_relax_x_token_into(processor, &mut destination)
-            .map_err(command_error)?
-            != tex_command::DeliveryStatus::Command
-        {
-            return Err(ExecError::MissingToken {
-                context: "leader glue",
-            });
-        }
-        command.replace_current(
-            destination
-                .take()
-                .expect("command status initializes destination"),
-        );
-    }
-    let origin = command.current().origin();
-    dispatch_main_control_command_inner(
-        processor,
-        command,
-        cold,
-        mode,
-        boxes,
-        innermost_group,
-        job_is_all_over,
-        display_eq_no,
-        shown_mode,
-        diagnostics,
-        alignment,
-        set_box_allowed,
-    )
-    .map_err(|error| error.capture_command_origin(origin))
-}
-
-#[allow(clippy::too_many_arguments)] // carries command-owned replay facts
-pub(super) fn dispatch_main_control_command_inner(
-    processor: &mut CommandProcessor<'_>,
-    command: &mut ScannedCommand,
-    cold: &mut ColdOperationSlot,
-    mode: Mode,
-    boxes: &ReplayBoxes,
-    innermost_group: Option<GroupKind>,
-    job_is_all_over: bool,
-    display_eq_no: bool,
-    shown_mode: &mut Option<Mode>,
-    diagnostics: &mut Vec<PendingDiagnostic>,
-    alignment: Option<AlignmentIdentity>,
-    set_box_allowed: bool,
-) -> Result<(), ExecError> {
-    // TeX82 §1078 fetches the command following a completed leader payload
-    // inside `box_end`, before control returns to §1030's `big_switch` or
-    // §1211's prefix loop. Split replay finishes the box in one step and
-    // delivers that command in the next, so classify it at this same outer
-    // boundary. In particular, a non-glue `\global` is the command that
-    // `back_error` must restore; allowing it into the prefix loop first would
-    // consume and restore the following assignment instead.
-    if let Some((kind, payload)) = boxes.pending_leader.as_ref() {
-        let result = LeaderGlueResult::Payload {
-            kind: *kind,
-            payload: payload.clone(),
-        };
-        let scanned = scan_leader_glue_command(cold, processor, &mut command.0, mode, result);
-        if !scanned? {
-            return retain_cold_operation(command, cold, ColdOperation::LeadersNotFollowedByGlue);
-        }
-        return Ok(());
-    }
-    // §1030's `reswitch:` label sits *above* the big case, not at the fetch:
-    // a case that has already fetched its own replacement command dispatches
-    // that command in place. `goto reswitch` is therefore not `back_input`,
-    // and a case using it pushes no input level and delivers nothing twice.
-    // This loop is that label.
-    let mut suppress_left_boundary = false;
-    loop {
-        let mut prefixed = false;
-        let (mut global, mut flags) = (false, MeaningFlags::EMPTY);
-        loop {
-            if prefixed {
-                // §1211's `if cur_cmd<=max_non_prefixed_command then <Discard
-                // erroneous prefixes and return>`: §209's partition, not a
-                // hand-listed set of assignment families.
-                if !tex_command::exceeds_max_non_prefixed_command(static_meaning(
-                    command.current().meaning(),
-                )) {
-                    let printed = tex_command::PrintCommand::from_current(command.current());
-                    // §1212's `back_error`: the substantive command is retained
-                    // and re-delivered without the discarded prefixes.
-                    let site = processor.capture_diagnostic_site(Some(command.current()));
-                    processor
-                        .back_input(command.take_current())
-                        .map_err(command_error)?;
-                    // `back_error` is `back_input` *then* `error`, so §82 renders
-                    // the context with the backed-up level already on the stack.
-                    let etex = processor.profile().capabilities().supports_etex();
-                    let site = Some(processor.complete_diagnostic_site(site));
-                    diagnostics.push(PendingDiagnostic::PrefixOnNonPrefixedCommand(
-                        printed,
-                        processor.error_context(),
-                        etex,
-                        site,
-                    ));
-                    return retain_cold_operation(command, cold, ColdOperation::Continue);
-                }
-            }
-            match command.current().meaning() {
-                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                    UnexpandablePrimitive::Global,
-                )) => global = true,
-                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                    UnexpandablePrimitive::Long,
-                )) => flags = flags | MeaningFlags::LONG,
-                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                    UnexpandablePrimitive::Outer,
-                )) => flags = flags | MeaningFlags::OUTER,
-                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                    UnexpandablePrimitive::Protected,
-                )) => flags = flags | MeaningFlags::PROTECTED,
-                _ => break,
-            }
-            let mut destination = None;
-            let next = match next_non_blank_non_relax_x_token_into(processor, &mut destination) {
-                Ok(tex_command::DeliveryStatus::Command) => destination
-                    .take()
-                    .expect("command status initializes destination"),
-                Ok(tex_command::DeliveryStatus::End) => {
-                    return Err(ExecError::MissingPrefixedCommand);
-                }
-                Ok(_) => unreachable!("ordinary expanded delivery returns only commands"),
-                Err(error) => return Err(command_error(error)),
-            };
-            command.replace_current(next);
-            prefixed = true;
-        }
-        // §1213's `<Discard the prefixes \long and \outer if they are
-        // irrelevant>`. §1214 deliberately leaves `a` unadjusted, so the
-        // command still runs; only the report is owed. eTeX's `\protected`
-        // is prefix code 8, which §1213's `a mod 4<>0` excludes.
-        if flags.bits() & (MeaningFlags::LONG | MeaningFlags::OUTER).bits() != 0
-            && !matches!(
-                command.current().meaning(),
-                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                    UnexpandablePrimitive::Def
-                        | UnexpandablePrimitive::Edef
-                        | UnexpandablePrimitive::Gdef
-                        | UnexpandablePrimitive::Xdef
-                ))
-            )
-        {
-            let etex = processor.profile().capabilities().supports_etex();
-            let site = Some(processor.current_diagnostic_site(Some(command.current())));
-            diagnostics.push(PendingDiagnostic::IrrelevantLongOuterPrefix(
-                tex_command::PrintCommand::from_current(command.current()),
-                processor.error_context(),
-                etex,
-                site,
-            ));
-        }
-        // §406's helper is `repeat get_x_token until cur_cmd<>spacer` --
-        // exactly `next_non_space` -- and the command it leaves in `cur_cmd`
-        // is then dispatched by the case itself. Backing it up instead would
-        // push a backup level, emit a recovery record, and deliver that
-        // command a second time, none of which TeX82 does
-        // (`umber2-johp.196`).
-        if matches!(
-            command.current().meaning(),
-            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                UnexpandablePrimitive::IgnoreSpaces
-            ))
-        ) {
-            let next = if let Some(alignment) = alignment {
-                let mut destination = None;
-                loop {
-                    match processor
-                        .get_x_alignment_delivery_into(false, &mut destination)
-                        .map_err(command_error)?
-                    {
-                        tex_command::DeliveryStatus::End => {
-                            return retain_cold_operation(command, cold, ColdOperation::EndOfInput);
-                        }
-                        tex_command::DeliveryStatus::ReplayCompleted(episode) => {
-                            return retain_cold_operation(
-                                command,
-                                cold,
-                                ColdOperation::ReplayCompleted(episode),
-                            );
-                        }
-                        tex_command::DeliveryStatus::AlignmentEndTemplate => {
-                            let event = tex_command::AlignmentDeliveryEvent::EndTemplate(
-                                destination
-                                    .take()
-                                    .expect("alignment status initializes destination"),
-                            );
-                            return scan_alignment_delivery_event(
-                                cold, processor, alignment, event,
-                            );
-                        }
-                        tex_command::DeliveryStatus::AlignmentClosingBrace => {
-                            let event = tex_command::AlignmentDeliveryEvent::ClosingBrace(
-                                destination
-                                    .take()
-                                    .expect("alignment status initializes destination"),
-                            );
-                            return scan_alignment_delivery_event(
-                                cold, processor, alignment, event,
-                            );
-                        }
-                        tex_command::DeliveryStatus::Command
-                            if matches!(
-                                destination
-                                    .as_ref()
-                                    .expect("command status initializes destination")
-                                    .meaning(),
-                                ResolvedMeaning::Static(Meaning::CharToken {
-                                    cat: Catcode::Space,
-                                    ..
-                                })
-                            ) =>
-                        {
-                            destination = None
-                        }
-                        tex_command::DeliveryStatus::Command => {
-                            break destination
-                                .take()
-                                .expect("command status initializes destination");
-                        }
-                        tex_command::DeliveryStatus::PendingExpanded => {
-                            unreachable!("alignment delivery commits terminal observations");
-                        }
-                    }
-                }
-            } else {
-                let mut destination = None;
-                if next_non_blank_x_token_into(processor, &mut destination)
-                    .map_err(command_error)?
-                    != tex_command::DeliveryStatus::Command
-                {
-                    return retain_cold_operation(command, cold, ColdOperation::EndOfInput);
-                }
-                destination
-                    .take()
-                    .expect("command status initializes destination")
-            };
-            command.replace_current(next);
-            report_command_trace(processor, mode, command.current(), shown_mode);
-            continue;
-        }
-        if matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal)
-            && matches!(
-                command.current().meaning(),
-                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                    UnexpandablePrimitive::NoBoundary
-                ))
-            )
-        {
-            let mut destination = None;
-            if processor
-                .get_x_token_into(&mut destination)
-                .map_err(command_error)?
-                != tex_command::DeliveryStatus::Command
-            {
-                return retain_cold_operation(command, cold, ColdOperation::Continue);
-            }
-            let next = destination
-                .take()
-                .expect("command status initializes destination");
-            suppress_left_boundary = matches!(
-                next.meaning(),
-                ResolvedMeaning::Static(
-                    Meaning::CharToken {
-                        cat: Catcode::Letter | Catcode::Other,
-                        ..
-                    } | Meaning::CharGiven(_)
-                        | Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Char)
-                )
-            );
-            command.replace_current(next);
-            report_command_trace(processor, mode, command.current(), shown_mode);
-            continue;
-        }
-        // TeX82 §1214 resolves `\globaldefs` exactly once, before entering
-        // §1211's assignment case. Every scanner-time provisional
-        // definition, committed application, and mutation observation below
-        // therefore receives the same effective value rather than
-        // independently consulting live state at a later seam.
-        let global = effective_global(
-            processor.int_param(IntParam::GLOBAL_DEFS),
-            global
-                || matches!(
-                    command.current().meaning(),
-                    ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                        UnexpandablePrimitive::Gdef | UnexpandablePrimitive::Xdef
-                    ))
-                ),
-        );
-        let scanned_result = scan_command(
-            processor,
-            command,
-            cold,
-            global,
-            flags,
-            mode,
-            boxes,
-            innermost_group,
-            job_is_all_over,
-            display_eq_no,
-            set_box_allowed,
-            shown_mode,
-        );
-        scanned_result?;
-        if suppress_left_boundary
-            && let Some(
-                ColdOperation::Character {
-                    suppress_left_boundary,
-                    ..
-                }
-                | ColdOperation::CharacterCode {
-                    suppress_left_boundary,
-                    ..
-                },
-            ) = cold.as_mut()
-        {
-            *suppress_left_boundary = true;
-        }
-        return Ok(());
-    }
-}
-
 /// TeX82 §1030's `if tracing_commands>0 then show_cur_cmd_chr` at `reswitch`,
 /// reached after `big_switch` and after cases such as §1045 `ignore_spaces`
 /// fetch a replacement command. §1211's prefix loop does not return to that

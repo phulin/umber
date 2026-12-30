@@ -11,7 +11,7 @@ use tex_command::{
     CommandProfile, CommandState, FatalError, FontLoadRequest, FontResource,
     GeneratedFontKind, HyphenationDataKind, ImmediateExtension, MathDelimiterBoundary,
     MathDelimiterBoundaryKind, MathFieldBody, MathLimitKind, MathRequest, MathScriptKind,
-    MathStyleKind, MathTextFieldKind, PdfImageRequest, PdfImageResource, PdfReferenceObjectRequest,
+    MathStyleKind, MathTextFieldKind, PdfImageRequest, PdfImageResource,
     PreparedAlignmentCellTemplates, RegisteredSourceKind, ResourceFulfillment,
     ResourceInstallOutcome, ResourceNeed, ResourceProvider, RestrictedIntegerClass, ScannedAccent,
     ScannedAccentBase, ScannedBoxConstruction, ScannedBoxKind, ScannedBoxShift,
@@ -84,6 +84,7 @@ mod code_table;
 mod cold;
 mod delivery;
 mod discretionary;
+mod exec_pdf;
 mod executor_facts;
 mod resources;
 mod root_source;
@@ -4869,7 +4870,7 @@ impl MainControl {
             FetchedStep::NoBoundaryRight(role) => *role,
             _ => None,
         };
-        let output_start = OperationOutputStart {
+        let mut output_start = OperationOutputStart {
             outer_paragraph_was_active,
             source_role,
             artifact_count: stores.world().committed_artifacts().len(),
@@ -4879,14 +4880,59 @@ impl MainControl {
 
         let mut cold: ColdOperationSlot = None;
         match fetched {
-            FetchedStep::EndOfInput => cold = Some(ColdOperation::EndOfInput),
+            FetchedStep::EndOfInput => {
+                self.main_loop_active = false;
+                let step = if self.root_completion == RootCompletionPolicy::RequireTeXEnd {
+                    self.handle_root_end_of_input(stores)
+                } else {
+                    ReplayStep::EndOfInput
+                };
+                return self.finish_step_outcome(
+                    StepOutcome::step(step),
+                    output_start,
+                    stores,
+                    diagnostic_effects,
+                );
+            }
             FetchedStep::ReplayCompleted(episode) => {
-                cold = Some(ColdOperation::ReplayCompleted(episode));
+                self.main_loop_active = false;
+                self.completed_replay_episode = Some(episode);
+                return self.finish_step_outcome(
+                    StepOutcome::done(),
+                    output_start,
+                    stores,
+                    diagnostic_effects,
+                );
             }
             FetchedStep::NoBoundaryRight(_) => {
-                cold = Some(ColdOperation::NoBoundary {
-                    suppress_right: true,
-                });
+                self.main_loop_active = false;
+                crate::box_runtime::flush_pending_hchars_without_right_boundary(
+                    &mut self.modes,
+                    stores,
+                    diagnostic_effects,
+                    self.fuel.fuel_mut(),
+                )
+                .map_err(TypedOperationError::Application)?;
+                return self.finish_step_outcome(
+                    StepOutcome::done(),
+                    output_start,
+                    stores,
+                    diagnostic_effects,
+                );
+            }
+            FetchedStep::Command { command, cursor } => {
+                let display_eq_no = self.modes.current_list().display_eq_no().is_some();
+                return self.execute_command_step(
+                    command,
+                    cursor,
+                    None,
+                    true,
+                    display_eq_no,
+                    output_start,
+                    stores,
+                    diagnostic_effects,
+                    resource_provider,
+                );
             }
             FetchedStep::AlignmentOrDisplayTail => {
                 self.ensure_primitive_handles(stores);
@@ -4904,9 +4950,9 @@ impl MainControl {
                     .then(|| alignment_preamble(self.active_alignment.as_mut()))
                     .flatten();
                 let innermost_group = stores.innermost_group_kind();
-                let job_is_all_over = crate::page_output::job_is_all_over(stores);
                 let mut diagnostics = Vec::new();
-                let scanned = {
+                let cursor;
+                let fetched_command = {
                     let mut host_facts = ExecutorHostFacts {
                         modes: &self.modes,
                         pdf_ignore_depth: self.pdf_ignore_depth,
@@ -4942,21 +4988,7 @@ impl MainControl {
                                         })
                                     ) =>
                                 {
-                                    frame.replace_current(command);
-                                    dispatch_main_control_command(
-                                        &mut processor,
-                                        &mut frame,
-                                        &mut cold,
-                                        mode,
-                                        &self.boxes,
-                                        innermost_group,
-                                        job_is_all_over,
-                                        false,
-                                        &mut self.shown_mode,
-                                        &mut diagnostics,
-                                        None,
-                                        false,
-                                    )
+                                    Ok(Some((command, None, false)))
                                 }
                                 _ => processor.back_input(command).map_err(command_error).and_then(
                                     |()| {
@@ -4965,6 +4997,7 @@ impl MainControl {
                                             &mut cold,
                                             ColdOperation::DisplayAlignmentRecovery,
                                         )
+                                        .map(|()| None)
                                     },
                                 ),
                             },
@@ -4972,7 +5005,8 @@ impl MainControl {
                                 &mut frame,
                                 &mut cold,
                                 ColdOperation::EndOfInput,
-                            ),
+                            )
+                            .map(|()| None),
                             Err(error) => Err(error),
                         }
                     } else {
@@ -4982,14 +5016,14 @@ impl MainControl {
                             &self.boxes,
                             alignment_preamble.expect("alignment delivery owns active alignment"),
                             innermost_group,
-                            job_is_all_over,
                             self.main_loop_active,
                             &mut self.shown_mode,
-                            &mut diagnostics,
                             &mut frame,
                             &mut cold,
                         )
+                        .map(|opt| opt.map(|(command, alignment)| (command, alignment, true)))
                     };
+                    cursor = Some(processor.delivery_cursor());
                     diagnostics.extend(
                         processor
                             .take_semantic_diagnostics()
@@ -5000,73 +5034,562 @@ impl MainControl {
                 };
                 self.capture_first_reported_command_error_context(stores);
                 self.capture_first_causal_context(stores, &diagnostics);
-                if let Err(error) = scanned {
-                    return Err(TypedOperationError::Scan(error));
-                }
+                let fetched_command = fetched_command.map_err(TypedOperationError::Scan)?;
                 report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
                     .map_err(TypedOperationError::Scan)?;
-            }
-            FetchedStep::Command { command, cursor } => {
-                self.ensure_primitive_handles(stores);
-                let innermost_group = stores.innermost_group_kind();
-                let job_is_all_over = crate::page_output::job_is_all_over(stores);
-                let display_eq_no = self.modes.current_list().display_eq_no().is_some();
-                let mut diagnostics = Vec::new();
-                let scanned = {
-                    let mut host_facts = ExecutorHostFacts {
-                        modes: &self.modes,
-                        pdf_ignore_depth: self.pdf_ignore_depth,
-                        telemetry: &mut self.episode_telemetry,
-                    };
-                    let mut processor = open_processor_with_provider(
-                        &mut self.command,
-                        self.fuel.fuel_mut(),
-                        &mut self.capabilities,
-                        &mut host_facts,
-                        resource_provider.as_deref_mut(),
-                        &mut self.declined_resource_attempt,
-                        &mut self.operation_observations,
-                        diagnostic_effects,
+                if let Some((command, alignment, set_box_allowed)) = fetched_command {
+                    output_start.source_role = command.active_source_role();
+                    return self.execute_command_step(
+                        command,
+                        cursor,
+                        alignment,
+                        set_box_allowed,
+                        false,
+                        output_start,
                         stores,
+                        diagnostic_effects,
+                        resource_provider,
                     );
-                    processor.set_output_routine_active(self.boxes.output_routine_active);
-                    if let Some(cursor) = cursor {
-                        processor.resume_delivery_cursor(cursor);
-                    }
-                    processor.resume_current_command(&command);
-                    let mut frame = ScannedCommand::new(command);
-                    let result = dispatch_main_control_command(
-                        &mut processor,
-                        &mut frame,
-                        &mut cold,
-                        mode,
-                        &self.boxes,
-                        innermost_group,
-                        job_is_all_over,
-                        display_eq_no,
-                        &mut self.shown_mode,
-                        &mut diagnostics,
-                        None,
-                        true,
-                    );
-                    diagnostics.extend(
-                        processor
-                            .take_semantic_diagnostics()
-                            .into_iter()
-                            .map(PendingDiagnostic::Command),
-                    );
-                    result
-                };
-                self.capture_first_reported_command_error_context(stores);
-                self.capture_first_causal_context(stores, &diagnostics);
-                if let Err(error) = scanned {
-                    return Err(TypedOperationError::Scan(error));
                 }
-                report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
-                    .map_err(TypedOperationError::Scan)?;
             }
         }
 
+        self.finish_cold_slot(
+            &mut cold,
+            output_start,
+            stores,
+            diagnostic_effects,
+            resource_provider,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_command_step(
+        &mut self,
+        command: tex_command::CurrentCommand,
+        mut cursor: Option<tex_command::CommandDeliveryCursor>,
+        alignment: Option<AlignmentIdentity>,
+        set_box_allowed: bool,
+        display_eq_no: bool,
+        output_start: OperationOutputStart,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+    ) -> Result<ReplayStep, TypedOperationError> {
+        self.ensure_primitive_handles(stores);
+        let mode = self.modes.current_mode();
+        let (command, origin, global, flags, suppress_left_boundary) =
+            match self.prepare_substantive_command(
+                command,
+                &mut cursor,
+                mode,
+                alignment,
+                stores,
+                diagnostic_effects,
+                resource_provider,
+            )? {
+                PreparedCommand::Ready {
+                    command,
+                    origin,
+                    global,
+                    flags,
+                    suppress_left_boundary,
+                } => (command, origin, global, flags, suppress_left_boundary),
+                PreparedCommand::Done(outcome) => {
+                    return self.finish_step_outcome(
+                        outcome,
+                        output_start,
+                        stores,
+                        diagnostic_effects,
+                    );
+                }
+                PreparedCommand::Cold(mut cold) => {
+                    return self.finish_cold_slot(
+                        &mut cold,
+                        output_start,
+                        stores,
+                        diagnostic_effects,
+                        resource_provider,
+                    );
+                }
+            };
+
+        if Self::is_pdf_or_whatsit_command(command.meaning()) {
+            self.main_loop_active = false;
+            let outcome = self.execute_pdf_or_whatsit_command(
+                command,
+                &mut cursor,
+                origin,
+                mode,
+                stores,
+                diagnostic_effects,
+                resource_provider,
+            )?;
+            return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
+        }
+
+        let innermost_group = stores.innermost_group_kind();
+        let job_is_all_over = crate::page_output::job_is_all_over(stores);
+        let mut cold: ColdOperationSlot = None;
+        let mut diagnostics = Vec::new();
+        let scanned = {
+            let mut host_facts = ExecutorHostFacts {
+                modes: &self.modes,
+                pdf_ignore_depth: self.pdf_ignore_depth,
+                telemetry: &mut self.episode_telemetry,
+            };
+            let mut processor = open_processor_with_provider(
+                &mut self.command,
+                self.fuel.fuel_mut(),
+                &mut self.capabilities,
+                &mut host_facts,
+                resource_provider.as_deref_mut(),
+                &mut self.declined_resource_attempt,
+                &mut self.operation_observations,
+                diagnostic_effects,
+                stores,
+            );
+            processor.set_output_routine_active(self.boxes.output_routine_active);
+            if let Some(delivery_cursor) = cursor {
+                processor.resume_delivery_cursor(delivery_cursor);
+            }
+            processor.resume_current_command(&command);
+            let mut frame = ScannedCommand::new(command);
+            let result = scan_command(
+                &mut processor,
+                &mut frame,
+                &mut cold,
+                global,
+                flags,
+                mode,
+                &self.boxes,
+                innermost_group,
+                job_is_all_over,
+                display_eq_no,
+                set_box_allowed,
+                &mut self.shown_mode,
+            )
+            .map_err(|error| error.capture_command_origin(origin));
+            if result.is_ok()
+                && suppress_left_boundary
+                && let Some(
+                    ColdOperation::Character {
+                        suppress_left_boundary,
+                        ..
+                    }
+                    | ColdOperation::CharacterCode {
+                        suppress_left_boundary,
+                        ..
+                    },
+                ) = cold.as_mut()
+            {
+                *suppress_left_boundary = true;
+            }
+            diagnostics.extend(
+                processor
+                    .take_semantic_diagnostics()
+                    .into_iter()
+                    .map(PendingDiagnostic::Command),
+            );
+            result
+        };
+        self.capture_first_reported_command_error_context(stores);
+        self.capture_first_causal_context(stores, &diagnostics);
+        scanned.map_err(TypedOperationError::Scan)?;
+        report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
+            .map_err(TypedOperationError::Scan)?;
+        self.finish_cold_slot(
+            &mut cold,
+            output_start,
+            stores,
+            diagnostic_effects,
+            resource_provider,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_substantive_command(
+        &mut self,
+        command: tex_command::CurrentCommand,
+        cursor: &mut Option<tex_command::CommandDeliveryCursor>,
+        mode: Mode,
+        alignment: Option<AlignmentIdentity>,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+    ) -> Result<PreparedCommand, TypedOperationError> {
+        let needs_reswitch = self.boxes.pending_leader.is_some()
+            || matches!(
+                command.meaning(),
+                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                    UnexpandablePrimitive::Global
+                        | UnexpandablePrimitive::Long
+                        | UnexpandablePrimitive::Outer
+                        | UnexpandablePrimitive::Protected
+                        | UnexpandablePrimitive::IgnoreSpaces
+                        | UnexpandablePrimitive::NoBoundary
+                ))
+            );
+        if !needs_reswitch {
+            let origin = command.origin();
+            let global = effective_global(
+                stores.int_param(IntParam::GLOBAL_DEFS),
+                matches!(
+                    command.meaning(),
+                    ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                        UnexpandablePrimitive::Gdef | UnexpandablePrimitive::Xdef
+                    ))
+                ),
+            );
+            return Ok(PreparedCommand::Ready {
+                command,
+                origin,
+                global,
+                flags: MeaningFlags::EMPTY,
+                suppress_left_boundary: false,
+            });
+        }
+
+        let mut diagnostics = Vec::new();
+        let outcome = {
+            let mut host_facts = ExecutorHostFacts {
+                modes: &self.modes,
+                pdf_ignore_depth: self.pdf_ignore_depth,
+                telemetry: &mut self.episode_telemetry,
+            };
+            let mut processor = open_processor_with_provider(
+                &mut self.command,
+                self.fuel.fuel_mut(),
+                &mut self.capabilities,
+                &mut host_facts,
+                resource_provider.as_deref_mut(),
+                &mut self.declined_resource_attempt,
+                &mut self.operation_observations,
+                diagnostic_effects,
+                stores,
+            );
+            processor.set_output_routine_active(self.boxes.output_routine_active);
+            if let Some(delivery_cursor) = *cursor {
+                processor.resume_delivery_cursor(delivery_cursor);
+            }
+            processor.resume_current_command(&command);
+            let mut slot = Some(command);
+            let prepared = (|| -> Result<PreparedCommand, ExecError> {
+                if self.boxes.pending_leader.is_some()
+                    && matches!(
+                        slot.as_ref().expect("slot holds command").meaning(),
+                        ResolvedMeaning::Static(
+                            Meaning::CharToken {
+                                cat: Catcode::Space,
+                                ..
+                            } | Meaning::Relax
+                        )
+                    )
+                {
+                    let mut destination = None;
+                    if next_non_blank_non_relax_x_token_into(&mut processor, &mut destination)
+                        .map_err(command_error)?
+                        != tex_command::DeliveryStatus::Command
+                    {
+                        return Err(ExecError::MissingToken {
+                            context: "leader glue",
+                        });
+                    }
+                    slot = destination;
+                }
+                let origin = slot.as_ref().expect("slot holds command").origin();
+                let res = (|| -> Result<PreparedCommand, ExecError> {
+                    if let Some((kind, payload)) = self.boxes.pending_leader.as_ref() {
+                        let result = LeaderGlueResult::Payload {
+                            kind: *kind,
+                            payload: payload.clone(),
+                        };
+                        let mut cold: ColdOperationSlot = None;
+                        let scanned = scan_leader_glue_command(
+                            &mut cold,
+                            &mut processor,
+                            &mut slot,
+                            mode,
+                            result,
+                        )?;
+                        if !scanned {
+                            cold = Some(ColdOperation::LeadersNotFollowedByGlue);
+                        }
+                        return Ok(PreparedCommand::Cold(cold));
+                    }
+
+                    let mut suppress_left_boundary = false;
+                    loop {
+                        let mut prefixed = false;
+                        let (mut global, mut flags) = (false, MeaningFlags::EMPTY);
+                        loop {
+                            let current = slot.as_ref().expect("slot holds command");
+                            if prefixed
+                                && !tex_command::exceeds_max_non_prefixed_command(static_meaning(
+                                    current.meaning(),
+                                ))
+                            {
+                                let printed = tex_command::PrintCommand::from_current(current);
+                                let site = processor.capture_diagnostic_site(Some(current));
+                                processor
+                                    .back_input(slot.take().expect("slot holds command"))
+                                    .map_err(command_error)?;
+                                let etex = processor.profile().capabilities().supports_etex();
+                                let site = Some(processor.complete_diagnostic_site(site));
+                                diagnostics.push(PendingDiagnostic::PrefixOnNonPrefixedCommand(
+                                    printed,
+                                    processor.error_context(),
+                                    etex,
+                                    site,
+                                ));
+                                return Ok(PreparedCommand::Done(StepOutcome::done()));
+                            }
+                            match current.meaning() {
+                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                    UnexpandablePrimitive::Global,
+                                )) => global = true,
+                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                    UnexpandablePrimitive::Long,
+                                )) => flags = flags | MeaningFlags::LONG,
+                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                    UnexpandablePrimitive::Outer,
+                                )) => flags = flags | MeaningFlags::OUTER,
+                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                    UnexpandablePrimitive::Protected,
+                                )) => flags = flags | MeaningFlags::PROTECTED,
+                                _ => break,
+                            }
+                            let mut destination = None;
+                            let next = match next_non_blank_non_relax_x_token_into(
+                                &mut processor,
+                                &mut destination,
+                            ) {
+                                Ok(tex_command::DeliveryStatus::Command) => destination
+                                    .take()
+                                    .expect("command status initializes destination"),
+                                Ok(tex_command::DeliveryStatus::End) => {
+                                    return Err(ExecError::MissingPrefixedCommand);
+                                }
+                                Ok(_) => {
+                                    unreachable!("ordinary expanded delivery returns only commands")
+                                }
+                                Err(error) => return Err(command_error(error)),
+                            };
+                            slot = Some(next);
+                            prefixed = true;
+                        }
+
+                        let current = slot.as_ref().expect("slot holds command");
+                        if flags.bits() & (MeaningFlags::LONG | MeaningFlags::OUTER).bits() != 0
+                            && !matches!(
+                                current.meaning(),
+                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                    UnexpandablePrimitive::Def
+                                        | UnexpandablePrimitive::Edef
+                                        | UnexpandablePrimitive::Gdef
+                                        | UnexpandablePrimitive::Xdef
+                                ))
+                            )
+                        {
+                            let etex = processor.profile().capabilities().supports_etex();
+                            let site = Some(processor.current_diagnostic_site(Some(current)));
+                            diagnostics.push(PendingDiagnostic::IrrelevantLongOuterPrefix(
+                                tex_command::PrintCommand::from_current(current),
+                                processor.error_context(),
+                                etex,
+                                site,
+                            ));
+                        }
+
+                        if matches!(
+                            current.meaning(),
+                            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                UnexpandablePrimitive::IgnoreSpaces
+                            ))
+                        ) {
+                            let next = if let Some(alignment) = alignment {
+                                let mut destination = None;
+                                loop {
+                                    match processor
+                                        .get_x_alignment_delivery_into(false, &mut destination)
+                                        .map_err(command_error)?
+                                    {
+                                        tex_command::DeliveryStatus::End => {
+                                            return Ok(PreparedCommand::Cold(Some(
+                                                ColdOperation::EndOfInput,
+                                            )));
+                                        }
+                                        tex_command::DeliveryStatus::ReplayCompleted(episode) => {
+                                            return Ok(PreparedCommand::Cold(Some(
+                                                ColdOperation::ReplayCompleted(episode),
+                                            )));
+                                        }
+                                        tex_command::DeliveryStatus::AlignmentEndTemplate => {
+                                            let event =
+                                                tex_command::AlignmentDeliveryEvent::EndTemplate(
+                                                    destination
+                                                        .take()
+                                                        .expect("alignment status sets slot"),
+                                                );
+                                            let mut cold = None;
+                                            scan_alignment_delivery_event(
+                                                &mut cold,
+                                                &mut processor,
+                                                alignment,
+                                                event,
+                                            )?;
+                                            return Ok(PreparedCommand::Cold(cold));
+                                        }
+                                        tex_command::DeliveryStatus::AlignmentClosingBrace => {
+                                            let event =
+                                                tex_command::AlignmentDeliveryEvent::ClosingBrace(
+                                                    destination
+                                                        .take()
+                                                        .expect("alignment status sets slot"),
+                                                );
+                                            let mut cold = None;
+                                            scan_alignment_delivery_event(
+                                                &mut cold,
+                                                &mut processor,
+                                                alignment,
+                                                event,
+                                            )?;
+                                            return Ok(PreparedCommand::Cold(cold));
+                                        }
+                                        tex_command::DeliveryStatus::Command
+                                            if matches!(
+                                                destination
+                                                    .as_ref()
+                                                    .expect("command status sets slot")
+                                                    .meaning(),
+                                                ResolvedMeaning::Static(Meaning::CharToken {
+                                                    cat: Catcode::Space,
+                                                    ..
+                                                })
+                                            ) =>
+                                        {
+                                            destination = None;
+                                        }
+                                        tex_command::DeliveryStatus::Command => {
+                                            break destination
+                                                .take()
+                                                .expect("command status sets slot");
+                                        }
+                                        tex_command::DeliveryStatus::PendingExpanded => {
+                                            unreachable!(
+                                                "alignment delivery commits terminal observations"
+                                            );
+                                        }
+                                    }
+                                }
+                            } else {
+                                let mut destination = None;
+                                if next_non_blank_x_token_into(&mut processor, &mut destination)
+                                    .map_err(command_error)?
+                                    != tex_command::DeliveryStatus::Command
+                                {
+                                    return Ok(PreparedCommand::Cold(Some(
+                                        ColdOperation::EndOfInput,
+                                    )));
+                                }
+                                destination.take().expect("command status sets slot")
+                            };
+                            slot = Some(next);
+                            report_command_trace(
+                                &mut processor,
+                                mode,
+                                slot.as_ref().expect("slot holds command"),
+                                &mut self.shown_mode,
+                            );
+                            continue;
+                        }
+
+                        if matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal)
+                            && matches!(
+                                current.meaning(),
+                                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                    UnexpandablePrimitive::NoBoundary
+                                ))
+                            )
+                        {
+                            let mut destination = None;
+                            if processor
+                                .get_x_token_into(&mut destination)
+                                .map_err(command_error)?
+                                != tex_command::DeliveryStatus::Command
+                            {
+                                return Ok(PreparedCommand::Done(StepOutcome::done()));
+                            }
+                            let next = destination.take().expect("command status sets slot");
+                            suppress_left_boundary = matches!(
+                                next.meaning(),
+                                ResolvedMeaning::Static(
+                                    Meaning::CharToken {
+                                        cat: Catcode::Letter | Catcode::Other,
+                                        ..
+                                    } | Meaning::CharGiven(_)
+                                        | Meaning::UnexpandablePrimitive(
+                                            UnexpandablePrimitive::Char
+                                        )
+                                )
+                            );
+                            slot = Some(next);
+                            report_command_trace(
+                                &mut processor,
+                                mode,
+                                slot.as_ref().expect("slot holds command"),
+                                &mut self.shown_mode,
+                            );
+                            continue;
+                        }
+
+                        let command = slot.take().expect("slot holds command");
+                        let global = effective_global(
+                            processor.int_param(IntParam::GLOBAL_DEFS),
+                            global
+                                || matches!(
+                                    command.meaning(),
+                                    ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                                        UnexpandablePrimitive::Gdef | UnexpandablePrimitive::Xdef
+                                    ))
+                                ),
+                        );
+                        return Ok(PreparedCommand::Ready {
+                            command,
+                            origin,
+                            global,
+                            flags,
+                            suppress_left_boundary,
+                        });
+                    }
+                })();
+                res.map_err(|error| error.capture_command_origin(origin))
+            })();
+            *cursor = Some(processor.delivery_cursor());
+            diagnostics.extend(
+                processor
+                    .take_semantic_diagnostics()
+                    .into_iter()
+                    .map(PendingDiagnostic::Command),
+            );
+            prepared
+        };
+        self.capture_first_reported_command_error_context(stores);
+        self.capture_first_causal_context(stores, &diagnostics);
+        let prepared = outcome.map_err(TypedOperationError::Scan)?;
+        report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
+            .map_err(TypedOperationError::Scan)?;
+        Ok(prepared)
+    }
+
+    fn finish_cold_slot(
+        &mut self,
+        cold: &mut ColdOperationSlot,
+        output_start: OperationOutputStart,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+    ) -> Result<ReplayStep, TypedOperationError> {
         let operation = cold
             .as_mut()
             .expect("scanned step owns its operation leaf");
@@ -5080,11 +5603,6 @@ impl MainControl {
         if let ColdOperation::InputStream { request, resource } = operation {
             *resource = self
                 .resolve_input_stream_resource(request, stores, resource_provider)
-                .map_err(TypedOperationError::Resource)?;
-        }
-        if let ColdOperation::PdfXImage { request, resource } = operation {
-            *resource = self
-                .resolve_pdf_image_resource(request, stores, resource_provider)
                 .map_err(TypedOperationError::Resource)?;
         }
         let alignment_preamble = match &*operation {
@@ -5263,8 +5781,6 @@ impl MainControl {
                 | ColdOperation::TokParam { .. }
                 | ColdOperation::GlueParam { .. }
                 | ColdOperation::CodeTable { .. }
-                | ColdOperation::PdfFontCode { .. }
-                | ColdOperation::PdfNoLigatures { .. }
                 | ColdOperation::FontDimen { .. }
                 | ColdOperation::FontInteger { .. }
                 | ColdOperation::FontDefinition { .. }
@@ -6202,6 +6718,18 @@ impl PendingPageOutputFacts {
     fn is_pending(self) -> bool {
         self.fire_up.is_some() || self.resume_after_output
     }
+}
+
+enum PreparedCommand {
+    Ready {
+        command: tex_command::CurrentCommand,
+        origin: OriginId,
+        global: bool,
+        flags: MeaningFlags,
+        suppress_left_boundary: bool,
+    },
+    Done(StepOutcome),
+    Cold(ColdOperationSlot),
 }
 
 /// The complete copy-small settlement of one admitted semantic apply.

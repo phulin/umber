@@ -569,6 +569,58 @@ impl MainControl {
     }
 }
 
+/// Direct execution outcome for one main-control step before settlement.
+pub(super) struct StepOutcome {
+    pub(super) step: ReplayStep,
+    pub(super) main_loop_active: Option<bool>,
+    pub(super) fires_afterassignment: bool,
+    pub(super) emit_termination_effect: bool,
+    pub(super) extra_observations: Vec<CommandObservation>,
+}
+
+impl StepOutcome {
+    pub(super) const fn done() -> Self {
+        Self {
+            step: ReplayStep::Continue,
+            main_loop_active: Some(false),
+            fires_afterassignment: false,
+            emit_termination_effect: false,
+            extra_observations: Vec::new(),
+        }
+    }
+
+    pub(super) const fn assignment() -> Self {
+        Self {
+            step: ReplayStep::Continue,
+            main_loop_active: Some(false),
+            fires_afterassignment: true,
+            emit_termination_effect: false,
+            extra_observations: Vec::new(),
+        }
+    }
+
+    pub(super) const fn step(step: ReplayStep) -> Self {
+        Self {
+            step,
+            main_loop_active: Some(false),
+            fires_afterassignment: false,
+            emit_termination_effect: false,
+            extra_observations: Vec::new(),
+        }
+    }
+
+    #[allow(dead_code)] // used by direct alignment template entry in Wave 24e
+    pub(super) const fn preserve_parking() -> Self {
+        Self {
+            step: ReplayStep::Continue,
+            main_loop_active: None,
+            fires_afterassignment: false,
+            emit_termination_effect: false,
+            extra_observations: Vec::new(),
+        }
+    }
+}
+
 /// Unified post-apply settlement parameters shared by all main-control
 /// execution paths.
 pub(super) struct StepSettlement {
@@ -608,8 +660,8 @@ impl MainControl {
 
     /// Runs a single synchronous command-processor scan closure, updating the
     /// delivery cursor, draining and reporting semantic diagnostics, and
-    /// tagging failures as preparation errors.
-    #[allow(dead_code)] // consumed by Wave 24c–24e direct command handlers
+    /// tagging failures as scan errors.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_command_scan<R>(
         &mut self,
         stores: &mut Universe,
@@ -617,6 +669,7 @@ impl MainControl {
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
         cursor: &mut Option<tex_command::CommandDeliveryCursor>,
         resume_command: Option<&tex_command::CurrentCommand>,
+        origin: Option<OriginId>,
         f: impl FnOnce(&mut CommandProcessor<'_>) -> Result<R, ExecError>,
     ) -> Result<R, TypedOperationError> {
         self.ensure_primitive_handles(stores);
@@ -645,7 +698,10 @@ impl MainControl {
             if let Some(command) = resume_command {
                 processor.resume_current_command(command);
             }
-            let result = f(&mut processor);
+            let result = f(&mut processor).map_err(|error| match origin {
+                Some(origin) => error.capture_command_origin(origin),
+                None => error,
+            });
             *cursor = Some(processor.delivery_cursor());
             diagnostics.extend(
                 processor
@@ -663,6 +719,96 @@ impl MainControl {
         report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
             .map_err(TypedOperationError::Scan)?;
         Ok(outcome.expect("checked Ok above"))
+    }
+
+    /// Variant of [`Self::run_command_scan`] that resumes `command` and moves
+    /// it into the scan closure (for commands that may call `back_input`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_command_scan_consuming<R>(
+        &mut self,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+        cursor: &mut Option<tex_command::CommandDeliveryCursor>,
+        command: tex_command::CurrentCommand,
+        origin: Option<OriginId>,
+        f: impl FnOnce(&mut CommandProcessor<'_>, tex_command::CurrentCommand) -> Result<R, ExecError>,
+    ) -> Result<R, TypedOperationError> {
+        self.ensure_primitive_handles(stores);
+        let mut diagnostics = Vec::new();
+        let outcome = {
+            let mut host_facts = ExecutorHostFacts {
+                modes: &self.modes,
+                pdf_ignore_depth: self.pdf_ignore_depth,
+                telemetry: &mut self.episode_telemetry,
+            };
+            let mut processor = open_processor_with_provider(
+                &mut self.command,
+                self.fuel.fuel_mut(),
+                &mut self.capabilities,
+                &mut host_facts,
+                resource_provider.as_deref_mut(),
+                &mut self.declined_resource_attempt,
+                &mut self.operation_observations,
+                diagnostic_effects,
+                stores,
+            );
+            processor.set_output_routine_active(self.boxes.output_routine_active);
+            if let Some(delivery_cursor) = *cursor {
+                processor.resume_delivery_cursor(delivery_cursor);
+            }
+            processor.resume_current_command(&command);
+            let result = f(&mut processor, command).map_err(|error| match origin {
+                Some(origin) => error.capture_command_origin(origin),
+                None => error,
+            });
+            *cursor = Some(processor.delivery_cursor());
+            diagnostics.extend(
+                processor
+                    .take_semantic_diagnostics()
+                    .into_iter()
+                    .map(PendingDiagnostic::Command),
+            );
+            result
+        };
+        self.capture_first_reported_command_error_context(stores);
+        self.capture_first_causal_context(stores, &diagnostics);
+        if let Err(error) = outcome {
+            return Err(TypedOperationError::Scan(error));
+        }
+        report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
+            .map_err(TypedOperationError::Scan)?;
+        Ok(outcome.expect("checked Ok above"))
+    }
+
+    /// Settles one direct [`StepOutcome`] through the unified post-apply seam.
+    pub(super) fn finish_step_outcome(
+        &mut self,
+        outcome: StepOutcome,
+        output_start: OperationOutputStart,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) -> Result<ReplayStep, TypedOperationError> {
+        self.publish_named_token_list_pushes(stores, diagnostic_effects);
+        let pending_page_output = PendingPageOutputFacts::capture(stores);
+        let step = self
+            .finish_applied_step(
+                Ok(outcome.step),
+                output_start,
+                StepSettlement {
+                    main_loop_active: outcome.main_loop_active,
+                    pending_page_output,
+                    fires_afterassignment: outcome.fires_afterassignment,
+                    emit_termination_effect: outcome.emit_termination_effect,
+                    extra_observations: outcome.extra_observations,
+                },
+                stores,
+                diagnostic_effects,
+            )
+            .map_err(TypedOperationError::Application)?;
+        self.apply_error_stop_transition(stores, diagnostic_effects)
+            .map_err(TypedOperationError::Application)?;
+        Ok(step)
     }
 
     /// Unified post-apply settlement tail for all main-control steps.
