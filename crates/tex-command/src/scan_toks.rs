@@ -1020,8 +1020,6 @@ impl CommandProcessor<'_, '_> {
             &mut match_marker,
             &mut partial,
         );
-        drop(parameter_text);
-        drop(replacement_text);
 
         let Some(crate::CommandSemanticDiagnostic::Recoverable {
             runaway: Some(runaway),

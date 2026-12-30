@@ -6,6 +6,7 @@
 //! child match. Retirement truncates the shared word buffer back to the
 //! frame's reclaim mark once no pending child sits above it.
 
+#[cfg(any(test, feature = "profiling"))]
 use core::cell::Cell;
 use core::num::NonZeroU64;
 
@@ -390,18 +391,17 @@ impl ExecutionScratch {
         Ok(brace_depth)
     }
 
-    pub(crate) fn append_plain_argument_cell_span(
+    pub(crate) fn append_plain_argument_span(
         &mut self,
         writer: &mut MacroArgumentWriter,
-        words: &[Cell<TokenWord>],
+        words: &[TokenWord],
         origin: OriginId,
     ) -> Result<(), ScratchError> {
         if writer.holdback_len != 0 {
             return Err(ScratchError::InvalidCoordinate);
         }
         self.reserve_words(words.len())?;
-        for word in words {
-            let token_word = word.get();
+        for &token_word in words {
             self.words
                 .push(TracedTokenWord::from_parts(token_word, origin));
             writer.cursor.settle_argument_word(token_word, false);
@@ -1004,7 +1004,7 @@ pub(crate) trait PlainRunSink {
     fn append_body_span(
         &mut self,
         scratch: &mut ExecutionScratch,
-        words: &[Cell<TokenWord>],
+        words: &[TokenWord],
     ) -> Result<(), ScratchError>;
 
     fn append_argument_span(
@@ -1022,9 +1022,9 @@ impl PlainRunSink for MacroArgumentWriter {
     fn append_body_span(
         &mut self,
         scratch: &mut ExecutionScratch,
-        words: &[Cell<TokenWord>],
+        words: &[TokenWord],
     ) -> Result<(), ScratchError> {
-        scratch.append_plain_argument_cell_span(self, words, OriginId::UNKNOWN)
+        scratch.append_plain_argument_span(self, words, OriginId::UNKNOWN)
     }
 
     fn append_argument_span(
@@ -1064,11 +1064,11 @@ impl PlainRunSink for DefinitionReplacementSink<'_> {
     fn append_body_span(
         &mut self,
         _: &mut ExecutionScratch,
-        words: &[Cell<TokenWord>],
+        words: &[TokenWord],
     ) -> Result<(), ScratchError> {
         words
             .iter()
-            .try_for_each(|word| self.push(word.get()))
+            .try_for_each(|&word| self.push(word))
             .map_err(|_| ScratchError::InvalidCoordinate)
     }
 
@@ -1110,9 +1110,9 @@ impl PlainRunSink for CsnameNameSink<'_> {
     fn append_body_span(
         &mut self,
         _: &mut ExecutionScratch,
-        words: &[Cell<TokenWord>],
+        words: &[TokenWord],
     ) -> Result<(), ScratchError> {
-        words.iter().try_for_each(|word| self.push(word.get()))
+        words.iter().try_for_each(|&word| self.push(word))
     }
 
     fn append_argument_span(

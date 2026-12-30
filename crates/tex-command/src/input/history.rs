@@ -835,12 +835,12 @@ impl crate::CommandState {
                     let count = span
                         .iter()
                         .take(bound)
-                        .take_while(|word| admission.admits(word.get()))
+                        .take_while(|&&word| admission.admits(word))
                         .count();
                     parameter_next = count < bound
                         && span
                             .get(count)
-                            .is_some_and(|word| word.get().out_parameter_slot().is_some());
+                            .is_some_and(|word| word.out_parameter_slot().is_some());
                     if count != 0
                         && let Err(error) = writer.append_body_span(scratch, &span[..count])
                     {

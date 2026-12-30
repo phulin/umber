@@ -3,7 +3,7 @@
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 
-use crate::definition_arena::{DefinitionArena, DefinitionArenaCursor, DefinitionCheckpointLease};
+use crate::definition_arena::DefinitionArena;
 use crate::durable_arena::{GlueArena, ProvenanceArena, TokenListArena};
 use crate::memory_accounting::MemoryAccounting;
 
@@ -26,7 +26,7 @@ pub(crate) struct Generation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct GenerationCursor {
-    definitions: DefinitionArenaCursor,
+    definitions: u32,
     token_lists: u32,
     glue: usize,
     provenance: usize,
@@ -38,13 +38,11 @@ pub struct GenerationOwner {
     generation: Rc<RefCell<Generation>>,
 }
 
-/// Coarse generation owner plus the local definition regions reachable from
-/// one state checkpoint.
+/// Coarse generation owner retained by one state checkpoint.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct CheckpointGenerationOwner {
     generation: GenerationOwner,
-    _definitions: DefinitionCheckpointLease,
 }
 
 impl CheckpointGenerationOwner {
@@ -104,10 +102,8 @@ impl GenerationOwner {
     }
 
     pub(crate) fn checkpoint_owner(&self) -> CheckpointGenerationOwner {
-        let definitions = self.generation().definitions().checkpoint_lease();
         CheckpointGenerationOwner {
             generation: self.clone(),
-            _definitions: definitions,
         }
     }
 

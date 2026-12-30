@@ -56,32 +56,14 @@ All production mutation of live TeX state should pass through `Universe` or simi
 - `src/diagnostic/tests.rs`: Destination-selection, admitted forced-online
   routing without eqtb assignment, `print_nl` line-break, and scalar-formatting
   tests for the diagnostic channel.
-- `src/definition_arena.rs`: 8-byte compact generation-branded definition keys and
-  borrowed views over one immutable format region, one append-only
-  revision-global region, and nested local-group regions. Ordinary
-  definitions scan transactionally into their final region and seal a header
-  without a publication copy or per-definition allocation. Group exit restores
-  meanings before directly popping its one local region; a parent region is
-  reactivated through the child's exact parent key without an active-prefix
-  stack, continuation segment, or history traversal. One current-region
-  checkpoint lease is represented by that one scalar region pin and
-  transitively pins the structural parent chain. Active macro
-  input rows may hold coarse local-region leases whose
-  final release directly reclaims that exact retired payload. Structural
-  parent-pin release drains iteratively, so a maximally deep retired ancestry
-  cannot recurse on the Rust stack. Stable 64-slot
-  chunks supply direct reusable group slots without a per-group shell
-  allocation; address incarnations reject stale keys after exact reuse.
-  Exceptional local-to-global
-  `let` promotion copies one span once and caches the mapped global key in its
-  source region, so no global promotion sweep exists. Validated format rows
-  write their two wire slices directly into the pre-reserved immutable format
-  region; detached builders remain only for memo/import batches. Each semantic region owns an
-  eight-word inline common prefix and one flat append-only directory of stable
-  4,096-word overflow chunks. Tiny group-local definitions therefore retire
-  with their existing region slot without acquiring a mostly empty heap block.
-  Resident body admission validates its initial storage segment once and mints
-  the sole absolute replacement cursor.
+- `src/definition_arena.rs`: 8-byte opaque `DefinitionRef` keys over an
+  append-only `Vec<Rc<StoredDefinition>>` arena. Each `StoredDefinition` holds
+  one immutable `Box<[TokenWord]>`, parameter length, origin, parameter
+  pattern, and `MemoryAccounting` handle whose `Drop` releases accounted
+  words. `ResidentMacroBody` retains an `Rc<StoredDefinition>` plus a scalar
+  offset (24 bytes) for direct contiguous slice reads without chunk-boundary
+  machinery. `DefinitionBuildWriter` accumulates words in a plain `Vec` and
+  seals into a single `StoredDefinition` on commit.
 - `src/durable_arena.rs`: Private generation-branded non-atomic shared stored
   token-list owners, reusable publication builders, retained immutable rows
   addressed by compact node token coordinates, allocation-free owning

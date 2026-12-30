@@ -650,7 +650,6 @@ impl CommandProcessor<'_, '_> {
             false,
             &mut text,
         );
-        drop(definition);
         self.print_macro_trace(text, true);
     }
 
