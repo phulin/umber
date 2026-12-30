@@ -167,7 +167,7 @@ impl FontStoreMark {
     fn checkpoint_metadata_bytes(self) -> usize {
         std::mem::size_of::<Self>()
             .saturating_add(
-                (self.len as usize).saturating_mul(std::mem::size_of::<FontPayloadId>()),
+                (self.len as usize).saturating_mul(std::mem::size_of::<Arc<LoadedFont>>()),
             )
             .saturating_add(
                 (self.identifier_writes_len as usize)
@@ -201,107 +201,6 @@ struct FontHashFragmentKey {
     construction: FontConstruction,
 }
 
-const FONT_PAYLOAD_CHUNK_CAPACITY: usize = 32;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct FontPayloadId {
-    chunk: u32,
-    offset: u32,
-}
-
-/// Coarse physical-generation owner for immutable validated font contexts.
-///
-/// Chunks never grow after reaching their fixed capacity, so every published
-/// `LoadedFont` keeps one address until the whole physical generation retires.
-/// Fork-only test/profiling paths share chunks as coarse owners; appending to a
-/// shared final chunk starts a new chunk instead of copying font payloads.
-#[derive(Clone, Debug, Default)]
-struct FontPayloadArena {
-    chunks: Vec<Arc<Vec<LoadedFont>>>,
-    len: usize,
-}
-
-impl FontPayloadArena {
-    /// Adopts a decoded immutable prefix as one sealed coarse allocation.
-    /// Format restoration already builds the destination `Vec<LoadedFont>`;
-    /// retaining it whole avoids moving every wide record into append chunks.
-    fn from_frozen(fonts: Vec<LoadedFont>) -> (Self, Vec<FontPayloadId>) {
-        let len = fonts.len();
-        let ids = (0..len)
-            .map(|offset| FontPayloadId {
-                chunk: 0,
-                offset: u32::try_from(offset).expect("frozen font offset fits u32"),
-            })
-            .collect();
-        (
-            Self {
-                chunks: vec![Arc::new(fonts)],
-                len,
-            },
-            ids,
-        )
-    }
-
-    fn push(&mut self, font: LoadedFont) -> FontPayloadId {
-        let append_to_last = self.chunks.last().is_some_and(|chunk| {
-            chunk.len() < FONT_PAYLOAD_CHUNK_CAPACITY && Arc::strong_count(chunk) == 1
-        });
-        if !append_to_last {
-            self.chunks
-                .push(Arc::new(Vec::with_capacity(FONT_PAYLOAD_CHUNK_CAPACITY)));
-        }
-        let chunk_index = self.chunks.len() - 1;
-        let chunk = Arc::get_mut(&mut self.chunks[chunk_index])
-            .expect("appendable font payload chunk has one coarse owner");
-        let offset = chunk.len();
-        chunk.push(font);
-        self.len += 1;
-        FontPayloadId {
-            chunk: u32::try_from(chunk_index).expect("font payload chunk index fits u32"),
-            offset: u32::try_from(offset).expect("font payload chunk offset fits u32"),
-        }
-    }
-
-    fn get(&self, id: FontPayloadId) -> Option<&LoadedFont> {
-        self.chunks.get(id.chunk as usize)?.get(id.offset as usize)
-    }
-
-    fn retained_payload_bytes(&self) -> usize {
-        self.chunks
-            .iter()
-            .flat_map(|chunk| chunk.iter())
-            .map(|font| {
-                std::mem::size_of::<LoadedFont>()
-                    .saturating_add(font.name().len())
-                    .saturating_add(
-                        font.font_info_words()
-                            .saturating_mul(std::mem::size_of::<Scaled>()),
-                    )
-            })
-            .sum()
-    }
-}
-
-#[derive(Debug)]
-struct AcceptedFontBlock {
-    parent: Option<Arc<Self>>,
-    font_payloads: Arc<Vec<FontPayloadId>>,
-    identifiers: Arc<Vec<Option<SymbolId>>>,
-    identifier_writes: Arc<Vec<IdentifierWrite>>,
-    identifier_writes_len: usize,
-    expansion_specs: Arc<Vec<Option<FontExpansion>>>,
-    expansion_writes: Arc<Vec<ExpansionWrite>>,
-    expansion_writes_len: usize,
-    by_key: Arc<BTreeMap<FontKey, FontId>>,
-    by_realized_identity: Arc<BTreeMap<RealizedFontIdentity, FontId>>,
-    hash_fragments: Arc<Vec<StateHashFragment>>,
-    hash_fragments_by_key: Arc<BTreeMap<FontHashFragmentKey, usize>>,
-    font_hash_fragments: Arc<Vec<StateHashFragment>>,
-    complete_hash_fragments: Arc<Vec<StateHashFragment>>,
-    len: usize,
-    total_len: usize,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct IdentifierWrite {
     id: FontId,
@@ -315,140 +214,25 @@ struct ExpansionWrite {
     before: Option<FontExpansion>,
 }
 
-impl AcceptedFontBlock {
-    fn base(&self) -> usize {
-        self.total_len - self.len
-    }
-
-    fn font_payload(&self, index: usize) -> Option<FontPayloadId> {
-        if index < self.base() {
-            return self.parent.as_ref()?.font_payload(index);
-        }
-        self.font_payloads
-            .get(index - self.base())
-            .copied()
-            .filter(|_| index < self.total_len)
-    }
-
-    fn identifier(&self, index: usize) -> Option<Option<SymbolId>> {
-        if index < self.base() {
-            return self.parent.as_ref()?.identifier(index);
-        }
-        let mut value = *self.identifiers.get(index - self.base())?;
-        for write in self.identifier_writes[self.identifier_writes_len..]
-            .iter()
-            .rev()
-        {
-            if write.id.raw() as usize == index {
-                value = write.before;
-            }
-        }
-        Some(value)
-    }
-
-    fn expansion(&self, index: usize) -> Option<Option<FontExpansion>> {
-        if index < self.base() {
-            return self.parent.as_ref()?.expansion(index);
-        }
-        let mut value = *self.expansion_specs.get(index - self.base())?;
-        for write in self.expansion_writes[self.expansion_writes_len..]
-            .iter()
-            .rev()
-        {
-            if write.id.raw() as usize == index {
-                value = write.before;
-            }
-        }
-        Some(value)
-    }
-
-    fn immutable_fragment(&self, index: usize) -> Option<&StateHashFragment> {
-        if index < self.base() {
-            return self.parent.as_ref()?.immutable_fragment(index);
-        }
-        self.font_hash_fragments
-            .get(index - self.base())
-            .filter(|_| index < self.total_len)
-    }
-
-    fn complete_fragment(&self, index: usize) -> Option<StateHashFragment> {
-        if index < self.base() {
-            return self.parent.as_ref()?.complete_fragment(index);
-        }
-        let mut value = *self.complete_hash_fragments.get(index - self.base())?;
-        for write in self.identifier_writes[self.identifier_writes_len..]
-            .iter()
-            .rev()
-        {
-            if write.id.raw() as usize == index {
-                value = write.before_fragment;
-            }
-        }
-        Some(value)
-    }
-
-    fn by_key(&self, key: &FontKey) -> Option<FontId> {
-        self.by_key
-            .get(key)
-            .copied()
-            .filter(|id| (id.raw() as usize) < self.total_len && (id.raw() as usize) >= self.base())
-            .or_else(|| self.parent.as_ref()?.by_key(key))
-    }
-
-    fn by_realized_identity(&self, identity: RealizedFontIdentity) -> Option<FontId> {
-        self.parent
-            .as_ref()
-            .and_then(|parent| parent.by_realized_identity(identity))
-            .or_else(|| {
-                self.by_realized_identity
-                    .get(&identity)
-                    .copied()
-                    .filter(|id| {
-                        (id.raw() as usize) < self.total_len && (id.raw() as usize) >= self.base()
-                    })
-            })
-    }
-
-    fn cached_fragment(&self, key: &FontHashFragmentKey) -> Option<StateHashFragment> {
-        self.hash_fragments_by_key
-            .get(key)
-            .and_then(|index| self.hash_fragments.get(*index))
-            .copied()
-            .or_else(|| self.parent.as_ref()?.cached_fragment(key))
-    }
-}
-
-/// Immutable font payload split into accepted coarse blocks and one mutable
-/// current-lineage suffix.
+/// Immutable `Arc<LoadedFont>` contexts plus rollback-coupled logical font state.
 #[derive(Debug)]
 pub(crate) struct FontStore {
-    accepted: Option<Arc<AcceptedFontBlock>>,
-    payloads: FontPayloadArena,
-    font_payloads: Arc<Vec<FontPayloadId>>,
+    fonts: Vec<Arc<LoadedFont>>,
     /// TeX82's immutable `font_info` words other than mutable parameters.
-    ///
-    /// The parameter bank owns the current parameter extent, including
-    /// §580 growth. Combining the two scalars recovers §549's `fmem_ptr`
-    /// without retaining WEB addresses or rescanning every font at each
-    /// capacity check.
     non_parameter_font_info_words: usize,
-    identifiers: Arc<Vec<Option<SymbolId>>>,
-    identifier_overrides: BTreeMap<FontId, (Option<SymbolId>, StateHashFragment)>,
-    identifier_writes: Arc<Vec<IdentifierWrite>>,
-    identifier_writes_base: usize,
-    expansion_specs: Arc<Vec<Option<FontExpansion>>>,
-    expansion_overrides: BTreeMap<FontId, Option<FontExpansion>>,
-    expansion_writes: Arc<Vec<ExpansionWrite>>,
-    expansion_writes_base: usize,
-    by_key: Arc<BTreeMap<FontKey, FontId>>,
-    by_realized_identity: Arc<BTreeMap<RealizedFontIdentity, FontId>>,
+    identifiers: Vec<Option<SymbolId>>,
+    identifier_writes: Vec<IdentifierWrite>,
+    expansion_specs: Vec<Option<FontExpansion>>,
+    expansion_writes: Vec<ExpansionWrite>,
+    by_key: BTreeMap<FontKey, FontId>,
+    by_realized_identity: BTreeMap<RealizedFontIdentity, FontId>,
     /// Append-only derived fragments keyed by semantic content. Rollback only
     /// truncates the live slot-to-fragment mapping, so a later equivalent load
     /// can reuse its domain-separated fingerprint.
-    hash_fragments: Arc<Vec<StateHashFragment>>,
-    hash_fragments_by_key: Arc<BTreeMap<FontHashFragmentKey, usize>>,
-    font_hash_fragments: Arc<Vec<StateHashFragment>>,
-    complete_hash_fragments: Arc<Vec<StateHashFragment>>,
+    hash_fragments: Vec<StateHashFragment>,
+    hash_fragments_by_key: BTreeMap<FontHashFragmentKey, usize>,
+    font_hash_fragments: Vec<StateHashFragment>,
+    complete_hash_fragments: Vec<StateHashFragment>,
     identities: IdentityAllocator,
     reachable_state_identity: Option<SemanticMapIdentity>,
 }
@@ -456,24 +240,18 @@ pub(crate) struct FontStore {
 impl Clone for FontStore {
     fn clone(&self) -> Self {
         Self {
-            accepted: self.accepted.clone(),
-            payloads: self.payloads.clone(),
-            font_payloads: Arc::clone(&self.font_payloads),
+            fonts: self.fonts.clone(),
             non_parameter_font_info_words: self.non_parameter_font_info_words,
-            identifiers: Arc::clone(&self.identifiers),
-            identifier_overrides: self.identifier_overrides.clone(),
-            identifier_writes: Arc::clone(&self.identifier_writes),
-            identifier_writes_base: self.identifier_writes_base,
-            expansion_specs: Arc::clone(&self.expansion_specs),
-            expansion_overrides: self.expansion_overrides.clone(),
-            expansion_writes: Arc::clone(&self.expansion_writes),
-            expansion_writes_base: self.expansion_writes_base,
-            by_key: Arc::clone(&self.by_key),
-            by_realized_identity: Arc::clone(&self.by_realized_identity),
-            hash_fragments: Arc::clone(&self.hash_fragments),
-            hash_fragments_by_key: Arc::clone(&self.hash_fragments_by_key),
-            font_hash_fragments: Arc::clone(&self.font_hash_fragments),
-            complete_hash_fragments: Arc::clone(&self.complete_hash_fragments),
+            identifiers: self.identifiers.clone(),
+            identifier_writes: self.identifier_writes.clone(),
+            expansion_specs: self.expansion_specs.clone(),
+            expansion_writes: self.expansion_writes.clone(),
+            by_key: self.by_key.clone(),
+            by_realized_identity: self.by_realized_identity.clone(),
+            hash_fragments: self.hash_fragments.clone(),
+            hash_fragments_by_key: self.hash_fragments_by_key.clone(),
+            font_hash_fragments: self.font_hash_fragments.clone(),
+            complete_hash_fragments: self.complete_hash_fragments.clone(),
             identities: self.identities.fork(),
             reachable_state_identity: self.reachable_state_identity,
         }
@@ -481,40 +259,29 @@ impl Clone for FontStore {
 }
 
 impl FontStore {
-    fn accepted_len(&self) -> usize {
-        self.accepted.as_ref().map_or(0, |block| block.total_len)
-    }
-
-    fn local_index(&self, id: FontId) -> Option<usize> {
-        (id.raw() as usize).checked_sub(self.accepted_len())
-    }
-
-    fn lookup_key(&self, key: &FontKey) -> Option<FontId> {
-        self.by_key
-            .get(key)
-            .copied()
-            .or_else(|| self.accepted.as_ref()?.by_key(key))
-    }
-
     fn cached_fragment(&self, key: &FontHashFragmentKey) -> Option<StateHashFragment> {
         self.hash_fragments_by_key
             .get(key)
             .and_then(|index| self.hash_fragments.get(*index))
             .copied()
-            .or_else(|| self.accepted.as_ref()?.cached_fragment(key))
     }
 
     fn complete_fragment(&self, id: FontId) -> StateHashFragment {
-        if let Some((_, fragment)) = self.identifier_overrides.get(&id) {
-            return *fragment;
-        }
-        if let Some(index) = self.local_index(id) {
-            return self.complete_hash_fragments[index];
-        }
-        self.accepted
-            .as_ref()
-            .and_then(|block| block.complete_fragment(id.raw() as usize))
-            .expect("live accepted font has a complete fragment")
+        self.complete_hash_fragments[id.raw() as usize]
+    }
+
+    fn font_payload_bytes(&self) -> usize {
+        self.fonts
+            .iter()
+            .map(|font| {
+                std::mem::size_of::<LoadedFont>()
+                    .saturating_add(font.name().len())
+                    .saturating_add(
+                        font.font_info_words()
+                            .saturating_mul(std::mem::size_of::<Scaled>()),
+                    )
+            })
+            .sum()
     }
 
     #[must_use]
@@ -532,28 +299,20 @@ impl FontStore {
         let hash_fragment_key = FontHashFragmentKey::from(&null);
         let hash_fragment = font_hash_fragment(&null);
         let complete_hash_fragment = complete_font_hash_fragment(hash_fragment, None);
-        let mut payloads = FontPayloadArena::default();
         let null_identity = null.realized_identity();
-        let null_payload = payloads.push(null);
         Self {
-            accepted: None,
-            payloads,
-            font_payloads: Arc::new(vec![null_payload]),
+            fonts: vec![Arc::new(null)],
             non_parameter_font_info_words: 0,
-            identifiers: Arc::new(vec![None]),
-            identifier_overrides: BTreeMap::new(),
-            identifier_writes: Arc::new(Vec::new()),
-            identifier_writes_base: 0,
-            expansion_specs: Arc::new(vec![None]),
-            expansion_overrides: BTreeMap::new(),
-            expansion_writes: Arc::new(Vec::new()),
-            expansion_writes_base: 0,
-            by_key: Arc::new(BTreeMap::new()),
-            by_realized_identity: Arc::new(BTreeMap::from([(null_identity, NULL_FONT)])),
-            hash_fragments: Arc::new(vec![hash_fragment]),
-            hash_fragments_by_key: Arc::new(BTreeMap::from([(hash_fragment_key, 0)])),
-            font_hash_fragments: Arc::new(vec![hash_fragment]),
-            complete_hash_fragments: Arc::new(vec![complete_hash_fragment]),
+            identifiers: vec![None],
+            identifier_writes: Vec::new(),
+            expansion_specs: vec![None],
+            expansion_writes: Vec::new(),
+            by_key: BTreeMap::new(),
+            by_realized_identity: BTreeMap::from([(null_identity, NULL_FONT)]),
+            hash_fragments: vec![hash_fragment],
+            hash_fragments_by_key: BTreeMap::from([(hash_fragment_key, 0)]),
+            font_hash_fragments: vec![hash_fragment],
+            complete_hash_fragments: vec![complete_hash_fragment],
             identities: IdentityAllocator::new(1),
             reachable_state_identity: None,
         }
@@ -806,26 +565,20 @@ impl FontStore {
             }
             font_hash_fragments.push(hash_fragments[fragment]);
         }
-        let (payloads, font_payloads) = FontPayloadArena::from_frozen(fonts);
+        let fonts = fonts.into_iter().map(Arc::new).collect();
         Ok(Self {
-            accepted: None,
-            payloads,
-            font_payloads: Arc::new(font_payloads),
+            fonts,
             non_parameter_font_info_words,
-            identifiers: Arc::new(identifiers),
-            identifier_overrides: BTreeMap::new(),
-            identifier_writes: Arc::new(Vec::new()),
-            identifier_writes_base: 0,
-            expansion_specs: Arc::new(expansion_specs),
-            expansion_overrides: BTreeMap::new(),
-            expansion_writes: Arc::new(Vec::new()),
-            expansion_writes_base: 0,
-            by_key: Arc::new(by_key),
-            by_realized_identity: Arc::new(by_realized_identity),
-            hash_fragments: Arc::new(hash_fragments),
-            hash_fragments_by_key: Arc::new(hash_fragments_by_key),
-            font_hash_fragments: Arc::new(font_hash_fragments),
-            complete_hash_fragments: Arc::new(complete_hash_fragments),
+            identifiers,
+            identifier_writes: Vec::new(),
+            expansion_specs,
+            expansion_writes: Vec::new(),
+            by_key,
+            by_realized_identity,
+            hash_fragments,
+            hash_fragments_by_key,
+            font_hash_fragments,
+            complete_hash_fragments,
             identities,
             reachable_state_identity: None,
         })
@@ -833,18 +586,13 @@ impl FontStore {
 
     pub(crate) fn would_allocate(&self, font: &LoadedFont) -> bool {
         !matches!(font.construction(), FontConstruction::Loaded)
-            || self
-                .lookup_key(&FontKey {
-                    name: font.name().to_owned(),
-                    size: font.size(),
-                    content_hash: font.content_hash(),
-                })
-                .is_none()
+            || !self.by_key.contains_key(&FontKey {
+                name: font.name().to_owned(),
+                size: font.size(),
+                content_hash: font.content_hash(),
+            })
     }
 
-    /// Publishes one staged immutable font by draining its caller-owned slot.
-    /// All admission and hashing inspect a borrowed view; only the final
-    /// payload append moves the wide `LoadedFont` record.
     pub(crate) fn intern_staged(
         &mut self,
         font: &mut Option<LoadedFont>,
@@ -856,7 +604,7 @@ impl FontStore {
             size: view.size(),
             content_hash: view.content_hash(),
         };
-        if deduplicate && let Some(id) = self.lookup_key(&key) {
+        if deduplicate && let Some(&id) = self.by_key.get(&key) {
             return Ok(id);
         }
         if self.len() >= MAX_FONT_COUNT {
@@ -869,8 +617,9 @@ impl FontStore {
             None => {
                 let fragment = self.hash_fragments.len();
                 let value = font_hash_fragment(view);
-                Arc::make_mut(&mut self.hash_fragments).push(value);
-                Arc::make_mut(&mut self.hash_fragments_by_key).insert(hash_fragment_key, fragment);
+                self.hash_fragments.push(value);
+                self.hash_fragments_by_key
+                    .insert(hash_fragment_key, fragment);
                 value
             }
         };
@@ -883,15 +632,14 @@ impl FontStore {
             view.font_info_words()
                 .saturating_sub(view.parameters().len()),
         );
-        let payload = self.payloads.push(
+        self.fonts.push(Arc::new(
             font.take()
                 .expect("admitted font publication slot is occupied"),
-        );
-        Arc::make_mut(&mut self.font_payloads).push(payload);
-        Arc::make_mut(&mut self.identifiers).push(None);
-        Arc::make_mut(&mut self.expansion_specs).push(None);
-        Arc::make_mut(&mut self.font_hash_fragments).push(hash_fragment);
-        Arc::make_mut(&mut self.complete_hash_fragments)
+        ));
+        self.identifiers.push(None);
+        self.expansion_specs.push(None);
+        self.font_hash_fragments.push(hash_fragment);
+        self.complete_hash_fragments
             .push(complete_font_hash_fragment(hash_fragment, None));
         if let Some(root) = &mut self.reachable_state_identity {
             root.replace(
@@ -903,11 +651,11 @@ impl FontStore {
                 )),
             );
         }
-        Arc::make_mut(&mut self.by_realized_identity)
+        self.by_realized_identity
             .entry(realized_identity)
             .or_insert(id);
         if deduplicate {
-            Arc::make_mut(&mut self.by_key).insert(key, id);
+            self.by_key.insert(key, id);
         }
         Ok(id)
     }
@@ -928,26 +676,19 @@ impl FontStore {
             self.contains(id),
             "font id is not live in this Universe timeline"
         );
-        let previous = self.identifier(id);
+        let index = id.raw() as usize;
+        let previous = self.identifiers[index];
         if previous != Some(symbol) {
-            // TeX82 §1257 assigns `font_id_text(f):=t` at `common_ending`,
-            // including when an already-loaded font is found. The identifier
-            // is mutable independently of the immutable metric program.
-            let previous_fragment = self.complete_fragment(id);
-            let immutable = *self.hash_fragment(id);
-            let expansion = self.expansion(id);
-            Arc::make_mut(&mut self.identifier_writes).push(IdentifierWrite {
+            let previous_fragment = self.complete_hash_fragments[index];
+            let immutable = self.font_hash_fragments[index];
+            let expansion = self.expansion_specs[index];
+            self.identifier_writes.push(IdentifierWrite {
                 id,
                 before: previous,
                 before_fragment: previous_fragment,
             });
-            if let Some(local) = self.local_index(id) {
-                Arc::make_mut(&mut self.identifiers)[local] = Some(symbol);
-                Arc::make_mut(&mut self.complete_hash_fragments)[local] = complete_hash_fragment;
-            } else {
-                self.identifier_overrides
-                    .insert(id, (Some(symbol), complete_hash_fragment));
-            }
+            self.identifiers[index] = Some(symbol);
+            self.complete_hash_fragments[index] = complete_hash_fragment;
             if let Some(root) = &mut self.reachable_state_identity {
                 root.replace(
                     immutable.fingerprint(),
@@ -967,16 +708,7 @@ impl FontStore {
             self.contains(id),
             "font id is not live in this Universe timeline"
         );
-        if let Some((identifier, _)) = self.identifier_overrides.get(&id) {
-            return *identifier;
-        }
-        if let Some(index) = self.local_index(id) {
-            return self.identifiers.get(index).copied().flatten();
-        }
-        self.accepted
-            .as_ref()
-            .and_then(|block| block.identifier(id.raw() as usize))
-            .flatten()
+        self.identifiers[id.raw() as usize]
     }
 
     #[must_use]
@@ -985,17 +717,7 @@ impl FontStore {
             self.contains(id),
             "font id is not live in this Universe timeline"
         );
-        let payload = if let Some(index) = self.local_index(id) {
-            self.font_payloads.get(index).copied()
-        } else {
-            self.accepted
-                .as_ref()
-                .and_then(|block| block.font_payload(id.raw() as usize))
-        }
-        .expect("font id is not live in this Universe timeline");
-        self.payloads
-            .get(payload)
-            .expect("live font coordinate belongs to the physical generation")
+        &self.fonts[id.raw() as usize]
     }
 
     pub(crate) fn artifact_recipe(&self, id: FontId) -> FontArtifactRecipe {
@@ -1059,16 +781,7 @@ impl FontStore {
             self.contains(id),
             "font id is not live in this Universe timeline"
         );
-        if let Some(expansion) = self.expansion_overrides.get(&id) {
-            return *expansion;
-        }
-        if let Some(index) = self.local_index(id) {
-            return self.expansion_specs[index];
-        }
-        self.accepted
-            .as_ref()
-            .and_then(|block| block.expansion(id.raw() as usize))
-            .flatten()
+        self.expansion_specs[id.raw() as usize]
     }
 
     pub(crate) fn set_expansion(
@@ -1082,7 +795,8 @@ impl FontStore {
         ) {
             return Err(FontExpansionConfigError::ExpandedBase);
         }
-        if let Some(existing) = self.expansion(id) {
+        let index = id.raw() as usize;
+        if let Some(existing) = self.expansion_specs[index] {
             if existing.step != expansion.step {
                 return Err(FontExpansionConfigError::DifferentStep);
             }
@@ -1097,18 +811,14 @@ impl FontStore {
             }
             return Ok(false);
         }
-        let previous = self.expansion(id);
-        let immutable = *self.hash_fragment(id);
-        let complete = self.complete_fragment(id);
-        Arc::make_mut(&mut self.expansion_writes).push(ExpansionWrite {
+        let previous = self.expansion_specs[index];
+        let immutable = self.font_hash_fragments[index];
+        let complete = self.complete_hash_fragments[index];
+        self.expansion_writes.push(ExpansionWrite {
             id,
             before: previous,
         });
-        if let Some(index) = self.local_index(id) {
-            Arc::make_mut(&mut self.expansion_specs)[index] = Some(expansion);
-        } else {
-            self.expansion_overrides.insert(id, Some(expansion));
-        }
+        self.expansion_specs[index] = Some(expansion);
         if let Some(root) = &mut self.reachable_state_identity {
             root.replace(
                 immutable.fingerprint(),
@@ -1121,10 +831,7 @@ impl FontStore {
 
     #[must_use]
     pub(crate) fn by_realized_identity(&self, identity: RealizedFontIdentity) -> Option<FontId> {
-        self.accepted
-            .as_ref()
-            .and_then(|block| block.by_realized_identity(identity))
-            .or_else(|| self.by_realized_identity.get(&identity).copied())
+        self.by_realized_identity.get(&identity).copied()
     }
 
     pub(crate) fn hash_fragment(&self, id: FontId) -> &StateHashFragment {
@@ -1132,13 +839,7 @@ impl FontStore {
             self.contains(id),
             "font id is not live in this Universe timeline"
         );
-        if let Some(index) = self.local_index(id) {
-            return &self.font_hash_fragments[index];
-        }
-        self.accepted
-            .as_ref()
-            .and_then(|block| block.immutable_fragment(id.raw() as usize))
-            .expect("live accepted font has an immutable fragment")
+        &self.font_hash_fragments[id.raw() as usize]
     }
 
     #[must_use]
@@ -1148,15 +849,10 @@ impl FontStore {
 
     #[must_use]
     pub(crate) fn len(&self) -> usize {
-        self.accepted_len().saturating_add(self.font_payloads.len())
+        self.fonts.len()
     }
 
     /// Returns TeX82 §549's first-unused `font_info` coordinate.
-    ///
-    /// Sections 552 and 565 allocate immutable table words and the initial
-    /// parameter rows together. Section 580 can then extend only the mutable
-    /// parameter suffix of the newest font. The two owners stay separate in
-    /// Umber, so this aggregate joins them without recreating WEB storage.
     #[must_use]
     pub(crate) fn font_info_words(&self, parameter_words: usize) -> usize {
         self.non_parameter_font_info_words
@@ -1172,15 +868,11 @@ impl FontStore {
     #[must_use]
     pub(crate) fn watermark(&self) -> FontStoreMark {
         FontStoreMark {
-            len: u32::try_from(self.len()).expect("font store exceeds u32 ids"),
-            identifier_writes_len: u32::try_from(
-                self.identifier_writes_base + self.identifier_writes.len(),
-            )
-            .expect("font identifier write log exceeds u32 entries"),
-            expansion_writes_len: u32::try_from(
-                self.expansion_writes_base + self.expansion_writes.len(),
-            )
-            .expect("font expansion write log exceeds u32 entries"),
+            len: u32::try_from(self.fonts.len()).expect("font store exceeds u32 ids"),
+            identifier_writes_len: u32::try_from(self.identifier_writes.len())
+                .expect("font identifier write log exceeds u32 entries"),
+            expansion_writes_len: u32::try_from(self.expansion_writes.len())
+                .expect("font expansion write log exceeds u32 entries"),
             non_parameter_font_info_words: self.non_parameter_font_info_words,
             identities: self.identities.watermark(),
             reachable_state_identity: self.reachable_state_identity,
@@ -1188,142 +880,108 @@ impl FontStore {
     }
 
     pub(crate) fn validates(&self, mark: FontStoreMark) -> bool {
-        mark.len as usize >= self.accepted_len()
-            && mark.len as usize <= self.len()
-            && mark.identifier_writes_len as usize >= self.identifier_writes_base
-            && mark.identifier_writes_len as usize
-                <= self.identifier_writes_base + self.identifier_writes.len()
-            && mark.expansion_writes_len as usize >= self.expansion_writes_base
-            && mark.expansion_writes_len as usize
-                <= self.expansion_writes_base + self.expansion_writes.len()
+        mark.len as usize <= self.fonts.len()
+            && mark.identifier_writes_len as usize <= self.identifier_writes.len()
+            && mark.expansion_writes_len as usize <= self.expansion_writes.len()
             && self.identities.validate_rollback(mark.identities).is_ok()
     }
 
     pub(crate) fn checkpoint_retained_bytes(&self, mark: FontStoreMark) -> usize {
         debug_assert!(self.validates(mark));
         mark.checkpoint_metadata_bytes()
-            .saturating_add(self.payloads.retained_payload_bytes())
+            .saturating_add(self.font_payload_bytes())
     }
 
     pub(crate) fn truncate_to(&mut self, mark: FontStoreMark) {
-        let accepted_len = self.accepted_len();
         self.identities
             .rollback(mark.identities)
             .expect("font-store mark is not an ancestor");
-        let identifier_mark = mark.identifier_writes_len as usize - self.identifier_writes_base;
+        let identifier_mark = mark.identifier_writes_len as usize;
         for write in self.identifier_writes[identifier_mark..]
             .iter()
             .rev()
             .copied()
         {
             if write.id.raw() < mark.len {
-                if let Some(index) = self.local_index(write.id) {
-                    Arc::make_mut(&mut self.identifiers)[index] = write.before;
-                    Arc::make_mut(&mut self.complete_hash_fragments)[index] = write.before_fragment;
-                } else {
-                    let accepted_identifier = self
-                        .accepted
-                        .as_ref()
-                        .and_then(|block| block.identifier(write.id.raw() as usize))
-                        .flatten();
-                    if write.before == accepted_identifier {
-                        self.identifier_overrides.remove(&write.id);
-                    } else {
-                        self.identifier_overrides
-                            .insert(write.id, (write.before, write.before_fragment));
-                    }
-                }
+                let index = write.id.raw() as usize;
+                self.identifiers[index] = write.before;
+                self.complete_hash_fragments[index] = write.before_fragment;
             }
         }
-        Arc::make_mut(&mut self.identifier_writes).truncate(identifier_mark);
-        let expansion_mark = mark.expansion_writes_len as usize - self.expansion_writes_base;
+        self.identifier_writes.truncate(identifier_mark);
+        let expansion_mark = mark.expansion_writes_len as usize;
         for write in self.expansion_writes[expansion_mark..]
             .iter()
             .rev()
             .copied()
         {
             if write.id.raw() < mark.len {
-                if let Some(index) = self.local_index(write.id) {
-                    Arc::make_mut(&mut self.expansion_specs)[index] = write.before;
-                } else {
-                    let accepted_expansion = self
-                        .accepted
-                        .as_ref()
-                        .and_then(|block| block.expansion(write.id.raw() as usize))
-                        .flatten();
-                    if write.before == accepted_expansion {
-                        self.expansion_overrides.remove(&write.id);
-                    } else {
-                        self.expansion_overrides.insert(write.id, write.before);
-                    }
-                }
+                self.expansion_specs[write.id.raw() as usize] = write.before;
             }
         }
-        Arc::make_mut(&mut self.expansion_writes).truncate(expansion_mark);
+        self.expansion_writes.truncate(expansion_mark);
         self.non_parameter_font_info_words = mark.non_parameter_font_info_words;
-        let local_len = mark.len as usize - accepted_len;
-        Arc::make_mut(&mut self.font_payloads).truncate(local_len);
-        Arc::make_mut(&mut self.identifiers).truncate(local_len);
-        Arc::make_mut(&mut self.expansion_specs).truncate(local_len);
-        Arc::make_mut(&mut self.font_hash_fragments).truncate(local_len);
-        Arc::make_mut(&mut self.complete_hash_fragments).truncate(local_len);
-        Arc::make_mut(&mut self.by_key).retain(|_, id| id.raw() < mark.len);
-        Arc::make_mut(&mut self.by_realized_identity).retain(|_, id| id.raw() < mark.len);
+        let len = mark.len as usize;
+        self.fonts.truncate(len);
+        self.identifiers.truncate(len);
+        self.expansion_specs.truncate(len);
+        self.font_hash_fragments.truncate(len);
+        self.complete_hash_fragments.truncate(len);
+        self.by_key.retain(|_, id| id.raw() < mark.len);
+        self.by_realized_identity
+            .retain(|_, id| id.raw() < mark.len);
         self.reachable_state_identity = mark.reachable_state_identity;
     }
 
     pub(crate) fn fork_at(&self, mark: FontStoreMark) -> Self {
         assert!(self.validates(mark));
-        let parent_len = self.accepted_len();
-        let len = mark.len as usize - parent_len;
-        let identifier_writes_len =
-            mark.identifier_writes_len as usize - self.identifier_writes_base;
-        let expansion_writes_len = mark.expansion_writes_len as usize - self.expansion_writes_base;
-        let accepted = if len == 0 {
-            self.accepted.clone()
-        } else {
-            Some(Arc::new(AcceptedFontBlock {
-                parent: self.accepted.clone(),
-                font_payloads: Arc::clone(&self.font_payloads),
-                identifiers: Arc::clone(&self.identifiers),
-                identifier_writes: Arc::clone(&self.identifier_writes),
-                identifier_writes_len,
-                expansion_specs: Arc::clone(&self.expansion_specs),
-                expansion_writes: Arc::clone(&self.expansion_writes),
-                expansion_writes_len,
-                by_key: Arc::clone(&self.by_key),
-                by_realized_identity: Arc::clone(&self.by_realized_identity),
-                hash_fragments: Arc::clone(&self.hash_fragments),
-                hash_fragments_by_key: Arc::clone(&self.hash_fragments_by_key),
-                font_hash_fragments: Arc::clone(&self.font_hash_fragments),
-                complete_hash_fragments: Arc::clone(&self.complete_hash_fragments),
-                len,
-                total_len: mark.len as usize,
-            }))
-        };
+        let len = mark.len as usize;
+        let identifier_mark = mark.identifier_writes_len as usize;
+        let expansion_mark = mark.expansion_writes_len as usize;
+        let mut identifiers = self.identifiers[..len].to_vec();
+        let mut complete_hash_fragments = self.complete_hash_fragments[..len].to_vec();
+        for write in self.identifier_writes[identifier_mark..]
+            .iter()
+            .rev()
+            .copied()
+        {
+            if write.id.raw() < mark.len {
+                let index = write.id.raw() as usize;
+                identifiers[index] = write.before;
+                complete_hash_fragments[index] = write.before_fragment;
+            }
+        }
+        let mut expansion_specs = self.expansion_specs[..len].to_vec();
+        for write in self.expansion_writes[expansion_mark..]
+            .iter()
+            .rev()
+            .copied()
+        {
+            if write.id.raw() < mark.len {
+                expansion_specs[write.id.raw() as usize] = write.before;
+            }
+        }
+        let mut by_key = self.by_key.clone();
+        by_key.retain(|_, id| id.raw() < mark.len);
+        let mut by_realized_identity = self.by_realized_identity.clone();
+        by_realized_identity.retain(|_, id| id.raw() < mark.len);
         let identities = self
             .identities
             .fork_at(mark.identities)
             .expect("font-store fork mark is an ancestor");
         Self {
-            accepted,
-            payloads: self.payloads.clone(),
-            font_payloads: Arc::new(Vec::new()),
+            fonts: self.fonts[..len].to_vec(),
             non_parameter_font_info_words: mark.non_parameter_font_info_words,
-            identifiers: Arc::new(Vec::new()),
-            identifier_overrides: BTreeMap::new(),
-            identifier_writes: Arc::new(Vec::new()),
-            identifier_writes_base: mark.identifier_writes_len as usize,
-            expansion_specs: Arc::new(Vec::new()),
-            expansion_overrides: BTreeMap::new(),
-            expansion_writes: Arc::new(Vec::new()),
-            expansion_writes_base: mark.expansion_writes_len as usize,
-            by_key: Arc::new(BTreeMap::new()),
-            by_realized_identity: Arc::new(BTreeMap::new()),
-            hash_fragments: Arc::new(Vec::new()),
-            hash_fragments_by_key: Arc::new(BTreeMap::new()),
-            font_hash_fragments: Arc::new(Vec::new()),
-            complete_hash_fragments: Arc::new(Vec::new()),
+            identifiers,
+            identifier_writes: self.identifier_writes[..identifier_mark].to_vec(),
+            expansion_specs,
+            expansion_writes: self.expansion_writes[..expansion_mark].to_vec(),
+            by_key,
+            by_realized_identity,
+            hash_fragments: self.hash_fragments.clone(),
+            hash_fragments_by_key: self.hash_fragments_by_key.clone(),
+            font_hash_fragments: self.font_hash_fragments[..len].to_vec(),
+            complete_hash_fragments,
             identities,
             reachable_state_identity: mark.reachable_state_identity,
         }
@@ -1333,11 +991,7 @@ impl FontStore {
         if self.reachable_state_identity.is_some() {
             return true;
         }
-        if !self.identifier_writes.is_empty()
-            || !self.expansion_writes.is_empty()
-            || !self.identifier_overrides.is_empty()
-            || !self.expansion_overrides.is_empty()
-        {
+        if !self.identifier_writes.is_empty() || !self.expansion_writes.is_empty() {
             return false;
         }
         let mut root = SemanticMapIdentity::empty(0x666f_6e74_5f72_7431);
@@ -1364,7 +1018,7 @@ impl FontStore {
 
     #[cfg(feature = "profiling")]
     pub(crate) fn retained_payload_bytes(&self) -> usize {
-        self.payloads.retained_payload_bytes()
+        self.font_payload_bytes()
     }
 
     #[cfg(test)]
@@ -1590,28 +1244,21 @@ mod tests {
     }
 
     #[test]
-    fn immutable_font_payloads_keep_their_address_until_generation_retirement() {
+    fn forked_font_payloads_share_arc_and_rollback_prevents_aba_reuse() {
         let mut store = FontStore::new();
         let mark = store.watermark();
         let font = store.intern(test_font()).expect("test font fits");
-        let payload = store.font_payloads[font.raw() as usize];
-        let address = std::ptr::from_ref(store.payloads.get(payload).expect("font payload"));
+        let fork = store.clone();
+        assert!(Arc::ptr_eq(
+            &store.fonts[font.raw() as usize],
+            &fork.fonts[font.raw() as usize]
+        ));
 
         store.truncate_to(mark);
-        assert_eq!(
-            std::ptr::from_ref(store.payloads.get(payload).expect("generation payload")),
-            address,
-            "logical rollback does not move or retire immutable font context"
-        );
         assert!(!store.contains(font), "the rolled-back logical id is stale");
 
         let replacement = store.intern(test_font()).expect("replacement font fits");
         assert_ne!(replacement, font, "rollback identity prevents ABA reuse");
-        assert_eq!(
-            std::ptr::from_ref(store.payloads.get(payload).expect("generation payload")),
-            address,
-            "later publication leaves the retired logical row's context stable"
-        );
     }
 
     #[test]
@@ -1638,19 +1285,13 @@ mod tests {
             source.get(first).clone(),
             source.get(second).clone(),
         ];
-        let frozen_allocation = fonts.as_ptr();
         let interner = crate::interner::Interner::new(
             crate::interner::InternerBudget::new(16, 16, 256).expect("budget"),
         );
         let mut loaded = FontStore::from_frozen(fonts, vec![None; 3], vec![None; 3], &interner)
             .expect("loaded font prefix");
 
-        assert_eq!(loaded.payloads.chunks.len(), 1);
-        assert_eq!(
-            std::ptr::from_ref(loaded.get(NULL_FONT)),
-            frozen_allocation,
-            "format restore adopts the decoded font allocation without moving its records"
-        );
+        assert_eq!(loaded.len(), 3);
         assert_eq!(
             loaded.artifact_recipe(loaded.id_at(1).expect("first restored font is live")),
             first_artifact_recipe
