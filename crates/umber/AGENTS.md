@@ -80,13 +80,9 @@ Use this crate when behavior is about driving the engine, presenting CLI output,
 - `src/cli_resource.rs`: retained native project/cache/distribution resolution,
   the source/digest/offline-bounded authenticated root plus touched packed-shard
   byte owners, cancellation-aware resource retries, incremental source
-  replacement, native PDF/DVI diagnostic-only provenance selection, normal
-  bounded restart checkpoints, finite engine fuel/step/frame/journal/effect configuration,
-  accepted-run telemetry handoff, shared `PrefetchPlanner` admission/replay
-  callbacks, and identity-pinned PDF font-closure receipt projection. Packed
-  misses are authoritative; do not restore selected-record or selected-miss
-  caches. Catalog existence remains separate from engine-readable payload
-  readiness.
+  replacement, native PDF/DVI diagnostic-only provenance selection, finite
+  engine fuel/step/frame/journal/effect configuration, and identity-pinned PDF
+  font-closure receipt projection. Packed misses are authoritative.
 - `src/cli_resource/input_receipt.rs`: deterministic native CLI input-admission
   receipt over accepted local and distribution resources, with consumed status
   derived from the accepted semantic input-dependency ledger.
@@ -94,7 +90,6 @@ Use this crate when behavior is about driving the engine, presenting CLI output,
 - `src/distribution_verify.rs`: explicit pinned local root/shard/object graph verifier, streaming object authentication, and complete-work report.
 - `src/distribution_verify/tests.rs`: exhaustive distribution verifier positive and corruption controls.
 - `src/watch.rs`: polling incremental watch driver, bounded distribution-owner reuse across replacement sessions, same-thread non-atomic engine ownership with a separate file monitor, supersession/Ctrl-C cancellation, DVI publication, and phase latency reporting.
-- `src/bin/distribution_startup_benchmark.rs`: hermetic cold-process versus same-process multi-session distribution benchmark with exact cache-inventory and DVI-loss assertions.
 - `src/bin/distribution_verify.rs`: separately invoked complete local distribution and native cache integrity audit.
 - `tests/it.rs`: integration-test module root wiring CLI, replay identity, effectful replay, and end-to-end conformance suites.
 - `tests/it/resource_transitions.rs`: public native compile-session runner for the shared resource transition cases in `tests/resource-transition-cases.json`.

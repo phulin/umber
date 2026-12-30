@@ -24,7 +24,6 @@ fn native_output_selection_controls_rendered_source_sidecars() {
         let options = NativeRunOptions {
             input,
             format: None,
-            initial_prefetch_keys: Vec::new(),
             engine,
             pdf_output_mode: None,
             outputs,
@@ -58,238 +57,6 @@ fn native_output_selection_controls_rendered_source_sidecars() {
 }
 
 #[test]
-fn local_startup_prefetch_is_visible_to_input() {
-    let directory = TempDir::new().expect("temporary project");
-    std::fs::write(directory.path().join("main.tex"), b"\\input class \\end").expect("main");
-    std::fs::write(
-        directory.path().join("class.tex"),
-        b"\\message{LOCAL-CLASS}\\endinput",
-    )
-    .expect("class");
-    let options = NativeRunOptions {
-        input: directory.path().join("main.tex"),
-        format: None,
-        initial_prefetch_keys: vec!["tex:class.tex".to_owned()],
-        engine: EngineMode::Tex82,
-        pdf_output_mode: None,
-        outputs: OutputCapabilitySet::DVI,
-        html_asset_directory: None,
-        distribution: None,
-        distribution_ahash64: None,
-        offline: true,
-        expansion_fuel: Some(100_000),
-        execution_steps: Some(100_000),
-    };
-    let mut session = NativeCompileSession::new_with_cache(
-        &options,
-        &FetchCancellation::new(),
-        BlobStore::new(directory.path().join("cache")),
-    )
-    .expect("native session");
-    let output = session
-        .compile(&FetchCancellation::new())
-        .expect("local startup prefetch compile");
-    assert!(String::from_utf8_lossy(&output.terminal).contains("LOCAL-CLASS"));
-}
-
-#[test]
-fn local_startup_prefetch_is_visible_to_probe() {
-    let directory = TempDir::new().expect("temporary project");
-    std::fs::write(
-        directory.path().join("main.tex"),
-        b"\\openin0=class.tex \\ifeof0 \\message{EOF} \\else \\message{LOCAL-PROBE} \\fi \\closein0 \\end",
-    )
-    .expect("main");
-    std::fs::write(directory.path().join("class.tex"), b"probe payload").expect("class");
-    let options = NativeRunOptions {
-        input: directory.path().join("main.tex"),
-        format: None,
-        initial_prefetch_keys: vec!["tex:class.tex".to_owned()],
-        engine: EngineMode::PdfTex,
-        pdf_output_mode: None,
-        outputs: OutputCapabilitySet::DVI,
-        html_asset_directory: None,
-        distribution: None,
-        distribution_ahash64: None,
-        offline: true,
-        expansion_fuel: Some(100_000),
-        execution_steps: Some(100_000),
-    };
-    let mut session = NativeCompileSession::new_with_cache(
-        &options,
-        &FetchCancellation::new(),
-        BlobStore::new(directory.path().join("cache")),
-    )
-    .expect("native session");
-    let output = session
-        .compile(&FetchCancellation::new())
-        .expect("local startup prefetch probe compile");
-    assert!(String::from_utf8_lossy(&output.terminal).contains("LOCAL-PROBE"));
-}
-
-#[test]
-fn staged_prefetch_does_not_consume_engine_file_capacity() {
-    let directory = TempDir::new().expect("temporary project");
-    std::fs::write(directory.path().join("main.tex"), b"\\input required \\end").expect("main");
-    std::fs::write(
-        directory.path().join("required.tex"),
-        b"\\message{REQUIRED}\\endinput",
-    )
-    .expect("required");
-    let unused = br"\input{child.tex}";
-    std::fs::write(directory.path().join("unused.sty"), unused).expect("unused prefetch");
-    std::fs::write(directory.path().join("child.tex"), b"unused child").expect("child");
-    let options = NativeRunOptions {
-        input: directory.path().join("main.tex"),
-        format: None,
-        initial_prefetch_keys: vec!["tex:unused.sty".to_owned()],
-        engine: EngineMode::Tex82,
-        pdf_output_mode: None,
-        outputs: OutputCapabilitySet::DVI,
-        html_asset_directory: None,
-        distribution: None,
-        distribution_ahash64: None,
-        offline: true,
-        expansion_fuel: Some(100_000),
-        execution_steps: Some(100_000),
-    };
-    let mut session = NativeCompileSession::new_with_cache(
-        &options,
-        &FetchCancellation::new(),
-        BlobStore::new(directory.path().join("cache")),
-    )
-    .expect("native session");
-    let output = session
-        .compile(&FetchCancellation::new())
-        .expect("blocking input after staged prefetch");
-    assert!(String::from_utf8_lossy(&output.terminal).contains("REQUIRED"));
-    assert_eq!(
-        session.host_telemetry().resolver.unused_prefetch_bytes,
-        unused.len() as u64,
-        "an unused package must not cause its children to be prefetched"
-    );
-    assert_eq!(session.session.resolved_file_count(), 1);
-}
-
-#[test]
-fn local_prefetch_uses_typed_extension_defaults_and_preserves_explicit_paths() {
-    let directory = TempDir::new().expect("temporary project");
-    let main = directory.path().join("main.tex");
-    std::fs::write(&main, b"\\end").expect("main");
-    let nested = directory.path().join("nested");
-    std::fs::create_dir(&nested).expect("nested directory");
-    std::fs::write(nested.join("class.cls"), b"class").expect("class");
-    std::fs::write(nested.join("package.sty"), b"package").expect("package");
-    std::fs::write(nested.join("input.tex"), b"input").expect("input");
-    let local = LocalResolver::from_environment(&main);
-    let cases = [
-        ("nested/class.cls", "nested/class"),
-        ("nested/package.sty", "nested/package"),
-        ("nested/input.tex", "nested/input"),
-    ];
-    for (name, original) in cases {
-        let request = FileRequest::new(
-            FileRequestKey::new(FileKind::TexInput, name).expect("typed key"),
-            original,
-        );
-        let resolved = local
-            .resolve_prefetch(&request)
-            .expect("local prefetch lookup")
-            .expect("project-local candidate");
-        assert_eq!(resolved.request, request.key().clone());
-        assert!(resolved.virtual_path.ends_with(name));
-        assert!(local.input_path_map().contains_key(Path::new(original)));
-    }
-    let explicit = FileRequest::new(
-        FileRequestKey::new(FileKind::TexInput, "nested/class.cls").expect("typed key"),
-        "nested/class.cls",
-    );
-    assert!(
-        local
-            .resolve(&explicit)
-            .expect("explicit demand lookup")
-            .is_some()
-    );
-}
-
-#[test]
-fn literal_class_and_package_hints_resolve_project_extensions() {
-    let directory = TempDir::new().expect("temporary project");
-    let input = directory.path().join("main.tex");
-    std::fs::write(
-        &input,
-        b"\\documentclass{class}\n\\usepackage{package}\n\\end",
-    )
-    .expect("main");
-    std::fs::write(directory.path().join("class.cls"), b"class").expect("class");
-    std::fs::write(directory.path().join("package.sty"), b"package").expect("package");
-    let options = NativeRunOptions {
-        input,
-        format: None,
-        initial_prefetch_keys: Vec::new(),
-        engine: EngineMode::Tex82,
-        pdf_output_mode: None,
-        outputs: OutputCapabilitySet::DVI,
-        html_asset_directory: None,
-        distribution: None,
-        distribution_ahash64: None,
-        offline: true,
-        expansion_fuel: Some(100_000),
-        execution_steps: Some(100_000),
-    };
-    let mut session = NativeCompileSession::new_with_cache(
-        &options,
-        &FetchCancellation::new(),
-        BlobStore::new(directory.path().join("cache")),
-    )
-    .expect("native session");
-    let batch = match session.session.compile_attempt() {
-        CompileAttemptResult::NeedResources(batch) => batch,
-        other => panic!("literal hints must be preflighted before execution: {other:?}"),
-    };
-    assert!(batch.prefetch_hints.iter().any(|request| {
-        matches!(
-            request,
-            ResourceRequest::File(request)
-                if request.key().name() == "class.cls" && request.original_name() == "class"
-        )
-    }));
-    assert!(batch.prefetch_hints.iter().any(|request| {
-        matches!(
-            request,
-            ResourceRequest::File(request)
-                if request.key().name() == "package.sty" && request.original_name() == "package"
-        )
-    }));
-    let cancellation = FetchCancellation::new();
-    let resolved = {
-        let distribution = &mut session.distribution;
-        let local = &session.local;
-        let telemetry = &mut session.host_telemetry.resolver;
-        let planner = &mut session.prefetch;
-        distribution
-            .resolve_batch_with_catalog(
-                local,
-                &batch,
-                &cancellation,
-                telemetry,
-                planner,
-                &mut |_| {},
-            )
-            .expect("project-local startup candidates")
-    };
-    assert!(
-        resolved.responses.is_empty(),
-        "hints do not enter engine VFS"
-    );
-    for name in ["class.cls", "package.sty"] {
-        assert!(resolved.staged_files.iter().any(|(request, file)| {
-            request.key().name() == name && file.request == *request.key()
-        }));
-    }
-}
-
-#[test]
 fn native_engine_guard_selection_preserves_precedence_and_default() {
     assert_eq!(SessionLimits::default().engine_steps, 10_000_000);
     assert_eq!(
@@ -315,98 +82,6 @@ fn native_engine_guard_selection_preserves_precedence_and_default() {
 }
 
 #[test]
-fn prefetch_identity_uses_format_content_and_pinned_root() {
-    let directory = TempDir::new().expect("temporary project");
-    let input = directory.path().join("main.tex");
-    std::fs::write(&input, b"\\end").expect("main input");
-    let options = NativeRunOptions {
-        input,
-        format: Some(PathBuf::from("first.fmt")),
-        initial_prefetch_keys: Vec::new(),
-        engine: EngineMode::PdfLatex,
-        pdf_output_mode: None,
-        outputs: OutputCapabilitySet::DVI,
-        html_asset_directory: None,
-        distribution: Some("/tmp/ignored-source-name".to_owned()),
-        distribution_ahash64: None,
-        offline: false,
-        expansion_fuel: None,
-        execution_steps: None,
-    };
-    let first = native_prefetch_identity(&options, Some(b"abcd"), Some("root-a"));
-    let same_content_different_path = native_prefetch_identity(
-        &NativeRunOptions {
-            format: Some(PathBuf::from("second.fmt")),
-            ..options.clone()
-        },
-        Some(b"abcd"),
-        Some("root-a"),
-    );
-    let different_format_same_size =
-        native_prefetch_identity(&options, Some(b"wxyz"), Some("root-a"));
-    let different_root = native_prefetch_identity(&options, Some(b"abcd"), Some("root-b"));
-    let different_input_area = native_prefetch_identity(
-        &NativeRunOptions {
-            input: directory.path().join("nested/main.tex"),
-            ..options.clone()
-        },
-        Some(b"abcd"),
-        Some("root-a"),
-    );
-    assert_eq!(first, same_content_different_path);
-    assert_ne!(first, different_format_same_size);
-    assert_ne!(first, different_root);
-    assert_ne!(first, different_input_area);
-}
-
-#[test]
-fn accepted_native_compile_publishes_lookup_history() {
-    let directory = TempDir::new().expect("temporary project");
-    let distribution = directory.path().join("distribution");
-    let (root, _) = write_sharded_root(
-        &distribution,
-        "accepted-publication",
-        0,
-        &[(
-            "{\"schema\":3,\"distribution\":\"accepted-publication\",\"index\":0,\"files\":{}}\n",
-            true,
-        )],
-    );
-    let input = directory.path().join("main.tex");
-    std::fs::write(&input, b"\\end").expect("main input");
-    let options = NativeRunOptions {
-        input,
-        format: None,
-        initial_prefetch_keys: Vec::new(),
-        engine: EngineMode::Tex82,
-        pdf_output_mode: None,
-        outputs: OutputCapabilitySet::DVI,
-        html_asset_directory: None,
-        distribution: Some(distribution.to_string_lossy().into_owned()),
-        distribution_ahash64: None,
-        offline: false,
-        expansion_fuel: None,
-        execution_steps: None,
-    };
-    let cache = BlobStore::new(directory.path().join("cache"));
-    let mut session =
-        NativeCompileSession::new_with_cache(&options, &FetchCancellation::new(), cache.clone())
-            .expect("native session");
-    session
-        .compile(&FetchCancellation::new())
-        .expect("accepted compile");
-
-    let root_identity = AHash64::for_bytes(HashDomain::DistributionContent, &root).hex();
-    let identity = native_prefetch_identity(&options, None, Some(&root_identity));
-    let bytes = cache
-        .load_named("prefetch", &identity.canonical_key(), 4 * 1024 * 1024)
-        .expect("lookup history cache read")
-        .expect("accepted compile must publish lookup history");
-    let manifest = LookupManifest::decode(&bytes).expect("published lookup manifest");
-    assert_eq!(manifest.identity(), &identity);
-}
-
-#[test]
 fn native_session_installs_independent_explicit_engine_guards() {
     let directory = TempDir::new().expect("temporary project");
     let input = directory.path().join("main.tex");
@@ -414,7 +89,6 @@ fn native_session_installs_independent_explicit_engine_guards() {
     let options = NativeRunOptions {
         input,
         format: None,
-        initial_prefetch_keys: Vec::new(),
         engine: EngineMode::Tex82,
         pdf_output_mode: None,
         outputs: OutputCapabilitySet::DVI,
@@ -485,7 +159,6 @@ fn native_session_allows_the_hard_bounded_resource_attempt_count() {
     let options = NativeRunOptions {
         input,
         format: None,
-        initial_prefetch_keys: Vec::new(),
         engine: EngineMode::Tex82,
         pdf_output_mode: None,
         outputs: OutputCapabilitySet::DVI,
@@ -540,7 +213,6 @@ fn retained_revision_does_not_refetch_resolved_distribution_file() {
     let options = NativeRunOptions {
         input,
         format: None,
-        initial_prefetch_keys: Vec::new(),
         engine: EngineMode::Tex82,
         pdf_output_mode: None,
         outputs: OutputCapabilitySet::DVI,
@@ -596,7 +268,6 @@ fn bounded_distribution_owner_reuses_verified_state_and_preserves_detection_boun
     let options = NativeRunOptions {
         input,
         format: None,
-        initial_prefetch_keys: Vec::new(),
         engine: EngineMode::Tex82,
         pdf_output_mode: None,
         outputs: OutputCapabilitySet::DVI,
@@ -615,27 +286,13 @@ fn bounded_distribution_owner_reuses_verified_state_and_preserves_detection_boun
         NativeCompileSession::new_with_distribution_owner(&options, &cancellation, &owner)
             .expect("cold session");
     let cold_output = cold.compile(&cancellation).expect("cold compile");
-    let cold_counters = cold.host_telemetry().resolver;
-    assert_eq!(cold_counters.manifest_reads, 2);
-    assert_eq!(cold_counters.manifest_parses, 1);
-    assert_eq!(cold_counters.manifest_validations, 2);
-    assert_eq!(cold_counters.shard_loads, 1);
-    assert!((1..=2).contains(&cold_counters.object_hashes));
     let cache_before = regular_file_inventory(directory.path().join("cache").as_path());
 
     let mut warm =
         NativeCompileSession::new_with_distribution_owner(&options, &cancellation, &owner)
             .expect("same-owner session");
     let warm_output = warm.compile(&cancellation).expect("same-owner compile");
-    let warm_counters = warm.host_telemetry().resolver;
     assert_eq!(warm_output, cold_output, "shared state must be zero-loss");
-    assert_eq!(warm_counters.manifest_reads, 0);
-    assert_eq!(warm_counters.manifest_parses, 0);
-    assert_eq!(warm_counters.manifest_validations, 0);
-    assert_eq!(warm_counters.shard_loads, 0);
-    assert!(warm_counters.verified_manifest_hits >= 2);
-    assert!((1..=2).contains(&warm_counters.object_hashes));
-    assert!((1..=2).contains(&warm_counters.object_cache_hits));
     assert_eq!(
         regular_file_inventory(directory.path().join("cache").as_path()),
         cache_before,
@@ -705,16 +362,13 @@ fn verified_owner_retains_touched_packed_shards_and_replays_unseen_keys_offline(
     let project = TempDir::new().expect("isolated project");
     let local = local_resolver(project.path());
     let cancellation = FetchCancellation::new();
-    let mut cold = ResolverTelemetry::default();
     let responses = resolver
-        .resolve_batch_with_prefetch(
+        .resolve_batch(
             &local,
             &needs(vec![file_request("first.sty"), image_request("absent.pdf")]),
             &cancellation,
-            &mut cold,
         )
-        .expect("cold verified selection")
-        .responses;
+        .expect("cold verified selection");
     assert!(responses.iter().any(|response| matches!(
         response,
         ResourceResponse::File(file) if file.request.name() == "first.sty"
@@ -723,15 +377,6 @@ fn verified_owner_retains_touched_packed_shards_and_replays_unseen_keys_offline(
         response,
         ResourceResponse::FileUnavailable(key) if key.name() == "absent.pdf"
     )));
-    assert_eq!(cold.manifest_parses, 1);
-    assert!(cold.manifest_read_bytes > cold.retained_manifest_bytes);
-    assert_eq!(cold.packed_selection_calls, 1);
-    assert_eq!(cold.packed_selection_keys, 2);
-    assert_eq!(cold.packed_selection_bytes, cold.retained_manifest_bytes);
-    assert_eq!(cold.packed_validation_calls, 1);
-    assert_eq!(cold.packed_validation_bytes, cold.retained_manifest_bytes);
-    assert_eq!(cold.retained_manifest_shards, 1);
-    assert!(cold.retained_manifest_bytes > 0);
 
     {
         let verified = resolver
@@ -747,43 +392,16 @@ fn verified_owner_retains_touched_packed_shards_and_replays_unseen_keys_offline(
 
     std::fs::remove_file(objects.join(format!("ahash64-v1-{}", digests[0])))
         .expect("remove local shard after persistent verified-cache publication");
-    let mut extended = ResolverTelemetry::default();
     let responses = resolver
-        .resolve_batch_with_prefetch(
-            &local,
-            &needs(vec![file_request("later.sty")]),
-            &cancellation,
-            &mut extended,
-        )
-        .expect("unseen key probes the retained packed shard offline")
-        .responses;
+        .resolve_batch(&local, &needs(vec![file_request("later.sty")]), &cancellation)
+        .expect("unseen key probes the retained packed shard offline");
     assert!(matches!(
         responses.as_slice(),
         [ResourceResponse::File(file)] if file.request.name() == "later.sty" && file.bytes == later
     ));
-    assert_eq!(extended.manifest_reads, 0);
-    assert_eq!(extended.manifest_read_bytes, 0);
-    assert_eq!(extended.manifest_parses, 0);
-    assert_eq!(extended.manifest_validations, 0);
-    assert_eq!(extended.shard_loads, 0);
-    assert_eq!(extended.packed_selection_calls, 1);
-    assert_eq!(extended.packed_selection_keys, 1);
-    assert_eq!(
-        extended.packed_selection_bytes,
-        cold.retained_manifest_bytes
-    );
-    assert_eq!(extended.packed_validation_calls, 0);
-    assert_eq!(extended.packed_validation_bytes, 0);
-    assert_eq!(extended.manifest_parse_peak_bytes, 0);
-    assert_eq!(extended.retained_manifest_shards, 1);
-    assert_eq!(
-        extended.retained_manifest_bytes,
-        cold.retained_manifest_bytes
-    );
 
-    let mut warm = ResolverTelemetry::default();
     resolver
-        .resolve_batch_with_prefetch(
+        .resolve_batch(
             &local,
             &needs(vec![
                 file_request("first.sty"),
@@ -791,23 +409,8 @@ fn verified_owner_retains_touched_packed_shards_and_replays_unseen_keys_offline(
                 image_request("absent.pdf"),
             ]),
             &cancellation,
-            &mut warm,
         )
         .expect("all compact records replay without a shard parse");
-    assert_eq!(warm.manifest_reads, 0);
-    assert_eq!(warm.manifest_read_bytes, 0);
-    assert_eq!(warm.manifest_parses, 0);
-    assert_eq!(warm.manifest_validations, 0);
-    assert_eq!(warm.shard_loads, 0);
-    assert_eq!(warm.packed_selection_calls, 1);
-    assert_eq!(warm.packed_selection_keys, 3);
-    assert_eq!(warm.packed_selection_bytes, cold.retained_manifest_bytes);
-    assert_eq!(warm.packed_validation_calls, 0);
-    assert_eq!(warm.packed_validation_bytes, 0);
-    assert!(warm.verified_manifest_hits >= 2);
-    assert_eq!(warm.manifest_parse_peak_bytes, 0);
-    assert_eq!(warm.retained_manifest_shards, 1);
-    assert_eq!(warm.retained_manifest_bytes, cold.retained_manifest_bytes);
 }
 
 #[test]
@@ -820,7 +423,6 @@ fn cancelled_pending_revision_can_be_superseded() {
     let options = NativeRunOptions {
         input,
         format: None,
-        initial_prefetch_keys: Vec::new(),
         engine: EngineMode::Tex82,
         pdf_output_mode: None,
         outputs: OutputCapabilitySet::DVI,
@@ -884,7 +486,6 @@ fn local_resolver(root: &Path) -> LocalResolver {
         base: root.to_owned(),
         roots: vec![root.to_owned()],
         input_areas: Vec::new(),
-        font_areas: Vec::new(),
         bib_areas: Vec::new(),
         bst_areas: Vec::new(),
         input: TexInputSearchPath::new(root, Vec::new()),
@@ -1515,65 +1116,6 @@ fn native_virtual_font_resolution_preserves_typed_identity_and_reuses_cache() {
 }
 
 #[test]
-fn native_shared_catalog_payload_stages_distinct_prefetch_file_kinds() {
-    let directory = TempDir::new().expect("distribution tempdir");
-    let bytes = b"shared typed payload";
-    let digest = hex_digest(bytes);
-    let object = format!("ahash64-v1-{digest}");
-    let objects = directory.path().join("objects");
-    std::fs::create_dir_all(&objects).expect("objects directory");
-    std::fs::write(objects.join(&object), bytes).expect("shared object");
-    let shard = format!(
-        "{{\"schema\":3,\"distribution\":\"shared-kind\",\"index\":0,\"files\":{{\"tex:shared\":{{\"virtualPath\":\"/texlive/shared\",\"object\":\"{object}\",\"ahash64\":\"{digest}\",\"bytes\":{}}}}}}}\n",
-        bytes.len()
-    );
-    write_sharded_root(
-        directory.path(),
-        "shared-kind",
-        0,
-        &[(shard.as_str(), true)],
-    );
-    let vf = FileRequest::new(
-        crate::FileRequestKey::new(FileKind::VirtualFont, "shared").expect("VF key"),
-        "shared",
-    );
-    let pdf = FileRequest::new(
-        crate::FileRequestKey::new(FileKind::PdfFontProgram, "shared").expect("PDF key"),
-        "shared",
-    );
-    let mut resolver = DistributionResolver::new(
-        BlobStore::new(directory.path().join("cache")),
-        Some(directory.path().to_string_lossy().into_owned()),
-        None,
-        true,
-    );
-    let responses = resolver
-        .resolve_batch(
-            &local_resolver(directory.path()),
-            &NeedResources {
-                required: vec![ResourceRequest::File(vf.clone())],
-                probes: Vec::new(),
-                prefetch_hints: vec![ResourceRequest::File(pdf.clone())],
-            },
-            &FetchCancellation::new(),
-        )
-        .expect("shared payload batch");
-    assert_eq!(responses.len(), 1);
-    assert!(responses.iter().any(|response| matches!(
-        response,
-        ResourceResponse::File(file)
-            if file.request == *vf.key() && file.bytes == bytes
-    )));
-    assert_eq!(
-        resolver
-            .prefetch_staged
-            .get(pdf.key())
-            .map(|(_, path)| path.as_str()),
-        Some("/texlive/shared")
-    );
-}
-
-#[test]
 fn explicit_local_distribution_resolves_nested_ec_tfm_record() {
     let directory = TempDir::new().expect("distribution tempdir");
     let metric = b"EC typewriter metric";
@@ -1849,24 +1391,14 @@ fn live_lookup_does_not_hash_an_unrequested_inline_hint() {
         None,
         false,
     );
-    let mut telemetry = ResolverTelemetry::default();
-    let resolved = resolver
-        .resolve_batch_with_prefetch(
+    let responses = resolver
+        .resolve_batch(
             &local_resolver(directory.path()),
             &needs(vec![file_request("article.cls")]),
             &FetchCancellation::new(),
-            &mut telemetry,
         )
         .expect("required object resolution");
-    assert!(matches!(
-        resolved.responses.as_slice(),
-        [ResourceResponse::File(_)]
-    ));
-    assert_eq!(telemetry.object_requests, 1);
-    assert_eq!(telemetry.object_hashes, 1);
-    assert_eq!(telemetry.object_cache_hits, 0);
-    assert!(telemetry.local_lookups > 0);
-    assert!(telemetry.manifest_lookups > 0);
+    assert!(matches!(responses.as_slice(), [ResourceResponse::File(_)]));
     let dependency_spec = umber_fetch::VerifiedBlobSpec::content_addressed(
         "objects",
         dependency_digest,
@@ -1928,18 +1460,16 @@ fn schema_three_format_closure_does_not_drive_native_live_lookup() {
         None,
         false,
     );
-    let mut telemetry = ResolverTelemetry::default();
     let format = resolver
         .resolve_format(
             Path::new("latex.fmt"),
             EngineMode::Latex,
             &FetchCancellation::new(),
-            &mut telemetry,
         )
         .expect("format resolution");
     assert_eq!(format.bytes, format_bytes);
     let responses = resolver
-        .resolve_batch_with_prefetch(
+        .resolve_batch(
             &local_resolver(directory.path()),
             &NeedResources {
                 required: vec![file_request("article.cls")],
@@ -1947,15 +1477,12 @@ fn schema_three_format_closure_does_not_drive_native_live_lookup() {
                 prefetch_hints: Vec::new(),
             },
             &FetchCancellation::new(),
-            &mut telemetry,
         )
         .expect("required batch");
     assert!(matches!(
-        responses.responses.as_slice(),
+        responses.as_slice(),
         [ResourceResponse::File(file)] if file.request.name() == "article.cls"
     ));
-    assert_eq!(telemetry.object_requests, 2, "format plus required file");
-    assert_eq!(telemetry.object_hashes, 2, "format plus required file");
     let closure_spec = umber_fetch::VerifiedBlobSpec::content_addressed(
         "objects",
         closure_digest,
@@ -1990,239 +1517,6 @@ fn write_locally_shadowed_hint_distribution(directory: &Path) {
 }
 
 #[test]
-fn distribution_prefetch_does_not_claim_a_locally_shadowed_alias() {
-    let directory = TempDir::new().expect("distribution tempdir");
-    write_locally_shadowed_hint_distribution(directory.path());
-    std::fs::write(
-        directory.path().join("revtex4-1.cls"),
-        b"\\message{LOCAL-REVTEX}",
-    )
-    .expect("local class");
-    let mut resolver = DistributionResolver::new(
-        BlobStore::new(directory.path().join("cache")),
-        Some(directory.path().to_string_lossy().into_owned()),
-        None,
-        false,
-    );
-
-    let resolved = resolver
-        .resolve_batch(
-            &local_resolver(directory.path()),
-            &NeedResources {
-                required: vec![file_request("article.cls")],
-                probes: Vec::new(),
-                prefetch_hints: Vec::new(),
-            },
-            &FetchCancellation::new(),
-        )
-        .expect("required distribution file");
-
-    assert!(matches!(
-        resolved.as_slice(),
-        [ResourceResponse::File(file)] if file.request.name() == "article.cls"
-    ));
-}
-
-#[test]
-fn mutable_local_precedence_records_project_negative_without_reusing_it() {
-    let directory = TempDir::new().expect("distribution tempdir");
-    write_single_file_distribution(
-        directory.path(),
-        "negative-precedence",
-        "tex:article.cls",
-        "/texlive/tex/article.cls",
-        b"distribution",
-    );
-    let mut resolver = DistributionResolver::new(
-        BlobStore::new(directory.path().join("cache")),
-        Some(directory.path().to_string_lossy().into_owned()),
-        None,
-        false,
-    );
-    resolver.set_project_revision("revision-a".to_owned());
-    resolver.set_lookup_manifest(LookupManifest::new(
-        PrefetchIdentity::new("tex82", "none", "options", "root", "policy").expect("identity"),
-    ));
-    let batch = needs(vec![file_request("article.cls")]);
-    let cancellation = FetchCancellation::new();
-    let first = resolver
-        .resolve_batch(&local_resolver(directory.path()), &batch, &cancellation)
-        .expect("distribution fallback");
-    assert!(matches!(
-        first.as_slice(),
-        [ResourceResponse::File(file)] if file.bytes == b"distribution"
-    ));
-    assert!(resolver.lookup_manifest.as_ref().is_some_and(|manifest| {
-        manifest.records().iter().any(|record| {
-            matches!(
-                &record.outcome,
-                LookupOutcome::Absent(NegativeScope::Project { revision })
-                    if revision == "revision-a"
-            )
-        })
-    }));
-
-    std::fs::write(directory.path().join("article.cls"), b"project").expect("project class");
-    let second = resolver
-        .resolve_batch(&local_resolver(directory.path()), &batch, &cancellation)
-        .expect("local precedence after mutation");
-    assert!(matches!(
-        second.as_slice(),
-        [ResourceResponse::File(file)] if file.bytes == b"project"
-    ));
-}
-
-#[test]
-fn inline_dependency_metadata_waits_for_verified_parent_payload() {
-    let directory = TempDir::new().expect("distribution tempdir");
-    let distribution = directory.path().join("distribution");
-    let required = br"\input{child.tex}";
-    let dependency = b"dependency payload";
-    let required_digest = hex_digest(required);
-    let dependency_digest = hex_digest(dependency);
-    let required_object = format!("ahash64-v1-{required_digest}");
-    let dependency_object = format!("ahash64-v1-{dependency_digest}");
-    let objects = distribution.join("objects");
-    std::fs::create_dir_all(&objects).expect("objects");
-    std::fs::write(objects.join(&required_object), required).expect("required object");
-    std::fs::write(objects.join(&dependency_object), dependency).expect("dependency object");
-    let shard = format!(
-        "{{\"schema\":3,\"distribution\":\"dependency-admission\",\"index\":0,\"files\":{{\"tex:required.tex\":{{\"virtualPath\":\"/texlive/tex/required.tex\",\"object\":\"{required_object}\",\"ahash64\":\"{required_digest}\",\"bytes\":{},\"dependencies\":[{{\"key\":\"tex:dependency.tex\",\"virtualPath\":\"/texlive/tex/dependency.tex\",\"object\":\"{dependency_object}\",\"ahash64\":\"{dependency_digest}\",\"bytes\":{}}}]}}}}}}\n",
-        required.len(),
-        dependency.len()
-    );
-    write_sharded_root(
-        &distribution,
-        "dependency-admission",
-        0,
-        &[(shard.as_str(), true)],
-    );
-
-    let input = directory.path().join("main.tex");
-    std::fs::write(&input, b"\\input required.tex \\end").expect("main input");
-    let options = NativeRunOptions {
-        input,
-        format: None,
-        initial_prefetch_keys: vec!["tex:unused-hint.tex".to_owned()],
-        engine: EngineMode::Tex82,
-        pdf_output_mode: None,
-        outputs: OutputCapabilitySet::DVI,
-        html_asset_directory: None,
-        distribution: Some(distribution.to_string_lossy().into_owned()),
-        distribution_ahash64: None,
-        offline: false,
-        expansion_fuel: None,
-        execution_steps: None,
-    };
-    let cancellation = FetchCancellation::new();
-    let mut session = NativeCompileSession::new_with_cache(
-        &options,
-        &cancellation,
-        BlobStore::new(directory.path().join("cache")),
-    )
-    .expect("native session");
-    let CompileAttemptResult::NeedResources(batch) = session.session.compile_attempt() else {
-        panic!("engine must request required file and retain the hint");
-    };
-    assert!(batch
-        .prefetch_hints
-        .iter()
-        .any(|request| matches!(request, ResourceRequest::File(file) if file.key().name() == "unused-hint.tex")));
-    let generated_transaction = session
-        .session
-        .generated_transaction_identity()
-        .expect("generated transaction identity");
-    session
-        .distribution
-        .record_generated_misses(&batch, &generated_transaction);
-    let resolved = session
-        .distribution
-        .resolve_batch_with_prefetch(
-            &session.local,
-            &batch,
-            &cancellation,
-            &mut session.host_telemetry.resolver,
-        )
-        .expect("dependency batch");
-    assert!(
-        resolved
-            .staged_files
-            .iter()
-            .any(|(request, _)| request.key().name() == "required.tex")
-    );
-    assert!(
-        !resolved
-            .staged_files
-            .iter()
-            .any(|(request, _)| request.key().name() == "dependency.tex"),
-        "metadata companions wait for staging of their parent seed"
-    );
-    session
-        .session
-        .note_resource_exists(resolved.catalog_exists.clone());
-    let unused_hint_key =
-        crate::FileRequestKey::new(FileKind::TexInput, "unused-hint.tex").expect("hint key");
-    assert_eq!(
-        session.session.workspace().readiness(&unused_hint_key),
-        None,
-        "an optional catalog miss is not an authoritative absence"
-    );
-    let required_key =
-        crate::FileRequestKey::new(FileKind::TexInput, "required.tex").expect("required key");
-    assert_eq!(
-        session.session.workspace().readiness(&required_key),
-        Some(umber_vfs::ResourceReadiness::ExistsNotReady)
-    );
-    session
-        .session
-        .provide_resources(resolved.responses.clone())
-        .expect("admit required seed");
-    session.distribution.note_engine_admitted(
-        &mut session.host_telemetry.resolver,
-        &resolved.admitted_files,
-    );
-    for (request, file) in resolved.admitted_files.iter().chain(&resolved.staged_files) {
-        let dependencies = session
-            .distribution
-            .dependencies_for([request.key().clone()]);
-        session.prefetch.observe_verified_file_with_metadata(
-            request,
-            &file.virtual_path,
-            file.bytes.as_ref(),
-            dependencies,
-        );
-    }
-    let high_confidence = session.prefetch.drain_followups();
-    assert!(high_confidence.iter().any(
-        |request| matches!(request, ResourceRequest::File(file) if file.key().name() == "child.tex")
-    ));
-    assert!(!high_confidence.iter().any(|request| matches!(
-        request,
-        ResourceRequest::File(file) if file.key().name() == "dependency.tex"
-    )));
-    let broad_metadata = session.prefetch.drain_followups();
-    assert!(broad_metadata.iter().any(|request| matches!(
-        request,
-        ResourceRequest::File(file) if file.key().name() == "dependency.tex"
-    )));
-    assert!(
-        !session
-            .distribution
-            .lookup_manifest
-            .as_ref()
-            .is_some_and(|manifest| {
-                manifest.records().iter().any(|record| {
-                    matches!(
-                        &record.outcome,
-                        LookupOutcome::Absent(NegativeScope::Generated { transaction })
-                            if transaction == &generated_transaction
-                    )
-                })
-            })
-    );
-}
-
-#[test]
 fn native_compile_uses_local_file_after_shadowed_distribution_hint() {
     let directory = TempDir::new().expect("distribution tempdir");
     write_locally_shadowed_hint_distribution(directory.path());
@@ -2243,7 +1537,6 @@ fn native_compile_uses_local_file_after_shadowed_distribution_hint() {
         distribution: Some(directory.path().to_string_lossy().into_owned()),
         distribution_ahash64: None,
         offline: false,
-        initial_prefetch_keys: Vec::new(),
         expansion_fuel: None,
         execution_steps: None,
     };
@@ -2294,12 +1587,10 @@ fn incompatible_format_schema_is_rejected_before_cache_lookup_or_acquisition() {
         None,
         false,
     );
-    let mut telemetry = ResolverTelemetry::default();
     let error = match resolver.resolve_format(
         Path::new("latex.fmt"),
         EngineMode::Latex,
         &FetchCancellation::new(),
-        &mut telemetry,
     ) {
         Ok(_) => panic!("incompatible format schema was accepted"),
         Err(error) => error,
@@ -2317,26 +1608,6 @@ fn incompatible_format_schema_is_rejected_before_cache_lookup_or_acquisition() {
         lookup_sentinel,
         "schema preflight must run before the object cache removes corrupt entries"
     );
-}
-
-fn required_batch_after_declining_startup_hint(
-    session: &mut VirtualCompileSession,
-) -> NeedResources {
-    let CompileAttemptResult::NeedResources(startup) = session.compile_attempt() else {
-        panic!("startup hint round must precede the demanded input");
-    };
-    assert!(startup.required.is_empty());
-    assert!(startup.probes.is_empty());
-    assert!(!startup.prefetch_hints.is_empty());
-    session
-        .provide_resources(Vec::new())
-        .expect("decline startup hints through the normal response contract");
-
-    let CompileAttemptResult::NeedResources(required) = session.compile_attempt() else {
-        panic!("declining startup hints must expose the demanded input");
-    };
-    assert!(!required.required.is_empty());
-    required
 }
 
 #[test]
@@ -2409,7 +1680,6 @@ fn loaded_format_replay_retains_admitted_input_bindings() {
         &NativeRunOptions {
             input,
             format: Some(PathBuf::from("probe.fmt")),
-            initial_prefetch_keys: Vec::new(),
             engine,
             pdf_output_mode: None,
             outputs: OutputCapabilitySet::DVI,
@@ -2425,7 +1695,10 @@ fn loaded_format_replay_retains_admitted_input_bindings() {
     )
     .expect("native session");
 
-    let mut batch = required_batch_after_declining_startup_hint(&mut session.session);
+    let mut batch = match session.session.compile_attempt() {
+        CompileAttemptResult::NeedResources(next) => next,
+        other => panic!("expected first demanded input: {other:?}"),
+    };
     for index in 0..closure_len {
         let expected = format!("du4r-{index:02}.tex");
         assert!(matches!(
@@ -2458,7 +1731,7 @@ fn loaded_format_replay_retains_admitted_input_bindings() {
             };
         }
     }
-    assert_eq!(session.session.attempts(), closure_len as u32 + 2);
+    assert_eq!(session.session.attempts(), closure_len as u32 + 1);
     assert!(
         session
             .session
@@ -2467,154 +1740,6 @@ fn loaded_format_replay_retains_admitted_input_bindings() {
             .resource_restarts
             > 0
     );
-
-    let preloaded_input = directory.path().join("preloaded.tex");
-    std::fs::write(&preloaded_input, b"\\input du4r-00\n").expect("preloaded input");
-    let preloaded_keys = keys.clone();
-    let mut preloaded = NativeCompileSession::new_with_cache(
-        &NativeRunOptions {
-            input: preloaded_input,
-            format: Some(PathBuf::from("probe.fmt")),
-            initial_prefetch_keys: preloaded_keys,
-            engine,
-            pdf_output_mode: None,
-            outputs: OutputCapabilitySet::DVI,
-            html_asset_directory: None,
-            distribution: Some(distribution.to_string_lossy().into_owned()),
-            distribution_ahash64: None,
-            offline: false,
-            expansion_fuel: Some(20_000),
-            execution_steps: Some(20_000),
-        },
-        &cancellation,
-        BlobStore::new(directory.path().join("preloaded-cache")),
-    )
-    .expect("preloaded native session");
-    let preloaded_output = preloaded
-        .compile(&cancellation)
-        .expect("preloaded completion");
-    assert!(!preloaded_output.terminal.is_empty());
-    assert_eq!(
-        preloaded.session.compile_telemetry().execution.suspensions,
-        0
-    );
-}
-
-#[test]
-fn format_closure_prefetches_followups_after_engine_admission() {
-    for (engine, closure_len) in [(EngineMode::Latex, 57), (EngineMode::PdfLatex, 60)] {
-        let directory = TempDir::new().expect("distribution tempdir");
-        let distribution = directory.path().join("distribution");
-        let objects = distribution.join("objects");
-        std::fs::create_dir_all(&objects).expect("objects directory");
-
-        let mut recipe = if engine == EngineMode::Latex {
-            crate::FormatRecipe::raw_etex26()
-        } else {
-            crate::FormatRecipe::production_pdftex14029()
-        };
-        recipe.engine = engine;
-        recipe.format_name = format!("closure-{engine:?}");
-        recipe.format_ident_name = recipe.format_name.clone();
-        recipe.distribution_identity = format!("closure-test-{engine:?}").into_bytes();
-        let format = crate::format_fixture::construct_format(&recipe)
-            .expect("current format")
-            .image;
-        let format_digest = hex_digest(&format);
-        std::fs::write(objects.join(format!("ahash64-v1-{format_digest}")), &format)
-            .expect("format object");
-
-        let mut closure_keys = Vec::new();
-        let mut shard_entries = Vec::new();
-        let mut closure_objects = Vec::new();
-        for index in 0..closure_len {
-            let name = format!("closure-{index:02}.tex");
-            let key = format!("tex:{name}");
-            let bytes = if index + 1 == closure_len {
-                b"\\end".to_vec()
-            } else {
-                format!("\\input closure-{:02}\n", index + 1).into_bytes()
-            };
-            let digest = hex_digest(&bytes);
-            std::fs::write(objects.join(format!("ahash64-v1-{digest}")), &bytes)
-                .expect("closure object");
-            closure_keys.push(format!("\"{key}\""));
-            shard_entries.push(format!(
-            "\"{key}\":{{\"virtualPath\":\"/texlive/{name}\",\"object\":\"ahash64-v1-{digest}\",\"ahash64\":\"{digest}\",\"bytes\":{}}}",
-            bytes.len()
-        ));
-            closure_objects.push((digest, bytes.len() as u64));
-        }
-        let shard = format!(
-            "{{\"schema\":3,\"distribution\":\"closure-attempts\",\"index\":0,\"files\":{{{}}}}}\n",
-            shard_entries.join(",")
-        );
-        let packed =
-            pack_shard(&ManifestShard::parse(&shard).expect("typed shard")).expect("packed shard");
-        let shard_digest = hex_digest(&packed);
-        std::fs::write(objects.join(format!("ahash64-v1-{shard_digest}")), packed)
-            .expect("shard object");
-        let root = format!(
-            "{{\"schema\":8,\"distribution\":\"closure-attempts\",\"objectsBaseUrl\":\"https://example.invalid/objects/\",\"shardBits\":0,\"shardCount\":1,\"shards\":[\"{shard_digest}\"],\"formats\":{{\"probe\":{{\"object\":\"ahash64-v1-{format_digest}\",\"ahash64\":\"{format_digest}\",\"bytes\":{},\"engine\":\"umber\",\"engineVersion\":\"{}\",\"formatSchema\":{},\"sourceDistribution\":\"closure-attempts\",\"sourceManifestAhash64\":\"{}\",\"sourceDateEpoch\":0,\"inputClosure\":{{\"schema\":1,\"keys\":[{}]}}}}}}}}\n",
-            format.len(),
-            crate::PACKAGE_VERSION,
-            tex_state::FORMAT_SCHEMA_VERSION,
-            "1".repeat(16),
-            closure_keys.join(",")
-        );
-        std::fs::write(distribution.join("manifest-v8.json"), root).expect("root manifest");
-
-        let input = directory.path().join("main.tex");
-        std::fs::write(&input, b"\\input closure-00\n").expect("main input");
-        let cache = BlobStore::new(directory.path().join("cache"));
-        let cancellation = FetchCancellation::new();
-        let mut session = NativeCompileSession::new_with_cache(
-            &NativeRunOptions {
-                input,
-                format: Some(PathBuf::from("probe.fmt")),
-                initial_prefetch_keys: Vec::new(),
-                engine,
-                pdf_output_mode: None,
-                outputs: OutputCapabilitySet::DVI,
-                html_asset_directory: None,
-                distribution: Some(distribution.to_string_lossy().into_owned()),
-                distribution_ahash64: None,
-                offline: false,
-                expansion_fuel: None,
-                execution_steps: None,
-            },
-            &cancellation,
-            cache.clone(),
-        )
-        .expect("native session");
-
-        let first = required_batch_after_declining_startup_hint(&mut session.session);
-        assert_eq!(first.required.len(), 1);
-        let responses = session
-            .distribution
-            .resolve_batch(&session.local, &first, &cancellation)
-            .expect("first required input");
-        assert_eq!(responses.len(), 1);
-        for (index, (digest, bytes)) in closure_objects.iter().enumerate() {
-            let spec =
-                umber_fetch::VerifiedBlobSpec::content_addressed("objects", digest, *bytes, *bytes)
-                    .expect("closure object specification");
-            assert!(
-                cache.entry_path(&spec).exists() == (index == 0),
-                "only the first requested closure object may be cached"
-            );
-        }
-        session
-            .session
-            .provide_resources(responses)
-            .expect("provide closure head");
-
-        session.compile(&cancellation).expect("complete chain");
-        assert!(
-            session.session.attempts() < closure_len + 2,
-            "admitted closure follow-ups should reduce engine retries"
-        );
-    }
 }
 
 #[test]

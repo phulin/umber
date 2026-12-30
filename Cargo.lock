@@ -1521,16 +1521,12 @@ name = "umber"
 version = "0.1.0"
 dependencies = [
  "bib-engine",
- "bincode",
- "getrandom 0.3.4",
  "hayro-syntax",
  "parity-harness",
  "proptest",
- "rustix",
  "serde",
  "serde_json",
  "sha2",
- "subtle",
  "tempfile",
  "test-support",
  "tex-arith",
@@ -1549,7 +1545,6 @@ dependencies = [
  "umber-hash",
  "umber-interrupt",
  "umber-vfs",
- "zeroize",
 ]
 
 [[package]]

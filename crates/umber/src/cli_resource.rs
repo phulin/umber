@@ -8,15 +8,12 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use std::time::Instant;
 
 use tex_fonts::AcceptedFontContainers;
 use tex_state::{FORMAT_SCHEMA_VERSION, World};
 use umber_distribution::{
-    FileKind as DistributionFileKind, FileRequestKey as DistributionFileRequestKey, LookupManifest,
-    LookupOutcome, LookupRecord, LookupRole, NegativeScope, ObjectEntry, PrefetchIdentity,
-    Readiness, ResolvedIdentity, ShardedManifestRoot, ValidatedPackedShard, shard_index_for_key,
+    FileKind as DistributionFileKind, FileRequestKey as DistributionFileRequestKey, ObjectEntry,
+    ShardedManifestRoot, ValidatedPackedShard, shard_index_for_key,
 };
 use umber_fetch::{
     BlobStore, DistributionClient, DistributionClientError, FetchCancellation, FetchClientConfig,
@@ -27,15 +24,12 @@ use umber_hash::{AHash64, HashDomain};
 #[cfg(unix)]
 use crate::input_search::LocalCasefoldSearchError;
 use crate::input_search::{WorldSearchError, read_first_world_detailed};
-use crate::prefetch::{
-    PREFETCH_POLICY_VERSION, PrefetchDiagnosticDisposition, PrefetchPlanner, semantic_file_key,
-};
 use crate::{
-    AcceptedFinalization, CompileAttemptResult, CompileError, CompileTelemetry, EngineMode,
-    FileContentId, FileKind, FileRequest, FileRequestKey, MemoryRunOutput, NeedResources,
-    OutputCapability, OutputCapabilitySet, ResolvedFile, ResolvedPkFont, ResourceRequest,
-    ResourceResponse, SessionLimits, SessionOptions, SourcePatch, TexFontSearchPath,
-    TexInputSearchPath, VirtualCompileSession,
+    AcceptedFinalization, CompileAttemptResult, CompileError, EngineMode, FileContentId, FileKind,
+    FileRequest, FileRequestKey, MemoryRunOutput, NeedResources, OutputCapability,
+    OutputCapabilitySet, ResolvedFile, ResolvedPkFont, ResourceRequest, ResourceResponse,
+    SessionLimits, SessionOptions, SourcePatch, TexFontSearchPath, TexInputSearchPath,
+    VirtualCompileSession,
 };
 
 mod input_receipt;
@@ -46,15 +40,10 @@ pub const DEFAULT_DISTRIBUTION_URL: &str =
 
 const MAX_INDEX_SHARD_BYTES: u64 = 32 * 1024 * 1024;
 
-fn resource_telemetry_enabled() -> bool {
-    env::var_os("UMBER_RESOURCE_TELEMETRY").is_some_and(|value| value == "1")
-}
-
 #[derive(Clone, Debug)]
 pub struct NativeRunOptions {
     pub input: PathBuf,
     pub format: Option<PathBuf>,
-    pub initial_prefetch_keys: Vec<String>,
     pub engine: EngineMode,
     pub pdf_output_mode: Option<crate::PdfOutputMode>,
     pub outputs: OutputCapabilitySet,
@@ -204,94 +193,17 @@ pub struct NativeAcceptedRun {
     input_path_map: BTreeMap<PathBuf, PathBuf>,
     input_admissions: Option<InputAdmissions>,
     used_resources: Vec<(PathBuf, tex_state::ContentIdentity)>,
-    telemetry: CompileTelemetry,
-    host_telemetry: NativeHostTelemetry,
 }
 
 pub type NativeAcceptedParts = (
     MemoryRunOutput,
     AcceptedFinalization,
     BTreeMap<PathBuf, PathBuf>,
-    CompileTelemetry,
-    NativeHostTelemetry,
 );
 
-/// Mutually exclusive native host phases around the engine's typed resource loop.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct NativeHostTelemetry {
-    pub startup_time: Duration,
-    pub compile_attempt_time: Duration,
-    pub resolver_time: Duration,
-    pub preload_time: Duration,
-    pub provision_time: Duration,
-    pub accepted_handoff_time: Duration,
-    pub resolver: ResolverTelemetry,
-}
-
-const MAX_RESOURCE_RESTART_BATCHES: u64 = 32;
-const MAX_RESOURCE_BATCH_KEYS: usize = 64;
-
-/// Nested resolver phases and cache outcomes. Phase durations are mutually exclusive.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ResolverTelemetry {
-    pub local_lookup_time: Duration,
-    pub manifest_lookup_time: Duration,
-    pub object_load_time: Duration,
-    pub content_hash_time: Duration,
-    pub response_build_time: Duration,
-    pub local_lookups: u64,
-    pub local_hits: u64,
-    pub manifest_lookups: u64,
-    pub manifest_cache_hits: u64,
-    /// Verified root/shard snapshots reused from the bounded owner.
-    pub verified_manifest_hits: u64,
-    /// Root or shard payloads read from local, persistent-cache, or transport bytes.
-    pub manifest_reads: u64,
-    /// Exact serialized root plus packed-shard bytes presented by those reads.
-    pub manifest_read_bytes: u64,
-    /// Strict root or shard parser invocations.
-    pub manifest_parses: u64,
-    /// Root or shard payload digest validations.
-    pub manifest_validations: u64,
-    /// Complete packed shards validated and retained.
-    pub shard_loads: u64,
-    /// Packed-shard lookup batches against already validated bytes.
-    pub packed_selection_calls: u64,
-    /// Canonical request keys probed by packed-shard lookup batches.
-    pub packed_selection_keys: u64,
-    /// Validated shard bytes presented to packed lookup batches, counted once per call.
-    pub packed_selection_bytes: u64,
-    /// Complete packed-shard structural validation attempts.
-    pub packed_validation_calls: u64,
-    /// Exact packed-shard bytes presented to structural validation.
-    pub packed_validation_bytes: u64,
-    /// Largest verified serialized root or packed shard read in one operation.
-    pub manifest_parse_peak_bytes: u64,
-    /// Packed shards currently retained by the verified owner.
-    pub retained_manifest_shards: u64,
-    /// Exact packed shard bytes retained by the verified owner.
-    pub retained_manifest_bytes: u64,
-    pub object_requests: u64,
-    pub object_cache_hits: u64,
-    /// Content-addressed object payload validations, excluding response IDs.
-    pub object_hashes: u64,
-    /// Accepted-run predictor and readiness metrics. Prefetch bytes count
-    /// verified host staging; unused bytes were never read by the engine.
-    pub startup_prefetch_candidates: u64,
-    pub literal_prefetch_hints: u64,
-    pub package_group_candidates: u64,
-    pub prefetch_bytes: u64,
-    pub demand_bytes: u64,
-    pub unused_prefetch_bytes: u64,
-    pub ready_resources: u64,
-    pub exists_not_ready_resources: u64,
-    pub absent_resources: u64,
-}
-
 impl NativeAcceptedRun {
-    /// Returns exact file bytes admitted by the accepted native run, including
-    /// local and distribution prefetches, classified by accepted dependencies,
-    /// plus the CLI entry-file identity.
+    /// Returns exact file bytes admitted by the accepted native run,
+    /// classified by accepted dependencies, plus the CLI entry-file identity.
     pub fn input_admission_receipt_bytes(&self) -> Result<Vec<u8>, NativeRunError> {
         self.input_admissions
             .as_ref()
@@ -326,13 +238,7 @@ impl NativeAcceptedRun {
 
     #[must_use]
     pub fn into_parts(self) -> NativeAcceptedParts {
-        (
-            self.output,
-            self.finalization,
-            self.input_path_map,
-            self.telemetry,
-            self.host_telemetry,
-        )
+        (self.output, self.finalization, self.input_path_map)
     }
 }
 
@@ -422,7 +328,6 @@ fn encode_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-#[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
 pub fn run_for_finalization(
     options: &NativeRunOptions,
     collect_input_admissions: bool,
@@ -437,16 +342,7 @@ pub fn run_for_finalization(
         &store,
         collect_input_admissions,
     )?;
-    let output = match session.compile_without_publication(&cancellation) {
-        Ok(output) => output,
-        Err(error) => {
-            emit_failed_distribution_telemetry(session.host_telemetry.resolver);
-            session.emit_resource_boundary_summary();
-            return Err(error);
-        }
-    };
-    session.emit_resource_boundary_summary();
-    let accepted_handoff_started = Instant::now();
+    let output = session.compile(&cancellation)?;
     let input_path_map = session.local.input_path_map();
     let input_admissions = session.input_admissions;
     let used_resources = if input_admissions.is_some() {
@@ -472,24 +368,16 @@ pub fn run_for_finalization(
     } else {
         Vec::new()
     };
-    let telemetry = session.session.compile_telemetry();
-    let mut host_telemetry = session.host_telemetry;
     let finalization = session
         .session
         .into_accepted_finalization()
         .map_err(|error| NativeRunError::Compile(error.to_string()))?;
-    // Publish only after the accepted output has crossed the finalization
-    // handoff.  A cancelled or failed discovery therefore remains a hint.
-    session.distribution.publish_lookup_manifest()?;
-    host_telemetry.accepted_handoff_time = accepted_handoff_started.elapsed();
     Ok(NativeAcceptedRun {
         output,
         finalization,
         input_path_map,
         input_admissions,
         used_resources,
-        telemetry,
-        host_telemetry,
     })
 }
 
@@ -501,13 +389,9 @@ pub struct NativeCompileSession {
     guards: NativeEngineGuards,
     distribution: DistributionResolver,
     local: LocalResolver,
-    prefetch: PrefetchPlanner,
     source: String,
     pending_source: Option<String>,
     input_admissions: Option<InputAdmissions>,
-    host_telemetry: NativeHostTelemetry,
-    resource_restart_batches: u64,
-    resource_restart_batch_drops: u64,
 }
 
 impl NativeCompileSession {
@@ -540,7 +424,6 @@ impl NativeCompileSession {
     }
 
     #[cfg(test)]
-    #[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
     fn new_with_cache(
         options: &NativeRunOptions,
         cancellation: &FetchCancellation,
@@ -550,7 +433,6 @@ impl NativeCompileSession {
         Self::new_with_distribution_owner(options, cancellation, &owner)
     }
 
-    #[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
     fn new_with_resolver(
         options: &NativeRunOptions,
         cancellation: &FetchCancellation,
@@ -558,8 +440,6 @@ impl NativeCompileSession {
         reachability_store: &tex_incr::ReachabilityStore,
         collect_input_admissions: bool,
     ) -> Result<Self, NativeRunError> {
-        let setup_started = std::time::Instant::now();
-        let source_started = std::time::Instant::now();
         let main = read(&options.input)?;
         let input_admissions = collect_input_admissions.then(|| InputAdmissions::new(&main));
         let source = match String::from_utf8(main.clone()) {
@@ -567,69 +447,14 @@ impl NativeCompileSession {
             Err(error) => error.into_bytes().into_iter().map(char::from).collect(),
         };
         let local = LocalResolver::from_environment(&options.input);
-        distribution
-            .set_project_revision(AHash64::for_bytes(HashDomain::DistributionContent, &main).hex());
-        let source_read_ns = source_started.elapsed().as_nanos();
-        let mut resolver_telemetry = ResolverTelemetry::default();
-        let format_started = std::time::Instant::now();
         let format = match &options.format {
             Some(path) if path.exists() => Some(read(path)?),
             Some(path) => {
-                let resolved = distribution.resolve_format(
-                    path,
-                    options.engine,
-                    cancellation,
-                    &mut resolver_telemetry,
-                )?;
+                let resolved = distribution.resolve_format(path, options.engine, cancellation)?;
                 Some(resolved.bytes)
             }
             None => None,
         };
-        let format_read_ns = format_started.elapsed().as_nanos();
-        let distribution_root = distribution.prefetch_root_identity()?;
-        let prefetch_identity = native_prefetch_identity_with_search_policy(
-            options,
-            format.as_deref(),
-            distribution_root.as_deref(),
-            &local.search_policy_identity(),
-        );
-        let prior_manifest = if distribution_root.is_some() {
-            distribution.load_lookup_manifest(&prefetch_identity)?
-        } else {
-            None
-        };
-        let resource_telemetry_enabled = resource_telemetry_enabled();
-        let mut planner = PrefetchPlanner::with_prior(
-            prefetch_identity.clone(),
-            umber_distribution::PrefetchBudget::default(),
-            prior_manifest,
-        );
-        if resource_telemetry_enabled {
-            planner.enable_diagnostics_with_sink(emit_planner_diagnostic);
-        }
-        let initial_prefetch_hints = options
-            .initial_prefetch_keys
-            .iter()
-            .map(|key| {
-                DistributionFileRequestKey::from_manifest_key(key)
-                    .map_err(|error| NativeRunError::Selection(error.to_string()))
-                    .and_then(distribution_request)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        planner.enqueue_escalation(initial_prefetch_hints.iter().filter_map(
-            |request| match request {
-                ResourceRequest::File(request) => Some(request.clone()),
-                ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
-            },
-        ));
-        let mut initial_prefetch_hints = initial_prefetch_hints;
-        initial_prefetch_hints.extend(planner.startup_hints(&source));
-        let planner_metrics = planner.metrics();
-        resolver_telemetry.startup_prefetch_candidates = planner_metrics.startup_candidates;
-        resolver_telemetry.literal_prefetch_hints = planner_metrics.literal_hints;
-        if distribution_root.is_some() {
-            distribution.set_lookup_manifest(LookupManifest::new(prefetch_identity));
-        }
         let clock = World::real().job_clock();
         let name = options
             .input
@@ -657,10 +482,7 @@ impl NativeCompileSession {
             expansion_fuel: engine_fuel,
             execution_steps: engine_steps,
         };
-        if options.expansion_fuel.is_some()
-            || options.execution_steps.is_some()
-            || resource_telemetry_enabled
-        {
+        if options.expansion_fuel.is_some() || options.execution_steps.is_some() {
             eprintln!(
                 "RUN_GUARDS expansion_fuel_cap={} execution_steps_cap={}",
                 guards.expansion_fuel, guards.execution_steps
@@ -669,7 +491,6 @@ impl NativeCompileSession {
         let input_frames = selected_limit(None, "UMBER_INPUT_FRAMES", defaults.input_frames)?;
         let journal_bytes = selected_limit(None, "UMBER_JOURNAL_BYTES", defaults.journal_bytes)?;
         let effects = selected_limit(None, "UMBER_EFFECTS", defaults.effects)?;
-        let restore_started = std::time::Instant::now();
         let mut session = VirtualCompileSession::new_with_store(
             reachability_store,
             SessionOptions {
@@ -677,8 +498,7 @@ impl NativeCompileSession {
                 job_name: Some(job_name),
                 authored_root_name: None,
                 format,
-                initial_prefetch_hints: (!initial_prefetch_hints.is_empty())
-                    .then(|| initial_prefetch_hints.into_boxed_slice()),
+                initial_prefetch_hints: None,
                 engine: options.engine,
                 pdf_output_mode: options.pdf_output_mode,
                 clock,
@@ -717,92 +537,35 @@ impl NativeCompileSession {
             },
         )
         .map_err(|error| NativeRunError::Compile(error.to_string()))?;
-        let format_restore_ns = restore_started.elapsed().as_nanos();
         session
-            .add_user_file(name, main.clone())
+            .add_user_file(name, main)
             .map_err(|error| NativeRunError::Compile(error.to_string()))?;
-        if resource_telemetry_enabled {
-            eprintln!(
-                "RESOURCE_STARTUP_TELEMETRY source_read_ns={} format_read_ns={} format_restore_ns={} setup_ns={}",
-                source_read_ns,
-                format_read_ns,
-                format_restore_ns,
-                setup_started.elapsed().as_nanos()
-            );
-        }
-        let startup_time = setup_started.elapsed();
         Ok(Self {
             session,
             #[cfg(test)]
             guards,
             distribution,
             local,
-            prefetch: planner,
             source,
             pending_source: None,
             input_admissions,
-            host_telemetry: NativeHostTelemetry {
-                startup_time,
-                resolver: resolver_telemetry,
-                ..NativeHostTelemetry::default()
-            },
-            resource_restart_batches: 0,
-            resource_restart_batch_drops: 0,
         })
     }
 
-    #[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
     pub fn compile(
         &mut self,
         cancellation: &FetchCancellation,
     ) -> Result<MemoryRunOutput, NativeRunError> {
-        self.compile_internal(cancellation, true)
-    }
-
-    fn compile_without_publication(
-        &mut self,
-        cancellation: &FetchCancellation,
-    ) -> Result<MemoryRunOutput, NativeRunError> {
-        self.compile_internal(cancellation, false)
-    }
-
-    fn discard_and_reset(&mut self) {
-        self.session.discard_suspended_candidate();
-        self.distribution.reset_lookup_manifest();
-    }
-
-    fn record_admitted_files(
-        &mut self,
-        admitted_files: &[(FileRequest, ResolvedFile)],
-    ) -> Result<(), NativeRunError> {
-        self.distribution
-            .note_engine_admitted(&mut self.host_telemetry.resolver, admitted_files);
-        if let Some(admissions) = &mut self.input_admissions {
-            admissions.record_files(admitted_files)?;
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
-    fn compile_internal(
-        &mut self,
-        cancellation: &FetchCancellation,
-        publish_manifest: bool,
-    ) -> Result<MemoryRunOutput, NativeRunError> {
         loop {
             if cancellation.is_cancelled() {
-                self.discard_and_reset();
+                self.session.discard_suspended_candidate();
                 return Err(NativeRunError::Cancelled);
             }
-            let compile_attempt_started = Instant::now();
-            let execution_before = self.session.compile_telemetry().execution;
             let mut synchronous_admitted = Vec::new();
             let mut synchronous_error = None;
             let attempt = {
                 let distribution = &mut self.distribution;
                 let local = &self.local;
-                let telemetry = &mut self.host_telemetry.resolver;
-                let prefetch = &mut self.prefetch;
                 self.session
                     .compile_attempt_with_file_provider(&mut |request, probe| {
                         if cancellation.is_cancelled() {
@@ -810,8 +573,6 @@ impl NativeCompileSession {
                             return Err("native resource acquisition was cancelled".to_owned());
                         }
                         let resource = ResourceRequest::File(request.clone());
-                        prefetch.begin_phase();
-                        prefetch.note_actual_demand(&resource);
                         let single = if probe {
                             NeedResources {
                                 required: Vec::new(),
@@ -825,15 +586,12 @@ impl NativeCompileSession {
                                 prefetch_hints: Vec::new(),
                             }
                         };
-                        let resolved = distribution.resolve_batch_with_catalog(
+                        let resolved = match distribution.resolve_batch_with_catalog(
                             local,
                             &single,
                             cancellation,
-                            telemetry,
-                            prefetch,
                             &mut |_| {},
-                        );
-                        let resolved = match resolved {
+                        ) {
                             Ok(resolved) => resolved,
                             Err(error) => {
                                 let message = error.to_string();
@@ -853,42 +611,28 @@ impl NativeCompileSession {
                             .ok_or_else(|| {
                                 "native provider omitted a blocking file answer".to_owned()
                             })?;
-                        observe_resolved_files(
-                            prefetch,
-                            distribution,
-                            &resolved.staged_files,
-                            &resolved.admitted_files,
-                        );
                         synchronous_admitted.extend(resolved.admitted_files);
                         Ok(answer)
                     })
             };
             if let Some(error) = synchronous_error {
-                self.discard_and_reset();
+                self.session.discard_suspended_candidate();
                 return Err(error);
             }
-            self.host_telemetry.compile_attempt_time = self
-                .host_telemetry
-                .compile_attempt_time
-                .saturating_add(compile_attempt_started.elapsed());
             if !matches!(attempt, CompileAttemptResult::Error(_))
                 && !synchronous_admitted.is_empty()
+                && let Some(admissions) = &mut self.input_admissions
             {
-                self.record_admitted_files(&synchronous_admitted)?;
+                admissions.record_files(&synchronous_admitted)?;
             }
             match attempt {
                 CompileAttemptResult::Complete(output) => {
-                    self.account_prefetch_usage();
-                    if publish_manifest {
-                        self.distribution.publish_lookup_manifest()?;
-                    }
                     if let Some(source) = self.pending_source.take() {
                         self.source = source;
                     }
                     return Ok(output);
                 }
                 CompileAttemptResult::Error(error) => {
-                    self.distribution.reset_lookup_manifest();
                     return Err(match error {
                         CompileError::Diagnostic(diagnostic) => {
                             NativeRunError::Diagnostic(Box::new(diagnostic))
@@ -896,56 +640,7 @@ impl NativeCompileSession {
                         error => NativeRunError::Compile(error.to_string()),
                     });
                 }
-                CompileAttemptResult::NeedResources(mut batch) => {
-                    // A nonempty engine demand starts a fresh optional phase.
-                    // The startup-only preflight round already owns the first
-                    // phase; closure waves and provider calls below remain in
-                    // that same reservation until this branch sees a new
-                    // actual demand.
-                    if !batch.required.is_empty() || !batch.probes.is_empty() {
-                        self.prefetch.begin_phase();
-                    }
-                    for request in batch.required.iter().chain(&batch.probes) {
-                        self.prefetch.note_actual_demand(request);
-                    }
-                    let actual_file_requests = batch
-                        .required
-                        .iter()
-                        .chain(&batch.probes)
-                        .filter(|request| matches!(request, ResourceRequest::File(_)))
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    // A source/context reset may have queued fresh literal
-                    // seeds after the one-shot engine startup list was used.
-                    // Merge them at the same preflight seam so they are
-                    // admitted before the next engine retry.
-                    batch.prefetch_hints.extend(self.prefetch.drain_followups());
-                    self.record_resource_restart_batch(&batch, execution_before);
-                    if let Some((region, discarded_work)) = self.session.resource_replay_context() {
-                        let required_keys = batch
-                            .required
-                            .iter()
-                            .chain(&batch.probes)
-                            .filter_map(|request| match request {
-                                ResourceRequest::File(request) => Some(request.key().clone()),
-                                ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
-                            })
-                            .collect::<Vec<_>>();
-                        for request in &required_keys {
-                            if let Some(escalation) =
-                                self.prefetch.note_replay(&region, request, discarded_work)
-                            {
-                                let dependencies = self
-                                    .prefetch
-                                    .escalation_dependencies(request, escalation.tier);
-                                self.prefetch.enqueue_escalation_with_priority(
-                                    dependencies,
-                                    escalation.discarded_work_delta,
-                                );
-                            }
-                        }
-                    }
-                    let resolver_started = Instant::now();
+                CompileAttemptResult::NeedResources(batch) => {
                     let mut note_catalog = |keys: &[FileRequestKey]| {
                         self.session.note_resource_exists(keys.iter().cloned());
                     };
@@ -953,122 +648,29 @@ impl NativeCompileSession {
                         &self.local,
                         &batch,
                         cancellation,
-                        &mut self.host_telemetry.resolver,
-                        &mut self.prefetch,
                         &mut note_catalog,
                     ) {
                         Ok(resolved) => resolved,
                         Err(error) => {
-                            self.discard_and_reset();
+                            self.session.discard_suspended_candidate();
                             return Err(error);
                         }
                     };
-                    self.host_telemetry.resolver_time = self
-                        .host_telemetry
-                        .resolver_time
-                        .saturating_add(resolver_started.elapsed());
                     if cancellation.is_cancelled() {
-                        self.discard_and_reset();
+                        self.session.discard_suspended_candidate();
                         return Err(NativeRunError::Cancelled);
                     }
-                    let generated_transaction = match self.session.generated_transaction_identity()
-                    {
-                        Ok(identity) => identity,
-                        Err(error) => {
-                            self.discard_and_reset();
-                            return Err(NativeRunError::Compile(error.to_string()));
-                        }
-                    };
-                    self.distribution
-                        .record_generated_misses(&batch, &generated_transaction);
-                    // Only demanded responses enter the engine VFS. Hints stay
-                    // in the host cache until the engine requests them.
-                    let provision_started = Instant::now();
                     self.session
                         .note_resource_exists(resolved.catalog_exists.clone());
-                    if let Err(error) = self.session.provide_resources(resolved.responses.clone()) {
-                        self.prefetch
-                            .retire_unadmitted_prefetch(&batch.prefetch_hints, &[]);
-                        self.prefetch
-                            .retire_unadmitted_prefetch(&actual_file_requests, &[]);
-                        self.discard_and_reset();
+                    if let Err(error) = self.session.provide_resources(resolved.responses) {
+                        self.session.discard_suspended_candidate();
                         return Err(NativeRunError::Compile(error.to_string()));
                     }
-                    let planned_files = resolved
-                        .admitted_files
-                        .iter()
-                        .chain(&resolved.staged_files)
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    self.prefetch
-                        .retire_unadmitted_prefetch(&batch.prefetch_hints, &planned_files);
-                    self.prefetch
-                        .retire_unadmitted_prefetch(&actual_file_requests, &planned_files);
-                    self.record_admitted_files(&resolved.admitted_files)?;
-                    observe_resolved_files(
-                        &mut self.prefetch,
-                        &self.distribution,
-                        &resolved.staged_files,
-                        &resolved.admitted_files,
-                    );
-                    self.drain_prefetch_closure(cancellation)?;
-                    self.host_telemetry.provision_time = self
-                        .host_telemetry
-                        .provision_time
-                        .saturating_add(provision_started.elapsed());
+                    if let Some(admissions) = &mut self.input_admissions {
+                        admissions.record_files(&resolved.admitted_files)?;
+                    }
                 }
             }
-        }
-    }
-
-    fn drain_prefetch_closure(
-        &mut self,
-        cancellation: &FetchCancellation,
-    ) -> Result<(), NativeRunError> {
-        loop {
-            check_cancelled(cancellation)?;
-            let hints = self.prefetch.drain_followups();
-            if hints.is_empty() {
-                return Ok(());
-            }
-            let mut note_catalog = |keys: &[FileRequestKey]| {
-                self.session.note_resource_exists(keys.iter().cloned());
-            };
-            let resolved = self.distribution.resolve_batch_with_catalog(
-                &self.local,
-                &NeedResources {
-                    required: Vec::new(),
-                    probes: Vec::new(),
-                    prefetch_hints: hints.clone(),
-                },
-                cancellation,
-                &mut self.host_telemetry.resolver,
-                &mut self.prefetch,
-                &mut note_catalog,
-            )?;
-            self.session
-                .note_resource_exists(resolved.catalog_exists.clone());
-            // Even an empty speculative response is acknowledged once.  This
-            // is what lets a false-positive hint terminate without becoming a
-            // startup retry loop; it never claims that the payload is ready.
-            self.session
-                .provide_resources(resolved.responses.clone())
-                .map_err(|error| NativeRunError::Compile(error.to_string()))?;
-            let planned_files = resolved
-                .admitted_files
-                .iter()
-                .chain(&resolved.staged_files)
-                .cloned()
-                .collect::<Vec<_>>();
-            self.prefetch
-                .retire_unadmitted_prefetch(&hints, &planned_files);
-            self.record_admitted_files(&resolved.admitted_files)?;
-            observe_resolved_files(
-                &mut self.prefetch,
-                &self.distribution,
-                &resolved.staged_files,
-                &resolved.admitted_files,
-            );
         }
     }
 
@@ -1099,11 +701,6 @@ impl NativeCompileSession {
                 replacement,
             })
             .map_err(|error| NativeRunError::Compile(error.to_string()))?;
-        self.distribution.reset_lookup_manifest();
-        self.distribution.set_project_revision(
-            AHash64::for_bytes(HashDomain::DistributionContent, next.as_bytes()).hex(),
-        );
-        self.prefetch.reset_for_context(next);
         self.pending_source = Some(next.to_owned());
         Ok(())
     }
@@ -1112,7 +709,6 @@ impl NativeCompileSession {
         let cancelled = self.session.cancel_pending_patch();
         if cancelled {
             self.pending_source = None;
-            self.distribution.reset_lookup_manifest();
         }
         cancelled
     }
@@ -1127,11 +723,6 @@ impl NativeCompileSession {
         self.session.reuse_metrics()
     }
 
-    #[must_use]
-    pub const fn host_telemetry(&self) -> NativeHostTelemetry {
-        self.host_telemetry
-    }
-
     #[cfg(test)]
     #[must_use]
     const fn engine_guards(&self) -> NativeEngineGuards {
@@ -1142,104 +733,6 @@ impl NativeCompileSession {
     pub fn revision(&self) -> Option<tex_incr::RevisionId> {
         self.session.revision()
     }
-
-    fn account_prefetch_usage(&mut self) {
-        let paths = self
-            .session
-            .accepted_input_dependencies()
-            .map(|dependency| dependency.path().to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-        self.distribution.account_prefetch_paths(paths);
-        self.host_telemetry.resolver.unused_prefetch_bytes =
-            self.distribution.unused_prefetch_bytes();
-    }
-
-    fn record_resource_restart_batch(
-        &mut self,
-        batch: &NeedResources,
-        execution_before: tex_exec::ExecutionTelemetry,
-    ) {
-        if !resource_telemetry_enabled() {
-            return;
-        }
-        self.resource_restart_batches = self.resource_restart_batches.saturating_add(1);
-        let index = self.resource_restart_batches;
-        if index > MAX_RESOURCE_RESTART_BATCHES {
-            self.resource_restart_batch_drops = self.resource_restart_batch_drops.saturating_add(1);
-            return;
-        }
-        let execution_after = self.session.compile_telemetry().execution;
-        let engine_telemetry_available = execution_after.cold_starts > 0;
-        let (required, required_omitted) = diagnostic_request_keys(&batch.required);
-        let (probes, probe_omitted) = diagnostic_request_keys(&batch.probes);
-        let (prefetch_hints, hint_omitted) = diagnostic_request_keys(&batch.prefetch_hints);
-        let checkpoint = self
-            .session
-            .resource_replay_context()
-            .map(|(region, _)| region);
-        let attempt_fuel = engine_telemetry_available.then(|| {
-            execution_after
-                .cumulative_fuel
-                .saturating_sub(execution_before.cumulative_fuel)
-        });
-        let cumulative_fuel = engine_telemetry_available.then_some(execution_after.cumulative_fuel);
-        let cumulative_discarded_fuel =
-            engine_telemetry_available.then_some(execution_after.discarded_fuel);
-        eprintln!(
-            "RESOURCE_RESTART_BATCH index={} checkpoint={} resource_restarts={} attempt_fuel={} cumulative_fuel={} cumulative_discarded_fuel={} omitted_keys={} required={} probes={} prefetch_hints={}",
-            index,
-            checkpoint
-                .as_deref()
-                .map_or_else(|| "none".to_owned(), escape_telemetry_field),
-            execution_after.resource_restarts,
-            optional_u64(attempt_fuel),
-            optional_u64(cumulative_fuel),
-            optional_u64(cumulative_discarded_fuel),
-            required_omitted
-                .saturating_add(probe_omitted)
-                .saturating_add(hint_omitted),
-            required.join(","),
-            probes.join(","),
-            prefetch_hints.join(","),
-        );
-    }
-
-    fn emit_resource_boundary_summary(&self) {
-        if !resource_telemetry_enabled() {
-            return;
-        }
-        let (planner_decisions, dropped_planner_decisions) =
-            self.prefetch.diagnostic_counts().unwrap_or_default();
-        eprintln!(
-            "RESOURCE_BOUNDARY_SUMMARY observed_restart_batches={} retained_restart_batches={} dropped_restart_batches={} planner_decisions={} dropped_planner_decisions={}",
-            self.resource_restart_batches,
-            self.resource_restart_batches
-                .min(MAX_RESOURCE_RESTART_BATCHES),
-            self.resource_restart_batch_drops,
-            planner_decisions,
-            dropped_planner_decisions,
-        );
-    }
-}
-
-fn observe_resolved_files(
-    prefetch: &mut PrefetchPlanner,
-    distribution: &DistributionResolver,
-    staged_files: &[(FileRequest, ResolvedFile)],
-    admitted_files: &[(FileRequest, ResolvedFile)],
-) {
-    for (request, _) in staged_files {
-        prefetch.observe_staged_file(request);
-    }
-    for (request, file) in admitted_files {
-        let dependencies = distribution.dependencies_for([request.key().clone()]);
-        prefetch.observe_verified_file_with_metadata(
-            request,
-            &file.virtual_path,
-            file.bytes.as_ref(),
-            dependencies,
-        );
-    }
 }
 
 fn selected_limit(
@@ -1249,88 +742,6 @@ fn selected_limit(
 ) -> Result<u64, NativeRunError> {
     let environment = env::var(environment_name).ok();
     selected_limit_value(explicit, environment.as_deref(), environment_name, default)
-}
-
-#[cfg(test)]
-fn native_prefetch_identity(
-    options: &NativeRunOptions,
-    format_bytes: Option<&[u8]>,
-    distribution_root: Option<&str>,
-) -> PrefetchIdentity {
-    let local = LocalResolver::from_environment(&options.input);
-    native_prefetch_identity_with_search_policy(
-        options,
-        format_bytes,
-        distribution_root,
-        &local.search_policy_identity(),
-    )
-}
-
-fn native_prefetch_identity_with_search_policy(
-    options: &NativeRunOptions,
-    format_bytes: Option<&[u8]>,
-    distribution_root: Option<&str>,
-    search_policy: &str,
-) -> PrefetchIdentity {
-    let format = format_bytes.map_or_else(
-        || "none".to_owned(),
-        |bytes| {
-            format!(
-                "content:{}:schema={FORMAT_SCHEMA_VERSION}",
-                AHash64::for_bytes(HashDomain::DistributionContent, bytes).hex()
-            )
-        },
-    );
-    let distribution =
-        distribution_root.map_or_else(|| "unavailable".to_owned(), |root| format!("root:{root}"));
-    PrefetchIdentity::new(
-        options.engine.name(),
-        format,
-        format!(
-            "schema={FORMAT_SCHEMA_VERSION};pdf={:?};outputs={:?};offline={};engine={}",
-            options.pdf_output_mode,
-            options.outputs,
-            options.offline,
-            options.engine.name(),
-        ),
-        distribution,
-        format!("{PREFETCH_POLICY_VERSION};{search_policy}"),
-    )
-    .expect("native prefetch identity fields are bounded by CLI options")
-}
-
-impl LocalResolver {
-    /// Fingerprints the concrete ordered host search inputs used by this
-    /// resolver.  A predictor may be reused across source edits, but not when
-    /// the principal input area or any configured search area changes.
-    fn search_policy_identity(&self) -> String {
-        format!(
-            "providers=project/generated/local/distribution;precedence=v1;base={};roots={};TEXINPUTS={};TEXFONTS={};BIBINPUTS={};BSTINPUTS={}",
-            native_path_identity(&self.base),
-            native_paths_identity(&self.roots),
-            native_paths_identity(&self.input_areas),
-            native_paths_identity(&self.font_areas),
-            native_paths_identity(&self.bib_areas),
-            native_paths_identity(&self.bst_areas),
-        )
-    }
-}
-
-fn native_path_identity(path: &Path) -> String {
-    AHash64::for_bytes(
-        HashDomain::DistributionTree,
-        path.to_string_lossy().as_bytes(),
-    )
-    .hex()
-}
-
-fn native_paths_identity(paths: &[PathBuf]) -> String {
-    let mut encoded = Vec::new();
-    for path in paths {
-        encoded.extend_from_slice(path.to_string_lossy().as_bytes());
-        encoded.push(0);
-    }
-    AHash64::for_bytes(HashDomain::DistributionTree, &encoded).hex()
 }
 
 fn selected_limit_value(
@@ -1349,53 +760,6 @@ fn selected_limit_value(
             ))
         })
     })
-}
-
-fn diagnostic_request_keys(requests: &[ResourceRequest]) -> (Vec<String>, u64) {
-    let mut keys = Vec::with_capacity(requests.len().min(MAX_RESOURCE_BATCH_KEYS));
-    let mut omitted = 0_u64;
-    for request in requests {
-        if keys.len() < MAX_RESOURCE_BATCH_KEYS {
-            keys.push(diagnostic_request_key(request));
-        } else {
-            omitted = omitted.saturating_add(1);
-        }
-    }
-    (keys, omitted)
-}
-
-fn diagnostic_request_key(request: &ResourceRequest) -> String {
-    match request {
-        ResourceRequest::File(request) => format!(
-            "file:{}:{}:{}",
-            request.key().domain().wire_name(),
-            request.key().kind().wire_name(),
-            escape_telemetry_field(request.key().name()),
-        ),
-        ResourceRequest::Font(request) => {
-            format!(
-                "font:{}",
-                escape_telemetry_field(&format!("{:?}", request.key))
-            )
-        }
-        ResourceRequest::PkFont(request) => format!(
-            "pk-font:{}",
-            escape_telemetry_field(&format!("{:?}", request))
-        ),
-    }
-}
-
-fn escape_telemetry_field(value: &str) -> String {
-    let mut output = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'/') {
-            output.push(char::from(byte));
-        } else {
-            output.push('%');
-            output.push_str(&format!("{byte:02x}"));
-        }
-    }
-    output
 }
 
 fn contiguous_edit(old: &str, new: &str) -> (std::ops::Range<usize>, String) {
@@ -1422,7 +786,6 @@ struct LocalResolver {
     base: PathBuf,
     roots: Vec<PathBuf>,
     input_areas: Vec<PathBuf>,
-    font_areas: Vec<PathBuf>,
     bib_areas: Vec<PathBuf>,
     bst_areas: Vec<PathBuf>,
     input: TexInputSearchPath,
@@ -1453,7 +816,6 @@ impl LocalResolver {
             base: base.clone(),
             roots,
             input_areas: input_areas.clone(),
-            font_areas: font_areas.clone(),
             bib_areas,
             bst_areas,
             input: TexInputSearchPath::new(&base, input_areas),
@@ -1463,30 +825,7 @@ impl LocalResolver {
     }
 
     fn resolve(&self, request: &FileRequest) -> Result<Option<ResolvedFile>, NativeRunError> {
-        self.resolve_with_name(request, request.original_name())
-    }
-
-    /// Resolves a speculative candidate by its canonical typed name while
-    /// retaining the request's original spelling for the eventual engine
-    /// lookup and input-path accounting. Literal class/package hints add
-    /// their kind-specific suffix to the typed key, but TeX's generic input
-    /// search path cannot infer that suffix from the original spelling.
-    fn resolve_prefetch(
-        &self,
-        request: &FileRequest,
-    ) -> Result<Option<ResolvedFile>, NativeRunError> {
-        let lookup_name = match request.key().kind() {
-            FileKind::TexInput | FileKind::Image => request.key().name(),
-            _ => request.original_name(),
-        };
-        self.resolve_with_name(request, lookup_name)
-    }
-
-    fn resolve_with_name(
-        &self,
-        request: &FileRequest,
-        lookup_name: &str,
-    ) -> Result<Option<ResolvedFile>, NativeRunError> {
+        let lookup_name = request.original_name();
         if matches!(
             request.key().kind(),
             FileKind::BibAux | FileKind::ClassicBibData | FileKind::BibStyle
@@ -1552,9 +891,8 @@ impl LocalResolver {
 
     fn resolve_font(
         &self,
-        request: &tex_fonts::FontRequest,
+        _request: &tex_fonts::FontRequest,
     ) -> Result<Option<tex_fonts::ResolvedFont>, NativeRunError> {
-        let _ = request;
         Ok(None)
     }
 
@@ -1668,8 +1006,6 @@ fn read_classic_bib_resource(
         if candidate.extension().is_none() {
             candidate.set_extension(extension.trim_start_matches('.'));
         }
-        // Keep the classic bibliography extension and area ordering in one
-        // host search, while retaining typed I/O failures for LocalResolver.
         match read_first_world_detailed(world, vec![candidate]) {
             Ok(content) => return Ok(content),
             Err(error) => failures.extend(error.failures),
@@ -1699,25 +1035,6 @@ struct LoadedDistribution {
 struct SelectedDistributionRecord {
     virtual_path: String,
     object: ObjectEntry,
-    dependencies: Vec<SelectedDistributionDependency>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct SelectedDistributionDependency {
-    key: String,
-    virtual_path: String,
-    object: ObjectEntry,
-}
-
-impl LoadedDistribution {
-    fn record_retention(&self, telemetry: &mut ResolverTelemetry) {
-        telemetry.retained_manifest_shards = self.shards.len() as u64;
-        telemetry.retained_manifest_bytes = self
-            .shards
-            .values()
-            .map(|shard| shard.bytes().len() as u64)
-            .sum();
-    }
 }
 
 #[derive(Default)]
@@ -1745,10 +1062,10 @@ impl DistributionOwnerIdentity {
 /// Explicitly bounded owner for one immutable distribution identity.
 ///
 /// Cloned compile sessions share the verified root plus every touched validated
-/// packed shard. Lookups probe those immutable bytes directly. Object bytes still pass through
-/// the content-addressed store on every session, so its ordinary corruption
-/// detection and offline/source-selection behavior remain in force. Dropping this
-/// owner drops the reusable manifest state.
+/// packed shard. Lookups probe those immutable bytes directly. Object bytes
+/// still pass through the content-addressed store on every session, so its
+/// ordinary corruption detection and offline/source-selection behavior remain
+/// in force. Dropping this owner drops the reusable manifest state.
 pub struct NativeDistributionOwner {
     cache: BlobStore,
     identity: DistributionOwnerIdentity,
@@ -1794,14 +1111,7 @@ struct ResolvedFormat {
 
 struct ResolvedDistributionBatch {
     responses: Vec<ResourceResponse>,
-    /// File payloads paired with the original request spelling.  The native
-    /// host calls the planner with these only after `provide_resources` has
-    /// committed the bytes to the engine VFS.
     admitted_files: Vec<(FileRequest, ResolvedFile)>,
-    /// Verified optional payloads retained only for this host planning wave.
-    /// The engine admits one only if it later issues a blocking request.
-    staged_files: Vec<(FileRequest, ResolvedFile)>,
-    /// Catalog-positive requests whose payloads are about to be admitted.
     catalog_exists: Vec<FileRequestKey>,
 }
 
@@ -1811,13 +1121,6 @@ struct DistributionResolver {
     expected: Option<String>,
     offline: bool,
     verified: Arc<Mutex<VerifiedDistributionState>>,
-    lookup_manifest: Option<LookupManifest>,
-    project_revision: Option<String>,
-    prefetch_staged: BTreeMap<FileRequestKey, (u64, String)>,
-    staged_counted_paths: BTreeSet<String>,
-    prefetch_used: BTreeSet<FileRequestKey>,
-    readiness: BTreeMap<FileRequestKey, Readiness>,
-    known_dependencies: BTreeMap<FileRequestKey, Vec<FileRequest>>,
 }
 
 fn admitted_files_for(
@@ -1872,347 +1175,6 @@ impl DistributionResolver {
             expected,
             offline,
             verified,
-            lookup_manifest: None,
-            project_revision: None,
-            prefetch_staged: BTreeMap::new(),
-            staged_counted_paths: BTreeSet::new(),
-            prefetch_used: BTreeSet::new(),
-            readiness: BTreeMap::new(),
-            known_dependencies: BTreeMap::new(),
-        }
-    }
-
-    fn set_lookup_manifest(&mut self, manifest: LookupManifest) {
-        self.lookup_manifest = Some(manifest);
-    }
-
-    fn reset_lookup_manifest(&mut self) {
-        self.prefetch_staged.clear();
-        self.staged_counted_paths.clear();
-        self.prefetch_used.clear();
-        self.known_dependencies.clear();
-        let Some(current) = &self.lookup_manifest else {
-            return;
-        };
-        self.lookup_manifest = Some(LookupManifest::new(current.identity().clone()));
-    }
-
-    fn set_project_revision(&mut self, revision: String) {
-        self.project_revision = Some(revision);
-    }
-
-    fn note_prefetch_staged(
-        &mut self,
-        telemetry: &mut ResolverTelemetry,
-        request: &FileRequest,
-        file: &ResolvedFile,
-    ) {
-        if self.prefetch_staged.contains_key(request.key()) {
-            return;
-        }
-        self.prefetch_staged.insert(
-            request.key().clone(),
-            (file.bytes.len() as u64, file.virtual_path.clone()),
-        );
-        if self.staged_counted_paths.insert(file.virtual_path.clone()) {
-            telemetry.prefetch_bytes = telemetry
-                .prefetch_bytes
-                .saturating_add(file.bytes.len() as u64);
-        }
-    }
-
-    fn stage_local_prefetch(
-        &mut self,
-        telemetry: &mut ResolverTelemetry,
-        request: FileRequest,
-        file: ResolvedFile,
-        staged_files: &mut Vec<(FileRequest, ResolvedFile)>,
-    ) {
-        self.record_request_readiness(telemetry, request.key(), Readiness::ExistsNotReady);
-        self.record_file_resolved(&request, LookupRole::Hint, "local", &file, None);
-        self.note_prefetch_staged(telemetry, &request, &file);
-        staged_files.push((request, file));
-    }
-
-    fn note_engine_admitted(
-        &mut self,
-        telemetry: &mut ResolverTelemetry,
-        admitted: &[(FileRequest, ResolvedFile)],
-    ) {
-        for (request, _) in admitted {
-            self.record_request_readiness(telemetry, request.key(), Readiness::Ready);
-        }
-    }
-
-    fn dependencies_for(
-        &self,
-        requests: impl IntoIterator<Item = FileRequestKey>,
-    ) -> Vec<FileRequest> {
-        self.dependencies_for_at_tier(requests, 1)
-    }
-
-    fn dependencies_for_at_tier(
-        &self,
-        requests: impl IntoIterator<Item = FileRequestKey>,
-        tier: u8,
-    ) -> Vec<FileRequest> {
-        let mut output = Vec::new();
-        let mut frontier = requests.into_iter().collect::<Vec<_>>();
-        let mut seen = frontier.iter().cloned().collect::<BTreeSet<_>>();
-        let max_depth = usize::from(tier.max(1)).min(3);
-        for _ in 0..max_depth {
-            let mut next = Vec::new();
-            for request in frontier.drain(..) {
-                for dependency in self.known_dependencies.get(&request).into_iter().flatten() {
-                    if seen.insert(dependency.key().clone()) {
-                        next.push(dependency.key().clone());
-                        output.push(dependency.clone());
-                    }
-                }
-            }
-            frontier = next;
-        }
-        output
-    }
-
-    fn unused_prefetch_bytes(&self) -> u64 {
-        let mut paths = BTreeSet::new();
-        self.prefetch_staged
-            .iter()
-            .filter_map(|(key, (bytes, path))| {
-                (!self.prefetch_used.contains(key) && paths.insert(path.clone())).then_some(*bytes)
-            })
-            .sum()
-    }
-
-    fn account_prefetch_paths(&mut self, paths: impl IntoIterator<Item = String>) {
-        for path in paths {
-            for (key, (_, virtual_path)) in &self.prefetch_staged {
-                if virtual_path == &path {
-                    self.prefetch_used.insert(key.clone());
-                }
-            }
-        }
-    }
-
-    /// Returns the authenticated identity of the root used for predictive
-    /// history.  An unpinned remote cannot safely namespace a persisted
-    /// history, so it deliberately returns `None`.
-    fn prefetch_root_identity(&self) -> Result<Option<String>, NativeRunError> {
-        if let Some(expected) = &self.expected {
-            return Ok(Some(expected.clone()));
-        }
-        let Some(source) = &self.source else {
-            return Ok(None);
-        };
-        if source.contains("://") {
-            return Ok(None);
-        }
-        let path = PathBuf::from(source);
-        let manifest = if path.is_dir() {
-            let schema_nine = path.join("manifest-v9.json");
-            let schema_eight = path.join("manifest-v8.json");
-            if schema_nine.exists() {
-                schema_nine
-            } else if schema_eight.exists() {
-                schema_eight
-            } else {
-                path.join("manifest.json")
-            }
-        } else {
-            path
-        };
-        if !manifest.exists() {
-            return Ok(None);
-        }
-        let bytes = read_bounded(
-            &manifest,
-            MAX_INDEX_SHARD_BYTES,
-            "distribution root manifest",
-        )?;
-        Ok(Some(
-            AHash64::for_bytes(HashDomain::DistributionContent, &bytes).hex(),
-        ))
-    }
-
-    fn load_lookup_manifest(
-        &self,
-        identity: &PrefetchIdentity,
-    ) -> Result<Option<LookupManifest>, NativeRunError> {
-        let Some(bytes) = self
-            .client
-            .store()
-            .load_named("prefetch", &identity.canonical_key(), 4 * 1024 * 1024)
-            .map_err(|error| NativeRunError::Cache(error.to_string()))?
-        else {
-            return Ok(None);
-        };
-        Ok(LookupManifest::decode(&bytes)
-            .ok()
-            .filter(|manifest| manifest.identity() == identity))
-    }
-
-    fn publish_lookup_manifest(&self) -> Result<(), NativeRunError> {
-        let Some(manifest) = &self.lookup_manifest else {
-            return Ok(());
-        };
-        self.client
-            .store()
-            .store_named(
-                "prefetch",
-                &manifest.identity().canonical_key(),
-                4 * 1024 * 1024,
-                &manifest.encode(),
-            )
-            .map_err(|error| NativeRunError::Cache(error.to_string()))
-    }
-
-    fn record_file_resolved(
-        &mut self,
-        request: &FileRequest,
-        role: LookupRole,
-        search_context: &str,
-        file: &ResolvedFile,
-        object: Option<&ObjectEntry>,
-    ) {
-        let Some(manifest_key) = distribution_file_key(request)
-            .ok()
-            .flatten()
-            .map(|key| key.manifest_key().to_string())
-        else {
-            return;
-        };
-        let digest = AHash64::for_bytes(HashDomain::DistributionContent, &file.bytes).hex();
-        let object_name = object.map_or_else(|| "local".to_owned(), |entry| entry.object.clone());
-        let Ok(identity) = ResolvedIdentity::new(
-            manifest_key.clone(),
-            Some(file.virtual_path.clone()),
-            object_name,
-            digest,
-            file.bytes.len() as u64,
-        ) else {
-            return;
-        };
-        if let Some(manifest) = &mut self.lookup_manifest
-            && let Ok(record) = LookupRecord::new(
-                request.original_name(),
-                manifest_key,
-                request.key().kind().wire_name(),
-                search_context,
-                role,
-                LookupOutcome::Resolved(identity),
-            )
-        {
-            let _ = manifest.record(record);
-        }
-    }
-
-    fn project_negative_scope(&self) -> NegativeScope {
-        NegativeScope::Project {
-            revision: self
-                .project_revision
-                .clone()
-                .unwrap_or_else(|| "unknown".to_owned()),
-        }
-    }
-
-    fn distribution_negative_scope(&self) -> NegativeScope {
-        let root = self
-            .expected
-            .clone()
-            .or_else(|| {
-                self.lookup_manifest.as_ref().map(|manifest| {
-                    manifest
-                        .identity()
-                        .distribution
-                        .strip_prefix("root:")
-                        .unwrap_or(&manifest.identity().distribution)
-                        .to_owned()
-                })
-            })
-            .unwrap_or_else(|| "unknown".to_owned());
-        NegativeScope::Distribution { root }
-    }
-
-    fn record_file_absent(
-        &mut self,
-        request: &FileRequest,
-        role: LookupRole,
-        search_context: &str,
-        scope: NegativeScope,
-    ) {
-        let Some(manifest_key) = distribution_file_key(request)
-            .ok()
-            .flatten()
-            .map(|key| key.manifest_key().to_string())
-        else {
-            return;
-        };
-        if let Some(manifest) = &mut self.lookup_manifest
-            && let Ok(record) = LookupRecord::new(
-                request.original_name(),
-                manifest_key,
-                request.key().kind().wire_name(),
-                search_context,
-                role,
-                LookupOutcome::Absent(scope),
-            )
-        {
-            let _ = manifest.record(record);
-        }
-    }
-
-    fn record_generated_misses(&mut self, batch: &NeedResources, transaction: &str) {
-        for request in batch.required.iter().chain(&batch.probes) {
-            let ResourceRequest::File(request) = request else {
-                continue;
-            };
-            self.record_file_absent(
-                request,
-                lookup_role(batch, request, false),
-                "generated",
-                NegativeScope::Generated {
-                    transaction: transaction.to_owned(),
-                },
-            );
-        }
-    }
-
-    fn record_request_readiness(
-        &mut self,
-        telemetry: &mut ResolverTelemetry,
-        request: &FileRequestKey,
-        readiness: umber_distribution::Readiness,
-    ) {
-        let previous = self.readiness.insert(request.clone(), readiness);
-        if previous == Some(readiness) {
-            return;
-        }
-        if let Some(previous) = previous {
-            self.adjust_readiness_metric(telemetry, previous, -1);
-        }
-        self.adjust_readiness_metric(telemetry, readiness, 1);
-    }
-
-    fn adjust_readiness_metric(
-        &self,
-        telemetry: &mut ResolverTelemetry,
-        readiness: Readiness,
-        delta: i64,
-    ) {
-        match readiness {
-            Readiness::Ready => {
-                telemetry.ready_resources = telemetry.ready_resources.saturating_add_signed(delta);
-            }
-            Readiness::ExistsNotReady => {
-                telemetry.exists_not_ready_resources = telemetry
-                    .exists_not_ready_resources
-                    .saturating_add_signed(delta);
-            }
-            Readiness::Absent => {
-                telemetry.absent_resources =
-                    telemetry.absent_resources.saturating_add_signed(delta);
-            }
         }
     }
 
@@ -2223,88 +1185,27 @@ impl DistributionResolver {
         batch: &NeedResources,
         cancellation: &FetchCancellation,
     ) -> Result<Vec<ResourceResponse>, NativeRunError> {
-        self.resolve_batch_with_prefetch(
-            local,
-            batch,
-            cancellation,
-            &mut ResolverTelemetry::default(),
-        )
-        .map(|resolved| resolved.responses)
+        self.resolve_batch_with_catalog(local, batch, cancellation, &mut |_| {})
+            .map(|resolved| resolved.responses)
     }
 
-    #[cfg(test)]
-    #[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
-    fn resolve_batch_with_prefetch(
-        &mut self,
-        local: &LocalResolver,
-        batch: &NeedResources,
-        cancellation: &FetchCancellation,
-        telemetry: &mut ResolverTelemetry,
-    ) -> Result<ResolvedDistributionBatch, NativeRunError> {
-        let identity = PrefetchIdentity::new("test", "test", "test", "test", "test")
-            .map_err(|error| NativeRunError::Selection(error.to_string()))?;
-        let mut planner =
-            PrefetchPlanner::new(identity, umber_distribution::PrefetchBudget::default());
-        self.resolve_batch_with_catalog(
-            local,
-            batch,
-            cancellation,
-            telemetry,
-            &mut planner,
-            &mut |_| {},
-        )
-    }
-
-    #[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
     fn resolve_batch_with_catalog(
         &mut self,
         local: &LocalResolver,
         batch: &NeedResources,
         cancellation: &FetchCancellation,
-        telemetry: &mut ResolverTelemetry,
-        planner: &mut PrefetchPlanner,
         note_catalog: &mut impl FnMut(&[FileRequestKey]),
     ) -> Result<ResolvedDistributionBatch, NativeRunError> {
         check_cancelled(cancellation)?;
         let mut responses = Vec::new();
-        let mut staged_files = Vec::new();
-        let mut local_prefetch = Vec::<(FileRequest, ResolvedFile)>::new();
         let mut catalog_exists = BTreeSet::new();
         let mut unresolved = Vec::new();
         for request in batch.required.iter().chain(&batch.probes) {
             match request {
                 ResourceRequest::File(request) => {
-                    let started = Instant::now();
-                    telemetry.local_lookups = telemetry.local_lookups.saturating_add(1);
-                    let resolved = local.resolve(request)?;
-                    telemetry.local_lookup_time = telemetry
-                        .local_lookup_time
-                        .saturating_add(started.elapsed());
-                    if let Some(file) = resolved {
-                        telemetry.local_hits = telemetry.local_hits.saturating_add(1);
-                        telemetry.demand_bytes = telemetry
-                            .demand_bytes
-                            .saturating_add(file.bytes.len() as u64);
-                        self.record_request_readiness(
-                            telemetry,
-                            request.key(),
-                            Readiness::ExistsNotReady,
-                        );
-                        self.record_file_resolved(
-                            request,
-                            lookup_role(batch, request, false),
-                            "local",
-                            &file,
-                            None,
-                        );
+                    if let Some(file) = local.resolve(request)? {
                         responses.push(ResourceResponse::File(file));
                     } else {
-                        self.record_file_absent(
-                            request,
-                            lookup_role(batch, request, false),
-                            "local",
-                            self.project_negative_scope(),
-                        );
                         unresolved.push(request.clone());
                     }
                 }
@@ -2315,23 +1216,14 @@ impl DistributionResolver {
                     ));
                 }
                 ResourceRequest::PkFont(request) => {
-                    let started = Instant::now();
-                    telemetry.local_lookups = telemetry.local_lookups.saturating_add(1);
-                    let resolved = local.resolve_pk_font(request)?;
-                    telemetry.local_lookup_time = telemetry
-                        .local_lookup_time
-                        .saturating_add(started.elapsed());
-                    if let Some(font) = resolved {
-                        telemetry.local_hits = telemetry.local_hits.saturating_add(1);
+                    if let Some(font) = local.resolve_pk_font(request)? {
                         responses.push(ResourceResponse::PkFont(font));
                     } else {
-                        let file = self.resolve_generic_file_with_planner(
+                        match self.resolve_generic_file(
                             local,
                             &request.logical_name(),
                             cancellation,
-                            planner,
-                        );
-                        match file {
+                        ) {
                             Ok(file) => responses.push(ResourceResponse::PkFont(ResolvedPkFont {
                                 request: request.clone(),
                                 virtual_path: file.virtual_path,
@@ -2353,81 +1245,26 @@ impl DistributionResolver {
                 }
             }
         }
-        let mut unresolved_hints = Vec::new();
-        for request in &batch.prefetch_hints {
-            let ResourceRequest::File(request) = request else {
-                continue;
-            };
-            let started = Instant::now();
-            telemetry.local_lookups = telemetry.local_lookups.saturating_add(1);
-            let resolved = local.resolve_prefetch(request)?;
-            telemetry.local_lookup_time = telemetry
-                .local_lookup_time
-                .saturating_add(started.elapsed());
-            if let Some(file) = resolved {
-                telemetry.local_hits = telemetry.local_hits.saturating_add(1);
-                local_prefetch.push((request.clone(), file));
-            } else {
-                unresolved_hints.push(request.clone());
-            }
-        }
-        if unresolved.is_empty() && unresolved_hints.is_empty() {
-            let selected = planner.select_prefetch_group(
-                [],
-                local_prefetch
-                    .iter()
-                    .map(|(request, file)| prefetch_candidate_for_file(request, file))
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
-            let selected_keys = selected
-                .hints
-                .into_iter()
-                .filter_map(|candidate| candidate.semantic_file_key().map(|key| key.identity()))
-                .collect::<BTreeSet<_>>();
-            for (request, file) in local_prefetch {
-                if semantic_file_key(request.key())
-                    .is_some_and(|key| selected_keys.contains(&key.identity()))
-                {
-                    self.stage_local_prefetch(telemetry, request, file, &mut staged_files);
-                }
-            }
-            for request in &batch.prefetch_hints {
-                let ResourceRequest::File(request) = request else {
-                    continue;
-                };
-                if semantic_file_key(request.key())
-                    .is_none_or(|key| !selected_keys.contains(&key.identity()))
-                {
-                    planner.defer_prefetch(&ResourceRequest::File(request.clone()));
-                }
-            }
+        let file_requests = || {
+            batch
+                .required
+                .iter()
+                .chain(&batch.probes)
+                .filter_map(|request| match request {
+                    ResourceRequest::File(request) => Some(request.clone()),
+                    ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
+                })
+        };
+        if unresolved.is_empty() {
             return Ok(ResolvedDistributionBatch {
-                admitted_files: admitted_files_for(
-                    &responses,
-                    batch
-                        .required
-                        .iter()
-                        .chain(&batch.probes)
-                        .chain(&batch.prefetch_hints)
-                        .filter_map(|request| match request {
-                            ResourceRequest::File(request) => Some(request.clone()),
-                            ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
-                        }),
-                ),
+                admitted_files: admitted_files_for(&responses, file_requests()),
                 responses,
-                staged_files,
-                catalog_exists: catalog_exists.into_iter().collect(),
+                catalog_exists: Vec::new(),
             });
         }
-        let manifest_started = Instant::now();
-        telemetry.manifest_lookups = telemetry.manifest_lookups.saturating_add(1);
-        let loaded = self.load(cancellation, telemetry)?;
-        let root = &loaded.root;
-        let shard_bits = root.shard_bits;
-        let objects_base_url = root.objects_base_url.clone();
-        telemetry.manifest_lookup_time = telemetry
-            .manifest_lookup_time
-            .saturating_add(manifest_started.elapsed());
+        let loaded = self.load(cancellation)?;
+        let shard_bits = loaded.root.shard_bits;
+        let objects_base_url = loaded.root.objects_base_url.clone();
         let mut original_files = BTreeMap::<String, Vec<FileRequest>>::new();
         for request in &unresolved {
             let Some(key) = distribution_file_key(request)? else {
@@ -2449,40 +1286,10 @@ impl DistributionResolver {
                 .or_default()
                 .push(key.clone());
         }
-        let mut hinted_keys = BTreeMap::<u32, Vec<String>>::new();
-        let mut original_hints = BTreeMap::<String, Vec<FileRequest>>::new();
-        for request in &unresolved_hints {
-            let Some(key) = distribution_file_key(request)? else {
-                planner.note_catalog_result(request, false);
-                continue;
-            };
-            let key = key.manifest_key().to_string();
-            original_hints
-                .entry(key.clone())
-                .or_default()
-                .push(request.clone());
-            hinted_keys
-                .entry(
-                    shard_index_for_key(&key, shard_bits)
-                        .map_err(|error| NativeRunError::Selection(error.to_string()))?,
-                )
-                .or_default()
-                .push(key);
-        }
-        for keys in hinted_keys.values_mut() {
-            keys.sort_unstable();
-            keys.dedup();
-        }
         let mut required = BTreeMap::<String, SelectedDistributionRecord>::new();
-        let mut hints = BTreeMap::<String, SelectedDistributionRecord>::new();
         let mut fallback_files = BTreeMap::<String, Vec<FileRequest>>::new();
-        let exact_misses = self.select_required_manifest_files(
-            keys_by_shard,
-            cancellation,
-            telemetry,
-            &mut required,
-        )?;
-        for key in exact_misses {
+        for key in self.select_required_manifest_files(keys_by_shard, cancellation, &mut required)?
+        {
             let originals = original_files
                 .remove(&key)
                 .expect("requested key has an original file request");
@@ -2493,14 +1300,6 @@ impl DistributionResolver {
                         .or_default()
                         .push(original);
                 } else {
-                    planner.note_catalog_result(&original, false);
-                    self.record_file_absent(
-                        &original,
-                        lookup_role(batch, &original, false),
-                        "distribution",
-                        self.distribution_negative_scope(),
-                    );
-                    self.record_request_readiness(telemetry, original.key(), Readiness::Absent);
                     responses.push(ResourceResponse::FileUnavailable(original.key().clone()));
                 }
             }
@@ -2515,126 +1314,34 @@ impl DistributionResolver {
                 .or_default()
                 .push(key.clone());
         }
-        let fallback_misses = self.select_required_manifest_files(
+        for key in self.select_required_manifest_files(
             fallback_keys_by_shard,
             cancellation,
-            telemetry,
             &mut required,
-        )?;
-        for key in fallback_misses {
+        )? {
             let originals = fallback_files
                 .remove(&key)
                 .expect("fallback key has an original file request");
             for original in originals {
-                planner.note_catalog_result(&original, false);
-                self.record_file_absent(
-                    &original,
-                    lookup_role(batch, &original, false),
-                    "distribution",
-                    self.distribution_negative_scope(),
-                );
-                self.record_request_readiness(telemetry, original.key(), Readiness::Absent);
                 responses.push(ResourceResponse::FileUnavailable(original.key().clone()));
             }
         }
         for (manifest_key, originals) in fallback_files {
-            original_hints.remove(&manifest_key);
             original_files
                 .entry(manifest_key)
                 .or_default()
                 .extend(originals);
         }
-        for (index, keys) in hinted_keys {
-            let manifest_started = Instant::now();
-            telemetry.manifest_lookups = telemetry.manifest_lookups.saturating_add(1);
-            match self.select_manifest_files(index, &keys, cancellation, telemetry) {
-                Ok(selected) => {
-                    telemetry.manifest_lookup_time = telemetry
-                        .manifest_lookup_time
-                        .saturating_add(manifest_started.elapsed());
-                    for key in keys {
-                        let present = selected.get(&key).is_some_and(Option::is_some);
-                        if let Some(requests) = original_hints.get(&key) {
-                            for request in requests {
-                                planner.note_catalog_result(request, present);
-                            }
-                        }
-                        if let Some(Some(entry)) = selected.get(&key) {
-                            hints.insert(key.clone(), entry.clone());
-                            telemetry.package_group_candidates =
-                                telemetry.package_group_candidates.saturating_add(1);
-                        }
-                    }
-                }
-                Err(NativeRunError::Cancelled) => return Err(NativeRunError::Cancelled),
-                Err(_) => {}
-            }
-        }
-        // Retain authenticated dependency metadata beside the selected
-        // payload. This map is scheduling evidence only; it never makes a
-        // request engine-readable and is handed to the planner only after
-        // `provide_resources` commits that payload to the engine VFS.
-        for (manifest_key, entry) in required.iter().chain(&hints) {
-            let parent_requests = original_files
-                .get(manifest_key)
-                .cloned()
-                .or_else(|| original_hints.get(manifest_key).cloned());
-            let Some(parent_requests) = parent_requests else {
-                continue;
-            };
-            for parent in &parent_requests {
-                let dependencies = self
-                    .known_dependencies
-                    .entry(parent.key().clone())
-                    .or_default();
-                for dependency in &entry.dependencies {
-                    let Ok(distribution_key) =
-                        DistributionFileRequestKey::from_manifest_key(&dependency.key)
-                    else {
-                        continue;
-                    };
-                    let Ok(ResourceRequest::File(request)) = distribution_request(distribution_key)
-                    else {
-                        continue;
-                    };
-                    if !dependencies
-                        .iter()
-                        .any(|known| known.key() == request.key())
-                    {
-                        dependencies.push(request);
-                    }
-                }
-            }
-        }
-
         for (manifest_key, requests) in &original_files {
             if required.contains_key(manifest_key) {
                 for request in requests {
-                    planner.note_catalog_result(request, true);
                     catalog_exists.insert(request.key().clone());
-                    self.record_request_readiness(
-                        telemetry,
-                        request.key(),
-                        Readiness::ExistsNotReady,
-                    );
                 }
             }
         }
-        for (manifest_key, requests) in &original_hints {
-            if hints.contains_key(manifest_key) {
-                for request in requests {
-                    catalog_exists.insert(request.key().clone());
-                    self.record_request_readiness(
-                        telemetry,
-                        request.key(),
-                        Readiness::ExistsNotReady,
-                    );
-                }
-            }
-        }
-        let catalog_exists_keys = catalog_exists.iter().cloned().collect::<Vec<_>>();
+        let catalog_exists_keys = catalog_exists.into_iter().collect::<Vec<_>>();
         note_catalog(&catalog_exists_keys);
-        let required_fetches = required
+        let fetch_requests = required
             .iter()
             .map(|(key, entry)| FetchRequest {
                 request_key: key.clone(),
@@ -2642,156 +1349,7 @@ impl DistributionResolver {
                 max_bytes: crate::SessionLimits::default().one_file_bytes as u64,
             })
             .collect::<Vec<_>>();
-        let limits = crate::SessionLimits::default();
-        let mut hint_fetches = Vec::new();
-        let mut hint_candidates = local_prefetch
-            .iter()
-            .map(|(request, file)| prefetch_candidate_for_file(request, file))
-            .collect::<Result<Vec<_>, _>>()?;
-        hint_candidates.extend(
-            hints
-                .iter()
-                .flat_map(|(key, entry)| {
-                    original_hints
-                        .get(key)
-                        .into_iter()
-                        .flatten()
-                        .map(move |request| umber_distribution::PrefetchCandidate {
-                            key: key.clone(),
-                            object: entry.object.clone(),
-                            class: prefetch_class_for_request(request, key),
-                            required: false,
-                            identity: umber_distribution::PrefetchCandidateIdentity::File(
-                                semantic_file_key(request.key())
-                                    .expect("validated catalogue request has a semantic key"),
-                            ),
-                        })
-                })
-                .collect::<Vec<_>>(),
-        );
-        let selected_hints = planner.select_prefetch_group(
-            required.iter().flat_map(|(key, entry)| {
-                original_files
-                    .get(key)
-                    .into_iter()
-                    .flatten()
-                    .map(move |request| umber_distribution::PrefetchCandidate {
-                        key: key.clone(),
-                        object: entry.object.clone(),
-                        class: prefetch_class_for_request(request, key),
-                        required: true,
-                        identity: umber_distribution::PrefetchCandidateIdentity::File(
-                            semantic_file_key(request.key())
-                                .expect("validated catalogue request has a semantic key"),
-                        ),
-                    })
-            }),
-            hint_candidates,
-        );
-        let selected_semantic_keys = selected_hints
-            .hints
-            .into_iter()
-            .filter_map(|candidate| candidate.semantic_file_key().map(|key| key.identity()))
-            .collect::<BTreeSet<_>>();
-        for (request, file) in local_prefetch {
-            if semantic_file_key(request.key())
-                .is_some_and(|key| selected_semantic_keys.contains(&key.identity()))
-            {
-                self.stage_local_prefetch(telemetry, request, file, &mut staged_files);
-            }
-        }
-        for (key, entry) in &hints {
-            if required.contains_key(key) {
-                // The demanded fetch below already acquires this shared
-                // payload; keep the semantic hint response but avoid a
-                // second transport request.
-                continue;
-            }
-            if original_hints.get(key).is_some_and(|requests| {
-                requests.iter().any(|request| {
-                    semantic_file_key(request.key()).is_some_and(|file_key| {
-                        selected_semantic_keys.contains(&file_key.identity())
-                    })
-                })
-            }) {
-                hint_fetches.push(FetchRequest {
-                    request_key: key.clone(),
-                    object: entry.object.clone(),
-                    max_bytes: limits.one_file_bytes as u64,
-                });
-            }
-        }
-        for request in &batch.prefetch_hints {
-            let ResourceRequest::File(request) = request else {
-                continue;
-            };
-            let Some(distribution_key) = distribution_file_key(request)? else {
-                planner.defer_prefetch(&ResourceRequest::File(request.clone()));
-                continue;
-            };
-            if required.contains_key(&distribution_key.manifest_key().to_string()) {
-                continue;
-            }
-            let selected = semantic_file_key(request.key())
-                .is_some_and(|key| selected_semantic_keys.contains(&key.identity()));
-            if !selected {
-                planner.defer_prefetch(&ResourceRequest::File(request.clone()));
-            }
-        }
-        let mut fetch_requests = required_fetches.clone();
-        fetch_requests.extend(hint_fetches);
-        telemetry.object_requests = telemetry
-            .object_requests
-            .saturating_add(fetch_requests.len() as u64);
-        let object_started = Instant::now();
-        let fetched =
-            match self.fetch_objects(&objects_base_url, &fetch_requests, cancellation, telemetry) {
-                Ok(fetched) => fetched,
-                Err(NativeRunError::Cancelled) => return Err(NativeRunError::Cancelled),
-                Err(_)
-                    if !required_fetches.is_empty()
-                        && fetch_requests.len() > required_fetches.len() =>
-                {
-                    self.fetch_objects(
-                        &objects_base_url,
-                        &required_fetches,
-                        cancellation,
-                        telemetry,
-                    )?
-                }
-                Err(_) if required_fetches.is_empty() => {
-                    // A speculative hint is advisory.  Transport or object
-                    // validation failure must not become semantic absence or
-                    // abort a demanded request in the same run.
-                    return Ok(ResolvedDistributionBatch {
-                        admitted_files: admitted_files_for(
-                            &responses,
-                            batch
-                                .required
-                                .iter()
-                                .chain(&batch.probes)
-                                .chain(&batch.prefetch_hints)
-                                .filter_map(|request| match request {
-                                    ResourceRequest::File(request) => Some(request.clone()),
-                                    ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
-                                }),
-                        ),
-                        responses,
-                        staged_files,
-                        catalog_exists: catalog_exists.into_iter().collect(),
-                    });
-                }
-                Err(error) => return Err(error),
-            };
-        telemetry.object_load_time = telemetry
-            .object_load_time
-            .saturating_add(object_started.elapsed());
-        telemetry.object_cache_hits = telemetry.object_cache_hits.saturating_add(
-            fetched
-                .iter()
-                .filter(|(_, _, cache_hit)| *cache_hit)
-                .count() as u64,
-        );
+        let fetched = self.fetch_objects(&objects_base_url, &fetch_requests, cancellation)?;
         if fetched.iter().any(|(_, _, cache_hit)| !cache_hit) {
             eprintln!("umber: acquired {} distribution resource(s)", fetched.len());
         }
@@ -2799,111 +1357,37 @@ impl DistributionResolver {
             .into_iter()
             .map(|(key, bytes, _)| (key, tex_state::SharedBytes::from(bytes)))
             .collect::<BTreeMap<_, _>>();
-        let response_started = Instant::now();
-        let hash_before = telemetry.content_hash_time;
         for (manifest_key, entry) in required {
             let data = bytes.get(&manifest_key).expect("fetched required object");
             let keys = original_files
                 .remove(&manifest_key)
                 .expect("original file request");
-            let hash_started = Instant::now();
             let expected_digest = FileContentId::for_bytes(data);
-            telemetry.content_hash_time = telemetry
-                .content_hash_time
-                .saturating_add(hash_started.elapsed());
             for key in keys {
-                let request = key.clone();
-                let file = ResolvedFile {
+                responses.push(ResourceResponse::File(ResolvedFile {
                     request: key.key().clone(),
                     expected_digest: Some(expected_digest),
                     virtual_path: entry.virtual_path.clone(),
                     bytes: data.clone(),
-                };
-                telemetry.demand_bytes = telemetry.demand_bytes.saturating_add(data.len() as u64);
-                self.record_request_readiness(telemetry, request.key(), Readiness::ExistsNotReady);
-                self.record_file_resolved(
-                    &request,
-                    lookup_role(batch, &request, false),
-                    "distribution",
-                    &file,
-                    Some(&entry.object),
-                );
-                responses.push(ResourceResponse::File(file));
+                }));
             }
         }
-        for (manifest_key, keys) in original_hints {
-            let Some(data) = bytes.get(&manifest_key) else {
-                continue;
-            };
-            let entry = hints
-                .get(&manifest_key)
-                .expect("fetched closure hint has manifest metadata");
-            let hash_started = Instant::now();
-            let expected_digest = FileContentId::for_bytes(data);
-            telemetry.content_hash_time = telemetry
-                .content_hash_time
-                .saturating_add(hash_started.elapsed());
-            for key in keys {
-                let request = key.clone();
-                let file = ResolvedFile {
-                    request: key.key().clone(),
-                    expected_digest: Some(expected_digest),
-                    virtual_path: entry.virtual_path.clone(),
-                    bytes: data.clone(),
-                };
-                self.record_request_readiness(telemetry, request.key(), Readiness::ExistsNotReady);
-                self.record_file_resolved(
-                    &request,
-                    LookupRole::Hint,
-                    "distribution",
-                    &file,
-                    Some(&entry.object),
-                );
-                self.note_prefetch_staged(telemetry, &request, &file);
-                staged_files.push((key, file));
-            }
-        }
-        drop(hints);
-        telemetry.response_build_time = telemetry.response_build_time.saturating_add(
-            response_started
-                .elapsed()
-                .saturating_sub(telemetry.content_hash_time.saturating_sub(hash_before)),
-        );
         Ok(ResolvedDistributionBatch {
-            admitted_files: admitted_files_for(
-                &responses,
-                batch
-                    .required
-                    .iter()
-                    .chain(&batch.probes)
-                    .chain(&batch.prefetch_hints)
-                    .filter_map(|request| match request {
-                        ResourceRequest::File(request) => Some(request.clone()),
-                        ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
-                    }),
-            ),
+            admitted_files: admitted_files_for(&responses, file_requests()),
             responses,
-            staged_files,
-            catalog_exists: catalog_exists.into_iter().collect(),
+            catalog_exists: catalog_exists_keys,
         })
     }
 
-    #[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
     fn select_required_manifest_files(
         &mut self,
         keys_by_shard: BTreeMap<u32, Vec<String>>,
         cancellation: &FetchCancellation,
-        telemetry: &mut ResolverTelemetry,
         required: &mut BTreeMap<String, SelectedDistributionRecord>,
     ) -> Result<Vec<String>, NativeRunError> {
         let mut misses = Vec::new();
         for (index, keys) in keys_by_shard {
-            let manifest_started = Instant::now();
-            telemetry.manifest_lookups = telemetry.manifest_lookups.saturating_add(1);
-            let selected = self.select_manifest_files(index, &keys, cancellation, telemetry)?;
-            telemetry.manifest_lookup_time = telemetry
-                .manifest_lookup_time
-                .saturating_add(manifest_started.elapsed());
+            let selected = self.select_manifest_files(index, &keys, cancellation)?;
             for key in keys {
                 match selected
                     .get(&key)
@@ -2919,26 +1403,11 @@ impl DistributionResolver {
         Ok(misses)
     }
 
-    #[cfg(test)]
     fn resolve_generic_file(
         &mut self,
         local: &LocalResolver,
         logical_name: &[u8],
         cancellation: &FetchCancellation,
-    ) -> Result<ResolvedFile, NativeRunError> {
-        let identity = PrefetchIdentity::new("test", "test", "test", "test", "test")
-            .map_err(|error| NativeRunError::Selection(error.to_string()))?;
-        let mut planner =
-            PrefetchPlanner::new(identity, umber_distribution::PrefetchBudget::default());
-        self.resolve_generic_file_with_planner(local, logical_name, cancellation, &mut planner)
-    }
-
-    fn resolve_generic_file_with_planner(
-        &mut self,
-        local: &LocalResolver,
-        logical_name: &[u8],
-        cancellation: &FetchCancellation,
-        planner: &mut PrefetchPlanner,
     ) -> Result<ResolvedFile, NativeRunError> {
         let name = std::str::from_utf8(logical_name).map_err(|_| {
             NativeRunError::Selection("PDF resource name is not valid UTF-8".to_owned())
@@ -2953,8 +1422,6 @@ impl DistributionResolver {
                 prefetch_hints: Vec::new(),
             },
             cancellation,
-            &mut ResolverTelemetry::default(),
-            planner,
             &mut |_| {},
         )?;
         for response in resolved.responses {
@@ -2978,14 +1445,12 @@ impl DistributionResolver {
         path: &Path,
         engine: EngineMode,
         cancellation: &FetchCancellation,
-        telemetry: &mut ResolverTelemetry,
     ) -> Result<ResolvedFormat, NativeRunError> {
         let name = path
             .file_stem()
             .and_then(|name| name.to_str())
             .ok_or_else(|| NativeRunError::Format("format name is not valid UTF-8".into()))?;
-        telemetry.manifest_lookups = telemetry.manifest_lookups.saturating_add(1);
-        let loaded = self.load(cancellation, telemetry)?;
+        let loaded = self.load(cancellation)?;
         let entry = loaded
             .root
             .formats
@@ -3012,18 +1477,15 @@ impl DistributionResolver {
                 engine.name()
             )));
         }
-        telemetry.object_requests = telemetry.object_requests.saturating_add(1);
         if let Some(bytes) = self
             .client
             .store()
             .load_object(&entry.ahash64, entry.bytes)
             .map_err(|error| NativeRunError::Cache(error.to_string()))?
         {
-            telemetry.object_cache_hits = telemetry.object_cache_hits.saturating_add(1);
-            telemetry.object_hashes = telemetry.object_hashes.saturating_add(1);
             return Ok(ResolvedFormat { bytes });
         }
-        let object = umber_distribution::ObjectEntry {
+        let object = ObjectEntry {
             object: entry.object,
             ahash64: entry.ahash64,
             bytes: entry.bytes,
@@ -3035,7 +1497,6 @@ impl DistributionResolver {
                 .store()
                 .store_object(&object.ahash64, object.bytes, &bytes)
                 .map_err(|error| NativeRunError::Cache(error.to_string()))?;
-            telemetry.object_hashes = telemetry.object_hashes.saturating_add(1);
             eprintln!("umber: acquired 1 distribution resource(s)");
             return Ok(ResolvedFormat { bytes });
         }
@@ -3055,10 +1516,6 @@ impl DistributionResolver {
             .map_err(map_fetch_error)?
             .pop()
             .expect("one format result");
-        telemetry.object_hashes = telemetry.object_hashes.saturating_add(1);
-        if object.cache_hit {
-            telemetry.object_cache_hits = telemetry.object_cache_hits.saturating_add(1);
-        }
         if !object.cache_hit {
             eprintln!("umber: acquired 1 distribution resource(s)");
         }
@@ -3072,7 +1529,6 @@ impl DistributionResolver {
         objects_base_url: &str,
         requests: &[FetchRequest],
         cancellation: &FetchCancellation,
-        telemetry: &mut ResolverTelemetry,
     ) -> Result<Vec<(String, Vec<u8>, bool)>, NativeRunError> {
         if requests.is_empty() {
             return Ok(Vec::new());
@@ -3093,10 +1549,7 @@ impl DistributionResolver {
                 .store()
                 .load_object(&request.object.ahash64, request.object.bytes)
             {
-                Ok(Some(bytes)) => {
-                    telemetry.object_hashes = telemetry.object_hashes.saturating_add(1);
-                    found.push((request.request_key.clone(), bytes, true));
-                }
+                Ok(Some(bytes)) => found.push((request.request_key.clone(), bytes, true)),
                 Ok(None) => remaining.push(request.clone()),
                 Err(error) => return Err(NativeRunError::Cache(error.to_string())),
             }
@@ -3113,7 +1566,6 @@ impl DistributionResolver {
                     .store()
                     .store_object(&request.object.ahash64, request.object.bytes, &bytes)
                     .map_err(|error| NativeRunError::Cache(error.to_string()))?;
-                telemetry.object_hashes = telemetry.object_hashes.saturating_add(1);
                 found.push((request.request_key, bytes, false));
             }
             return Ok(found);
@@ -3130,7 +1582,6 @@ impl DistributionResolver {
             .client
             .acquire_batch(objects_base_url, &remaining, cancellation)
             .map_err(map_fetch_error)?;
-        telemetry.object_hashes = telemetry.object_hashes.saturating_add(objects.len() as u64);
         found.extend(
             objects
                 .into_iter()
@@ -3144,23 +1595,16 @@ impl DistributionResolver {
         index: u32,
         request_keys: &[String],
         cancellation: &FetchCancellation,
-        telemetry: &mut ResolverTelemetry,
     ) -> Result<BTreeMap<String, Option<SelectedDistributionRecord>>, NativeRunError> {
         check_cancelled(cancellation)?;
-        let loaded = self.load(cancellation, telemetry)?;
+        let loaded = self.load(cancellation)?;
         let verified = Arc::clone(&self.verified);
         let mut state = verified
             .lock()
             .map_err(|_| NativeRunError::Cache("verified distribution owner poisoned".into()))?;
         let shared = state.loaded.as_mut().expect("root loaded before shard");
-        if shared.shards.contains_key(&index) {
-            telemetry.verified_manifest_hits = telemetry.verified_manifest_hits.saturating_add(1);
-            shared.record_retention(telemetry);
-            return Ok(selected_records(
-                &shared.shards[&index],
-                request_keys,
-                telemetry,
-            ));
+        if let Some(shard) = shared.shards.get(&index) {
+            return Ok(selected_records(shard, request_keys));
         }
         let local_root = loaded.local_root.clone();
         let digest = loaded
@@ -3173,7 +1617,6 @@ impl DistributionResolver {
             .load_manifest(&digest)
             .map_err(|error| NativeRunError::Cache(error.to_string()))?
         {
-            telemetry.manifest_cache_hits = telemetry.manifest_cache_hits.saturating_add(1);
             bytes
         } else {
             let bytes = if let Some(local_root) = &local_root {
@@ -3211,120 +1654,87 @@ impl DistributionResolver {
                 .map_err(|error| NativeRunError::Cache(error.to_string()))?;
             bytes
         };
-        telemetry.manifest_reads = telemetry.manifest_reads.saturating_add(1);
-        telemetry.manifest_read_bytes = telemetry
-            .manifest_read_bytes
-            .saturating_add(bytes.len() as u64);
-        telemetry.manifest_validations = telemetry.manifest_validations.saturating_add(1);
-        telemetry.manifest_parse_peak_bytes =
-            telemetry.manifest_parse_peak_bytes.max(bytes.len() as u64);
         check_cancelled(cancellation)?;
-        telemetry.packed_validation_calls = telemetry.packed_validation_calls.saturating_add(1);
-        telemetry.packed_validation_bytes = telemetry
-            .packed_validation_bytes
-            .saturating_add(bytes.len() as u64);
         let shard = ValidatedPackedShard::new(bytes, &loaded.root, index)
             .map_err(|error| NativeRunError::ManifestParse(error.to_string()))?;
-        telemetry.shard_loads = telemetry.shard_loads.saturating_add(1);
         shared.shards.insert(index, Arc::new(shard));
-        let selected = selected_records(&shared.shards[&index], request_keys, telemetry);
-        shared.record_retention(telemetry);
-        Ok(selected)
+        Ok(selected_records(&shared.shards[&index], request_keys))
     }
 
-    fn load(
-        &mut self,
-        cancellation: &FetchCancellation,
-        telemetry: &mut ResolverTelemetry,
-    ) -> Result<LoadedDistribution, NativeRunError> {
+    fn load(&mut self, cancellation: &FetchCancellation) -> Result<LoadedDistribution, NativeRunError> {
         check_cancelled(cancellation)?;
         let verified = Arc::clone(&self.verified);
         let mut state = verified
             .lock()
             .map_err(|_| NativeRunError::Cache("verified distribution owner poisoned".into()))?;
         if let Some(loaded) = &state.loaded {
-            telemetry.verified_manifest_hits = telemetry.verified_manifest_hits.saturating_add(1);
             return Ok(loaded.clone());
         }
-        {
-            if self.source.is_none() && self.expected.is_none() {
-                return Err(NativeRunError::DefaultDistributionUnpublished);
-            }
-            let source = self
-                .source
-                .clone()
-                .unwrap_or_else(|| DEFAULT_DISTRIBUTION_URL.to_owned());
-            let explicit = self.source.is_some();
-            let path = PathBuf::from(&source);
-            let local_path = if path.is_dir() {
-                let schema_nine = path.join("manifest-v9.json");
-                let schema_eight = path.join("manifest-v8.json");
-                if schema_nine.exists() {
-                    schema_nine
-                } else if schema_eight.exists() {
-                    schema_eight
-                } else {
-                    path.join("manifest.json")
-                }
-            } else {
-                path.clone()
-            };
-            let is_local = local_path.exists() || (!source.contains("://") && explicit);
-            let expected = self.expected.clone();
-            let (manifest_bytes, local_root) = if is_local {
-                let bytes = read_bounded(
-                    &local_path,
-                    MAX_INDEX_SHARD_BYTES,
-                    "distribution root manifest",
-                )?;
-                if let Some(expected) = &expected {
-                    verify_manifest_digest(&bytes, expected)?;
-                    telemetry.manifest_validations =
-                        telemetry.manifest_validations.saturating_add(1);
-                }
-                (bytes, local_path.parent().map(Path::to_owned))
-            } else {
-                let expected = expected
-                    .ok_or_else(|| NativeRunError::DistributionPinRequired(source.clone()))?;
-                let bytes = if let Some(bytes) = self
-                    .client
-                    .load_manifest(&expected)
-                    .map_err(|error| NativeRunError::Cache(error.to_string()))?
-                {
-                    telemetry.manifest_cache_hits = telemetry.manifest_cache_hits.saturating_add(1);
-                    bytes
-                } else {
-                    if self.offline {
-                        return Err(NativeRunError::DistributionUnavailable(vec![
-                            "manifest".into(),
-                        ]));
-                    }
-                    self.client
-                        .acquire_manifest(&source, &expected, cancellation)
-                        .map_err(map_distribution_client_error)?
-                        .bytes
-                };
-                telemetry.manifest_validations = telemetry.manifest_validations.saturating_add(1);
-                (bytes, None)
-            };
-            telemetry.manifest_reads = telemetry.manifest_reads.saturating_add(1);
-            telemetry.manifest_read_bytes = telemetry
-                .manifest_read_bytes
-                .saturating_add(manifest_bytes.len() as u64);
-            telemetry.manifest_parse_peak_bytes = telemetry
-                .manifest_parse_peak_bytes
-                .max(manifest_bytes.len() as u64);
-            let text = std::str::from_utf8(&manifest_bytes)
-                .map_err(|error| NativeRunError::ManifestParse(error.to_string()))?;
-            let root = ShardedManifestRoot::parse(text)
-                .map_err(|error| NativeRunError::ManifestParse(error.to_string()))?;
-            telemetry.manifest_parses = telemetry.manifest_parses.saturating_add(1);
-            state.loaded = Some(LoadedDistribution {
-                root: Arc::new(root),
-                local_root,
-                shards: BTreeMap::new(),
-            });
+        if self.source.is_none() && self.expected.is_none() {
+            return Err(NativeRunError::DefaultDistributionUnpublished);
         }
+        let source = self
+            .source
+            .clone()
+            .unwrap_or_else(|| DEFAULT_DISTRIBUTION_URL.to_owned());
+        let explicit = self.source.is_some();
+        let path = PathBuf::from(&source);
+        let local_path = if path.is_dir() {
+            let schema_nine = path.join("manifest-v9.json");
+            let schema_eight = path.join("manifest-v8.json");
+            if schema_nine.exists() {
+                schema_nine
+            } else if schema_eight.exists() {
+                schema_eight
+            } else {
+                path.join("manifest.json")
+            }
+        } else {
+            path
+        };
+        let is_local = local_path.exists() || (!source.contains("://") && explicit);
+        let expected = self.expected.clone();
+        let (manifest_bytes, local_root) = if is_local {
+            let bytes = read_bounded(
+                &local_path,
+                MAX_INDEX_SHARD_BYTES,
+                "distribution root manifest",
+            )?;
+            if let Some(expected) = &expected {
+                verify_manifest_digest(&bytes, expected)?;
+            }
+            (bytes, local_path.parent().map(Path::to_owned))
+        } else {
+            let expected = expected
+                .ok_or_else(|| NativeRunError::DistributionPinRequired(source.clone()))?;
+            let bytes = if let Some(bytes) = self
+                .client
+                .load_manifest(&expected)
+                .map_err(|error| NativeRunError::Cache(error.to_string()))?
+            {
+                bytes
+            } else {
+                if self.offline {
+                    return Err(NativeRunError::DistributionUnavailable(vec![
+                        "manifest".into(),
+                    ]));
+                }
+                self.client
+                    .acquire_manifest(&source, &expected, cancellation)
+                    .map_err(map_distribution_client_error)?
+                    .bytes
+            };
+            (bytes, None)
+        };
+        let text = std::str::from_utf8(&manifest_bytes)
+            .map_err(|error| NativeRunError::ManifestParse(error.to_string()))?;
+        let root = ShardedManifestRoot::parse(text)
+            .map_err(|error| NativeRunError::ManifestParse(error.to_string()))?;
+        state.loaded = Some(LoadedDistribution {
+            root: Arc::new(root),
+            local_root,
+            shards: BTreeMap::new(),
+        });
         Ok(state.loaded.as_ref().expect("distribution loaded").clone())
     }
 }
@@ -3332,15 +1742,7 @@ impl DistributionResolver {
 fn selected_records(
     shard: &ValidatedPackedShard,
     request_keys: &[String],
-    telemetry: &mut ResolverTelemetry,
 ) -> BTreeMap<String, Option<SelectedDistributionRecord>> {
-    telemetry.packed_selection_calls = telemetry.packed_selection_calls.saturating_add(1);
-    telemetry.packed_selection_keys = telemetry
-        .packed_selection_keys
-        .saturating_add(request_keys.len() as u64);
-    telemetry.packed_selection_bytes = telemetry
-        .packed_selection_bytes
-        .saturating_add(shard.bytes().len() as u64);
     request_keys
         .iter()
         .map(|key| {
@@ -3352,73 +1754,10 @@ fn selected_records(
                     .map(|file| SelectedDistributionRecord {
                         virtual_path: file.virtual_path().to_owned(),
                         object: file.object(),
-                        dependencies: file
-                            .dependencies()
-                            .map(|dependency| SelectedDistributionDependency {
-                                key: dependency.key().to_owned(),
-                                virtual_path: dependency.virtual_path().to_owned(),
-                                object: dependency.object(),
-                            })
-                            .collect(),
                     }),
             )
         })
         .collect()
-}
-
-fn emit_failed_distribution_telemetry(telemetry: ResolverTelemetry) {
-    if resource_telemetry_enabled() {
-        eprintln!(
-            "DISTRIBUTION_MANIFEST_TELEMETRY manifest_reads={} manifest_read_bytes={} manifest_parses={} manifest_validations={} shard_loads={} packed_selection_calls={} packed_selection_keys={} packed_selection_bytes={} packed_validation_calls={} packed_validation_bytes={} manifest_parse_peak_bytes={} retained_manifest_shards={} retained_manifest_bytes={}",
-            telemetry.manifest_reads,
-            telemetry.manifest_read_bytes,
-            telemetry.manifest_parses,
-            telemetry.manifest_validations,
-            telemetry.shard_loads,
-            telemetry.packed_selection_calls,
-            telemetry.packed_selection_keys,
-            telemetry.packed_selection_bytes,
-            telemetry.packed_validation_calls,
-            telemetry.packed_validation_bytes,
-            telemetry.manifest_parse_peak_bytes,
-            telemetry.retained_manifest_shards,
-            telemetry.retained_manifest_bytes,
-        );
-    }
-}
-
-fn optional_u64(value: Option<u64>) -> String {
-    value.map_or_else(|| "na".to_owned(), |value| value.to_string())
-}
-
-fn emit_planner_diagnostic(
-    index: u64,
-    key: &umber_distribution::PrefetchFileKey,
-    disposition: PrefetchDiagnosticDisposition,
-) {
-    eprintln!(
-        "RESOURCE_PLANNER_DECISION index={} key={} disposition={}",
-        index,
-        escape_telemetry_field(&format!(
-            "{}:{}:{}",
-            key.domain, key.kind, key.normalized_name
-        )),
-        planner_disposition_name(disposition),
-    );
-}
-
-const fn planner_disposition_name(disposition: PrefetchDiagnosticDisposition) -> &'static str {
-    match disposition {
-        PrefetchDiagnosticDisposition::HintSelected => "hint_selected",
-        PrefetchDiagnosticDisposition::CandidateSelected => "candidate_selected",
-        PrefetchDiagnosticDisposition::CatalogPresent => "catalog_present",
-        PrefetchDiagnosticDisposition::CatalogAbsent => "catalog_absent",
-        PrefetchDiagnosticDisposition::ContentAdmitted => "content_admitted",
-        PrefetchDiagnosticDisposition::AlreadyResident => "already_resident",
-        PrefetchDiagnosticDisposition::RuntimeTextScanned => "runtime_text_scanned",
-        PrefetchDiagnosticDisposition::RuntimeTextScanSkipped => "runtime_text_scan_skipped",
-        PrefetchDiagnosticDisposition::BudgetSkipped => "budget_skipped",
-    }
 }
 
 fn distribution_file_key(
@@ -3430,8 +1769,8 @@ fn distribution_file_key(
         FileKind::BibAux => DistributionFileKind::BibAux,
         FileKind::ClassicBibData => DistributionFileKind::ClassicBib,
         FileKind::BibStyle => DistributionFileKind::BibStyle,
-        FileKind::GenericAsset => DistributionFileKind::Tex,
-        FileKind::Image
+        FileKind::GenericAsset
+        | FileKind::Image
         | FileKind::VirtualFont
         | FileKind::PdfFontMap
         | FileKind::PdfEncoding
@@ -3441,58 +1780,6 @@ fn distribution_file_key(
     DistributionFileRequestKey::new(kind, request.key().name())
         .map(Some)
         .map_err(|error| NativeRunError::Selection(error.to_string()))
-}
-
-fn prefetch_candidate_for_file(
-    request: &FileRequest,
-    file: &ResolvedFile,
-) -> Result<umber_distribution::PrefetchCandidate, NativeRunError> {
-    let key = distribution_file_key(request)?.ok_or_else(|| {
-        NativeRunError::Selection(format!(
-            "prefetch request kind {} has no distribution catalogue key",
-            request.key().kind().wire_name()
-        ))
-    })?;
-    let manifest_key = key.manifest_key().to_string();
-    Ok(umber_distribution::PrefetchCandidate {
-        key: manifest_key.clone(),
-        object: ObjectEntry {
-            object: "local".to_owned(),
-            ahash64: AHash64::for_bytes(HashDomain::DistributionContent, &file.bytes).hex(),
-            bytes: file.bytes.len() as u64,
-        },
-        class: prefetch_class_for_request(request, &manifest_key),
-        required: false,
-        identity: umber_distribution::PrefetchCandidateIdentity::File(
-            semantic_file_key(request.key()).expect("validated local request has a semantic key"),
-        ),
-    })
-}
-
-fn prefetch_class_for_request(
-    request: &FileRequest,
-    transport_key: &str,
-) -> umber_distribution::PrefetchClass {
-    if request.key().kind() == FileKind::Image {
-        umber_distribution::PrefetchClass::Image
-    } else {
-        umber_distribution::PrefetchClass::for_key(transport_key)
-    }
-}
-
-fn lookup_role(batch: &NeedResources, request: &FileRequest, hint: bool) -> LookupRole {
-    if hint {
-        return LookupRole::Hint;
-    }
-    if batch
-        .required
-        .iter()
-        .any(|candidate| matches!(candidate, ResourceRequest::File(value) if value == request))
-    {
-        LookupRole::Required
-    } else {
-        LookupRole::Probe
-    }
 }
 
 /// Web2C `tex.ch` [29.537] asks Kpathsea to try both an input name as written
@@ -3517,22 +1804,6 @@ fn appended_tex_distribution_key(
     DistributionFileRequestKey::new(DistributionFileKind::Tex, name)
         .map(Some)
         .map_err(|error| NativeRunError::Selection(error.to_string()))
-}
-
-fn distribution_request(
-    request: DistributionFileRequestKey,
-) -> Result<ResourceRequest, NativeRunError> {
-    let kind = match request.kind() {
-        DistributionFileKind::Tex => FileKind::TexInput,
-        DistributionFileKind::Tfm => FileKind::Tfm,
-        DistributionFileKind::BibAux => FileKind::BibAux,
-        DistributionFileKind::ClassicBib => FileKind::ClassicBibData,
-        DistributionFileKind::BibStyle => FileKind::BibStyle,
-    };
-    let name = request.normalized_name();
-    let key = crate::FileRequestKey::new(kind, name)
-        .map_err(|error| NativeRunError::Selection(error.to_string()))?;
-    Ok(ResourceRequest::File(FileRequest::new(key, name)))
 }
 
 fn check_cancelled(cancellation: &FetchCancellation) -> Result<(), NativeRunError> {

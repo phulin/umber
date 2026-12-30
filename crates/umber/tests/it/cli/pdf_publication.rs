@@ -37,17 +37,6 @@ fn pdftex_rule_page_is_published_only_to_an_explicit_distinct_pdf_path() {
     assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
     assert!(pdf_bytes.ends_with(b"%%EOF"));
     assert!(fs::metadata(&dvi).expect("published DVI").len() > 0);
-    let telemetry = String::from_utf8_lossy(&output.stderr);
-    for marker in [
-        "RESOURCE_STARTUP_TELEMETRY",
-        "RESOURCE_ENGINE_ACCEPTED",
-        "RESOURCE_HOST_TELEMETRY",
-        "PDF_TELEMETRY",
-        "PDF_DRIVER_BUILD",
-        "PDF_DRIVER_TELEMETRY",
-    ] {
-        assert!(telemetry.contains(marker), "missing {marker}:\n{telemetry}");
-    }
 
     let rejected = Command::new(env!("CARGO_BIN_EXE_umber"))
         .env("SOURCE_DATE_EPOCH", PINNED_SOURCE_DATE_EPOCH)
@@ -386,10 +375,6 @@ fn pdf_lowering_omits_dvi_special_and_publishes_all_driver_output() {
         output.status.success(),
         "DVI-special PDF run failed:\n{}",
         String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("RESOURCE_ENGINE_ACCEPTED"),
-        "accepted-engine telemetry must precede detached finalization"
     );
     let pdf_bytes = fs::read(&pdf).expect("PDF output was published");
     assert!(

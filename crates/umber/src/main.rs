@@ -118,9 +118,7 @@ fn lex_dump_generation(stores: &mut Universe, content: FileContent) -> Result<()
     Ok(())
 }
 
-#[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
 fn run_tex(opts: &RunCliOptions) -> Result<(), CliError> {
-    let run_started = std::time::Instant::now();
     let mut outputs = if opts.dvi.is_some() {
         umber::OutputCapabilitySet::DVI
     } else if opts.pdf.is_some() {
@@ -140,7 +138,6 @@ fn run_tex(opts: &RunCliOptions) -> Result<(), CliError> {
         &umber::cli_resource::NativeRunOptions {
             input: opts.input.clone(),
             format: opts.format.clone(),
-            initial_prefetch_keys: opts.initial_prefetch_keys.clone(),
             engine: opts.engine,
             pdf_output_mode: opts.pdf_output_mode(),
             outputs,
@@ -164,125 +161,20 @@ fn run_tex(opts: &RunCliOptions) -> Result<(), CliError> {
     if let Some(path) = &opts.pdf_font_closure_out {
         accepted.write_pdf_font_closure_receipt(path)?;
     }
-    if env::var_os("UMBER_RESOURCE_TELEMETRY").is_some_and(|value| value == "1") {
-        eprintln!(
-            "RESOURCE_ENGINE_ACCEPTED accepted_wall_ns={}",
-            run_started.elapsed().as_nanos()
-        );
-    }
-    let accepted_wall = run_started.elapsed();
-    finalize_run(opts, accepted, run_started, accepted_wall)
+    finalize_run(opts, accepted)
 }
 
-#[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
 fn finalize_run(
     opts: &RunCliOptions,
     accepted: umber::cli_resource::NativeAcceptedRun,
-    run_started: std::time::Instant,
-    accepted_wall: std::time::Duration,
 ) -> Result<(), CliError> {
-    let font_resources_ns = 0;
     let input_receipt = opts
         .input_records_out
         .as_ref()
         .map(|_| accepted.input_admission_receipt_bytes())
         .transpose()
         .map_err(|error| CliError::InputReceipt(error.to_string()))?;
-    let (output, finalization, _input_path_map, telemetry, host) = accepted.into_parts();
-    if env::var_os("UMBER_RESOURCE_TELEMETRY").is_some_and(|value| value == "1") {
-        eprintln!(
-            "RESOURCE_PREFETCH_TELEMETRY prefetch_bytes={} unused_prefetch_bytes={} demand_bytes={}",
-            host.resolver.prefetch_bytes,
-            host.resolver.unused_prefetch_bytes,
-            host.resolver.demand_bytes,
-        );
-        eprintln!(
-            "RESOURCE_TELEMETRY cold_starts={} suspensions={} resource_restarts={} local_step_retries={} replayed_delivered_tokens={} replayed_dispatches={} cumulative_fuel={} discarded_fuel={} resource_wait_ns={} engine_ns={}",
-            telemetry.execution.cold_starts,
-            telemetry.execution.suspensions,
-            telemetry.execution.resource_restarts,
-            telemetry.execution.local_step_retries,
-            telemetry.execution.replayed_delivered_tokens,
-            telemetry.execution.replayed_dispatches,
-            telemetry.execution.cumulative_fuel,
-            telemetry.execution.discarded_fuel,
-            telemetry.resource_wait_time.as_nanos(),
-            telemetry.execution.engine_time.as_nanos(),
-        );
-        let engine_core = telemetry
-            .execution
-            .engine_time
-            .saturating_sub(telemetry.execution.savepoint_capture_time)
-            .saturating_sub(telemetry.execution.savepoint_restore_time);
-        let engine_entry_exit = host
-            .compile_attempt_time
-            .saturating_sub(telemetry.execution.engine_time)
-            .saturating_sub(telemetry.request_extraction_time)
-            .saturating_sub(telemetry.candidate_restore_time)
-            .saturating_sub(telemetry.resolver_index_time)
-            .saturating_sub(telemetry.vfs_stage_time);
-        let cli_overhead = accepted_wall
-            .saturating_sub(host.startup_time)
-            .saturating_sub(host.compile_attempt_time)
-            .saturating_sub(host.resolver_time)
-            .saturating_sub(host.preload_time)
-            .saturating_sub(host.provision_time)
-            .saturating_sub(host.accepted_handoff_time);
-        let resolver_accounted = host
-            .resolver
-            .local_lookup_time
-            .saturating_add(host.resolver.manifest_lookup_time)
-            .saturating_add(host.resolver.object_load_time)
-            .saturating_add(host.resolver.content_hash_time)
-            .saturating_add(host.resolver.response_build_time);
-        eprintln!(
-            "RESOURCE_HOST_TELEMETRY startup_ns={} engine_core_ns={} savepoint_capture_ns={} savepoint_restore_ns={} candidate_restore_ns={} resolver_index_ns={} vfs_stage_ns={} request_extraction_ns={} engine_entry_exit_ns={} resolver_ns={} local_lookup_ns={} manifest_lookup_ns={} object_load_ns={} content_hash_ns={} response_build_ns={} resolver_overhead_ns={} preload_ns={} provision_ns={} accepted_handoff_ns={} cli_overhead_ns={} accepted_phase_sum_ns={} local_lookups={} local_hits={} manifest_lookups={} manifest_cache_hits={} verified_manifest_hits={} manifest_reads={} manifest_read_bytes={} manifest_parses={} manifest_validations={} shard_loads={} packed_selection_calls={} packed_selection_keys={} packed_selection_bytes={} packed_validation_calls={} packed_validation_bytes={} manifest_parse_peak_bytes={} retained_manifest_shards={} retained_manifest_bytes={} object_requests={} object_cache_hits={} object_hashes={}",
-            host.startup_time.as_nanos(),
-            engine_core.as_nanos(),
-            telemetry.execution.savepoint_capture_time.as_nanos(),
-            telemetry.execution.savepoint_restore_time.as_nanos(),
-            telemetry.candidate_restore_time.as_nanos(),
-            telemetry.resolver_index_time.as_nanos(),
-            telemetry.vfs_stage_time.as_nanos(),
-            telemetry.request_extraction_time.as_nanos(),
-            engine_entry_exit.as_nanos(),
-            host.resolver_time.as_nanos(),
-            host.resolver.local_lookup_time.as_nanos(),
-            host.resolver.manifest_lookup_time.as_nanos(),
-            host.resolver.object_load_time.as_nanos(),
-            host.resolver.content_hash_time.as_nanos(),
-            host.resolver.response_build_time.as_nanos(),
-            host.resolver_time
-                .saturating_sub(resolver_accounted)
-                .as_nanos(),
-            host.preload_time.as_nanos(),
-            host.provision_time.as_nanos(),
-            host.accepted_handoff_time.as_nanos(),
-            cli_overhead.as_nanos(),
-            accepted_wall.as_nanos(),
-            host.resolver.local_lookups,
-            host.resolver.local_hits,
-            host.resolver.manifest_lookups,
-            host.resolver.manifest_cache_hits,
-            host.resolver.verified_manifest_hits,
-            host.resolver.manifest_reads,
-            host.resolver.manifest_read_bytes,
-            host.resolver.manifest_parses,
-            host.resolver.manifest_validations,
-            host.resolver.shard_loads,
-            host.resolver.packed_selection_calls,
-            host.resolver.packed_selection_keys,
-            host.resolver.packed_selection_bytes,
-            host.resolver.packed_validation_calls,
-            host.resolver.packed_validation_bytes,
-            host.resolver.manifest_parse_peak_bytes,
-            host.resolver.retained_manifest_shards,
-            host.resolver.retained_manifest_bytes,
-            host.resolver.object_requests,
-            host.resolver.object_cache_hits,
-            host.resolver.object_hashes,
-        );
-    }
+    let (output, finalization, _input_path_map) = accepted.into_parts();
     let virtual_font_resources = finalization.virtual_font_resources;
     let pdf_raw_object_file_receipt = finalization.pdf_raw_object_file_receipt;
     let completion = finalization.completion;
@@ -302,7 +194,6 @@ fn finalize_run(
         {
             eprintln!("pdfTeX warning: \\pdfdraftmode enabled, not changing output pdf");
         } else {
-            let pdf_started = std::time::Instant::now();
             let pdf_completion = completion.pdf().ok_or(CliError::Usage(
                 "the accepted session returned no PDF completion",
             ))?;
@@ -311,12 +202,6 @@ fn finalize_run(
                 &virtual_font_resources,
                 &pdf_raw_object_file_receipt,
             )?;
-            if env::var_os("UMBER_RESOURCE_TELEMETRY").is_some_and(|value| value == "1") {
-                eprintln!(
-                    "PDF_DRIVER_BUILD pdf_build_ns={}",
-                    pdf_started.elapsed().as_nanos()
-                );
-            }
             driver_files.push(DriverFile::new(output.clone(), pdf));
         }
     }
@@ -363,7 +248,6 @@ fn finalize_run(
             input_receipt.expect("requested input receipt was prepared"),
         ));
     }
-    let materialize_started = std::time::Instant::now();
     let publication = completion
         .into_publication()
         .map_err(umber::FinalizationError::from)?;
@@ -378,14 +262,6 @@ fn finalize_run(
     committed.materialize(&mut destination)?;
     if let (Some(dump), Some(path)) = (&format_dump, &format_output) {
         confirm_detached_format_publication(&dump.receipt, &path.to_string_lossy());
-    }
-    if env::var_os("UMBER_RESOURCE_TELEMETRY").is_some_and(|value| value == "1") {
-        eprintln!(
-            "PDF_DRIVER_TELEMETRY font_resources_ns={} materialize_ns={} run_wall_ns={}",
-            font_resources_ns,
-            materialize_started.elapsed().as_nanos(),
-            run_started.elapsed().as_nanos()
-        );
     }
     Ok(())
 }
@@ -413,7 +289,6 @@ struct RunCliOptions {
     format_out: Option<PathBuf>,
     input_records_out: Option<PathBuf>,
     pdf_font_closure_out: Option<PathBuf>,
-    initial_prefetch_keys: Vec<String>,
     engine: RunEngine,
     distribution: Option<String>,
     distribution_ahash64: Option<String>,
@@ -434,7 +309,6 @@ impl RunCliOptions {
         let mut format_out = None;
         let mut input_records_out = None;
         let mut pdf_font_closure_out = None;
-        let mut initial_prefetch_keys = Vec::new();
         let mut engine = RunEngine::Tex82;
         let mut distribution = None;
         let mut distribution_ahash64 = None;
@@ -600,9 +474,11 @@ impl RunCliOptions {
                     };
                     pdf_font_closure_out = Some(PathBuf::from(path));
                 }
-                "--prefetch-input" => initial_prefetch_keys.push(args.next().ok_or(
-                    CliError::Usage("missing distribution request key for --prefetch-input"),
-                )?),
+                "--prefetch-input" => {
+                    let _ = args.next().ok_or(CliError::Usage(
+                        "missing distribution request key for --prefetch-input",
+                    ))?;
+                }
                 flag if flag.starts_with('-') => {
                     return Err(CliError::Usage(
                         "run accepts one input path with optional --show-fixtures and --dvi <path>",
@@ -669,7 +545,6 @@ impl RunCliOptions {
             format_out,
             input_records_out,
             pdf_font_closure_out,
-            initial_prefetch_keys,
             engine,
             distribution,
             distribution_ahash64,
