@@ -121,13 +121,7 @@ impl<'a> ShipoutTransaction<'a> {
         stores: &mut Universe,
         emit_dvi: bool,
     ) -> Result<Option<CommittedPagePublication>, ExecError> {
-        let prior_attempt = stores.world().active_effect_output_attempt();
-        let output_attempt =
-            prior_attempt.unwrap_or_else(|| stores.world_mut().allocate_effect_output_attempt());
-        stores
-            .world_mut()
-            .set_active_effect_output_attempt(Some(output_attempt));
-        let publication = transaction::stage_page(
+        transaction::stage_page(
             source,
             origin,
             pending_effect_end,
@@ -140,21 +134,7 @@ impl<'a> ShipoutTransaction<'a> {
             emit_dvi,
             self.write,
             self.replay,
-        );
-        stores
-            .world_mut()
-            .set_active_effect_output_attempt(prior_attempt);
-        let mut publication = publication?;
-        if let Some(publication) = publication.as_mut() {
-            publication.effect_output_attempt = Some(output_attempt);
-        }
-        if let Some(publication) = publication.as_ref() {
-            let live = publication.artifact.effect();
-            stores
-                .world_mut()
-                .commit_effect_publication_winner(None, live, output_attempt, None);
-        }
-        Ok(publication)
+        )
     }
 
     pub(crate) fn stage_form(

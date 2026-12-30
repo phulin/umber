@@ -95,11 +95,6 @@ All production mutation of live TeX state should pass through `Universe` or simi
   defaults, exact nested local/global restoration, and cursor rollback tests.
 - `src/epoch.rs`: Monotonic epoch stamps used to coalesce journal entries within a state epoch.
 - `src/epoch/tests.rs`: Unit tests for epoch ordering, raw values, and overflow behavior.
-- `src/effect_journal.rs` and `src/effect_journal/tests.rs`: Validated
-  in-session effect-ledger ownership, aligned runtime-local publication
-  metadata, prefix splicing, and terminal materialization. Cold consumers
-  detach the owned `EffectRecord` values; publication identities and ordering
-  sidecars are never serialized.
 - `src/etex_tracing.rs` and `src/etex_tracing/tests.rs`: e-TeX 2.6's `\tracinggroups` group-enter/leave transcript trace, printed through the shared `\tracing*` diagnostic channel; `\tracingassigns`'s value rendering lives in `tex-exec` instead, against the primitives declared here, and `\tracingifs` renders directly in `tex-command` through the same channel.
 - `src/file_framing.rs` and `src/file_framing/tests.rs`: tex.web §54's `open_parens` and the §537/§362/§1335 prints that maintain it, held as print-adjacent `World` state so the command core can close a file's paren at §362's own point, ahead of the `check_outer_validity` diagnostic that follows it.
 - `src/font/tests/realized_identity.rs`: Immutable font lookup ownership tests for

@@ -41,14 +41,7 @@ fn extended_missing_character_forces_online_routing_inside_admission() {
         universe
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);
-        let sequences = universe.world().effect_sequences();
-        assert!(!sequences[before..].is_empty());
-        assert!(
-            sequences[before..]
-                .windows(2)
-                .all(|pair| pair[0] == pair[1]),
-            "one missing-character diagnostic must retain one logical batch"
-        );
+        assert!(!universe.world().effect_records()[before..].is_empty());
 
         assert!(writes(universe).iter().any(|(sink, text)| {
             *sink == PrintSink::TerminalAndLog
@@ -154,14 +147,7 @@ fn ignored_split_error_preserves_forced_online_text() {
         universe
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);
-        let sequences = universe.world().effect_sequences();
-        assert!(!sequences[before..].is_empty());
-        assert!(
-            sequences[before..]
-                .windows(2)
-                .all(|pair| pair[0] == pair[1]),
-            "one ignored split diagnostic must retain one logical batch"
-        );
+        assert!(!universe.world().effect_records()[before..].is_empty());
 
         assert_eq!(
             writes(universe),

@@ -137,23 +137,8 @@ pub(crate) fn shipout_node(
         .to_vec()
         .into_boxed_slice();
     let retained_diagnostics = std::mem::take(&mut staged.retained_diagnostics);
-    let reservation = transaction
-        .world_mut()
-        .reserve_active_artifact_publication_at(effect_start, None);
-    let effect_end = transaction.world().effect_records().len();
     let staged_effect_pos = transaction.world().effect_pos();
-    let (hash, publication) =
-        transaction.commit(staged.artifact, staged_effect_pos, reservation)?;
-    let effect_publication = stores.world_mut().reserve_effect_publication();
-    stores
-        .world_mut()
-        .claim_effect_publication(effect_start..effect_end, effect_publication);
-    stores
-        .world_mut()
-        .link_artifact_effect_publication(publication.publication(), effect_publication);
-    let publication = publication.with_effect_publication(effect_publication);
-    let artifact =
-        tex_state::PageOutputPublicationReceipt::committed(effect_publication, publication);
+    let hash = transaction.commit(staged.artifact, staged_effect_pos)?;
     if let Some(geometry) = geometry {
         geometry_sink.committed_shipout_geometry(geometry);
     }
@@ -161,16 +146,11 @@ pub(crate) fn shipout_node(
         stores.world_mut().write_text(sink, &text);
     }
     Ok(Some(CommittedPagePublication {
-        artifact,
         dvi: staged.dvi_plan.map(|plan| PreparedDviPage {
             hash,
             plan,
             committed_effects,
-            publication,
-            receipt: publication.receipt(),
         }),
-        effects: 0..0,
-        effect_output_attempt: None,
     }))
 }
 

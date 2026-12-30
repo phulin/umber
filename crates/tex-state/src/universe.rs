@@ -3040,8 +3040,7 @@ impl ShipoutTransaction<'_> {
         mut self,
         artifact: crate::VerifiedArtifact,
         effect_pos: crate::EffectPos,
-        reservation: crate::ArtifactPublicationReservation,
-    ) -> Result<(crate::ContentHash, crate::ArtifactPublicationRecord), crate::WorldError> {
+    ) -> Result<crate::ContentHash, crate::WorldError> {
         let output_parameters = self.current_pdf_output_parameters();
         let page_parameters = self.current_pdf_page_parameters(self.empty_tokens.clone());
         let pk_mode = self.pdf_token_parameter(
@@ -3078,18 +3077,16 @@ impl ShipoutTransaction<'_> {
             pk_mode,
             font_watermark,
         );
-        let record = reservation.record();
         let (bytes, render_provenance, open_out_occurrences) = artifact.into_parts();
         self.command_retained.world.record_artifact_commit(
             hash,
             bytes,
             render_provenance,
             open_out_occurrences,
-            reservation,
         );
         self.command_retained.world.finish_page_effect_interval();
         self.commit_state_operation();
-        Ok((hash, record))
+        Ok(hash)
     }
 }
 

@@ -138,15 +138,11 @@ impl DetachedEngineCompletion {
         effects: Vec<EffectRecord>,
         stream_open_contexts: Vec<Option<String>>,
         artifacts: Vec<CommittedArtifact>,
-        artifact_publications: &[tex_state::ArtifactPublicationRecord],
         prepared_page_count: usize,
         visit_prepared: impl FnOnce(&mut dyn FnMut(&PreparedDviPage)),
         pdf: Option<DetachedPdfCompletion>,
     ) -> Result<Self, EngineCompletionError> {
         validate_stream_open_contexts(&effects, &stream_open_contexts)?;
-        if artifacts.len() != artifact_publications.len() {
-            return Err(EngineCompletionError::ArtifactPublicationCount);
-        }
         if prepared_page_count != 0 && prepared_page_count != artifacts.len() {
             return Err(EngineCompletionError::DviPageCount);
         }
@@ -167,17 +163,10 @@ impl DetachedEngineCompletion {
             if validation.is_err() {
                 return;
             }
-            let Some((page, publication)) = pages
-                .get_mut(prepared_index)
-                .zip(artifact_publications.get(prepared_index))
-            else {
+            let Some(page) = pages.get_mut(prepared_index) else {
                 validation = Err(EngineCompletionError::DviPageCount);
                 return;
             };
-            if prepared.publication != *publication {
-                validation = Err(EngineCompletionError::DviPublicationMismatch);
-                return;
-            }
             if prepared.hash != page.artifact.hash() {
                 validation = Err(EngineCompletionError::DviArtifactMismatch);
                 return;
@@ -266,9 +255,7 @@ pub enum EngineCompletionError {
     MaterializedEffectBase,
     EffectContextCount,
     InvalidEffectContext { ordinal: usize },
-    ArtifactPublicationCount,
     DviPageCount,
-    DviPublicationMismatch,
     DviArtifactMismatch,
     InvalidArtifact { page: usize, message: String },
     InvalidArtifactIdentity { page: usize },

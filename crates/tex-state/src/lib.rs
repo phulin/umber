@@ -57,7 +57,6 @@ mod command_context;
 pub(crate) mod definition_arena;
 pub mod diagnostic;
 pub(crate) mod durable_arena;
-mod effect_journal;
 mod engine_state;
 pub mod env;
 pub mod epoch;
@@ -176,7 +175,6 @@ pub use durable_arena::{
     DurableAllocationError, GlueId, ProvenanceId, TokenListBuilder, TokenListCursor, TokenListId,
     TokenListView, TokenListWords,
 };
-pub use effect_journal::EffectJournal;
 pub use engine_state::{EngineMode, EngineStateSnapshot};
 pub use env::group::{GroupFrame, GroupKind, GroupMismatch};
 pub use env::{
@@ -223,20 +221,15 @@ pub use universe::{SourceFontCheckpointHarness, SourceFontCheckpointMark};
 #[cfg(feature = "profiling")]
 pub use world::ProfilingTimer;
 pub use world::{
-    ArtifactOrigin, ArtifactPublicationId, ArtifactPublicationRecord,
-    ArtifactPublicationReservation, CommittedArtifact, ContentDomain, ContentHash, ContentIdentity,
-    DetachedEffectPublicationError, EffectDomain, EffectOutputAttemptId, EffectPlacementIntraOrder,
-    EffectPos, EffectPublicationCandidate, EffectPublicationDisposition, EffectPublicationId,
-    EffectPublicationRecordOrdinal, EffectRecord, EffectRetrySafety, EffectRootIdentity,
-    EffectSemanticRecordOrdinal, EffectSequence, ExecutionTraceEvent, FileContent,
-    FileModificationDate, InputDependency, InputDependencyAccess, InputDependencyOutcome,
-    InputOrigin, InputRecord, InputRecordId, JobClock, MAX_INPUT_DEPENDENCIES,
-    MemoryMaterializationCheckpoint, MemoryOutput, PageOutputPublicationReceipt,
-    PageOutputPublicationReceiptId, PrintSink, ReadTarget, RenderOriginIter, RenderOrigins,
-    RenderProvenanceBuilder, RetainedOutputOpenOutcome, RngState, SharedBytes, ShellEscapePolicy,
-    ShellEscapeRecord, StreamBufState, StreamOpenFailure, StreamSlot, TerminalInputPosition,
-    TerminalPublicationId, TerminalPublicationPhase, VerifiedArtifact, World, WorldCommitMode,
-    WorldError, WorldSnapshot,
+    ArtifactOrigin, CommittedArtifact, ContentDomain, ContentHash, ContentIdentity,
+    DetachedEffectPublicationError, EffectPos, EffectRecord, EffectRetrySafety, EffectRootIdentity,
+    ExecutionTraceEvent, FileContent, FileModificationDate, InputDependency, InputDependencyAccess,
+    InputDependencyOutcome, InputOrigin, InputRecord, InputRecordId, JobClock,
+    MAX_INPUT_DEPENDENCIES, MemoryMaterializationCheckpoint, MemoryOutput, PrintSink, ReadTarget,
+    RenderOriginIter, RenderOrigins, RenderProvenanceBuilder, RetainedOutputOpenOutcome, RngState,
+    SharedBytes, ShellEscapePolicy, ShellEscapeRecord, StreamBufState, StreamOpenFailure,
+    StreamSlot, TerminalInputPosition, TerminalPublicationPhase, VerifiedArtifact, World,
+    WorldCommitMode, WorldError, WorldSnapshot,
 };
 
 #[cfg(test)]

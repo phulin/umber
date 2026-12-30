@@ -1592,7 +1592,7 @@ pub(in crate::main_control) fn shipout_replay_box(
     // included -- belongs to this shipout and must not be swept into the
     // page's serialized content.
     let pending_end = stores.world().effect_records().len();
-    let marker_start = print_ship_out_marker_open(
+    let _ = print_ship_out_marker_open(
         stores,
         command.diagnostic_effects,
         tracing_output,
@@ -1825,20 +1825,6 @@ pub(in crate::main_control) fn shipout_replay_box(
         .world_mut()
         .publish_diagnostic_effects_preserving(command.diagnostic_effects);
     print_ship_out_marker_close(stores, tracing_output);
-    if let Some(publication) = receipt.as_mut() {
-        stores.world_mut().claim_effect_publication_boundary(
-            pending_end..marker_start,
-            marker_start,
-            publication.artifact.effect(),
-            publication
-                .effect_output_attempt
-                .expect("shipout assigns output-attempt ownership"),
-        );
-        publication.effects = marker_start..stores.world().effect_records().len();
-        stores
-            .world_mut()
-            .claim_effect_publication(publication.effects.clone(), publication.artifact.effect());
-    }
     if let Some(before) = memory_before {
         let usage = stores
             .command_context()

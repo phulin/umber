@@ -5,23 +5,10 @@ use super::*;
 impl World {
     #[must_use]
     pub(crate) fn snapshot(&self) -> WorldSnapshot {
-        assert!(
-            self.provisional_page_output_receipts.is_empty(),
-            "a provisional page-output receipt crossed a World checkpoint"
-        );
         WorldSnapshot {
             effect_base: self.effect_base,
             page_effect_artifact_cursor: self.page_effect_artifact_cursor,
             effect_len: self.effects.len(),
-            effect_publication_disposition_len: self.effect_publication_dispositions.len(),
-            next_effect_sequence: self.next_effect_sequence,
-            next_publication_sequence: self.next_publication_sequence,
-            next_effect_publication_identity: self.next_effect_publication_identity,
-            effect_counter_journal_len: self.effect_counter_journal.len(),
-            next_effect_domain: self.next_effect_domain,
-            next_effect_output_attempt_identity: self.next_effect_output_attempt_identity,
-            next_effect_placement_intra_order: self.next_effect_placement_intra_order,
-            next_terminal_publication_identity: self.next_terminal_publication_identity,
             effect_pos: self.effect_pos(),
             stream_bufs: self.stream_bufs.mark(),
             rng: self.rng,
@@ -37,9 +24,7 @@ impl World {
             shell_escape_len: self.shell_escapes.len(),
             artifact_base: self.artifact_base,
             artifact_commit_len: self.artifact_pos(),
-            next_artifact_publication_identity: self.next_artifact_publication_identity,
-            active_artifact_publication_group: self.active_artifact_publication_group,
-            active_terminal_publication: self.active_terminal_publication,
+            active_terminal_phase: self.active_terminal_phase,
             commit_mode: self.commit_mode,
             file_framing: self.file_framing,
             error_channel: self.error_channel.clone(),
@@ -123,33 +108,9 @@ impl World {
         self.page_effect_artifact_cursor = snapshot.page_effect_artifact_cursor;
         if self.effects.len() != snapshot.effect_len {
             Arc::make_mut(&mut self.effects).truncate(snapshot.effect_len);
-            Arc::make_mut(&mut self.effect_sequences).truncate(snapshot.effect_len);
-            Arc::make_mut(&mut self.effect_publications).truncate(snapshot.effect_len);
-            Arc::make_mut(&mut self.effect_publication_record_ordinals)
-                .truncate(snapshot.effect_len);
-            Arc::make_mut(&mut self.effect_domains).truncate(snapshot.effect_len);
-            Arc::make_mut(&mut self.effect_semantic_record_ordinals).truncate(snapshot.effect_len);
-            Arc::make_mut(&mut self.effect_placement_intra_orders).truncate(snapshot.effect_len);
+            Arc::make_mut(&mut self.effect_terminal_phases).truncate(snapshot.effect_len);
         }
-        if self.effect_publication_dispositions.len() != snapshot.effect_publication_disposition_len
-        {
-            Arc::make_mut(&mut self.effect_publication_dispositions)
-                .truncate(snapshot.effect_publication_disposition_len);
-        }
-        self.next_effect_sequence = snapshot.next_effect_sequence;
-        self.next_publication_sequence = snapshot.next_publication_sequence;
-        self.next_effect_publication_identity = snapshot.next_effect_publication_identity;
-        self.rollback_effect_counters(snapshot.effect_counter_journal_len);
-        self.next_effect_domain = snapshot.next_effect_domain;
-        self.next_effect_output_attempt_identity = snapshot.next_effect_output_attempt_identity;
-        self.next_effect_placement_intra_order = snapshot.next_effect_placement_intra_order;
-        self.next_terminal_publication_identity = snapshot.next_terminal_publication_identity;
-        self.next_artifact_publication_identity = snapshot.next_artifact_publication_identity;
-        if !self.provisional_page_output_receipts.is_empty() {
-            Arc::make_mut(&mut self.provisional_page_output_receipts).clear();
-        }
-        self.active_artifact_publication_group = snapshot.active_artifact_publication_group;
-        self.active_terminal_publication = snapshot.active_terminal_publication;
+        self.active_terminal_phase = snapshot.active_terminal_phase;
         Arc::make_mut(&mut self.stream_open_contexts).truncate(snapshot.effect_len);
         self.restore_stream_bufs(snapshot.stream_bufs);
         self.rng = snapshot.rng;
@@ -171,7 +132,6 @@ impl World {
                 .expect("World artifact snapshot precedes retained base");
             if self.committed_artifacts.len() != retained {
                 Arc::make_mut(&mut self.committed_artifacts).truncate(retained);
-                Arc::make_mut(&mut self.artifact_publications).truncate(retained);
             }
         }
         self.commit_mode = snapshot.commit_mode;
@@ -183,9 +143,6 @@ impl World {
     /// Forks an isolated candidate World at `snapshot` without mutating `self`.
     pub(crate) fn fork_for_candidate(&self, snapshot: &WorldSnapshot) -> Self {
         self.assert_snapshot_retained(snapshot);
-        assert!(self.active_effect_publication.is_none());
-        assert!(self.active_effect_output_attempt.is_none());
-        assert!(self.active_effect_domain.is_none());
         let mut fork = self.clone();
         fork.input_identities = self
             .input_identities

@@ -207,13 +207,11 @@ fn reachable_future_state_identity_excludes_committed_artifact_history() {
         (&mut second, b"omega".as_slice()),
     ] {
         let hash = ContentHash::for_domain(ContentDomain::Artifact, bytes);
-        let reservation = world.reserve_artifact_publication_at(0);
         world.record_artifact_commit(
             hash,
             bytes.into(),
             ArtifactRenderProvenance::live(Vec::new(), Vec::new()),
             Vec::new(),
-            reservation,
         );
     }
     assert_ne!(
@@ -623,51 +621,6 @@ fn repeated_stream_candidate_accept_and_reject_restore_positions_and_scalars() {
 }
 
 #[test]
-fn effect_counter_marks_restore_exactly_and_continue_across_a_fork() {
-    let mut source = World::memory();
-    source
-        .begin_retained_session()
-        .expect("test World becomes rollback-capable");
-    source.record_special("accepted-0", vec![0]);
-    source.record_special("accepted-1", vec![1]);
-    let publication = source.reserve_effect_publication();
-    source.claim_effect_publication(0..2, publication);
-    let checkpoint = source.snapshot();
-
-    source.record_special("abandoned", vec![9]);
-    source.claim_effect_publication(2..3, publication);
-    let abandoned_publication = source.effect_publication_record_ordinals()[2];
-    let abandoned_semantic = source.effect_semantic_record_ordinals()[2];
-    source.rollback(&checkpoint);
-    source.record_special("replayed", vec![2]);
-    source.claim_effect_publication(2..3, publication);
-    assert_eq!(
-        source.effect_publication_record_ordinals()[2],
-        abandoned_publication,
-        "rollback must restore the publication counter, not retain the abandoned value"
-    );
-    assert_eq!(
-        source.effect_semantic_record_ordinals()[2],
-        abandoned_semantic,
-        "rollback must restore the semantic counter, not retain the abandoned value"
-    );
-
-    let mut candidate = source.fork_checkpoint(&checkpoint);
-    candidate.record_special("candidate", vec![3]);
-    candidate.claim_effect_publication(2..3, publication);
-    assert_eq!(
-        candidate.effect_publication_record_ordinals()[2],
-        abandoned_publication,
-        "a fork must continue publication numbering cleanly"
-    );
-    assert_eq!(
-        candidate.effect_semantic_record_ordinals()[2],
-        abandoned_semantic,
-        "a fork must continue semantic numbering cleanly"
-    );
-}
-
-#[test]
 fn checkpoint_fork_shares_only_retained_input_records_and_opens_a_private_suffix() {
     let mut source = World::memory();
     source
@@ -794,9 +747,8 @@ fn immutable_artifact_payload_survives_publication_clone_and_rollback() {
         .expect("stored bytes authenticate")
         .expect("stored artifact exists");
     assert!(SharedBytes::ptr_eq(&stored, &verified.bytes));
-    let reservation = world.reserve_artifact_publication_at(0);
     let (bytes, provenance, occurrences) = verified.into_parts();
-    world.record_artifact_commit(hash, bytes, provenance, occurrences, reservation);
+    world.record_artifact_commit(hash, bytes, provenance, occurrences);
     let accepted = world.committed_artifacts()[0].clone();
     assert!(SharedBytes::ptr_eq(&stored, accepted.bytes()));
 

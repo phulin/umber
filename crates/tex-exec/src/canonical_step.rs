@@ -370,17 +370,12 @@ impl OutputLedger {
         let artifacts = world
             .committed_artifacts()
             .get(artifact_base..)
-            .ok_or(crate::EngineCompletionError::ArtifactPublicationCount)?;
-        let artifact_publications = world
-            .artifact_publications()
-            .get(artifact_base..)
-            .ok_or(crate::EngineCompletionError::ArtifactPublicationCount)?;
+            .ok_or(crate::EngineCompletionError::DviPageCount)?;
         let completion = crate::DetachedEngineCompletion::capture_borrowed_pages(
             effect_base,
             effects,
             stream_open_contexts,
             artifacts.to_vec(),
-            artifact_publications,
             self.pages.len(),
             |visit| {
                 for page in &self.pages {
@@ -411,13 +406,11 @@ impl OutputLedger {
             .saturating_sub(u64::try_from(world.effect_records().len()).unwrap_or(u64::MAX));
         let (effects, stream_open_contexts) = world.detached_effect_records();
         let artifacts = world.committed_artifacts();
-        let artifact_publications = world.artifact_publications();
         crate::DetachedEngineCompletion::capture_borrowed_pages(
             effect_base,
             effects,
             stream_open_contexts,
             artifacts.to_vec(),
-            artifact_publications,
             self.pages.len(),
             |visit| {
                 for page in &self.pages {

@@ -59,10 +59,7 @@ pub use checkpoint::{
     EngineCheckpoint, EngineCheckpointRelease, REACHABLE_STATE_IDENTITY_SCHEMA_VERSION,
     ReachableStateIdentity,
 };
-pub use dispatch::{
-    ArtifactLedger, DispatchAction, ExecutionStats, PreparedDviPage, RevisionOutputPatch,
-    RevisionOutputPatchError,
-};
+pub use dispatch::{DispatchAction, ExecutionStats, PreparedDviPage};
 pub use engine_completion::{
     CommittedEnginePublication, CompletionEffectOrdinal, CompletionPublication,
     CompletionPublicationFailure, DetachedEngineCompletion, DetachedPreparedPage,

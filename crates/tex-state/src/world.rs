@@ -1620,15 +1620,6 @@ pub struct WorldSnapshot {
     effect_base: EffectPos,
     page_effect_artifact_cursor: usize,
     effect_len: usize,
-    effect_publication_disposition_len: usize,
-    next_effect_sequence: u64,
-    next_publication_sequence: u64,
-    next_effect_publication_identity: u64,
-    effect_counter_journal_len: usize,
-    next_effect_domain: u64,
-    next_effect_output_attempt_identity: u64,
-    next_effect_placement_intra_order: u64,
-    next_terminal_publication_identity: u64,
     effect_pos: EffectPos,
     stream_bufs: StreamBufMark,
     rng: RngState,
@@ -1644,9 +1635,7 @@ pub struct WorldSnapshot {
     shell_escape_len: usize,
     artifact_base: usize,
     artifact_commit_len: usize,
-    next_artifact_publication_identity: u64,
-    active_artifact_publication_group: Option<ArtifactPublicationGroup>,
-    active_terminal_publication: Option<TerminalPublication>,
+    active_terminal_phase: Option<TerminalPublicationPhase>,
     commit_mode: WorldCommitMode,
     /// tex.web §54's `open_parens`: a step that printed `(name` and is then
     /// abandoned must take the count back with the print, or §1335 would
@@ -1720,18 +1709,6 @@ impl Drop for StreamBufIdentityGuard<'_> {
             identity.scalars.replace(0, Some(old), Some(new));
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum EffectCounterUndo {
-    Publication {
-        key: EffectPublicationId,
-        previous: Option<u64>,
-    },
-    Semantic {
-        key: EffectDomain,
-        previous: Option<u64>,
-    },
 }
 
 /// Borrowed logical view over recorded inputs.
@@ -1809,27 +1786,8 @@ pub struct World {
     page_effect_artifact_cursor: usize,
     effect_base: EffectPos,
     effects: Arc<Vec<EffectRecord>>,
-    effect_sequences: Arc<Vec<EffectSequence>>,
-    effect_publications: Arc<Vec<Option<EffectPublicationId>>>,
-    effect_publication_record_ordinals: Arc<Vec<Option<EffectPublicationRecordOrdinal>>>,
-    effect_domains: Arc<Vec<EffectDomain>>,
-    effect_semantic_record_ordinals: Arc<Vec<EffectSemanticRecordOrdinal>>,
-    effect_placement_intra_orders: Arc<Vec<EffectPlacementIntraOrder>>,
-    effect_publication_dispositions: Arc<Vec<EffectPublicationDisposition>>,
-    next_effect_sequence: u64,
-    next_publication_sequence: u64,
-    next_effect_publication_identity: u64,
-    next_effect_publication_record_ordinals: Arc<BTreeMap<EffectPublicationId, u64>>,
-    next_effect_domain: u64,
-    next_effect_output_attempt_identity: u64,
-    next_effect_semantic_record_ordinals: Arc<BTreeMap<EffectDomain, u64>>,
-    effect_counter_journal: Arc<Vec<EffectCounterUndo>>,
-    next_effect_placement_intra_order: u64,
-    active_effect_publication: Option<EffectPublicationId>,
-    active_effect_output_attempt: Option<EffectOutputAttemptId>,
-    active_effect_domain: Option<EffectDomain>,
-    active_terminal_publication: Option<TerminalPublication>,
-    next_terminal_publication_identity: u64,
+    effect_terminal_phases: Arc<Vec<Option<TerminalPublicationPhase>>>,
+    active_terminal_phase: Option<TerminalPublicationPhase>,
     stream_bufs: StreamBufState,
     /// Immutable path spellings named by fixed checkpoint stream cursors.
     stream_paths: Vec<Arc<Path>>,
@@ -1852,11 +1810,6 @@ pub struct World {
     shell_escapes: Vec<ShellEscapeRecord>,
     artifact_base: usize,
     committed_artifacts: Arc<Vec<CommittedArtifact>>,
-    artifact_publications: Arc<Vec<ArtifactPublicationRecord>>,
-    provisional_page_output_receipts:
-        Arc<BTreeMap<PageOutputPublicationReceiptId, Arc<[ArtifactPublicationRecord]>>>,
-    next_artifact_publication_identity: u64,
-    active_artifact_publication_group: Option<ArtifactPublicationGroup>,
     verified_artifacts: BTreeSet<ContentHash>,
     effect_commit_poison: Option<WorldError>,
     commit_mode: WorldCommitMode,
@@ -1874,248 +1827,6 @@ pub struct World {
 #[derive(Clone, Debug)]
 pub struct MemoryMaterializationCheckpoint(Arc<MemoryBackend>);
 
-/// Final semantic disposition of one effect publication commit.
-#[doc(hidden)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EffectPublicationDisposition {
-    rejected: Option<EffectPublicationId>,
-    winner: EffectPublicationId,
-    output_attempt: EffectOutputAttemptId,
-    recursive_receipt: Option<PageOutputPublicationReceiptId>,
-}
-
-/// Semantic publication replaced by one recursive shipout attempt.
-///
-/// This authority is created by the page-output lifecycle before artifact
-/// staging; it is deliberately independent of artifact records.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EffectPublicationCandidate {
-    retained: EffectPublicationId,
-}
-
-impl EffectPublicationCandidate {
-    #[must_use]
-    pub const fn replacing(retained: EffectPublicationId) -> Self {
-        Self { retained }
-    }
-
-    #[must_use]
-    pub const fn retained(self) -> EffectPublicationId {
-        self.retained
-    }
-}
-
-impl EffectPublicationDisposition {
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn new(
-        rejected: Option<EffectPublicationId>,
-        winner: EffectPublicationId,
-        output_attempt: EffectOutputAttemptId,
-        recursive_receipt: Option<PageOutputPublicationReceiptId>,
-    ) -> Self {
-        Self {
-            rejected,
-            winner,
-            output_attempt,
-            recursive_receipt,
-        }
-    }
-
-    #[must_use]
-    pub const fn rejected(&self) -> Option<EffectPublicationId> {
-        self.rejected
-    }
-
-    #[must_use]
-    pub const fn winner(&self) -> EffectPublicationId {
-        self.winner
-    }
-
-    #[must_use]
-    pub const fn output_attempt(&self) -> EffectOutputAttemptId {
-        self.output_attempt
-    }
-
-    /// Receipt inherited by recursive page-output transactions. Unlike an
-    /// encounter-order position, this identity remains rooted at the retained
-    /// episode while descendant episodes publish under it.
-    #[must_use]
-    pub const fn recursive_receipt(&self) -> Option<PageOutputPublicationReceiptId> {
-        self.recursive_receipt
-    }
-}
-
-/// One committed page-output publication.
-#[doc(hidden)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PageOutputPublicationReceipt {
-    _committed: (),
-    effect: EffectPublicationId,
-    artifacts: Arc<[ArtifactPublicationRecord]>,
-}
-
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct EffectPublicationId(u64);
-
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct EffectOutputAttemptId(u64);
-
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ArtifactPublicationId(u64);
-
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct PageOutputPublicationReceiptId(u64);
-
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct TerminalPublicationId(u64);
-
-/// Raw semantic ordering sidecar aligned one-for-one with committed artifacts.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ArtifactPublicationRecord {
-    pub publication: ArtifactPublicationId,
-    pub receipt: PageOutputPublicationReceiptId,
-    pub effect_publication: Option<EffectPublicationId>,
-    pub sequence: EffectSequence,
-    pub domain: EffectDomain,
-    pub intra_order: u32,
-}
-
-/// Opaque single-use authority to publish one artifact record.
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct ArtifactPublicationReservation {
-    record: ArtifactPublicationRecord,
-    provisional_receipt: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ArtifactPublicationGroup {
-    sequence: EffectSequence,
-    domain: EffectDomain,
-    next_intra_order: u32,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct TerminalPublication {
-    identity: TerminalPublicationId,
-    sequence: EffectSequence,
-    phase: TerminalPublicationPhase,
-    start: usize,
-    next_intra_order: u32,
-}
-
-impl ArtifactPublicationReservation {
-    #[must_use]
-    pub const fn record(&self) -> ArtifactPublicationRecord {
-        self.record
-    }
-}
-
-impl ArtifactPublicationRecord {
-    #[must_use]
-    pub const fn new(
-        publication: ArtifactPublicationId,
-        receipt: PageOutputPublicationReceiptId,
-        effect_publication: Option<EffectPublicationId>,
-        sequence: EffectSequence,
-        domain: EffectDomain,
-        intra_order: u32,
-    ) -> Self {
-        Self {
-            publication,
-            receipt,
-            effect_publication,
-            sequence,
-            domain,
-            intra_order,
-        }
-    }
-    #[must_use]
-    pub const fn publication(self) -> ArtifactPublicationId {
-        self.publication
-    }
-
-    #[must_use]
-    pub const fn receipt(self) -> PageOutputPublicationReceiptId {
-        self.receipt
-    }
-
-    #[must_use]
-    pub const fn effect_publication(self) -> Option<EffectPublicationId> {
-        self.effect_publication
-    }
-
-    #[must_use]
-    pub const fn with_effect_publication(mut self, publication: EffectPublicationId) -> Self {
-        self.effect_publication = Some(publication);
-        self
-    }
-
-    #[must_use]
-    pub const fn sequence(self) -> EffectSequence {
-        self.sequence
-    }
-
-    #[must_use]
-    pub const fn domain(self) -> EffectDomain {
-        self.domain
-    }
-
-    #[must_use]
-    pub const fn intra_order(self) -> u32 {
-        self.intra_order
-    }
-}
-
-/// Stable semantic position of an effect across retained-generation forks.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct EffectSequence(u64);
-
-/// Stable record position allocated independently within one restart domain.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct EffectSemanticRecordOrdinal(u64);
-
-/// Stable record position allocated independently within one effect publication.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct EffectPublicationRecordOrdinal(u64);
-
-/// Stable tie-break position within a mapped semantic correspondence.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct EffectPlacementIntraOrder(u64);
-
-/// Stable semantic producer domain for revision reconciliation.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum EffectDomain {
-    TerminalPublication {
-        identity: TerminalPublicationId,
-        phase: TerminalPublicationPhase,
-        intra_order: u32,
-        committed: bool,
-    },
-    PublicationBoundary {
-        left: Option<EffectPublicationId>,
-        right: Option<EffectPublicationId>,
-        /// The output attempt that claimed this gap. Endpoints can map to the
-        /// same retained publications for several recursive attempts, while
-        /// only one attempt owns the canonical publication.
-        output_attempt: EffectOutputAttemptId,
-    },
-    World(u64),
-}
-
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum TerminalPublicationPhase {
@@ -2125,127 +1836,6 @@ pub enum TerminalPublicationPhase {
     PdfFatal,
 }
 
-impl EffectSequence {
-    #[must_use]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-}
-
-impl EffectSemanticRecordOrdinal {
-    #[must_use]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-}
-
-impl EffectPublicationRecordOrdinal {
-    #[must_use]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-}
-
-impl EffectPlacementIntraOrder {
-    #[must_use]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-}
-
-impl EffectPublicationId {
-    #[must_use]
-    pub const fn new(identity: u64) -> Self {
-        Self(identity)
-    }
-}
-
-impl EffectOutputAttemptId {
-    #[must_use]
-    pub const fn new(identity: u64) -> Self {
-        Self(identity)
-    }
-}
-
-impl ArtifactPublicationId {
-    #[must_use]
-    pub const fn new(identity: u64) -> Self {
-        Self(identity)
-    }
-}
-
-impl PageOutputPublicationReceiptId {
-    #[must_use]
-    pub const fn new(identity: u64) -> Self {
-        Self(identity)
-    }
-
-    #[must_use]
-    pub const fn identity(self) -> u64 {
-        self.0
-    }
-}
-
-impl TerminalPublicationId {
-    #[must_use]
-    pub const fn new(identity: u64) -> Self {
-        Self(identity)
-    }
-}
-
-impl PageOutputPublicationReceipt {
-    #[doc(hidden)]
-    #[must_use]
-    pub fn committed(effect: EffectPublicationId, artifact: ArtifactPublicationRecord) -> Self {
-        Self {
-            _committed: (),
-            effect,
-            artifacts: Arc::from([artifact]),
-        }
-    }
-
-    #[doc(hidden)]
-    #[must_use]
-    pub fn committed_group(
-        effect: EffectPublicationId,
-        artifacts: Arc<[ArtifactPublicationRecord]>,
-    ) -> Option<Self> {
-        (!artifacts.is_empty()).then_some(Self {
-            _committed: (),
-            effect,
-            artifacts,
-        })
-    }
-
-    #[must_use]
-    pub const fn effect(&self) -> EffectPublicationId {
-        self.effect
-    }
-
-    #[must_use]
-    pub fn artifacts(&self) -> &[ArtifactPublicationRecord] {
-        &self.artifacts
-    }
-
-    #[must_use]
-    pub fn receipt(&self) -> PageOutputPublicationReceiptId {
-        self.artifacts
-            .first()
-            .expect("committed publication receipt is nonempty")
-            .receipt()
-    }
-
-    #[doc(hidden)]
-    pub fn extend(&mut self, other: &Self) {
-        debug_assert_eq!(self.receipt(), other.receipt());
-        let mut artifacts = self.artifacts.to_vec();
-        artifacts.extend_from_slice(&other.artifacts);
-        artifacts.sort_by_key(|record| (record.intra_order(), record.publication()));
-        artifacts.dedup_by_key(|record| record.publication());
-        self.artifacts = Arc::from(artifacts);
-    }
-}
-
 impl Clone for World {
     fn clone(&self) -> Self {
         Self {
@@ -2253,28 +1843,8 @@ impl Clone for World {
             page_effect_artifact_cursor: self.page_effect_artifact_cursor,
             effect_base: self.effect_base,
             effects: self.effects.clone(),
-            effect_sequences: self.effect_sequences.clone(),
-            effect_publications: self.effect_publications.clone(),
-            effect_publication_record_ordinals: self.effect_publication_record_ordinals.clone(),
-            effect_domains: self.effect_domains.clone(),
-            effect_semantic_record_ordinals: self.effect_semantic_record_ordinals.clone(),
-            effect_placement_intra_orders: self.effect_placement_intra_orders.clone(),
-            effect_publication_dispositions: self.effect_publication_dispositions.clone(),
-            next_effect_sequence: self.next_effect_sequence,
-            next_publication_sequence: self.next_publication_sequence,
-            next_effect_publication_identity: self.next_effect_publication_identity,
-            next_effect_publication_record_ordinals: self
-                .next_effect_publication_record_ordinals
-                .clone(),
-            next_effect_domain: self.next_effect_domain,
-            next_effect_output_attempt_identity: self.next_effect_output_attempt_identity,
-            next_effect_semantic_record_ordinals: self.next_effect_semantic_record_ordinals.clone(),
-            effect_counter_journal: self.effect_counter_journal.clone(),
-            next_effect_placement_intra_order: self.next_effect_placement_intra_order,
-            active_effect_publication: self.active_effect_publication,
-            active_effect_output_attempt: self.active_effect_output_attempt,
-            active_effect_domain: self.active_effect_domain,
-            next_terminal_publication_identity: self.next_terminal_publication_identity,
+            effect_terminal_phases: self.effect_terminal_phases.clone(),
+            active_terminal_phase: self.active_terminal_phase,
             stream_bufs: self.stream_bufs.clone(),
             stream_paths: self.stream_paths.clone(),
             committed_write_streams: self.committed_write_streams.clone(),
@@ -2296,11 +1866,6 @@ impl Clone for World {
             shell_escapes: self.shell_escapes.clone(),
             artifact_base: self.artifact_base,
             committed_artifacts: self.committed_artifacts.clone(),
-            artifact_publications: self.artifact_publications.clone(),
-            provisional_page_output_receipts: self.provisional_page_output_receipts.clone(),
-            next_artifact_publication_identity: self.next_artifact_publication_identity,
-            active_artifact_publication_group: self.active_artifact_publication_group,
-            active_terminal_publication: self.active_terminal_publication,
             verified_artifacts: self.verified_artifacts.clone(),
             effect_commit_poison: self.effect_commit_poison.clone(),
             commit_mode: self.commit_mode,
@@ -2339,8 +1904,6 @@ impl PartialEq for World {
             && self.shell_escapes == other.shell_escapes
             && self.artifact_base == other.artifact_base
             && self.committed_artifacts == other.committed_artifacts
-            && self.artifact_publications == other.artifact_publications
-            && self.provisional_page_output_receipts == other.provisional_page_output_receipts
             && self.effect_commit_poison == other.effect_commit_poison
             && self.commit_mode == other.commit_mode
     }
@@ -2364,10 +1927,9 @@ impl World {
         let artifact = VerifiedArtifact::new(bytes);
         self.store_verified_artifact(&artifact)
             .expect("profiling artifact stores in the memory backend");
-        let reservation = self.reserve_artifact_publication_at(0);
         let hash = artifact.hash();
         let (bytes, provenance, occurrences) = artifact.into_parts();
-        self.record_artifact_commit(hash, bytes, provenance, occurrences, reservation);
+        self.record_artifact_commit(hash, bytes, provenance, occurrences);
     }
 
     /// Opaque World mark capture used by the standalone checkpoint gate.
@@ -2428,11 +1990,7 @@ impl World {
         std::mem::size_of::<Self>()
             .saturating_add(effect_rows.saturating_mul(
                 std::mem::size_of::<EffectRecord>()
-                    + std::mem::size_of::<EffectSequence>()
-                    + std::mem::size_of::<Option<EffectPublicationId>>()
-                    + std::mem::size_of::<EffectDomain>()
-                    + std::mem::size_of::<EffectSemanticRecordOrdinal>()
-                    + std::mem::size_of::<EffectPlacementIntraOrder>(),
+                    + std::mem::size_of::<Option<TerminalPublicationPhase>>(),
             ))
             .saturating_add(input_rows.saturating_mul(std::mem::size_of::<InputRecord>()))
             .saturating_add(
@@ -2519,26 +2077,8 @@ impl World {
             page_effect_artifact_cursor: 0,
             effect_base: EffectPos::default(),
             effects: Arc::new(Vec::new()),
-            effect_sequences: Arc::new(Vec::new()),
-            effect_publications: Arc::new(Vec::new()),
-            effect_publication_record_ordinals: Arc::new(Vec::new()),
-            effect_domains: Arc::new(Vec::new()),
-            effect_semantic_record_ordinals: Arc::new(Vec::new()),
-            effect_placement_intra_orders: Arc::new(Vec::new()),
-            effect_publication_dispositions: Arc::new(Vec::new()),
-            next_effect_sequence: 0,
-            next_publication_sequence: 0,
-            next_effect_publication_identity: 0,
-            next_effect_publication_record_ordinals: Arc::new(BTreeMap::new()),
-            next_effect_domain: 0,
-            next_effect_output_attempt_identity: 0,
-            next_effect_semantic_record_ordinals: Arc::new(BTreeMap::new()),
-            effect_counter_journal: Arc::new(Vec::new()),
-            next_effect_placement_intra_order: 0,
-            active_effect_publication: None,
-            active_effect_output_attempt: None,
-            active_effect_domain: None,
-            next_terminal_publication_identity: 0,
+            effect_terminal_phases: Arc::new(Vec::new()),
+            active_terminal_phase: None,
             stream_bufs: StreamBufState::default(),
             stream_paths: Vec::new(),
             committed_write_streams: Default::default(),
@@ -2560,11 +2100,6 @@ impl World {
             shell_escapes: Vec::new(),
             artifact_base: 0,
             committed_artifacts: Arc::new(Vec::new()),
-            artifact_publications: Arc::new(Vec::new()),
-            provisional_page_output_receipts: Arc::new(BTreeMap::new()),
-            next_artifact_publication_identity: 0,
-            active_artifact_publication_group: None,
-            active_terminal_publication: None,
             verified_artifacts: BTreeSet::new(),
             effect_commit_poison: None,
             commit_mode: WorldCommitMode::Eager,
@@ -3503,211 +3038,19 @@ impl World {
     }
 
     #[doc(hidden)]
-    #[must_use]
-    pub fn artifact_publications(&self) -> &[ArtifactPublicationRecord] {
-        self.artifact_publications.as_slice()
-    }
-
-    /// Returns the ordered records committed under a still-provisional page
-    /// output receipt. The registry is part of the World timeline, so a
-    /// checkpoint observes exactly the records that existed at capture time.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn provisional_page_output_receipt(
-        &self,
-        receipt: PageOutputPublicationReceiptId,
-    ) -> Option<Arc<[ArtifactPublicationRecord]>> {
-        self.provisional_page_output_receipts.get(&receipt).cloned()
-    }
-
-    #[doc(hidden)]
-    pub fn discard_provisional_page_output_receipt(
-        &mut self,
-        receipt: PageOutputPublicationReceiptId,
-    ) {
-        Arc::make_mut(&mut self.provisional_page_output_receipts).remove(&receipt);
-    }
-
-    #[doc(hidden)]
-    #[must_use]
-    pub fn artifact_publication_at(&self, absolute: usize) -> Option<ArtifactPublicationRecord> {
-        absolute
-            .checked_sub(self.artifact_base)
-            .and_then(|index| self.artifact_publications.get(index))
-            .copied()
-    }
-
-    #[doc(hidden)]
-    pub fn link_artifact_effect_publication(
-        &mut self,
-        artifact: ArtifactPublicationId,
-        effect: EffectPublicationId,
-    ) {
-        let record = Arc::make_mut(&mut self.artifact_publications)
-            .iter_mut()
-            .rev()
-            .find(|record| record.publication == artifact)
-            .expect("committed artifact publication is present");
-        record.effect_publication = Some(effect);
-        if let Some(records) =
-            Arc::make_mut(&mut self.provisional_page_output_receipts).get_mut(&record.receipt())
-        {
-            let record = Arc::make_mut(records)
-                .iter_mut()
-                .find(|record| record.publication() == artifact)
-                .expect("provisional receipt contains committed artifact publication");
-            record.effect_publication = Some(effect);
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn reserve_artifact_publication(
-        &mut self,
-        sequence: EffectSequence,
-        domain: EffectDomain,
-        receipt: Option<PageOutputPublicationReceiptId>,
-    ) -> ArtifactPublicationReservation {
-        self.next_publication_sequence = self.next_publication_sequence.max(sequence.0);
-        self.next_artifact_publication_identity = self
-            .next_artifact_publication_identity
-            .checked_add(1)
-            .expect("artifact publication identity exhausted");
-        ArtifactPublicationReservation {
-            record: ArtifactPublicationRecord {
-                publication: ArtifactPublicationId::new(self.next_artifact_publication_identity),
-                receipt: receipt.unwrap_or_else(|| {
-                    PageOutputPublicationReceiptId::new(
-                        u64::MAX - self.next_artifact_publication_identity,
-                    )
-                }),
-                effect_publication: None,
-                sequence,
-                domain,
-                intra_order: 0,
-            },
-            provisional_receipt: receipt.is_some(),
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn reserve_artifact_publication_at(
-        &mut self,
-        effect_index: usize,
-    ) -> ArtifactPublicationReservation {
-        let sequence = self.allocate_publication_sequence();
-        let domain = self
-            .effect_domains
-            .get(effect_index)
-            .copied()
-            .unwrap_or_else(|| self.allocate_effect_domain());
-        self.reserve_artifact_publication(sequence, domain, None)
-    }
-
-    #[doc(hidden)]
-    pub fn set_active_artifact_publication_group(
-        &mut self,
-        group: Option<(EffectSequence, EffectDomain)>,
-    ) {
-        if let Some((sequence, _)) = group {
-            self.next_publication_sequence = self.next_publication_sequence.max(sequence.0);
-        }
-        self.active_artifact_publication_group =
-            group.map(|(sequence, domain)| ArtifactPublicationGroup {
-                sequence,
-                domain,
-                next_intra_order: 0,
-            });
-    }
-
-    #[doc(hidden)]
-    pub fn reserve_active_artifact_publication_at(
-        &mut self,
-        effect_index: usize,
-        receipt: Option<PageOutputPublicationReceiptId>,
-    ) -> ArtifactPublicationReservation {
-        let provisional_group = receipt.and_then(|receipt| {
-            self.provisional_page_output_receipts
-                .get(&receipt)
-                .and_then(|records| {
-                    let first = records.first()?;
-                    Some(ArtifactPublicationGroup {
-                        sequence: first.sequence(),
-                        domain: first.domain(),
-                        next_intra_order: records
-                            .iter()
-                            .map(|record| record.intra_order())
-                            .max()?
-                            .checked_add(1)
-                            .expect("artifact publication intra-order exhausted"),
-                    })
-                })
-        });
-        let group = if let Some(group) = provisional_group {
-            group
-        } else if let Some(group) = self.active_artifact_publication_group.as_mut() {
-            let reserved = *group;
-            group.next_intra_order = group
-                .next_intra_order
-                .checked_add(1)
-                .expect("artifact publication intra-order exhausted");
-            reserved
-        } else {
-            let sequence = self.allocate_publication_sequence();
-            let domain = self
-                .effect_domains
-                .get(effect_index)
-                .copied()
-                .unwrap_or_else(|| self.allocate_effect_domain());
-            ArtifactPublicationGroup {
-                sequence,
-                domain,
-                next_intra_order: 0,
-            }
-        };
-        let mut reservation =
-            self.reserve_artifact_publication(group.sequence, group.domain, receipt);
-        reservation.record.intra_order = group.next_intra_order;
-        reservation
-    }
-
-    #[doc(hidden)]
     pub fn begin_terminal_publication(&mut self, phase: TerminalPublicationPhase) {
         assert!(
-            self.active_terminal_publication.is_none(),
+            self.active_terminal_phase.is_none(),
             "terminal publication transaction is already active"
         );
-        self.next_terminal_publication_identity = self
-            .next_terminal_publication_identity
-            .checked_add(1)
-            .expect("terminal publication identity exhausted");
-        let identity = TerminalPublicationId::new(self.next_terminal_publication_identity);
-        let sequence = self.allocate_publication_sequence();
-        self.active_terminal_publication = Some(TerminalPublication {
-            identity,
-            sequence,
-            phase,
-            start: self.effects.len(),
-            next_intra_order: 0,
-        });
+        self.active_terminal_phase = Some(phase);
     }
 
     #[doc(hidden)]
     pub fn commit_terminal_publication(&mut self) {
-        let publication = self
-            .active_terminal_publication
+        self.active_terminal_phase
             .take()
             .expect("terminal publication transaction is active");
-        for domain in &mut Arc::make_mut(&mut self.effect_domains)[publication.start..] {
-            if let EffectDomain::TerminalPublication {
-                identity,
-                committed,
-                ..
-            } = domain
-                && *identity == publication.identity
-            {
-                *committed = true;
-            }
-        }
     }
 
     pub(crate) fn record_artifact_commit(
@@ -3716,7 +3059,6 @@ impl World {
         bytes: SharedBytes,
         render_provenance: ArtifactRenderProvenance,
         open_out_occurrences: Vec<(usize, ArtifactEffectOrdinal)>,
-        reservation: ArtifactPublicationReservation,
     ) {
         Arc::make_mut(&mut self.committed_artifacts).push(CommittedArtifact::new(
             hash,
@@ -3724,16 +3066,6 @@ impl World {
             render_provenance,
             open_out_occurrences,
         ));
-        Arc::make_mut(&mut self.artifact_publications).push(reservation.record);
-        if reservation.provisional_receipt {
-            let receipts = Arc::make_mut(&mut self.provisional_page_output_receipts);
-            let records = receipts.entry(reservation.record.receipt()).or_default();
-            let mut ordered = records.to_vec();
-            ordered.push(reservation.record);
-            ordered.sort_by_key(|record| (record.intra_order(), record.publication()));
-            ordered.dedup_by_key(|record| record.publication());
-            *records = Arc::from(ordered);
-        }
     }
 
     pub(crate) fn store_prepared_artifact(
@@ -3749,13 +3081,8 @@ impl World {
         self.store_verified_artifact(&verified)
     }
 
-    pub(crate) fn record_prepared_artifact(
-        &mut self,
-        artifact: CommittedArtifact,
-        publication: ArtifactPublicationRecord,
-    ) {
+    pub(crate) fn record_prepared_artifact(&mut self, artifact: CommittedArtifact) {
         Arc::make_mut(&mut self.committed_artifacts).push(artifact);
-        Arc::make_mut(&mut self.artifact_publications).push(publication);
     }
 
     /// Mutation-free validation for a detached terminal publication.
@@ -3870,12 +3197,7 @@ impl World {
                 .unwrap_or((None, None, None));
             let pending = self.effects.len();
             self.effects_mut().clear();
-            Arc::make_mut(&mut self.effect_sequences).clear();
-            Arc::make_mut(&mut self.effect_publications).clear();
-            Arc::make_mut(&mut self.effect_publication_record_ordinals).clear();
-            Arc::make_mut(&mut self.effect_domains).clear();
-            Arc::make_mut(&mut self.effect_semantic_record_ordinals).clear();
-            Arc::make_mut(&mut self.effect_placement_intra_orders).clear();
+            Arc::make_mut(&mut self.effect_terminal_phases).clear();
             Arc::make_mut(&mut self.stream_open_contexts).clear();
             debug_assert_eq!(pending, records.len().saturating_sub(committed));
             return Err(DetachedEffectPublicationError {
@@ -3903,8 +3225,7 @@ impl World {
             self.store_prepared_artifact(artifact)?;
         }
         for artifact in artifacts {
-            let reservation = self.reserve_artifact_publication_at(0);
-            self.record_prepared_artifact(artifact, reservation.record);
+            self.record_prepared_artifact(artifact);
         }
         Ok(())
     }
@@ -4235,7 +3556,6 @@ impl World {
     }
 
     fn append_printable_batch(&mut self, records: Vec<EffectRecord>) {
-        let start = self.effects.len();
         for record in &records {
             let EffectRecord::StreamWrite { sink, text } = record else {
                 unreachable!("a diagnostic batch contains printable writes only")
@@ -4255,11 +3575,6 @@ impl World {
         }
         for record in records {
             self.append_effect(record);
-        }
-        let end = self.effects.len();
-        if end > start + 1 {
-            let sequence = self.effect_sequences[start];
-            Arc::make_mut(&mut self.effect_sequences)[start..end].fill(sequence);
         }
     }
 
@@ -4441,12 +3756,7 @@ impl World {
                 if applied > 0 {
                     self.drain_page_effect_interval_prefix(applied);
                     self.effects_mut().drain(0..applied);
-                    Arc::make_mut(&mut self.effect_sequences).drain(0..applied);
-                    Arc::make_mut(&mut self.effect_publications).drain(0..applied);
-                    Arc::make_mut(&mut self.effect_publication_record_ordinals).drain(0..applied);
-                    Arc::make_mut(&mut self.effect_domains).drain(0..applied);
-                    Arc::make_mut(&mut self.effect_semantic_record_ordinals).drain(0..applied);
-                    Arc::make_mut(&mut self.effect_placement_intra_orders).drain(0..applied);
+                    Arc::make_mut(&mut self.effect_terminal_phases).drain(0..applied);
                     Arc::make_mut(&mut self.stream_open_contexts).drain(0..applied);
                     self.effect_base.0 += applied as u64;
                 }
@@ -4467,12 +3777,7 @@ impl World {
 
         self.drain_page_effect_interval_prefix(applied);
         self.effects_mut().drain(0..applied);
-        Arc::make_mut(&mut self.effect_sequences).drain(0..applied);
-        Arc::make_mut(&mut self.effect_publications).drain(0..applied);
-        Arc::make_mut(&mut self.effect_publication_record_ordinals).drain(0..applied);
-        Arc::make_mut(&mut self.effect_domains).drain(0..applied);
-        Arc::make_mut(&mut self.effect_semantic_record_ordinals).drain(0..applied);
-        Arc::make_mut(&mut self.effect_placement_intra_orders).drain(0..applied);
+        Arc::make_mut(&mut self.effect_terminal_phases).drain(0..applied);
         Arc::make_mut(&mut self.stream_open_contexts).drain(0..applied);
         self.effect_base = effect_pos;
         Ok(())
@@ -4819,175 +4124,8 @@ impl World {
             identity.effects.push(stable_hash(&record));
         }
         self.effects_mut().push(record);
-        let terminal = self.active_terminal_publication;
-        let sequence = if let Some(publication) = terminal {
-            publication.sequence
-        } else {
-            self.allocate_effect_sequence()
-        };
-        Arc::make_mut(&mut self.effect_sequences).push(sequence);
-        Arc::make_mut(&mut self.effect_publications).push(self.active_effect_publication);
-        Arc::make_mut(&mut self.effect_publication_record_ordinals).push(None);
-        let domain = if let Some(publication) = terminal {
-            self.active_terminal_publication
-                .as_mut()
-                .expect("terminal publication transaction is active")
-                .next_intra_order = publication
-                .next_intra_order
-                .checked_add(1)
-                .expect("terminal publication intra-order exhausted");
-            EffectDomain::TerminalPublication {
-                identity: publication.identity,
-                phase: publication.phase,
-                intra_order: publication.next_intra_order,
-                committed: false,
-            }
-        } else {
-            self.active_effect_domain
-                .unwrap_or_else(|| self.allocate_effect_domain())
-        };
-        Arc::make_mut(&mut self.effect_domains).push(domain);
-        let ordinal = self.allocate_effect_semantic_record_ordinal(domain);
-        Arc::make_mut(&mut self.effect_semantic_record_ordinals).push(ordinal);
-        let placement = self.allocate_effect_placement_intra_order();
-        Arc::make_mut(&mut self.effect_placement_intra_orders).push(placement);
+        Arc::make_mut(&mut self.effect_terminal_phases).push(self.active_terminal_phase);
         Arc::make_mut(&mut self.stream_open_contexts).push(None);
-    }
-
-    #[doc(hidden)]
-    pub fn set_active_effect_publication(&mut self, publication: Option<EffectPublicationId>) {
-        self.active_effect_publication = publication;
-    }
-
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn active_effect_output_attempt(&self) -> Option<EffectOutputAttemptId> {
-        self.active_effect_output_attempt
-    }
-
-    #[doc(hidden)]
-    pub fn set_active_effect_output_attempt(&mut self, attempt: Option<EffectOutputAttemptId>) {
-        self.active_effect_output_attempt = attempt;
-    }
-
-    #[doc(hidden)]
-    pub fn allocate_effect_output_attempt(&mut self) -> EffectOutputAttemptId {
-        self.next_effect_output_attempt_identity = self
-            .next_effect_output_attempt_identity
-            .checked_add(1)
-            .expect("effect output-attempt identity exhausted");
-        EffectOutputAttemptId::new(self.next_effect_output_attempt_identity)
-    }
-
-    #[doc(hidden)]
-    pub fn set_active_effect_domain(&mut self, domain: Option<EffectDomain>) {
-        self.active_effect_domain = domain;
-    }
-
-    fn allocate_effect_sequence(&mut self) -> EffectSequence {
-        self.next_effect_sequence = self
-            .next_effect_sequence
-            .checked_add(1)
-            .expect("effect sequence exhausted");
-        EffectSequence(self.next_effect_sequence)
-    }
-
-    fn allocate_publication_sequence(&mut self) -> EffectSequence {
-        self.next_publication_sequence = self
-            .next_publication_sequence
-            .checked_add(1)
-            .expect("publication sequence exhausted");
-        EffectSequence(self.next_publication_sequence)
-    }
-
-    fn allocate_effect_domain(&mut self) -> EffectDomain {
-        self.next_effect_domain = self
-            .next_effect_domain
-            .checked_add(1)
-            .expect("effect domain exhausted");
-        EffectDomain::World(self.next_effect_domain)
-    }
-
-    fn allocate_effect_semantic_record_ordinal(
-        &mut self,
-        domain: EffectDomain,
-    ) -> EffectSemanticRecordOrdinal {
-        let domain = match domain {
-            EffectDomain::World(_) => EffectDomain::World(0),
-            domain => domain,
-        };
-        let mut next = self.semantic_counter(domain);
-        self.journal_semantic_counter(domain);
-        next = next
-            .checked_add(1)
-            .expect("effect semantic record ordinal exhausted");
-        Arc::make_mut(&mut self.next_effect_semantic_record_ordinals).insert(domain, next);
-        EffectSemanticRecordOrdinal(next)
-    }
-
-    fn publication_counter(&self, key: EffectPublicationId) -> u64 {
-        self.next_effect_publication_record_ordinals
-            .get(&key)
-            .copied()
-            .unwrap_or(0)
-    }
-
-    fn semantic_counter(&self, key: EffectDomain) -> u64 {
-        self.next_effect_semantic_record_ordinals
-            .get(&key)
-            .copied()
-            .unwrap_or(0)
-    }
-
-    fn journal_publication_counter(&mut self, key: EffectPublicationId) {
-        let previous = self
-            .next_effect_publication_record_ordinals
-            .get(&key)
-            .copied();
-        Arc::make_mut(&mut self.effect_counter_journal)
-            .push(EffectCounterUndo::Publication { key, previous });
-    }
-
-    fn journal_semantic_counter(&mut self, key: EffectDomain) {
-        let previous = self.next_effect_semantic_record_ordinals.get(&key).copied();
-        Arc::make_mut(&mut self.effect_counter_journal)
-            .push(EffectCounterUndo::Semantic { key, previous });
-    }
-
-    fn rollback_effect_counters(&mut self, mark: usize) {
-        let undo = Arc::make_mut(&mut self.effect_counter_journal);
-        for entry in undo[mark..].iter().rev() {
-            match *entry {
-                EffectCounterUndo::Publication { key, previous } => match previous {
-                    Some(value) => {
-                        Arc::make_mut(&mut self.next_effect_publication_record_ordinals)
-                            .insert(key, value);
-                    }
-                    None => {
-                        Arc::make_mut(&mut self.next_effect_publication_record_ordinals)
-                            .remove(&key);
-                    }
-                },
-                EffectCounterUndo::Semantic { key, previous } => match previous {
-                    Some(value) => {
-                        Arc::make_mut(&mut self.next_effect_semantic_record_ordinals)
-                            .insert(key, value);
-                    }
-                    None => {
-                        Arc::make_mut(&mut self.next_effect_semantic_record_ordinals).remove(&key);
-                    }
-                },
-            }
-        }
-        undo.truncate(mark);
-    }
-
-    fn allocate_effect_placement_intra_order(&mut self) -> EffectPlacementIntraOrder {
-        self.next_effect_placement_intra_order = self
-            .next_effect_placement_intra_order
-            .checked_add(1)
-            .expect("effect placement intra-order exhausted");
-        EffectPlacementIntraOrder(self.next_effect_placement_intra_order)
     }
 
     fn effects_mut(&mut self) -> &mut Vec<EffectRecord> {
