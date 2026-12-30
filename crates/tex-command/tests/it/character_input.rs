@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use tex_command::{
-    CommandFuelLedger, CommandHostCapabilities, CommandHostContext, CommandProcessor, CommandState,
+    CommandFuelLedger, CommandHostCapabilities, CommandProcessor, CommandState,
     RegisteredSourceKind, SourceRegistration,
 };
 use tex_state::interner::InternerBudget;
@@ -30,7 +30,7 @@ fn external_command_boundary_delivers_registered_source_characters() {
         let mut processor = CommandProcessor::new(
             &mut command,
             &mut context,
-            CommandHostContext::new(&mut capabilities),
+            &mut capabilities,
             fuel.fuel_mut(),
             None,
             &mut diagnostic_effects,

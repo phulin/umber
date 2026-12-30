@@ -70,7 +70,6 @@ fn hot_character_delivery_has_no_host_lookup_surface() {
             "std::fs",
             "std::net",
             "File::open",
-            "CommandHostContext",
             "CommandHostCapabilities",
         ] {
             assert!(
@@ -464,7 +463,6 @@ fn host_context_cannot_be_serialized() {
         &dependencies,
         &[
             "CommandHostCapabilities",
-            "CommandHostContext",
             "Serialize",
             "DeserializeOwned",
             "Clone",

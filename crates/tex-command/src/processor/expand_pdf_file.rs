@@ -134,16 +134,13 @@ impl CommandProcessor<'_, '_> {
         loop {
             let mut provider_fulfillment = None;
             let mut provider_settled = false;
-            if self.host.input_probe(&request.name).is_none()
-                && !self.host.input_probe_is_unavailable(&request.name)
+            if self.capabilities.input_probe_resource(&request.name).is_none()
+                && !self.capabilities.input_probe_is_unavailable(&request.name)
             {
                 let need = crate::ResourceNeed::InputProbe {
                     request: request.clone(),
                 };
-                match self
-                    .host
-                    .resolve_and_install_resource(self.state, &need, false)?
-                {
+                match self.resolve_and_install_resource(&need, false)? {
                     Some(crate::ResourceInstallOutcome::Fulfilled(fulfillment)) => {
                         provider_settled = true;
                         provider_fulfillment = Some(fulfillment);
@@ -167,8 +164,8 @@ impl CommandProcessor<'_, '_> {
                 return Ok(Some(resource));
             }
 
-            let Some(retained) = self.host.input_probe(&request.name) else {
-                if self.host.input_probe_is_unavailable(&request.name) {
+            let Some(retained) = self.capabilities.input_probe_resource(&request.name) else {
+                if self.capabilities.input_probe_is_unavailable(&request.name) {
                     if !provider_settled {
                         self.record_input_probe_dependencies(&request.name)?;
                     }
@@ -181,7 +178,7 @@ impl CommandProcessor<'_, '_> {
                 .with_input_read_state(|input| retained.actual_use(input))
                 .map_err(|_| CommandError::input_invariant())?;
             let Some(actual) = actual else {
-                self.host.invalidate_input_probe_resource(&request.name);
+                self.capabilities.invalidate_input_probe_resource(&request.name);
                 continue;
             };
             if !provider_settled {
@@ -195,7 +192,7 @@ impl CommandProcessor<'_, '_> {
     }
 
     fn record_input_probe_dependencies(&mut self, name: &str) -> Result<(), CommandError> {
-        let dependencies = self.host.input_probe_dependencies(name);
+        let dependencies = self.capabilities.input_probe_dependencies(name);
         self.state
             .record_input_dependencies(&dependencies)
             .map_err(|_| CommandError::input_invariant())

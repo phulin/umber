@@ -6,8 +6,8 @@ use tex_state::{CommandContext, Universe};
 
 use crate::input::{PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, TokenBehavior};
 use crate::{
-    CommandFuelLedger, CommandHostCapabilities, CommandHostContext, CommandProcessor, CommandState,
-    CurrentCommand, DeliveryStatus,
+    CommandFuelLedger, CommandHostCapabilities, CommandProcessor, CommandState, CurrentCommand,
+    DeliveryStatus,
 };
 
 /// Assert a successful raw delivery at tests that inspect its command value.
@@ -83,7 +83,7 @@ pub(crate) fn processor<'episode, 'admission>(
     CommandProcessor::new(
         command,
         context,
-        CommandHostContext::new(capabilities),
+        capabilities,
         fuel.fuel_mut(),
         None,
         diagnostic_effects,

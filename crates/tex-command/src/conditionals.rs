@@ -827,18 +827,18 @@ impl CommandProcessor<'_, '_> {
                 unreachable!("typed conditional scalar parent owns numeric operands")
             }
             ConditionalKind::IfVMode => Ok(matches!(
-                self.host.conditional_state().mode(),
+                self.facts.as_mut().conditional_state().mode(),
                 crate::ConditionalMode::Vertical
             )),
             ConditionalKind::IfHMode => Ok(matches!(
-                self.host.conditional_state().mode(),
+                self.facts.as_mut().conditional_state().mode(),
                 crate::ConditionalMode::Horizontal
             )),
             ConditionalKind::IfMMode => Ok(matches!(
-                self.host.conditional_state().mode(),
+                self.facts.as_mut().conditional_state().mode(),
                 crate::ConditionalMode::Math
             )),
-            ConditionalKind::IfInner => Ok(self.host.conditional_state().is_inner()),
+            ConditionalKind::IfInner => Ok(self.facts.as_mut().conditional_state().is_inner()),
             // TeX.web §505 uses `scan_eight_bit_int; p:=box(cur_val)`, while
             // e-TeX 2.6 [28.505] widens that exact selector to
             // `scan_register_num; fetch_box(p)`. The shared profile scan keeps

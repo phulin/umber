@@ -149,17 +149,14 @@ impl CommandProcessor<'_, '_> {
                 let registration = loop {
                     let mut provider_fulfillment = None;
                     let mut provider_settled = false;
-                    if self.host.input(&attempted_name).is_none()
-                        && !self.host.input_is_unavailable(&attempted_name)
+                    if self.capabilities.input(&attempted_name).is_none()
+                        && !self.capabilities.input_is_unavailable(&attempted_name)
                     {
                         let need = crate::ResourceNeed::Input {
                             name: attempted_name.clone(),
                             original_name: original_name.clone(),
                         };
-                        match self
-                            .host
-                            .resolve_and_install_resource(self.state, &need, true)?
-                        {
+                        match self.resolve_and_install_resource(&need, true)? {
                             Some(crate::ResourceInstallOutcome::Fulfilled(fulfillment)) => {
                                 provider_settled = true;
                                 provider_fulfillment = Some(fulfillment);
@@ -188,12 +185,14 @@ impl CommandProcessor<'_, '_> {
                         break Some((source, true));
                     }
 
-                    let Some(retained) = self.host.input(&attempted_name) else {
-                        if self.host.input_is_unavailable(&attempted_name) {
+                    let Some(retained) = self.capabilities.input(&attempted_name) else {
+                        if self.capabilities.input_is_unavailable(&attempted_name) {
                             if !provider_settled {
                                 self.state
                                     .record_input_dependencies(
-                                        &self.host.input_unavailable_dependencies(&attempted_name),
+                                        &self
+                                            .capabilities
+                                            .input_unavailable_dependencies(&attempted_name),
                                     )
                                     .map_err(|_| CommandError::input_invariant())?;
                             }
@@ -211,7 +210,7 @@ impl CommandProcessor<'_, '_> {
                         // A generated-only retained answer lost its current
                         // output on rollback. Remove only this positive entry
                         // and resolve the current request again.
-                        self.host.invalidate_input_resource(&attempted_name);
+                        self.capabilities.invalidate_input_resource(&attempted_name);
                         continue;
                     };
                     if !provider_settled {
@@ -262,7 +261,7 @@ impl CommandProcessor<'_, '_> {
                     self.print_file_open(&name);
                 }
                 self.prepare_started_input()?;
-                self.host.initialize_job_name(&attempted_name);
+                self.capabilities.initialize_job_name(&attempted_name);
                 // TeX82 §537 retains `a_make_name_string` for the opened
                 // request; Web2C additionally retains its full resolved name.
                 self.state.make_string_pool_string(&attempted_name);

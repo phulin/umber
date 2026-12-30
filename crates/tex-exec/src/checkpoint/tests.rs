@@ -1,5 +1,5 @@
 use tex_command::{
-    CommandHostCapabilities, CommandHostContext, CommandObservation, CommandObserver,
+    CommandHostCapabilities, CommandObservation, CommandObserver,
     CommandProcessor, CommandProfile, CommandRestoreError, CommandState,
 };
 use tex_state::env::AssignmentScope;
@@ -370,7 +370,7 @@ fn retained_checkpoint_restores_command_tokens_and_scalar_mode_state() {
         let mut processor = CommandProcessor::new(
             &mut command,
             &mut context,
-            CommandHostContext::new(&mut capabilities),
+            &mut capabilities,
             fuel.fuel_mut(),
             None,
             &mut diagnostic_effects,

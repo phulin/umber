@@ -1272,12 +1272,24 @@ impl CommandHostCapabilities {
     /// tex.web §1333's `close_files_and_terminate` prints this as the
     /// transcript file's stem (`slow_print(log_name)`, where `log_name` is
     /// this name with `.log` appended); that print lives in `tex-exec`, past
-    /// this crate's no-printing boundary, so it needs read access rather than
-    /// the `pub(crate)` accessor [`CommandHostContext::job_name`] already
-    /// gives command-internal callers.
+    /// this crate's no-printing boundary.
     #[must_use]
     pub fn job_name(&self) -> &str {
         &self.job_name
+    }
+
+    pub(crate) fn input(&self, name: &str) -> Option<SourceRegistration> {
+        self.input.get(name).cloned()
+    }
+
+    pub(crate) fn input_is_unavailable(&self, name: &str) -> bool {
+        self.unavailable_input.contains_key(name)
+    }
+
+    pub(crate) fn initialize_job_name(&mut self, filename: &str) {
+        if self.job_name.is_empty() {
+            self.set_startup_job_name(filename);
+        }
     }
 
     /// Installs the TeX job name selected by startup input.
@@ -1339,7 +1351,7 @@ pub trait ResourceProvider {
 /// This zero-sized provider is not a cache: every method directly describes
 /// TeX's initial mode and empty list.
 #[derive(Debug, Default)]
-struct InitialCommandHostFacts;
+pub(crate) struct InitialCommandHostFacts;
 
 impl CommandHostFacts for InitialCommandHostFacts {
     fn conditional_state(&mut self) -> ConditionalState {
@@ -1415,264 +1427,16 @@ fn trim_current_directory_prefix(mut name: &str) -> &str {
     name
 }
 
-/// A non-owning host-capability boundary for one command-processor operation.
-///
-/// The mutable borrow makes the capability scope explicit and prevents the
-/// context from entering owned command state, snapshots, or formats.
-pub struct CommandHostContext<'a> {
-    capabilities: &'a mut CommandHostCapabilities,
-    facts: CommandHostFactAccess<'a>,
-    resource_provider: Option<&'a mut dyn ResourceProvider>,
-    attempted_resource: Option<&'a mut Option<ResourceNeed>>,
-}
-
-enum CommandHostFactAccess<'a> {
+pub(crate) enum CommandHostFactAccess<'a> {
     Initial(InitialCommandHostFacts),
     Borrowed(&'a mut dyn CommandHostFacts),
 }
 
-impl<'a> CommandHostContext<'a> {
-    /// Borrows resource capabilities for a processor outside an executor.
-    /// Such processors observe TeX's exact initial outer-vertical facts.
-    #[must_use]
-    pub fn new(capabilities: &'a mut CommandHostCapabilities) -> Self {
-        Self {
-            capabilities,
-            facts: CommandHostFactAccess::Initial(InitialCommandHostFacts),
-            resource_provider: None,
-            attempted_resource: None,
-        }
-    }
-
-    /// Borrows resource capabilities and the live executor fact provider for
-    /// one synchronous processor episode.
-    #[must_use]
-    pub fn with_facts(
-        capabilities: &'a mut CommandHostCapabilities,
-        facts: &'a mut dyn CommandHostFacts,
-    ) -> Self {
-        Self {
-            capabilities,
-            facts: CommandHostFactAccess::Borrowed(facts),
-            resource_provider: None,
-            attempted_resource: None,
-        }
-    }
-
-    /// Borrows capabilities, live facts, and a cold-only provider for one
-    /// synchronous command episode. The optional attempt slot is a
-    /// call-scoped sideband consumed by the outer driver when a provider
-    /// declines after already making its one host call.
-    #[must_use]
-    pub fn with_facts_and_resource_provider(
-        capabilities: &'a mut CommandHostCapabilities,
-        facts: &'a mut dyn CommandHostFacts,
-        resource_provider: &'a mut dyn ResourceProvider,
-        attempted_resource: &'a mut Option<ResourceNeed>,
-    ) -> Self {
-        Self {
-            capabilities,
-            facts: CommandHostFactAccess::Borrowed(facts),
-            resource_provider: Some(resource_provider),
-            attempted_resource: Some(attempted_resource),
-        }
-    }
-
-    /// Borrows capabilities and a cold-only provider with initial facts.
-    #[must_use]
-    pub fn with_resource_provider(
-        capabilities: &'a mut CommandHostCapabilities,
-        resource_provider: &'a mut dyn ResourceProvider,
-        attempted_resource: &'a mut Option<ResourceNeed>,
-    ) -> Self {
-        Self {
-            capabilities,
-            facts: CommandHostFactAccess::Initial(InitialCommandHostFacts),
-            resource_provider: Some(resource_provider),
-            attempted_resource: Some(attempted_resource),
-        }
-    }
-
-    /// Calls the provider synchronously, if one is installed. The returned
-    /// resolution owns every payload and dependency, so no provider or World
-    /// borrow survives this call.
-    pub(crate) fn resolve_resource(
-        &mut self,
-        state: &mut tex_state::CommandContext<'_>,
-        need: &ResourceNeed,
-    ) -> Option<ResourceResolution> {
-        let provider = self.resource_provider.as_deref_mut()?;
-        let resolution = provider.resolve(state, need);
-        if matches!(resolution.outcome, ResourceOutcome::Declined)
-            && let Some(attempted) = self.attempted_resource.as_deref_mut()
-        {
-            *attempted = Some(need.clone());
-        }
-        Some(resolution)
-    }
-
-    /// Resolves and installs one provider answer in the canonical capability
-    /// owner. `None` means this context has no provider and callers should
-    /// preserve their ordinary missing-capability path.
-    pub(crate) fn resolve_and_install_resource(
-        &mut self,
-        state: &mut tex_state::CommandContext<'_>,
-        need: &ResourceNeed,
-        register_texinputs_alias: bool,
-    ) -> Result<Option<ResourceInstallOutcome>, crate::CommandError> {
-        let Some(resolution) = self.resolve_resource(state, need) else {
-            return Ok(None);
-        };
-        self.capabilities
-            .install_resource_resolution(need, resolution, register_texinputs_alias)
-            .map(Some)
-            .map_err(|_| crate::CommandError::ResourceFailure {
-                need: Box::new(need.clone()),
-                failure: Box::new(crate::ResourceFailure::message(
-                    "resource provider returned a mismatched typed answer",
-                )),
-            })
-            .and_then(|outcome| match outcome {
-                Some(ResourceInstallOutcome::Failed(failure)) => {
-                    Err(crate::CommandError::ResourceFailure {
-                        need: Box::new(need.clone()),
-                        failure: Box::new(failure),
-                    })
-                }
-                other => Ok(other),
-            })
-    }
-
-    pub(crate) fn input(&self, name: &str) -> Option<SourceRegistration> {
-        self.capabilities.input.get(name).cloned()
-    }
-
-    pub(crate) fn input_is_unavailable(&self, name: &str) -> bool {
-        self.capabilities.unavailable_input.contains_key(name)
-    }
-
-    pub(crate) fn input_unavailable_dependencies(&self, name: &str) -> Arc<[InputDependency]> {
-        self.capabilities.input_unavailable_dependencies(name)
-    }
-
-    pub(crate) fn input_probe(&self, name: &str) -> Option<FileEnquiryResource> {
-        self.capabilities.input_probe_resource(name)
-    }
-
-    pub(crate) fn input_probe_is_unavailable(&self, name: &str) -> bool {
-        self.capabilities.input_probe_is_unavailable(name)
-    }
-
-    pub(crate) fn input_probe_dependencies(&self, name: &str) -> Arc<[InputDependency]> {
-        self.capabilities.input_probe_dependencies(name)
-    }
-
-    pub(crate) fn initialize_job_name(&mut self, filename: &str) {
-        if self.capabilities.job_name.is_empty() {
-            self.capabilities.set_startup_job_name(filename);
-        }
-    }
-
-    /// Resolves a previously registered font only while the host capability
-    /// is borrowed by a bounded replay operation.
-    #[must_use]
-    pub fn font(&self, path: &Path) -> Option<&RetainedFontResource> {
-        self.capabilities.font(path)
-    }
-
-    pub(crate) fn invalidate_input_resource(&mut self, name: &str) {
-        self.capabilities.invalidate_input_resource(name);
-    }
-
-    pub(crate) fn invalidate_input_probe_resource(&mut self, name: &str) {
-        self.capabilities.invalidate_input_probe_resource(name);
-    }
-
-    #[must_use]
-    pub fn font_dependencies(&self, path: &Path) -> Option<Arc<[InputDependency]>> {
-        self.capabilities.font_dependencies(path)
-    }
-
-    #[must_use]
-    pub fn pdf_image(&self, request: &PdfImageRequest) -> Option<PdfImageResource> {
-        self.capabilities.pdf_image(request)
-    }
-
-    #[must_use]
-    pub fn pdf_image_with_dependencies(
-        &self,
-        request: &PdfImageRequest,
-    ) -> Option<(PdfImageResource, Arc<[InputDependency]>)> {
-        self.capabilities.pdf_image_with_dependencies(request)
-    }
-
-    pub(crate) fn job_name(&self) -> &str {
-        &self.capabilities.job_name
-    }
-
-    pub(crate) fn conditional_state(&mut self) -> ConditionalState {
-        match &mut self.facts {
-            CommandHostFactAccess::Initial(facts) => {
-                <InitialCommandHostFacts as CommandHostFacts>::conditional_state(facts)
-            }
-            CommandHostFactAccess::Borrowed(facts) => facts.conditional_state(),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn space_factor(&mut self) -> Option<i32> {
-        match &mut self.facts {
-            CommandHostFactAccess::Initial(facts) => {
-                <InitialCommandHostFacts as CommandHostFacts>::space_factor(facts)
-            }
-            CommandHostFactAccess::Borrowed(facts) => facts.space_factor(),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn diagnostic_mode_name(&mut self) -> &'static str {
-        match &mut self.facts {
-            CommandHostFactAccess::Initial(facts) => {
-                <InitialCommandHostFacts as CommandHostFacts>::diagnostic_mode_name(facts)
-            }
-            CommandHostFactAccess::Borrowed(facts) => facts.diagnostic_mode_name(),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn prev_depth(&mut self, state: &tex_state::CommandContext<'_>) -> Option<Scaled> {
-        match &mut self.facts {
-            CommandHostFactAccess::Initial(facts) => facts.prev_depth(state),
-            CommandHostFactAccess::Borrowed(facts) => facts.prev_depth(state),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn prev_graf(&mut self) -> Option<i32> {
-        match &mut self.facts {
-            CommandHostFactAccess::Initial(facts) => {
-                <InitialCommandHostFacts as CommandHostFacts>::prev_graf(facts)
-            }
-            CommandHostFactAccess::Borrowed(facts) => facts.prev_graf(),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn last_node(
-        &mut self,
-        state: &tex_state::CommandContext<'_>,
-    ) -> Option<LastNodeItem> {
-        match &mut self.facts {
-            CommandHostFactAccess::Initial(facts) => facts.last_node(state),
-            CommandHostFactAccess::Borrowed(facts) => facts.last_node(state),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn last_node_type(&mut self, state: &tex_state::CommandContext<'_>) -> i32 {
-        match &mut self.facts {
-            CommandHostFactAccess::Initial(facts) => facts.last_node_type(state),
-            CommandHostFactAccess::Borrowed(facts) => facts.last_node_type(state),
+impl CommandHostFactAccess<'_> {
+    pub(crate) fn as_mut(&mut self) -> &mut dyn CommandHostFacts {
+        match self {
+            Self::Initial(facts) => facts,
+            Self::Borrowed(facts) => *facts,
         }
     }
 }

@@ -2911,7 +2911,7 @@ impl CommandProcessor<'_, '_> {
             // expanded definition can still scan `\the\spacefactor` through
             // the ordinary internal-value path.
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::SpaceFactor) => {
-                let value = self.host.space_factor();
+                let value = self.facts.as_mut().space_factor();
                 if value.is_none() {
                     self.improper_auxiliary_error("spacefactor")?;
                 }
@@ -2926,7 +2926,7 @@ impl CommandProcessor<'_, '_> {
             // number would change every `\ifdim\prevdepth>-1000pt` vertical
             // spacing decision.
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PrevDepth) => {
-                let value = self.host.prev_depth(self.state);
+                let value = self.facts.as_mut().prev_depth(self.state);
                 if value.is_none() {
                     self.improper_auxiliary_error("prevdepth")?;
                 }
@@ -2936,7 +2936,7 @@ impl CommandProcessor<'_, '_> {
             // nearest enclosing vertical level, at `int_val`. `None` records
             // tex.web's `mode=0` case (inside `\write`), which reads zero.
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PrevGraf) => {
-                InternalValue::Integer(self.host.prev_graf().unwrap_or(0))
+                InternalValue::Integer(self.facts.as_mut().prev_graf().unwrap_or(0))
             }
             // TeX82 §424's "Fetch an item in the current node, if
             // appropriate" (`last_item`): `\lastpenalty`, `\lastkern`, and
@@ -2952,19 +2952,19 @@ impl CommandProcessor<'_, '_> {
             // here plays that same role for every one of the three
             // primitives.
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::LastPenalty) => {
-                InternalValue::Integer(match self.host.last_node(self.state) {
+                InternalValue::Integer(match self.facts.as_mut().last_node(self.state) {
                     Some(crate::LastNodeItem::Penalty(value)) => value,
                     _ => 0,
                 })
             }
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::LastKern) => {
-                InternalValue::Dimension(match self.host.last_node(self.state) {
+                InternalValue::Dimension(match self.facts.as_mut().last_node(self.state) {
                     Some(crate::LastNodeItem::Kern(value)) => value,
                     _ => Scaled::from_raw(0),
                 })
             }
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::LastSkip) => {
-                match self.host.last_node(self.state) {
+                match self.facts.as_mut().last_node(self.state) {
                     Some(crate::LastNodeItem::Glue(value, origin)) => {
                         self.scanned_glue_shared_zero =
                             origin == tex_state::node::GlueSpecOrigin::SharedZero;
@@ -3036,7 +3036,7 @@ impl CommandProcessor<'_, '_> {
             InternalInteger::InputLineNumber => self.command.input.current_file_line_number(),
             // e-TeX 2.6 `etex.ch` [26.424] reads the effective tail of the
             // current list, not merely the page builder's remembered tail.
-            InternalInteger::LastNodeType => self.host.last_node_type(self.state),
+            InternalInteger::LastNodeType => self.facts.as_mut().last_node_type(self.state),
             InternalInteger::CurrentGroupLevel => self.state.current_group_values().0,
             InternalInteger::CurrentGroupType => self.state.current_group_values().1,
             InternalInteger::CurrentIfLevel => self.command.conditions.current_etex_values().0,

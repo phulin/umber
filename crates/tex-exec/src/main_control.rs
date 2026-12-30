@@ -7,8 +7,8 @@
 use std::path::PathBuf;
 use tex_command::{
     AlignmentCellDelimiter, AlignmentCellOpening, AlignmentIdentity, AlignmentRequest,
-    AlignmentRequestResult, CommandError, CommandHostCapabilities, CommandHostContext,
-    CommandProcessor, CommandProfile, CommandState, FatalError, FontLoadRequest, FontResource,
+    AlignmentRequestResult, CommandError, CommandHostCapabilities, CommandProcessor,
+    CommandProfile, CommandState, FatalError, FontLoadRequest, FontResource,
     GeneratedFontKind, HyphenationDataKind, ImmediateExtension, MathDelimiterBoundary,
     MathDelimiterBoundaryKind, MathFieldBody, MathLimitKind, MathRequest, MathScriptKind,
     MathStyleKind, MathTextFieldKind, PdfImageRequest, PdfImageResource, PdfReferenceObjectRequest,
@@ -785,12 +785,19 @@ fn new_command_state(profile: CommandProfile) -> CommandState {
 fn open_command_processor<'episode, 'admission>(
     command: &'episode mut CommandState,
     state: &'episode mut CommandContext<'admission>,
-    host: CommandHostContext<'episode>,
+    capabilities: &'episode mut CommandHostCapabilities,
     fuel: &'episode mut tex_command::CommandFuel,
     observer: Option<&'episode mut dyn CommandObserver>,
     diagnostic_effects: &'episode mut DiagnosticEffects,
 ) -> CommandProcessor<'episode, 'admission> {
-    CommandProcessor::new(command, state, host, fuel, observer, diagnostic_effects)
+    CommandProcessor::new(
+        command,
+        state,
+        capabilities,
+        fuel,
+        observer,
+        diagnostic_effects,
+    )
 }
 
 impl CommandMachine<'_, '_> {
@@ -869,7 +876,7 @@ impl CommandMachine<'_, '_> {
         let mut processor = open_command_processor(
             self.state,
             context,
-            CommandHostContext::new(self.capabilities),
+            self.capabilities,
             self.fuel,
             observer,
             self.diagnostic_effects,
@@ -950,17 +957,18 @@ fn with_modes_processor<R>(
         pdf_ignore_depth,
         telemetry,
     };
-    let host = match resource_provider.as_deref_mut() {
-        Some(provider) => CommandHostContext::with_facts_and_resource_provider(
-            capabilities,
-            &mut facts,
-            provider,
-            declined_resource_attempt,
-        ),
-        None => CommandHostContext::with_facts(capabilities, &mut facts),
-    };
-    let mut processor =
-        open_command_processor(state, context, host, fuel, observer, diagnostic_effects);
+    let mut processor = open_command_processor(
+        state,
+        context,
+        capabilities,
+        fuel,
+        observer,
+        diagnostic_effects,
+    )
+    .with_facts(&mut facts);
+    if let Some(provider) = resource_provider.as_deref_mut() {
+        processor = processor.with_resource_provider(provider, declined_resource_attempt);
+    }
     processor.set_output_routine_active(output_routine_active);
     use_processor(&mut processor)
 }
@@ -980,11 +988,12 @@ fn command_processor<'episode, 'admission>(
     open_command_processor(
         command,
         stores,
-        CommandHostContext::with_facts(capabilities, host_facts),
+        capabilities,
         fuel,
         observer,
         diagnostic_effects,
     )
+    .with_facts(host_facts)
 }
 
 #[allow(clippy::too_many_arguments)] // each argument is a distinct replay owner
@@ -1002,16 +1011,19 @@ fn open_processor_with_provider<'episode, 'admission, 'provider>(
     let observer = observations
         .as_mut()
         .map(|buffer| buffer as &mut dyn CommandObserver);
-    let host = match resource_provider {
-        Some(provider) => CommandHostContext::with_facts_and_resource_provider(
-            capabilities,
-            host_facts,
-            provider,
-            declined_resource_attempt,
-        ),
-        None => CommandHostContext::with_facts(capabilities, host_facts),
-    };
-    open_command_processor(command, stores, host, fuel, observer, diagnostic_effects)
+    let mut processor = open_command_processor(
+        command,
+        stores,
+        capabilities,
+        fuel,
+        observer,
+        diagnostic_effects,
+    )
+    .with_facts(host_facts);
+    if let Some(provider) = resource_provider {
+        processor = processor.with_resource_provider(provider, declined_resource_attempt);
+    }
+    processor
 }
 
 fn publish_named_token_list_pushes(
@@ -2028,7 +2040,7 @@ impl MainControl {
         let mut processor = open_command_processor(
             &mut self.command,
             context,
-            CommandHostContext::new(&mut self.capabilities),
+            &mut self.capabilities,
             self.fuel.fuel_mut(),
             observer,
             diagnostic_effects,

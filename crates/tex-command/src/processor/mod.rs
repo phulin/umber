@@ -27,7 +27,11 @@ mod tests;
 
 use tex_state::CommandContext;
 
-use crate::{CommandFuel, CommandHostContext, CommandState};
+use crate::host::{CommandHostFactAccess, InitialCommandHostFacts};
+use crate::{
+    CommandFuel, CommandHostCapabilities, CommandHostFacts, CommandState, ResourceInstallOutcome,
+    ResourceNeed, ResourceOutcome, ResourceProvider,
+};
 
 use crate::input::{InputLevel, InputLevelId, input_level_identity};
 
@@ -113,7 +117,10 @@ enum DeliveryAuthority {
 pub struct CommandProcessor<'episode, 'admission> {
     pub(crate) command: &'episode mut CommandState,
     pub(crate) state: &'episode mut CommandContext<'admission>,
-    pub(crate) host: CommandHostContext<'episode>,
+    pub(crate) capabilities: &'episode mut CommandHostCapabilities,
+    pub(crate) facts: CommandHostFactAccess<'episode>,
+    resource_provider: Option<&'episode mut dyn ResourceProvider>,
+    attempted_resource: Option<&'episode mut Option<ResourceNeed>>,
     observer: Option<&'episode mut dyn CommandObserver>,
     pub(crate) fuel: &'episode mut CommandFuel,
     pub(crate) diagnostic_effects: &'episode mut tex_state::diagnostic::DiagnosticEffects,
@@ -587,7 +594,7 @@ impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
     pub fn new(
         command: &'episode mut CommandState,
         state: &'episode mut CommandContext<'admission>,
-        host: CommandHostContext<'episode>,
+        capabilities: &'episode mut CommandHostCapabilities,
         fuel: &'episode mut CommandFuel,
         observer: Option<&'episode mut dyn CommandObserver>,
         diagnostic_effects: &'episode mut tex_state::diagnostic::DiagnosticEffects,
@@ -599,7 +606,10 @@ impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
         Self {
             command,
             state,
-            host,
+            capabilities,
+            facts: CommandHostFactAccess::Initial(InitialCommandHostFacts),
+            resource_provider: None,
+            attempted_resource: None,
             observer,
             fuel,
             diagnostic_effects,
@@ -625,6 +635,57 @@ impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
             command_trace_count: 0,
             create_source_control_sequences: false,
         }
+    }
+
+    #[must_use]
+    pub fn with_facts(mut self, facts: &'episode mut dyn CommandHostFacts) -> Self {
+        self.facts = CommandHostFactAccess::Borrowed(facts);
+        self
+    }
+
+    #[must_use]
+    pub fn with_resource_provider(
+        mut self,
+        provider: &'episode mut dyn ResourceProvider,
+        attempted: &'episode mut Option<ResourceNeed>,
+    ) -> Self {
+        self.resource_provider = Some(provider);
+        self.attempted_resource = Some(attempted);
+        self
+    }
+
+    pub(crate) fn resolve_and_install_resource(
+        &mut self,
+        need: &ResourceNeed,
+        register_texinputs_alias: bool,
+    ) -> Result<Option<ResourceInstallOutcome>, crate::CommandError> {
+        let Some(provider) = self.resource_provider.as_deref_mut() else {
+            return Ok(None);
+        };
+        let resolution = provider.resolve(self.state, need);
+        if matches!(resolution.outcome, ResourceOutcome::Declined)
+            && let Some(attempted) = self.attempted_resource.as_deref_mut()
+        {
+            *attempted = Some(need.clone());
+        }
+        self.capabilities
+            .install_resource_resolution(need, resolution, register_texinputs_alias)
+            .map(Some)
+            .map_err(|_| crate::CommandError::ResourceFailure {
+                need: Box::new(need.clone()),
+                failure: Box::new(crate::ResourceFailure::message(
+                    "resource provider returned a mismatched typed answer",
+                )),
+            })
+            .and_then(|outcome| match outcome {
+                Some(ResourceInstallOutcome::Failed(failure)) => {
+                    Err(crate::CommandError::ResourceFailure {
+                        need: Box::new(need.clone()),
+                        failure: Box::new(failure),
+                    })
+                }
+                other => Ok(other),
+            })
     }
 
     /// Supplies TeX82's executor-owned output-routine state to scalar scans.

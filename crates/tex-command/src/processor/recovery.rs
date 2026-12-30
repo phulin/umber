@@ -152,7 +152,7 @@ impl CommandProcessor<'_, '_> {
         site.mode = if self.command.expanding_deferred_write() {
             Some("no mode")
         } else {
-            Some(self.host.diagnostic_mode_name())
+            Some(self.facts.as_mut().diagnostic_mode_name())
         };
         site.scanner_status =
             crate::observation::canonical_names::scanner_status_name(self.command.scanner.status());

@@ -16,7 +16,7 @@ retention audit for command-state generations, execution scratch, macro and
 scanner nesting, input ownership, and checkpoint replay. Update it whenever this
 crate changes an owner or exact reclamation point.
 
-Host capabilities are borrow-scoped through `CommandHostContext` and must
+Host capabilities are borrow-scoped through `CommandProcessor` and must
 never enter snapshots, formats, durable summaries, or owned command state.
 Private state-machine modules must not be widened for compatibility with
 retired input or expansion APIs.
@@ -25,7 +25,7 @@ Line acquisition is **not** a host capability. tex.web §31's `input_ln` is
 `tex_state::CommandContext::input_ln`, alongside `\ifeof`'s §501
 `read_stream_at_eof`, because a terminal line and a `\read` stream are
 `Universe` state rather than a host acquisition keyed by request, and because
-`tests/it/boundaries.rs` forbids `CommandHostContext` from every file on the
+`tests/it/boundaries.rs` forbids `CommandHostCapabilities` from every file on the
 line path. It is the one line source for both of tex.web's callers -- §363's
 `firm_up_the_line` and §483-§486's `\read` -- and §71's `prompt_input(#)`
 prints its own prompt inside the acquisition, so the command core has no
