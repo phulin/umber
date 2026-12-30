@@ -205,7 +205,8 @@ fn sparse_source_index_tracks_registration_rollback_and_fork() {
     );
     assert_eq!(fork.position(SourceId::new(3), 0), Ok(discarded));
 
-    let discarded_index = Arc::make_mut(&mut map.region_by_source)
+    let discarded_index = map
+        .region_by_source
         .remove(&SourceId::new(3))
         .expect("source has a derived index");
     assert_eq!(
@@ -214,7 +215,8 @@ fn sparse_source_index_tracks_registration_rollback_and_fork() {
         "source lookup must not retain a linear fallback"
     );
     assert_eq!(
-        Arc::make_mut(&mut map.region_by_source).insert(SourceId::new(3), discarded_index),
+        map.region_by_source
+            .insert(SourceId::new(3), discarded_index),
         None
     );
 

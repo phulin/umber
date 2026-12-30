@@ -11,7 +11,6 @@
 //! live identities through the aggregate store facade.
 
 use core::num::{NonZeroU32, NonZeroU64};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const BUILTIN_NAMESPACE: NonZeroU64 = NonZeroU64::MIN;
@@ -127,27 +126,6 @@ struct AllocationRun {
     tag: AllocationTag,
 }
 
-#[derive(Debug)]
-struct AcceptedIdentityRuns {
-    parent: Option<Arc<Self>>,
-    runs: Arc<Vec<AllocationRun>>,
-    total_len: u32,
-}
-
-impl AcceptedIdentityRuns {
-    fn tag_at(&self, slot: u32) -> Option<AllocationTag> {
-        if slot >= self.total_len {
-            return None;
-        }
-        let parent_len = self.parent.as_ref().map_or(0, |parent| parent.total_len);
-        if slot < parent_len {
-            return self.parent.as_ref()?.tag_at(slot);
-        }
-        let index = self.runs.partition_point(|run| run.end <= slot);
-        self.runs.get(index).map(|run| run.tag)
-    }
-}
-
 /// Generation table shared by rollback-truncated store implementations.
 ///
 /// This owns only identity/liveness metadata; semantic store data remains in
@@ -155,8 +133,7 @@ impl AcceptedIdentityRuns {
 #[derive(Debug)]
 pub(crate) struct IdentityAllocator {
     active: AllocationTag,
-    accepted: Option<Arc<AcceptedIdentityRuns>>,
-    runs: Arc<Vec<AllocationRun>>,
+    runs: Vec<AllocationRun>,
     len: u32,
     builtin_slots: u32,
 }
@@ -170,10 +147,6 @@ impl IdentityAllocator {
 
     /// Creates one fresh timeline whose validated immutable prefix already
     /// contains `total_slots` dense entries.
-    ///
-    /// Frozen-format decoders use this after validating every record. It
-    /// avoids replaying ordinary allocation while leaving subsequent job-local
-    /// allocations and rollback on the same generation-safe path.
     pub(crate) fn from_frozen_len(builtin_slots: u32, total_slots: u32) -> Self {
         assert!(
             total_slots >= builtin_slots,
@@ -194,25 +167,20 @@ impl IdentityAllocator {
                 namespace,
                 generation: FIRST_GENERATION,
             },
-            accepted: None,
-            runs: Arc::new(
-                (builtin_slots != 0)
-                    .then_some(AllocationRun {
-                        end: builtin_slots,
-                        tag: HandleIdentity::builtin(0).tag(),
-                    })
-                    .into_iter()
-                    .collect(),
-            ),
+            runs: (builtin_slots != 0)
+                .then_some(AllocationRun {
+                    end: builtin_slots,
+                    tag: HandleIdentity::builtin(0).tag(),
+                })
+                .into_iter()
+                .collect(),
             len: builtin_slots,
             builtin_slots,
         }
     }
 
     /// Copies inherited liveness while giving post-fork allocations a fresh
-    /// namespace. Handles inherited from the parent remain valid in both
-    /// timelines; handles subsequently minted by either side are foreign to
-    /// the other.
+    /// namespace.
     pub(crate) fn fork(&self) -> Self {
         self.fork_at(self.watermark())
             .expect("current identity watermark is forkable")
@@ -223,24 +191,15 @@ impl IdentityAllocator {
     pub(crate) fn fork_at(&self, mark: IdentityMark) -> Result<Self, IdentityError> {
         self.validate_rollback(mark)?;
         let namespace = fresh_namespace();
-        let accepted_len = self.accepted.as_ref().map_or(0, |runs| runs.total_len);
         let mark_len = u32::try_from(mark.len).map_err(|_| IdentityError::InvalidatedMark)?;
-        let accepted = if mark_len == accepted_len {
-            self.accepted.clone()
-        } else {
-            Some(Arc::new(AcceptedIdentityRuns {
-                parent: self.accepted.clone(),
-                runs: Arc::clone(&self.runs),
-                total_len: mark_len,
-            }))
-        };
+        let mut runs = self.runs.clone();
+        truncate_runs(&mut runs, mark_len);
         Ok(Self {
             active: AllocationTag {
                 namespace,
                 generation: FIRST_GENERATION,
             },
-            accepted,
-            runs: Arc::new(Vec::new()),
+            runs,
             len: mark_len,
             builtin_slots: self.builtin_slots,
         })
@@ -258,11 +217,10 @@ impl IdentityAllocator {
             generation: self.active.generation,
             slot,
         };
-        let runs = Arc::make_mut(&mut self.runs);
-        if let Some(run) = runs.last_mut().filter(|run| run.tag == self.active) {
+        if let Some(run) = self.runs.last_mut().filter(|run| run.tag == self.active) {
             run.end = self.len;
         } else {
-            runs.push(AllocationRun {
+            self.runs.push(AllocationRun {
                 end: self.len,
                 tag: self.active,
             });
@@ -298,15 +256,9 @@ impl IdentityAllocator {
     }
 
     /// Preflights an ancestor rollback without changing liveness or generation.
-    ///
-    /// The active generation is intentionally absent from `IdentityMark` and
-    /// exhaustion is rejected here so an aggregate can validate every family
-    /// before mutating any of them.
     pub(crate) fn validate_rollback(&self, mark: IdentityMark) -> Result<(), IdentityError> {
         let len = mark.len;
-        let accepted_len = self.accepted.as_ref().map_or(0, |runs| runs.total_len) as usize;
         if len < self.builtin_slots as usize
-            || len < accepted_len
             || len > self.len as usize
             || (len != 0 && self.tag_at((len - 1) as u32) != mark.frontier)
             || (len == 0 && mark.frontier.is_some())
@@ -320,10 +272,6 @@ impl IdentityAllocator {
     }
 
     /// Truncates to an ancestor mark and advances the generation before reuse.
-    ///
-    /// The active generation is never restored. Exhaustion leaves the
-    /// allocator unchanged; callers must start a fresh timeline rather than
-    /// wrap.
     pub(crate) fn rollback(&mut self, mark: IdentityMark) -> Result<(), IdentityError> {
         self.validate_rollback(mark)?;
         let len = mark.len;
@@ -339,19 +287,7 @@ impl IdentityAllocator {
             .ok_or(IdentityError::GenerationExhausted)?;
         self.active.generation = generation;
         self.len = u32::try_from(len).expect("validated identity length fits u32");
-        let accepted_len = self.accepted.as_ref().map_or(0, |runs| runs.total_len);
-        let runs = Arc::make_mut(&mut self.runs);
-        while runs
-            .last()
-            .is_some_and(|_| runs.len() > 1 && runs[runs.len() - 2].end >= self.len)
-        {
-            runs.pop();
-        }
-        if self.len == accepted_len {
-            runs.clear();
-        } else if let Some(run) = runs.last_mut() {
-            run.end = self.len;
-        }
+        truncate_runs(&mut self.runs, self.len);
         Ok(())
     }
 
@@ -363,11 +299,10 @@ impl IdentityAllocator {
             .len
             .checked_add(count)
             .expect("frozen identity extent fits u32");
-        let runs = Arc::make_mut(&mut self.runs);
-        if let Some(run) = runs.last_mut().filter(|run| run.tag == self.active) {
+        if let Some(run) = self.runs.last_mut().filter(|run| run.tag == self.active) {
             run.end = self.len;
         } else {
-            runs.push(AllocationRun {
+            self.runs.push(AllocationRun {
                 end: self.len,
                 tag: self.active,
             });
@@ -378,12 +313,21 @@ impl IdentityAllocator {
         if slot >= self.len {
             return None;
         }
-        let accepted_len = self.accepted.as_ref().map_or(0, |runs| runs.total_len);
-        if slot < accepted_len {
-            return self.accepted.as_ref()?.tag_at(slot);
-        }
         let index = self.runs.partition_point(|run| run.end <= slot);
         self.runs.get(index).map(|run| run.tag)
+    }
+}
+
+fn truncate_runs(runs: &mut Vec<AllocationRun>, len: u32) {
+    if len == 0 {
+        runs.clear();
+        return;
+    }
+    while runs.len() > 1 && runs[runs.len() - 2].end >= len {
+        runs.pop();
+    }
+    if let Some(run) = runs.last_mut() {
+        run.end = len;
     }
 }
 
