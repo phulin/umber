@@ -666,6 +666,19 @@ impl CommandState {
         self.input.current_file_source_id()
     }
 
+    /// Returns the archived expansion coordinate for the innermost live macro
+    /// body.
+    #[must_use]
+    pub fn active_macro_origin(&self) -> Option<tex_state::token::OriginId> {
+        self.input.levels.iter().rev().find_map(|level| match level {
+            crate::input::InputLevel::Resident(crate::input::ResidentTokenRow {
+                storage: crate::input::ResidentTokenStorage::MacroBody(body),
+                ..
+            }) => Some(body.invocation),
+            _ => None,
+        })
+    }
+
     /// Returns the bottom physical source row while command input still owns
     /// it. Compact source context deliberately survives source retirement for
     /// diagnostics, but an editor restart requires this owner-backed row.

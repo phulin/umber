@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Failure classification distinguishing scan/preparation failures from
+/// resource-resolution failures and semantic application failures.
+pub(super) enum TypedOperationError {
+    Scan(ExecError),
+    Resource(ExecError),
+    Application(ExecError),
+}
+
+impl TypedOperationError {
+    pub(super) fn into_exec_error(self) -> ExecError {
+        match self {
+            Self::Scan(error) | Self::Resource(error) | Self::Application(error) => error,
+        }
+    }
+}
+
 /// Where one command-processor episode publishes its committed records.
 ///
 /// An episode with no observer carries `None`. The slot is still a parameter
@@ -559,7 +575,6 @@ pub(super) struct StepSettlement {
     pub(super) main_loop_active: Option<bool>,
     pub(super) pending_page_output: PendingPageOutputFacts,
     pub(super) fires_afterassignment: bool,
-    pub(super) settled_in_admission: bool,
     pub(super) emit_termination_effect: bool,
     pub(super) extra_observations: Vec<CommandObservation>,
 }
@@ -643,10 +658,10 @@ impl MainControl {
         self.capture_first_reported_command_error_context(stores);
         self.capture_first_causal_context(stores, &diagnostics);
         if let Err(error) = outcome {
-            return Err(TypedOperationError::Preparation(error));
+            return Err(TypedOperationError::Scan(error));
         }
         report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
-            .map_err(TypedOperationError::Preparation)?;
+            .map_err(TypedOperationError::Scan)?;
         Ok(outcome.expect("checked Ok above"))
     }
 
@@ -663,7 +678,6 @@ impl MainControl {
             main_loop_active,
             pending_page_output,
             fires_afterassignment,
-            settled_in_admission,
             emit_termination_effect,
             mut extra_observations,
         } = settlement;
@@ -679,13 +693,13 @@ impl MainControl {
             self.main_loop_active = main_loop_active;
         }
         self.fire_pending_page_output(stores, diagnostic_effects, pending_page_output)?;
-        if !settled_in_admission {
-            publish_named_token_list_pushes(
-                &mut self.command,
-                stores,
-                diagnostic_effects,
-                &mut self.operation_observations,
-            );
+        publish_named_token_list_pushes(
+            &mut self.command,
+            stores,
+            diagnostic_effects,
+            &mut self.operation_observations,
+        );
+        if self.operation_observations.is_some() {
             let mut records = std::mem::take(&mut extra_observations);
             records.extend(
                 self.pending_mutations
@@ -710,7 +724,7 @@ impl MainControl {
         } else {
             self.pending_mutations.clear();
         }
-        if fires_afterassignment && !settled_in_admission {
+        if fires_afterassignment {
             let mut host_facts = ExecutorHostFacts {
                 modes: &self.modes,
                 pdf_ignore_depth: self.pdf_ignore_depth,
@@ -726,14 +740,6 @@ impl MainControl {
                 stores,
             )?;
         }
-        debug_assert!(
-            !settled_in_admission
-                || (stores.world().committed_artifacts().len() == output_start.artifact_count
-                    && stores.world().effect_records().len() == output_start.effect_count
-                    && self.prepared_dvi_pages.len() == output_start.prepared_page_count
-                    && self.page_output_observations.is_empty()),
-            "hot assignment admission cannot cross a page or host-effect publication"
-        );
         self.page_output_observations.clear();
         self.finish_paragraph_boundary(
             output_start.outer_paragraph_was_active,
@@ -1098,10 +1104,6 @@ impl ObservationBuffer {
         self.overflowed = false;
         self.receipt_attempted = 1;
         self.receipt_overflowed = false;
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.records.is_empty()
     }
 
     pub(super) fn limit_error(&self) -> Option<ExecError> {

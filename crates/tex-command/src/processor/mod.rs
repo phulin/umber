@@ -403,18 +403,7 @@ impl CommandProcessor<'_> {
     /// when they actually publish provenance.
     #[must_use]
     pub fn active_macro_origin(&self) -> Option<tex_state::token::OriginId> {
-        self.command
-            .input
-            .levels
-            .iter()
-            .rev()
-            .find_map(|level| match level {
-                crate::input::InputLevel::Resident(crate::input::ResidentTokenRow {
-                    storage: crate::input::ResidentTokenStorage::MacroBody(body),
-                    ..
-                }) => Some(body.invocation),
-                _ => None,
-            })
+        self.command.active_macro_origin()
     }
 
     /// Returns the glue node retained by the most recent glue scan when the

@@ -82,7 +82,6 @@ macro_rules! complete_cold_scan {
 
 mod code_table;
 mod cold;
-mod command_episode;
 mod delivery;
 mod discretionary;
 mod executor_facts;
@@ -93,7 +92,6 @@ mod settlement;
 use code_table::recover_code_table_value;
 
 use cold::*;
-use command_episode::*;
 use delivery::*;
 use executor_facts::ExecutorHostFacts;
 use settlement::*;
@@ -2187,34 +2185,27 @@ impl MainControl {
             .saturating_add(box_spec_words)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn command_requires_transaction(&self, stores: &mut Universe, frame: &CommandEpisode) -> bool {
-        let pdf_output = frame
-            .current_option()
-            .filter(|command| command_uses_pdf_output(command.meaning()))
-            .map(|_| {
-                stores
-                    .int_param(IntParam::PDF_OUTPUT)
-            });
-        let end_group_can_package_box = frame.current_option().is_some_and(|command| {
-            matches!(
-                command.meaning(),
-                ResolvedMeaning::Static(Meaning::CharToken {
-                    cat: Catcode::EndGroup,
-                    ..
-                })
-            )
-        }) && !self.boxes.active_boxes.is_empty();
-        let innermost_group = end_group_can_package_box
-            .then(|| {
-                stores
-                    .innermost_group_kind()
+    fn command_requires_transaction(
+        &self,
+        stores: &Universe,
+        command: &tex_command::CurrentCommand,
+    ) -> bool {
+        let pdf_output = command_uses_pdf_output(command.meaning())
+            .then(|| stores.int_param(IntParam::PDF_OUTPUT));
+        let end_group_can_package_box = matches!(
+            command.meaning(),
+            ResolvedMeaning::Static(Meaning::CharToken {
+                cat: Catcode::EndGroup,
+                ..
             })
+        ) && !self.boxes.active_boxes.is_empty();
+        let innermost_group = end_group_can_package_box
+            .then(|| stores.innermost_group_kind())
             .flatten();
         command_requires_transaction_from_facts(
             self.modes.current_mode(),
             &self.boxes,
-            frame,
+            command,
             pdf_output,
             innermost_group,
         )
@@ -2337,15 +2328,17 @@ impl MainControl {
         let initial_error_count = stores.world().error_channel().error_count();
         let mut operations = 0_usize;
         let mut direct_attempt_recorded = false;
-        let mut command_episode = CommandEpisode::default();
-        let mut cold_operation = ColdOperationSlot::default();
+        let mut operation_mark = None;
+        let mut diagnostic_effects = DiagnosticEffects::new();
 
         loop {
-            let mut operation_mark = self.begin_direct_operation(stores);
-            let mut diagnostic_effects = DiagnosticEffects::new();
-            self.restore_first_recoverable_after_retry(&mut diagnostic_effects);
+            let mut mark = operation_mark.take().unwrap_or_else(|| {
+                diagnostic_effects = DiagnosticEffects::new();
+                self.restore_first_recoverable_after_retry(&mut diagnostic_effects);
+                self.begin_direct_operation(stores)
+            });
             let pending_page_output = if !self.boxes.output_routine_active {
-                PendingPageOutputFacts::capture(&stores)
+                PendingPageOutputFacts::capture(stores)
             } else {
                 PendingPageOutputFacts::default()
             };
@@ -2370,7 +2363,7 @@ impl MainControl {
                     Err(error) => {
                         return self.finish_direct_failure(
                             stores,
-                            operation_mark,
+                            mark,
                             error,
                             DirectFailureContext {
                                 operations: 1,
@@ -2385,7 +2378,7 @@ impl MainControl {
                 return Ok(self
                     .commit_direct_step(
                         stores,
-                        operation_mark,
+                        mark,
                         step,
                         1,
                         boundary,
@@ -2397,21 +2390,13 @@ impl MainControl {
                     )?
                     .expect("forced direct step return produces progress"));
             }
-            let mut admitted_operation_mark = Some(operation_mark);
-            let delivery = self.preflight_replay_delivery(
+
+            let fetched = match self.fetch_next_step(
                 stores,
-                &mut admitted_operation_mark,
-                &mut operations,
-                max_operations,
                 &mut diagnostic_effects,
-                &mut command_episode,
-                &mut cold_operation,
                 &mut resource_provider,
-            );
-            operation_mark =
-                admitted_operation_mark.expect("preflight returns its current operation mark");
-            let delivery = match delivery {
-                Ok(delivery) => delivery,
+            ) {
+                Ok(fetched) => fetched,
                 Err(error) => {
                     if execution_error_is_fuel(&error) {
                         self.episode_telemetry
@@ -2419,7 +2404,7 @@ impl MainControl {
                     }
                     return self.finish_preparation_failure(
                         stores,
-                        operation_mark,
+                        mark,
                         error,
                         &mut diagnostic_effects,
                         false,
@@ -2428,22 +2413,30 @@ impl MainControl {
                     );
                 }
             };
-            let barrier = operation_barrier(&delivery, &command_episode);
+            let barrier = match &fetched {
+                FetchedStep::Command { command, .. } => {
+                    canonical_command_barrier(command.meaning())
+                }
+                _ => None,
+            };
             let is_resource_barrier = matches!(barrier, Some(CommandBarrier::Resource))
-                && !(matches!(delivery, OperationDelivery::Command)
-                    && command_episode.current_option().is_some_and(|command| {
-                        matches!(
+                && !matches!(
+                    &fetched,
+                    FetchedStep::Command { command, .. }
+                        if matches!(
                             command.meaning(),
                             ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
                                 UnexpandablePrimitive::PdfXImage
                             ))
-                        )
-                    })
-                    && stores.int_param(IntParam::PDF_OUTPUT) <= 0);
+                        ) && stores.int_param(IntParam::PDF_OUTPUT) <= 0
+                );
             let is_transaction_barrier = !is_resource_barrier
                 && (matches!(barrier, Some(CommandBarrier::Transaction))
-                    || (!matches!(delivery, OperationDelivery::AppliedDirect(_))
-                        && self.command_requires_transaction(stores, &command_episode)));
+                    || matches!(
+                        &fetched,
+                        FetchedStep::Command { command, .. }
+                            if self.command_requires_transaction(stores, command)
+                    ));
 
             if is_resource_barrier || is_transaction_barrier {
                 if operations != 0 {
@@ -2460,23 +2453,31 @@ impl MainControl {
                     self.episode_telemetry.record_attempt();
                     self.advance_telemetry.attempts += 1;
                 }
-                let applied = match self.execute_typed_operation(
+                let applied = match self.execute_fetched_step(
                     stores,
-                    delivery,
+                    fetched,
                     &mut diagnostic_effects,
-                    &mut command_episode,
-                    &mut cold_operation,
                     &mut resource_provider,
                 ) {
-                    Err(TypedOperationError::Preparation(error)) => {
-                        let unavailable = cold_operation.is_some();
+                    Err(TypedOperationError::Scan(error)) => {
                         return self.finish_preparation_failure(
                             stores,
-                            operation_mark,
+                            mark,
                             error,
                             &mut diagnostic_effects,
-                            unavailable,
-                            is_transaction_barrier && !unavailable,
+                            false,
+                            is_transaction_barrier,
+                            is_resource_barrier,
+                        );
+                    }
+                    Err(TypedOperationError::Resource(error)) => {
+                        return self.finish_preparation_failure(
+                            stores,
+                            mark,
+                            error,
+                            &mut diagnostic_effects,
+                            true,
+                            false,
                             is_resource_barrier,
                         );
                     }
@@ -2506,7 +2507,7 @@ impl MainControl {
                             && error.as_fatal().is_none()
                             && !error.requires_terminal_settlement()
                         {
-                            self.discard_direct_operation(stores, operation_mark);
+                            self.discard_direct_operation(stores, mark);
                             self.advance_telemetry.commits += 1;
                             let error = error.freeze_diagnostic_origin(
                                 stores,
@@ -2517,7 +2518,7 @@ impl MainControl {
                         }
                         return self.finish_direct_failure(
                             stores,
-                            operation_mark,
+                            mark,
                             error,
                             DirectFailureContext {
                                 operations: 1,
@@ -2532,7 +2533,7 @@ impl MainControl {
                 return Ok(self
                     .commit_direct_step(
                         stores,
-                        operation_mark,
+                        mark,
                         step,
                         1,
                         boundary,
@@ -2545,59 +2546,59 @@ impl MainControl {
                     .expect("forced direct step return produces progress"));
             }
 
-            if !direct_attempt_recorded {
-                self.episode_telemetry.record_attempt();
-                self.advance_telemetry.attempts += 1;
-                direct_attempt_recorded = true;
-            }
-            let preserves_undefined_for_executor_diagnostic =
-                matches!(delivery, OperationDelivery::Command)
-                    && command_episode.current_option().is_some_and(|command| {
-                        matches!(
-                            command.meaning(),
-                            ResolvedMeaning::Static(Meaning::Undefined | Meaning::Unknown(_))
-                        )
-                    });
+            let preserves_undefined_for_executor_diagnostic = matches!(
+                &fetched,
+                FetchedStep::Command { command, .. }
+                    if matches!(
+                        command.meaning(),
+                        ResolvedMeaning::Static(Meaning::Undefined | Meaning::Unknown(_))
+                    )
+            );
             let saved_interaction = preserves_undefined_for_executor_diagnostic
                 .then(|| stores.interaction_mode())
                 .filter(|mode| *mode == tex_state::InteractionMode::ErrorStop);
             if saved_interaction.is_some() {
                 stores.set_interaction_mode(tex_state::InteractionMode::Nonstop);
             }
-            let applied = match delivery {
-                OperationDelivery::AppliedDirect(error) => match error {
-                    Some(error) => Err(error),
-                    None => Ok(ReplayStep::Continue),
-                },
-                delivery => match self.execute_typed_operation(
-                    stores,
-                    delivery,
-                    &mut diagnostic_effects,
-                    &mut command_episode,
-                    &mut cold_operation,
-                    &mut resource_provider,
-                ) {
-                    Err(TypedOperationError::Preparation(error)) => {
-                        if let Some(interaction) = saved_interaction {
-                            stores.set_interaction_mode(interaction);
-                        }
-                        return self.finish_preparation_failure(
-                            stores,
-                            operation_mark,
-                            error,
-                            &mut diagnostic_effects,
-                            true,
-                            false,
-                            false,
-                        );
-                    }
-                    Err(TypedOperationError::Application(error)) => Err(error),
-                    Ok(step) => Ok(step),
-                },
-            };
+            let executed = self.execute_fetched_step(
+                stores,
+                fetched,
+                &mut diagnostic_effects,
+                &mut resource_provider,
+            );
             if let Some(interaction) = saved_interaction {
                 stores.set_interaction_mode(interaction);
             }
+            let applied = match executed {
+                Ok(step) => Ok(step),
+                Err(TypedOperationError::Scan(error)) => {
+                    if execution_error_is_fuel(&error) {
+                        self.episode_telemetry
+                            .record_semantic_barrier(crate::SemanticEpisodeBarrier::Fuel);
+                    }
+                    return self.finish_preparation_failure(
+                        stores,
+                        mark,
+                        error,
+                        &mut diagnostic_effects,
+                        false,
+                        false,
+                        true,
+                    );
+                }
+                Err(TypedOperationError::Resource(error)) => {
+                    return self.finish_preparation_failure(
+                        stores,
+                        mark,
+                        error,
+                        &mut diagnostic_effects,
+                        true,
+                        false,
+                        true,
+                    );
+                }
+                Err(TypedOperationError::Application(error)) => Err(error),
+            };
             operations += 1;
             let boundary = self.episode_commit_boundary(
                 stores,
@@ -2614,6 +2615,10 @@ impl MainControl {
             let step = match applied {
                 Ok(step) => step,
                 Err(error) => {
+                    if !direct_attempt_recorded {
+                        self.episode_telemetry.record_attempt();
+                        self.advance_telemetry.attempts += 1;
+                    }
                     if execution_error_is_resource(&error) {
                         let result = self.finish_resource_preflight_failure(
                             stores,
@@ -2621,11 +2626,7 @@ impl MainControl {
                             &mut diagnostic_effects,
                         );
                         if matches!(result, Ok(StepResult::Suspended(_))) {
-                            assert!(
-                                cold_operation.is_some(),
-                                "nested resource suspension reports its enclosing operation"
-                            );
-                            self.discard_direct_operation(stores, operation_mark);
+                            self.discard_direct_operation(stores, mark);
                             self.retain_first_recoverable_for_retry(&mut diagnostic_effects);
                             self.advance_telemetry.rollbacks += 1;
                             self.episode_telemetry
@@ -2635,7 +2636,7 @@ impl MainControl {
                     }
                     return self.finish_direct_failure(
                         stores,
-                        operation_mark,
+                        mark,
                         error,
                         DirectFailureContext {
                             operations,
@@ -2647,9 +2648,22 @@ impl MainControl {
                     );
                 }
             };
+            if boundary.is_none()
+                && diagnostic_effects.is_empty()
+                && !diagnostic_effects.has_first_recoverable()
+            {
+                self.roll_admitted_direct_operation(stores, &mut mark);
+                operation_mark = Some(mark);
+                continue;
+            }
+            if !direct_attempt_recorded {
+                self.episode_telemetry.record_attempt();
+                self.advance_telemetry.attempts += 1;
+                direct_attempt_recorded = true;
+            }
             if let Some(done) = self.commit_direct_step(
                 stores,
-                operation_mark,
+                mark,
                 step,
                 operations,
                 boundary,
@@ -2740,8 +2754,6 @@ impl MainControl {
         mut resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> Result<DiagnosticStepResult, ExecError> {
         self.ensure_resource_replay_boundary()?;
-        let mut command_episode = CommandEpisode::default();
-        let mut cold_operation = ColdOperationSlot::default();
         let operation_mark = self.begin_direct_operation(stores);
         let mut diagnostic_effects = DiagnosticEffects::new();
         self.restore_first_recoverable_after_retry(&mut diagnostic_effects);
@@ -2809,17 +2821,17 @@ impl MainControl {
             self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
             return Ok(DiagnosticStepResult::Progress(step));
         }
-        command_episode.admit_settled(command, Some(cursor));
         let mode_mark = self.modes.begin_journal();
-        let applied = match self.execute_typed_operation(
+        let applied = match self.execute_fetched_step(
             stores,
-            OperationDelivery::Command,
+            FetchedStep::Command {
+                command,
+                cursor: Some(cursor),
+            },
             &mut diagnostic_effects,
-            &mut command_episode,
-            &mut cold_operation,
             &mut resource_provider,
         ) {
-            Err(TypedOperationError::Preparation(error)) => {
+            Err(TypedOperationError::Scan(error) | TypedOperationError::Resource(error)) => {
                 let result =
                     self.finish_resource_preflight_failure(stores, error, &mut diagnostic_effects);
                 self.modes
@@ -4816,23 +4828,15 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
-        let mut frame = CommandEpisode::default();
-        let mut cold = ColdOperationSlot::default();
-        let delivery = if let Some(command) = command {
-            frame.admit_settled(command, None);
-            OperationDelivery::Command
-        } else {
-            OperationDelivery::Replay
+        let fetched = match command {
+            Some(command) => FetchedStep::Command {
+                command,
+                cursor: None,
+            },
+            None => self.fetch_next_step(stores, diagnostic_effects, resource_provider)?,
         };
-        self.execute_typed_operation(
-            stores,
-            delivery,
-            diagnostic_effects,
-            &mut frame,
-            &mut cold,
-            resource_provider,
-        )
-        .map_err(TypedOperationError::into_exec_error)
+        self.execute_fetched_step(stores, fetched, diagnostic_effects, resource_provider)
+            .map_err(TypedOperationError::into_exec_error)
     }
 
     fn apply_error_stop_transition(
@@ -4851,315 +4855,249 @@ impl MainControl {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn execute_typed_operation(
+    fn execute_fetched_step(
         &mut self,
         stores: &mut Universe,
-        delivery: OperationDelivery,
+        fetched: FetchedStep,
         diagnostic_effects: &mut DiagnosticEffects,
-        frame: &mut CommandEpisode,
-        cold: &mut ColdOperationSlot,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, TypedOperationError> {
-        let result = self.dispatch_typed_operation(
-            stores,
-            delivery,
-            diagnostic_effects,
-            frame,
-            cold,
-            resource_provider,
-        );
-        if result.is_ok() {
-            self.apply_error_stop_transition(stores, diagnostic_effects)
-                .map_err(TypedOperationError::Application)?;
-            frame.clear_preflight();
-            frame.clear_operation_origin();
-        }
-        result
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn dispatch_typed_operation(
-        &mut self,
-        stores: &mut Universe,
-        delivery: OperationDelivery,
-        diagnostic_effects: &mut DiagnosticEffects,
-        frame: &mut CommandEpisode,
-        cold: &mut ColdOperationSlot,
-        resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Result<ReplayStep, TypedOperationError> {
-        match &delivery {
-            OperationDelivery::ResidentCold => {
-                assert!(
-                    cold.is_some(),
-                    "prepared delivery resumes the exact occupied operation frame"
-                );
-            }
-            OperationDelivery::Command => {
-                assert!(
-                    frame.command.is_some(),
-                    "command delivery owns its operation-local command frame"
-                );
-            }
-            OperationDelivery::AppliedDirect(_) => {
-                assert!(
-                    frame.command.is_none() && frame.cursor.is_none(),
-                    "applied hot delivery leaves preflight empty"
-                );
-            }
-            OperationDelivery::Replay => frame.assert_empty(),
-        }
         let mode = self.modes.current_mode();
         let outer_paragraph_was_active = mode == Mode::Horizontal && self.modes.depth() == 2;
-        let source_role = frame.operation_source_role();
-        if let OperationDelivery::AppliedDirect(error) = delivery {
-            return match error {
-                Some(error) => Err(TypedOperationError::Application(error)),
-                None => Ok(ReplayStep::Continue),
-            };
-        }
-        if matches!(delivery, OperationDelivery::ResidentCold) {
-            return self.execute_scanned_cold_episode(
-                stores,
-                diagnostic_effects,
-                cold,
-                OperationOutputStart {
-                    outer_paragraph_was_active,
-                    source_role,
-                    artifact_count: stores.world().committed_artifacts().len(),
-                    effect_count: stores.world().effect_records().len(),
-                    prepared_page_count: self.prepared_dvi_pages.len(),
-                },
-                resource_provider,
-            );
-        }
-        self.ensure_primitive_handles(stores);
-        let alignment_preamble = alignment_preamble(self.active_alignment.as_mut());
-        let mut diagnostics = Vec::new();
-        {
-            let admitted_context = &mut *stores;
-            let context = admitted_context;
-            if matches!(&delivery, OperationDelivery::Replay) && self.enter_main_control(context) {
-                publish_named_token_list_pushes(
-                    &mut self.command,
-                    context,
-                    diagnostic_effects,
-                    &mut self.operation_observations,
-                );
+        let source_role = match &fetched {
+            FetchedStep::Command { command, .. } => command.active_source_role(),
+            FetchedStep::NoBoundaryRight(role) => *role,
+            _ => None,
+        };
+        let output_start = OperationOutputStart {
+            outer_paragraph_was_active,
+            source_role,
+            artifact_count: stores.world().committed_artifacts().len(),
+            effect_count: stores.world().effect_records().len(),
+            prepared_page_count: self.prepared_dvi_pages.len(),
+        };
+
+        let mut cold: ColdOperationSlot = None;
+        match fetched {
+            FetchedStep::EndOfInput => cold = Some(ColdOperation::EndOfInput),
+            FetchedStep::ReplayCompleted(episode) => {
+                cold = Some(ColdOperation::ReplayCompleted(episode));
             }
-            let (innermost_group, job_is_all_over) = (
-                context.innermost_group_kind(),
-                crate::page_output::job_is_all_over(context),
-            );
-            {
-                let mut host_facts = ExecutorHostFacts {
-                    modes: &self.modes,
-                    pdf_ignore_depth: self.pdf_ignore_depth,
-                    telemetry: &mut self.episode_telemetry,
-                };
-                let mut processor = open_processor_with_provider(
-                    &mut self.command,
-                    self.fuel.fuel_mut(),
-                    &mut self.capabilities,
-                    &mut host_facts,
-                    resource_provider.as_deref_mut(),
-                    &mut self.declined_resource_attempt,
-                    &mut self.operation_observations,
-                    diagnostic_effects,
-                    context,
-                );
-                processor.set_output_routine_active(self.boxes.output_routine_active);
-                let display_alignment_tail = matches!(&delivery, OperationDelivery::Replay)
-                    && mode == Mode::DisplayMath
+            FetchedStep::NoBoundaryRight(_) => {
+                cold = Some(ColdOperation::NoBoundary {
+                    suppress_right: true,
+                });
+            }
+            FetchedStep::AlignmentOrDisplayTail => {
+                self.ensure_primitive_handles(stores);
+                if self.enter_main_control(stores) {
+                    publish_named_token_list_pushes(
+                        &mut self.command,
+                        stores,
+                        diagnostic_effects,
+                        &mut self.operation_observations,
+                    );
+                }
+                let display_alignment_tail = mode == Mode::DisplayMath
                     && self.modes.current_list().has_display_alignment();
-                let scanned = (|| -> Result<(), ExecError> {
-                    match delivery {
-                        OperationDelivery::Command => scan_preflight_command(
-                            &mut processor,
-                            frame,
-                            cold,
-                            mode,
-                            &self.boxes,
-                            innermost_group,
-                            job_is_all_over,
-                            self.modes.current_list().display_eq_no().is_some(),
-                            &mut self.shown_mode,
-                            &mut diagnostics,
-                        )?,
-                        OperationDelivery::Replay if display_alignment_tail => {
-                            match processor
-                                .next_do_assignments_command()
-                                .map_err(command_error)?
-                            {
-                                Some(command) => match command.meaning() {
-                                    meaning
-                                        if tex_command::exceeds_max_non_prefixed_command(
-                                            static_meaning(meaning),
-                                        ) || matches!(
-                                            meaning,
-                                            ResolvedMeaning::Static(Meaning::CharToken {
-                                                cat: Catcode::MathShift,
-                                                ..
-                                            })
-                                        ) =>
-                                    {
-                                        frame.admit_settled(command, None);
-                                        dispatch_main_control_command(
-                                            &mut processor,
-                                            frame,
-                                            cold,
-                                            mode,
-                                            &self.boxes,
-                                            innermost_group,
-                                            job_is_all_over,
-                                            false,
-                                            &mut self.shown_mode,
-                                            &mut diagnostics,
-                                            None,
-                                            false,
-                                        )?
-                                    }
-                                    _ => {
-                                        processor.back_input(command).map_err(command_error)?;
-                                        retain_cold_operation(
-                                            frame,
-                                            cold,
-                                            ColdOperation::DisplayAlignmentRecovery,
-                                        )?;
-                                    }
-                                },
-                                None => {
-                                    retain_cold_operation(frame, cold, ColdOperation::EndOfInput)?;
+                let alignment_preamble = (!display_alignment_tail)
+                    .then(|| alignment_preamble(self.active_alignment.as_mut()))
+                    .flatten();
+                let innermost_group = stores.innermost_group_kind();
+                let job_is_all_over = crate::page_output::job_is_all_over(stores);
+                let mut diagnostics = Vec::new();
+                let scanned = {
+                    let mut host_facts = ExecutorHostFacts {
+                        modes: &self.modes,
+                        pdf_ignore_depth: self.pdf_ignore_depth,
+                        telemetry: &mut self.episode_telemetry,
+                    };
+                    let mut processor = open_processor_with_provider(
+                        &mut self.command,
+                        self.fuel.fuel_mut(),
+                        &mut self.capabilities,
+                        &mut host_facts,
+                        resource_provider.as_deref_mut(),
+                        &mut self.declined_resource_attempt,
+                        &mut self.operation_observations,
+                        diagnostic_effects,
+                        stores,
+                    );
+                    processor.set_output_routine_active(self.boxes.output_routine_active);
+                    let mut frame = ScannedCommand::default();
+                    let result = if display_alignment_tail {
+                        match processor
+                            .next_do_assignments_command()
+                            .map_err(command_error)
+                        {
+                            Ok(Some(command)) => match command.meaning() {
+                                meaning
+                                    if tex_command::exceeds_max_non_prefixed_command(
+                                        static_meaning(meaning),
+                                    ) || matches!(
+                                        meaning,
+                                        ResolvedMeaning::Static(Meaning::CharToken {
+                                            cat: Catcode::MathShift,
+                                            ..
+                                        })
+                                    ) =>
+                                {
+                                    frame.replace_current(command);
+                                    dispatch_main_control_command(
+                                        &mut processor,
+                                        &mut frame,
+                                        &mut cold,
+                                        mode,
+                                        &self.boxes,
+                                        innermost_group,
+                                        job_is_all_over,
+                                        false,
+                                        &mut self.shown_mode,
+                                        &mut diagnostics,
+                                        None,
+                                        false,
+                                    )
                                 }
-                            }
+                                _ => processor.back_input(command).map_err(command_error).and_then(
+                                    |()| {
+                                        retain_cold_operation(
+                                            &mut frame,
+                                            &mut cold,
+                                            ColdOperation::DisplayAlignmentRecovery,
+                                        )
+                                    },
+                                ),
+                            },
+                            Ok(None) => retain_cold_operation(
+                                &mut frame,
+                                &mut cold,
+                                ColdOperation::EndOfInput,
+                            ),
+                            Err(error) => Err(error),
                         }
-                        OperationDelivery::Replay => scan_replay_step(
+                    } else {
+                        scan_alignment_step(
                             &mut processor,
                             mode,
                             &self.boxes,
-                            alignment_preamble,
+                            alignment_preamble.expect("alignment delivery owns active alignment"),
                             innermost_group,
                             job_is_all_over,
-                            self.modes.current_list().display_eq_no().is_some(),
                             self.main_loop_active,
                             &mut self.shown_mode,
                             &mut diagnostics,
-                            frame,
-                            cold,
-                        )?,
-                        OperationDelivery::AppliedDirect(_) => {
-                            unreachable!("applied hot delivery returns before scanning")
-                        }
-                        OperationDelivery::ResidentCold => {
-                            unreachable!("pre-scanned cold delivery bypasses operation preparation")
-                        }
-                    }
-                    Ok(())
-                })();
+                            &mut frame,
+                            &mut cold,
+                        )
+                    };
+                    diagnostics.extend(
+                        processor
+                            .take_semantic_diagnostics()
+                            .into_iter()
+                            .map(PendingDiagnostic::Command),
+                    );
+                    result
+                };
+                self.capture_first_reported_command_error_context(stores);
+                self.capture_first_causal_context(stores, &diagnostics);
                 if let Err(error) = scanned {
-                    frame.cursor = Some(processor.delivery_cursor());
-                    return Err(TypedOperationError::Preparation(error));
+                    return Err(TypedOperationError::Scan(error));
                 }
-                if frame.command.is_none() {
-                    frame.clear_preflight();
+                report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
+                    .map_err(TypedOperationError::Scan)?;
+            }
+            FetchedStep::Command { command, cursor } => {
+                self.ensure_primitive_handles(stores);
+                let innermost_group = stores.innermost_group_kind();
+                let job_is_all_over = crate::page_output::job_is_all_over(stores);
+                let display_eq_no = self.modes.current_list().display_eq_no().is_some();
+                let mut diagnostics = Vec::new();
+                let scanned = {
+                    let mut host_facts = ExecutorHostFacts {
+                        modes: &self.modes,
+                        pdf_ignore_depth: self.pdf_ignore_depth,
+                        telemetry: &mut self.episode_telemetry,
+                    };
+                    let mut processor = open_processor_with_provider(
+                        &mut self.command,
+                        self.fuel.fuel_mut(),
+                        &mut self.capabilities,
+                        &mut host_facts,
+                        resource_provider.as_deref_mut(),
+                        &mut self.declined_resource_attempt,
+                        &mut self.operation_observations,
+                        diagnostic_effects,
+                        stores,
+                    );
+                    processor.set_output_routine_active(self.boxes.output_routine_active);
+                    if let Some(cursor) = cursor {
+                        processor.resume_delivery_cursor(cursor);
+                    }
+                    processor.resume_current_command(&command);
+                    let mut frame = ScannedCommand::new(command);
+                    let result = dispatch_main_control_command(
+                        &mut processor,
+                        &mut frame,
+                        &mut cold,
+                        mode,
+                        &self.boxes,
+                        innermost_group,
+                        job_is_all_over,
+                        display_eq_no,
+                        &mut self.shown_mode,
+                        &mut diagnostics,
+                        None,
+                        true,
+                    );
+                    diagnostics.extend(
+                        processor
+                            .take_semantic_diagnostics()
+                            .into_iter()
+                            .map(PendingDiagnostic::Command),
+                    );
+                    result
+                };
+                self.capture_first_reported_command_error_context(stores);
+                self.capture_first_causal_context(stores, &diagnostics);
+                if let Err(error) = scanned {
+                    return Err(TypedOperationError::Scan(error));
                 }
-                diagnostics.extend(
-                    processor
-                        .take_semantic_diagnostics()
-                        .into_iter()
-                        .map(PendingDiagnostic::Command),
-                );
-            };
+                report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
+                    .map_err(TypedOperationError::Scan)?;
+            }
         }
-        self.capture_first_reported_command_error_context(stores);
-        self.capture_first_causal_context(stores, &diagnostics);
-        if let Err(error) = report_pending_diagnostics(stores, diagnostic_effects, diagnostics) {
-            return Err(TypedOperationError::Preparation(error));
-        }
-        self.execute_scanned_cold_episode(
-            stores,
-            diagnostic_effects,
-            cold,
-            OperationOutputStart {
-                outer_paragraph_was_active,
-                source_role,
-                artifact_count: stores.world().committed_artifacts().len(),
-                effect_count: stores.world().effect_records().len(),
-                prepared_page_count: self.prepared_dvi_pages.len(),
-            },
-            resource_provider,
-        )
-    }
 
-    /// Executes a completed cold branch through its typed borrow-owned episode.
-    #[allow(clippy::too_many_arguments)]
-    fn execute_scanned_cold_episode(
-        &mut self,
-        stores: &mut Universe,
-        diagnostic_effects: &mut DiagnosticEffects,
-        cold: &mut ColdOperationSlot,
-        output_start: OperationOutputStart,
-        resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Result<ReplayStep, TypedOperationError> {
         let operation = cold
             .as_mut()
-            .expect("scanned cold episode owns its operation leaf");
-        let episode = self.prepare_cold_execution_episode(
-            stores,
-            operation,
-            output_start,
-            resource_provider,
-        )?;
-        let result = self
-            .execute_cold_episode(stores, episode, diagnostic_effects, resource_provider)
-            .map_err(TypedOperationError::Application);
-        if result.is_ok() {
-            *cold = None;
-        }
-        result
-    }
-
-    fn prepare_cold_execution_episode<'operation>(
-        &mut self,
-        stores: &mut Universe,
-        operation: &'operation mut ColdOperation,
-        output_start: OperationOutputStart,
-        resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Result<ColdExecutionEpisode<'operation>, TypedOperationError> {
+            .expect("scanned step owns its operation leaf");
         let font_resource = match &*operation {
             ColdOperation::FontDefinition { request, .. } => Some(
                 self.resolve_font_resource(request, stores, resource_provider)
-                    .map_err(TypedOperationError::Preparation)?,
+                    .map_err(TypedOperationError::Resource)?,
             ),
             _ => None,
         };
         if let ColdOperation::InputStream { request, resource } = operation {
             *resource = self
                 .resolve_input_stream_resource(request, stores, resource_provider)
-                .map_err(TypedOperationError::Preparation)?;
+                .map_err(TypedOperationError::Resource)?;
         }
         if let ColdOperation::PdfXImage { request, resource } = operation {
             *resource = self
                 .resolve_pdf_image_resource(request, stores, resource_provider)
-                .map_err(TypedOperationError::Preparation)?;
+                .map_err(TypedOperationError::Resource)?;
         }
-        let completed_preamble = match &*operation {
+        let alignment_preamble = match &*operation {
             ColdOperation::AlignmentPreambleStart { alignment } => {
                 let alignment = *alignment;
-                let preamble = match self.command.take_completed_alignment_preamble(alignment) {
-                    Ok(preamble) => preamble,
-                    Err(_) => {
-                        return Err(TypedOperationError::Preparation(ExecError::MissingToken {
+                let preamble = self
+                    .command
+                    .take_completed_alignment_preamble(alignment)
+                    .map_err(|_| {
+                        TypedOperationError::Resource(ExecError::MissingToken {
                             context: "completed alignment preamble",
-                        }));
-                    }
-                };
-                Some((alignment, preamble))
-            }
-            _ => None,
-        };
-        let alignment_preamble = completed_preamble
-            .map(|(alignment, preamble)| -> Result<_, TypedOperationError> {
+                        })
+                    })?;
                 let mut columns = Vec::with_capacity(preamble.columns.len());
                 for templates in preamble.columns {
                     let u_template = templates
@@ -5168,7 +5106,7 @@ impl MainControl {
                         .map(|words| stores.allocate_token_list(words))
                         .transpose()
                         .map_err(|_| {
-                            TypedOperationError::Preparation(ExecError::MissingToken {
+                            TypedOperationError::Resource(ExecError::MissingToken {
                                 context: "alignment u-template allocation",
                             })
                         })?;
@@ -5176,7 +5114,7 @@ impl MainControl {
                         stores
                             .allocate_token_list(&templates.v_template)
                             .map_err(|_| {
-                                TypedOperationError::Preparation(ExecError::MissingToken {
+                                TypedOperationError::Resource(ExecError::MissingToken {
                                     context: "alignment v-template allocation",
                                 })
                             })?;
@@ -5185,120 +5123,43 @@ impl MainControl {
                         v_template,
                     });
                 }
-                Ok(PreparedAlignmentPreamble {
+                Some(PreparedAlignmentPreamble {
                     alignment,
                     columns,
                     tabskips: preamble.tabskips,
                     default_tabskip: preamble.default_tabskip,
                     repeat_start: preamble.repeat_start,
                 })
-            })
-            .transpose()?;
-        Ok(ColdExecutionEpisode {
-            operation,
-            alignment_preamble,
-            font_resource,
-            output_start,
-        })
-    }
-
-    fn apply_direct_cold_operation(
-        &mut self,
-        context: &mut Universe,
-        diagnostic_effects: &mut DiagnosticEffects,
-        operation: &mut ColdOperation,
-    ) -> HotApplyAdmission {
-        let scalar_assignment = operation.is_admitted_scalar_assignment();
-        let settles = operation.settles_in_admission();
-        debug_assert!(
-            operation.executes_directly()
-                || (scalar_assignment && self.operation_observations.is_none())
-        );
-        let effect_count = context.effect_record_count();
-        let artifact_count = context.artifact_commit_count();
-        let parking = self.suspend_main_control_parking(operation);
-        let mut no_provider = None;
-        let result = self.apply_cold_operation(
-            operation,
-            context,
-            diagnostic_effects,
-            &mut no_provider,
-            None,
-        );
-        if result.is_ok() {
-            self.publish_named_token_list_pushes(context, diagnostic_effects);
-        }
-        self.record_save_stack_usage(context);
-        let main_loop_active = parking.post_apply(self.modes.current_mode(), context);
-        let mut result = result;
-        let settled_in_admission = settles
-            && result.is_ok()
-            && context.effect_record_count() == effect_count
-            && context.artifact_commit_count() == artifact_count;
-        if settled_in_admission && scalar_assignment {
-            let mut host_facts = ExecutorHostFacts {
-                modes: &self.modes,
-                pdf_ignore_depth: self.pdf_ignore_depth,
-                telemetry: &mut self.episode_telemetry,
-            };
-            if let Err(error) = schedule_afterassignment(
-                &mut self.command,
-                self.fuel.fuel_mut(),
-                &mut self.capabilities,
-                &mut host_facts,
-                &mut self.operation_observations,
-                diagnostic_effects,
-                context,
-            ) {
-                result = Err(error);
             }
-        }
-        HotApplyAdmission {
-            result,
-            main_loop_active,
-            settled_in_admission,
-            fires_afterassignment: scalar_assignment,
-            pending_page_output: PendingPageOutputFacts::capture(context),
-        }
-    }
-
-    fn finish_hot_operation_admission(
-        &mut self,
-        stores: &mut Universe,
-        diagnostic_effects: &mut DiagnosticEffects,
-        admission: HotApplyAdmission,
-        output_start: OperationOutputStart,
-    ) -> Result<ReplayStep, ExecError> {
-        self.finish_applied_step(
-            admission.result,
-            output_start,
-            StepSettlement {
-                main_loop_active: admission.main_loop_active,
-                pending_page_output: admission.pending_page_output,
-                fires_afterassignment: admission.fires_afterassignment,
-                settled_in_admission: admission.settled_in_admission,
-                emit_termination_effect: false,
-                extra_observations: Vec::new(),
-            },
-            stores,
-            diagnostic_effects,
-        )
+            _ => None,
+        };
+        let step = self
+            .execute_cold_episode(
+                stores,
+                operation,
+                alignment_preamble,
+                font_resource,
+                output_start,
+                diagnostic_effects,
+                resource_provider,
+            )
+            .map_err(TypedOperationError::Application)?;
+        self.apply_error_stop_transition(stores, diagnostic_effects)
+            .map_err(TypedOperationError::Application)?;
+        Ok(step)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn execute_cold_episode(
         &mut self,
         stores: &mut Universe,
-        episode: ColdExecutionEpisode<'_>,
+        operation: &mut ColdOperation,
+        alignment_preamble: Option<PreparedAlignmentPreamble>,
+        font_resource: Option<tex_command::FontResource>,
+        output_start: OperationOutputStart,
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
-        let ColdExecutionEpisode {
-            operation,
-            alignment_preamble,
-            font_resource,
-            output_start,
-        } = episode;
         let parking = self.suspend_main_control_parking(operation);
         if let Some(preamble) = alignment_preamble {
             if preamble.columns.is_empty() {
@@ -5528,7 +5389,6 @@ impl MainControl {
                 main_loop_active: post_apply_facts.main_loop_active,
                 pending_page_output: post_apply_facts.page_output,
                 fires_afterassignment,
-                settled_in_admission: false,
                 emit_termination_effect: end.is_some(),
                 extra_observations,
             },
@@ -6329,17 +6189,6 @@ impl MainControlParking {
 struct PendingPageOutputFacts {
     fire_up: Option<PageFireUp>,
     resume_after_output: bool,
-}
-
-/// Semantic result retained while the one command-context episode is still
-/// admitted. The enclosing driver spends the copy-small page facts only after
-/// releasing that borrow for host-side page and effect publication.
-struct HotApplyAdmission {
-    result: Result<ReplayStep, ExecError>,
-    main_loop_active: Option<bool>,
-    settled_in_admission: bool,
-    fires_afterassignment: bool,
-    pending_page_output: PendingPageOutputFacts,
 }
 
 impl PendingPageOutputFacts {

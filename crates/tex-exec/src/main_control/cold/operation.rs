@@ -789,44 +789,6 @@ pub(in crate::main_control) enum MathShiftPairing {
     ProbeDisplayEnd,
 }
 
-impl ColdOperation {
-    /// Whether this rootless command can be applied before releasing the
-    /// command context which delivered it. These are the ordinary main-loop
-    /// leaves: they neither retain scanner state nor cross a host boundary.
-    pub(in crate::main_control) fn executes_directly(&self) -> bool {
-        matches!(
-            self,
-            Self::Continue
-                | Self::Relax
-                | Self::ParagraphStart
-                | Self::Character { .. }
-                | Self::EnterGroup(_)
-                | Self::LeaveGroup { .. }
-        )
-    }
-
-    pub(in crate::main_control) fn settles_in_admission(&self) -> bool {
-        matches!(
-            self,
-            Self::Continue | Self::Relax | Self::EnterGroup(_) | Self::LeaveGroup { .. }
-        ) || self.is_admitted_scalar_assignment()
-    }
-
-    pub(in crate::main_control) fn is_admitted_scalar_assignment(&self) -> bool {
-        matches!(
-            self,
-            Self::MacroDefinition { .. }
-                | Self::Let { .. }
-                | Self::Count { .. }
-                | Self::Dimen { .. }
-                | Self::IntParam { .. }
-                | Self::DimenParam { .. }
-                | Self::GlueParam { .. }
-                | Self::CodeTable { .. }
-                | Self::Arithmetic { .. }
-        )
-    }
-}
 
 /// A completed assignable quantity selector.  It is intentionally a semantic
 /// selector, never a delivered command or a raw input handle.

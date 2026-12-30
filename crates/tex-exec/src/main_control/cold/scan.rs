@@ -22,7 +22,7 @@ fn material_origin(
 #[inline(always)]
 pub(in crate::main_control) fn scan(
     processor: &mut CommandProcessor<'_>,
-    command: &mut CommandEpisode,
+    command: &mut ScannedCommand,
     cold: &mut ColdOperationSlot,
     global: bool,
     flags: MeaningFlags,

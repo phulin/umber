@@ -292,20 +292,20 @@ fn macro_stack_conservation_reads_only_admitted_cursor_bounds() {
 
 #[test]
 #[allow(clippy::disallowed_methods)] // host-side architecture test
-fn command_episode_stays_inline_and_allocation_free() {
+fn fetched_step_stays_inline_and_allocation_free() {
     let repository = test_support::repository_root();
-    let main_control =
-        fs::read_to_string(repository.join("crates/tex-exec/src/main_control/command_episode.rs"))
-            .expect("read main-control continuation architecture");
-    let command_episode = main_control
-        .split("struct CommandEpisode")
+    let delivery =
+        fs::read_to_string(repository.join("crates/tex-exec/src/main_control/delivery.rs"))
+            .expect("read main-control delivery architecture");
+    let fetched_step = delivery
+        .split("enum FetchedStep")
         .nth(1)
-        .and_then(|tail| tail.split("impl CommandEpisode").next())
-        .expect("locate singular resident command episode");
-    assert!(command_episode.contains("command: Option<tex_command::CurrentCommand>"));
-    assert!(!command_episode.contains("OperationPayload"));
+        .and_then(|tail| tail.split('}').next())
+        .expect("locate inline fetched step");
+    assert!(fetched_step.contains("command: tex_command::CurrentCommand"));
+    assert!(!fetched_step.contains("OperationPayload"));
     for forbidden in ["Box<", "Vec<", "Arc<", "VecDeque", "HashMap"] {
-        assert!(!command_episode.contains(forbidden));
+        assert!(!fetched_step.contains(forbidden));
     }
 }
 

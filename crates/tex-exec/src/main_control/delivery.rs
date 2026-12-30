@@ -94,29 +94,37 @@ pub(super) fn command_uses_pdf_output(meaning: ResolvedMeaning) -> bool {
     )
 }
 
-/// Selects the uncommon static barrier directly from the resident command.
-pub(super) fn operation_barrier(
-    delivery: &OperationDelivery,
-    frame: &CommandEpisode,
-) -> Option<CommandBarrier> {
-    match delivery {
-        OperationDelivery::Command => frame
-            .current_option()
-            .and_then(|command| canonical_command_barrier(command.meaning())),
-        _ => None,
-    }
+#[derive(Clone, Debug)]
+pub(super) enum LeaderGlueResult {
+    Payload {
+        kind: GlueKind,
+        payload: LeaderPayload,
+    },
+    Register {
+        kind: GlueKind,
+        index: u16,
+        copy: bool,
+    },
+}
+
+/// The fetched front of one main-control step, owned outside any open
+/// [`CommandProcessor`] borrow.
+pub(super) enum FetchedStep {
+    EndOfInput,
+    ReplayCompleted(tex_command::CommandReplayEpisode),
+    NoBoundaryRight(Option<tex_command::SourceRole>),
+    AlignmentOrDisplayTail,
+    Command {
+        command: tex_command::CurrentCommand,
+        cursor: Option<tex_command::CommandDeliveryCursor>,
+    },
 }
 
 /// Whether operand scanning must wait for a resource/transaction boundary.
-///
-/// These are the complete live facts consulted by the decision.  Passing
-/// them through the already-admitted command episode lets ordinary delivery
-/// continue directly into its scanner without opening a second context merely
-/// to ask the same mode, group, and `\pdfoutput` questions again.
 pub(super) fn command_requires_transaction_from_facts(
     mode: Mode,
     boxes: &ReplayBoxes,
-    frame: &CommandEpisode,
+    command: &tex_command::CurrentCommand,
     pdf_output: Option<i32>,
     innermost_group: Option<GroupKind>,
 ) -> bool {
@@ -127,47 +135,41 @@ pub(super) fn command_requires_transaction_from_facts(
         return true;
     }
     if matches!(mode, Mode::Vertical | Mode::InternalVertical)
-        && frame.current_option().is_some_and(|command| {
-            matches!(
-                command.meaning(),
-                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                    UnexpandablePrimitive::PdfStartLink
-                ))
-            )
-        })
+        && matches!(
+            command.meaning(),
+            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                UnexpandablePrimitive::PdfStartLink
+            ))
+        )
     {
         return true;
     }
     // A brace packaging an active box can enter page or shipout work. Braces
     // inside the box remain ordinary because their save-stack group differs.
-    if frame.current_option().is_some_and(|command| {
-        matches!(
-            command.meaning(),
-            ResolvedMeaning::Static(Meaning::CharToken {
-                cat: Catcode::EndGroup,
-                ..
-            })
-        )
-    }) && boxes
+    if matches!(
+        command.meaning(),
+        ResolvedMeaning::Static(Meaning::CharToken {
+            cat: Catcode::EndGroup,
+            ..
+        })
+    ) && boxes
         .active_boxes
         .last()
         .is_some_and(|active| innermost_group == Some(active.group_kind))
     {
         return true;
     }
-    frame.current_option().is_some_and(|command| {
-        matches!(
-            command.meaning(),
-            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                UnexpandablePrimitive::Global
-                    | UnexpandablePrimitive::Long
-                    | UnexpandablePrimitive::Outer
-                    | UnexpandablePrimitive::Protected
-                    | UnexpandablePrimitive::IgnoreSpaces
-                    | UnexpandablePrimitive::NoBoundary
-            ))
-        )
-    })
+    matches!(
+        command.meaning(),
+        ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+            UnexpandablePrimitive::Global
+                | UnexpandablePrimitive::Long
+                | UnexpandablePrimitive::Outer
+                | UnexpandablePrimitive::Protected
+                | UnexpandablePrimitive::IgnoreSpaces
+                | UnexpandablePrimitive::NoBoundary
+        ))
+    )
 }
 
 /// Whether a command fetched by `main_loop_lookahead` stays inside TeX82
@@ -191,269 +193,112 @@ pub(super) fn command_continues_main_loop(
 }
 
 impl MainControl {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn preflight_replay_delivery(
+    pub(super) fn fetch_next_step(
         &mut self,
         stores: &mut Universe,
-        operation_mark: &mut Option<DirectOperationMark>,
-        operations: &mut usize,
-        max_operations: usize,
         diagnostic_effects: &mut DiagnosticEffects,
-        frame: &mut CommandEpisode,
-        cold: &mut ColdOperationSlot,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Result<OperationDelivery, ExecError> {
-        frame.assert_empty();
+    ) -> Result<FetchedStep, ExecError> {
         self.ensure_primitive_handles(stores);
-        let mut diagnostics = Vec::new();
-        let mut hot_admission;
-        let mut direct_cold_operation;
-        let mut delivery: Option<OperationDelivery> = None;
-        let mut delivery_status;
-        let mut trace_reported;
-        let mut scan_error = None;
-        let raw_main_loop_delivery = self.main_loop_active;
-        let outer_paragraph_was_active =
-            self.modes.current_mode() == Mode::Horizontal && self.modes.depth() == 2;
-        {
-            let admitted_context = &mut *stores;
-            let context = admitted_context;
-            'admitted: loop {
-                hot_admission = None;
-                direct_cold_operation = false;
-                let mode = self.modes.current_mode();
-                if self.active_alignment.is_some()
-                    || (mode == Mode::DisplayMath
-                        && self.modes.current_list().has_display_alignment())
-                {
-                    return Ok(OperationDelivery::Replay);
-                }
-
-                if self.enter_main_control(context) {
-                    publish_named_token_list_pushes(
-                        &mut self.command,
-                        context,
-                        diagnostic_effects,
-                        &mut self.operation_observations,
-                    );
-                }
-                let innermost_group = context.innermost_group_kind();
-                let job_is_all_over = crate::page_output::job_is_all_over(context);
-                let display_eq_no = self.modes.current_list().display_eq_no().is_some();
-                // Unobserved scalar assignments settle in this admission;
-                // observed ones need the typed episode's mutation receipts.
-                let observing = self.operation_observations.is_some();
-                {
-                    let mut host_facts = ExecutorHostFacts {
-                        modes: &self.modes,
-                        pdf_ignore_depth: self.pdf_ignore_depth,
-                        telemetry: &mut self.episode_telemetry,
-                    };
-                    let mut processor = open_processor_with_provider(
-                        &mut self.command,
-                        self.fuel.fuel_mut(),
-                        &mut self.capabilities,
-                        &mut host_facts,
-                        resource_provider.as_deref_mut(),
-                        &mut self.declined_resource_attempt,
-                        &mut self.operation_observations,
-                        diagnostic_effects,
-                        context,
-                    );
-                    processor.set_output_routine_active(self.boxes.output_routine_active);
-                    prepare_command_trace(&mut processor, mode, self.shown_mode);
-                    let raw_delivery = if raw_main_loop_delivery {
-                        processor.main_loop_lookahead_into(&mut frame.command)
-                    } else {
-                        processor.preflight_command_into(&mut frame.command)
-                    };
-                    let status = match raw_delivery {
-                        Ok(status) => status,
-                        Err(error) => {
-                            drop(processor);
-                            return Err(command_error(error));
-                        }
-                    };
-                    diagnostics.extend(
-                        processor
-                            .take_semantic_diagnostics()
-                            .into_iter()
-                            .map(PendingDiagnostic::Command),
-                    );
-                    if processor.command_trace_printed() {
-                        self.shown_mode = Some(mode);
-                    }
-                    let mut reported = false;
-                    if diagnostics.is_empty() && status == tex_command::DeliveryStatus::Command {
-                        if !command_continues_main_loop(self.main_loop_active, frame.current()) {
-                            prepare_command_trace(&mut processor, mode, self.shown_mode);
-                            report_main_control_command_trace(
-                                &mut processor,
-                                mode,
-                                frame.current(),
-                                &self.boxes,
-                                &mut self.shown_mode,
-                            );
-                            reported = true;
-                        }
-                        let barrier = canonical_command_barrier(frame.current().meaning());
-                        let pdf_output = command_uses_pdf_output(frame.current().meaning())
-                            .then(|| processor.int_param(IntParam::PDF_OUTPUT));
-                        let needs_barrier = barrier.is_some()
-                            || command_requires_transaction_from_facts(
-                                mode,
-                                &self.boxes,
-                                frame,
-                                pdf_output,
-                                innermost_group,
-                            );
-                        if !needs_barrier {
-                            let scanned = dispatch_main_control_command(
-                                &mut processor,
-                                frame,
-                                cold,
-                                mode,
-                                &self.boxes,
-                                innermost_group,
-                                job_is_all_over,
-                                display_eq_no,
-                                &mut self.shown_mode,
-                                &mut diagnostics,
-                                None,
-                                true,
-                            );
-                            diagnostics.extend(
-                                processor
-                                    .take_semantic_diagnostics()
-                                    .into_iter()
-                                    .map(PendingDiagnostic::Command),
-                            );
-                            match scanned {
-                                Ok(()) => {
-                                    frame.retain_source_role();
-                                    frame.clear_preflight();
-                                    let operation = cold
-                                        .as_ref()
-                                        .expect("dispatch_main_control_command fills cold slot");
-                                    if operation.executes_directly()
-                                        || (!observing && operation.is_admitted_scalar_assignment())
-                                    {
-                                        direct_cold_operation = true;
-                                    } else {
-                                        delivery = Some(OperationDelivery::ResidentCold);
-                                    }
-                                }
-                                Err(error) => {
-                                    frame.discard_resident_command();
-                                    scan_error = Some(error);
-                                }
-                            }
-                        }
-                    }
-                    if status == tex_command::DeliveryStatus::Command
-                        && frame.current_option().is_some()
-                        && delivery.is_none()
-                    {
-                        frame.cursor = Some(processor.delivery_cursor());
-                    }
-                    delivery_status = Some(status);
-                    trace_reported = reported;
-                };
-                if !diagnostics.is_empty() && direct_cold_operation {
-                    delivery = Some(OperationDelivery::ResidentCold);
-                }
-                if diagnostics.is_empty() && direct_cold_operation {
-                    let output_start = OperationOutputStart {
-                        outer_paragraph_was_active,
-                        source_role: frame.operation_source_role(),
-                        artifact_count: context.artifact_commit_count(),
-                        effect_count: context.effect_record_count(),
-                        prepared_page_count: self.prepared_dvi_pages.len(),
-                    };
-                    let admission = self.apply_direct_cold_operation(
-                        context,
-                        diagnostic_effects,
-                        cold.as_mut().expect("direct cold operation occupies slot"),
-                    );
-                    *cold = None;
-                    hot_admission = Some((admission, output_start));
-                }
-                let can_continue =
-                    hot_admission
-                        .as_ref()
-                        .is_some_and(|(admission, output_start)| {
-                            admission.result.is_ok()
-                                && admission.settled_in_admission
-                                && !admission.pending_page_output.is_pending()
-                                && diagnostic_effects.is_empty()
-                                && !diagnostic_effects.has_first_recoverable()
-                                && !self.paragraph_checkpoint_cut
-                                && context.artifact_commit_count() == output_start.artifact_count
-                                && context.effect_record_count() == output_start.effect_count
-                                && *operations + 1 < max_operations
-                        });
-                if !can_continue {
-                    break 'admitted;
-                }
-
-                if let Some(main_loop_active) = hot_admission
-                    .as_ref()
-                    .and_then(|(admission, _)| admission.main_loop_active)
-                {
-                    self.main_loop_active = main_loop_active;
-                }
-                self.page_output_observations.clear();
-                frame.clear_operation_origin();
-                frame.assert_empty();
-                *operations += 1;
-                self.roll_admitted_direct_operation(
-                    context,
-                    operation_mark
-                        .as_mut()
-                        .expect("admitted run owns its current operation mark"),
-                );
-                delivery = None;
-                continue 'admitted;
-            }
-        }
         let mode = self.modes.current_mode();
+        if self.active_alignment.is_some()
+            || (mode == Mode::DisplayMath && self.modes.current_list().has_display_alignment())
+        {
+            return Ok(FetchedStep::AlignmentOrDisplayTail);
+        }
+        if self.enter_main_control(stores) {
+            publish_named_token_list_pushes(
+                &mut self.command,
+                stores,
+                diagnostic_effects,
+                &mut self.operation_observations,
+            );
+        }
+        let mut diagnostics = Vec::new();
+        let mut command = None;
+        let mut cursor = None;
+        let mut trace_reported = false;
+        let delivery_status = {
+            let mut host_facts = ExecutorHostFacts {
+                modes: &self.modes,
+                pdf_ignore_depth: self.pdf_ignore_depth,
+                telemetry: &mut self.episode_telemetry,
+            };
+            let mut processor = open_processor_with_provider(
+                &mut self.command,
+                self.fuel.fuel_mut(),
+                &mut self.capabilities,
+                &mut host_facts,
+                resource_provider.as_deref_mut(),
+                &mut self.declined_resource_attempt,
+                &mut self.operation_observations,
+                diagnostic_effects,
+                stores,
+            );
+            processor.set_output_routine_active(self.boxes.output_routine_active);
+            prepare_command_trace(&mut processor, mode, self.shown_mode);
+            let raw_delivery = if self.main_loop_active {
+                processor.main_loop_lookahead_into(&mut command)
+            } else {
+                processor.preflight_command_into(&mut command)
+            };
+            let status = match raw_delivery {
+                Ok(status) => status,
+                Err(error) => {
+                    drop(processor);
+                    return Err(command_error(error));
+                }
+            };
+            diagnostics.extend(
+                processor
+                    .take_semantic_diagnostics()
+                    .into_iter()
+                    .map(PendingDiagnostic::Command),
+            );
+            if processor.command_trace_printed() {
+                self.shown_mode = Some(mode);
+            }
+            if diagnostics.is_empty() && status == tex_command::DeliveryStatus::Command {
+                let current = command
+                    .as_ref()
+                    .expect("command status initializes command slot");
+                if !command_continues_main_loop(self.main_loop_active, current) {
+                    prepare_command_trace(&mut processor, mode, self.shown_mode);
+                    report_main_control_command_trace(
+                        &mut processor,
+                        mode,
+                        current,
+                        &self.boxes,
+                        &mut self.shown_mode,
+                    );
+                    trace_reported = true;
+                }
+            }
+            if status == tex_command::DeliveryStatus::Command {
+                cursor = Some(processor.delivery_cursor());
+            }
+            status
+        };
+
         self.capture_first_reported_command_error_context(stores);
         self.capture_first_causal_context(stores, &diagnostics);
-        if let Some((admission, output_start)) = hot_admission {
-            let apply_error = self
-                .finish_hot_operation_admission(stores, diagnostic_effects, admission, output_start)
-                .err();
-            frame.clear_preflight();
-            frame.clear_operation_origin();
-            return Ok(OperationDelivery::AppliedDirect(apply_error));
-        }
         report_pending_diagnostics(stores, diagnostic_effects, diagnostics)?;
-        if let Some(error) = scan_error {
-            return Err(error);
-        }
-        if let Some(delivery) = delivery {
-            return Ok(delivery);
-        }
-
-        let delivery_status = delivery_status.expect("raw preflight fills one delivery status");
 
         match delivery_status {
             tex_command::DeliveryStatus::End => {
-                debug_assert!(frame.command.is_none());
-                write_cold_scan!(cold, ColdOperation::EndOfInput);
-                return Ok(OperationDelivery::ResidentCold);
+                debug_assert!(command.is_none());
+                return Ok(FetchedStep::EndOfInput);
             }
             tex_command::DeliveryStatus::ReplayCompleted(episode) => {
-                debug_assert!(frame.command.is_none());
-                write_cold_scan!(cold, ColdOperation::ReplayCompleted(episode));
-                return Ok(OperationDelivery::ResidentCold);
+                debug_assert!(command.is_none());
+                return Ok(FetchedStep::ReplayCompleted(episode));
             }
             tex_command::DeliveryStatus::Command => {}
             _ => unreachable!("raw preflight delivery has no alignment event"),
         }
 
-        if !command_continues_main_loop(self.main_loop_active, frame.current()) && !trace_reported {
-            let context = &mut *stores;
+        let command = command.expect("command status initializes command slot");
+        if !command_continues_main_loop(self.main_loop_active, &command) && !trace_reported {
             let mut host_facts = ExecutorHostFacts {
                 modes: &self.modes,
                 pdf_ignore_depth: self.pdf_ignore_depth,
@@ -466,13 +311,13 @@ impl MainControl {
                 &mut host_facts,
                 &mut self.operation_observations,
                 diagnostic_effects,
-                context,
+                stores,
             );
             prepare_command_trace(&mut processor, mode, self.shown_mode);
             report_main_control_command_trace(
                 &mut processor,
                 mode,
-                frame.current(),
+                &command,
                 &self.boxes,
                 &mut self.shown_mode,
             );
@@ -481,28 +326,17 @@ impl MainControl {
         if self.main_loop_active
             && matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal)
             && matches!(
-                frame.current().meaning(),
+                command.meaning(),
                 ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
                     UnexpandablePrimitive::NoBoundary
                 ))
             )
             && self.operation_observations.is_none()
         {
-            write_cold_scan!(
-                cold,
-                ColdOperation::NoBoundary {
-                    suppress_right: true,
-                },
-            );
-            frame.retain_source_role();
-            frame.discard_resident_command();
-            return Ok(OperationDelivery::ResidentCold);
+            return Ok(FetchedStep::NoBoundaryRight(command.active_source_role()));
         }
-        assert!(
-            frame.cursor.is_some(),
-            "a live command crossing preflight retains its delivery cursor"
-        );
-        Ok(OperationDelivery::Command)
+
+        Ok(FetchedStep::Command { command, cursor })
     }
 }
 
@@ -555,130 +389,103 @@ impl ForgottenGroupOpener {
     }
 }
 
-/// Selects the one command-owned scanner that may consume input before
-/// ordinary main control. Alignment preamble setup validates and backs up its
-/// opening brace twice through successive command-owned backup levels; only
-/// the second replay reaches TeX82's live preamble scanner.
+/// Selects the one alignment scanner that consumes input before ordinary
+/// main control. Alignment preamble setup validates and backs up its opening
+/// brace twice through successive command-owned backup levels; only the second
+/// replay reaches TeX82's live preamble scanner.
 #[allow(clippy::too_many_arguments)] // owns the replay-only command/input seam
-pub(super) fn scan_replay_step(
+pub(super) fn scan_alignment_step(
     processor: &mut CommandProcessor<'_>,
     mode: Mode,
     boxes: &ReplayBoxes,
-    alignment_preamble: Option<(AlignmentIdentity, AlignmentPreamblePhase)>,
+    alignment_preamble: (AlignmentIdentity, AlignmentPreamblePhase),
     innermost_group: Option<GroupKind>,
     job_is_all_over: bool,
-    display_eq_no: bool,
     main_loop_active: bool,
     shown_mode: &mut Option<Mode>,
     diagnostics: &mut Vec<PendingDiagnostic>,
-    frame: &mut CommandEpisode,
+    frame: &mut ScannedCommand,
     cold: &mut ColdOperationSlot,
 ) -> Result<(), ExecError> {
-    if let Some((alignment, phase)) = alignment_preamble {
-        return match phase {
-            AlignmentPreamblePhase::Opening => {
-                // TeX82 §§299/367: `scan_spec` expands its optional
-                // dimension while `init_align` is already in the alignment's
-                // newly pushed mode.  An expandable command such as `\the`
-                // therefore crosses `show_cur_cmd_chr` here, before ordinary
-                // main control gets another command.  Carry the same pending
-                // mode prefix and `shown_mode` update that `scan_step` owns
-                // around its `get_x_token` boundary.
-                prepare_command_trace(processor, mode, *shown_mode);
-                let packing = processor
-                    .scan_alignment_preamble_opening()
-                    .map_err(command_error)?;
-                if processor.command_trace_printed() {
-                    *shown_mode = Some(mode);
-                }
-                retain_cold_operation(
-                    frame,
-                    cold,
-                    ColdOperation::AlignmentPreambleOpening { alignment, packing },
-                )
+    let (alignment, phase) = alignment_preamble;
+    match phase {
+        AlignmentPreamblePhase::Opening => {
+            prepare_command_trace(processor, mode, *shown_mode);
+            let packing = processor
+                .scan_alignment_preamble_opening()
+                .map_err(command_error)?;
+            if processor.command_trace_printed() {
+                *shown_mode = Some(mode);
             }
-            AlignmentPreamblePhase::Start { owner } => {
-                // TeX82 §§299, 367, 759, and 774: `init_align` has already
-                // pushed the alignment mode when §759 expands the token after
-                // `\span`. This scanner episode is the first processor that
-                // can print a command after that push, so it owns the pending
-                // mode prefix just like the packing-spec episode above.
-                prepare_command_trace(processor, mode, *shown_mode);
-                processor
-                    .begin_alignment_preamble_scan(owner)
-                    .map_err(command_error)?;
-                if processor.command_trace_printed() {
-                    *shown_mode = Some(mode);
-                }
-                retain_cold_operation(
-                    frame,
-                    cold,
-                    ColdOperation::AlignmentPreambleStart { alignment },
-                )
-            }
-            AlignmentPreamblePhase::CellOpening => {
-                let opening = processor
-                    .scan_alignment_cell_opening()
-                    .map_err(command_error)?;
-                retain_cold_operation(
-                    frame,
-                    cold,
-                    ColdOperation::AlignmentCellOpening { alignment, opening },
-                )
-            }
-            AlignmentPreamblePhase::NextCellOpening => {
-                let opening = processor
-                    .scan_alignment_next_cell_opening()
-                    .map_err(command_error)?;
-                retain_cold_operation(
-                    frame,
-                    cold,
-                    ColdOperation::AlignmentCellOpening { alignment, opening },
-                )
-            }
-            AlignmentPreamblePhase::AlignPeek { after_noalign } => {
-                scan_alignment_peek(cold, processor, alignment, after_noalign)
-            }
-            AlignmentPreamblePhase::NoAlignBody => scan_noalign_body(
-                processor,
-                alignment,
-                boxes,
-                innermost_group,
-                mode,
-                job_is_all_over,
-                shown_mode,
-                diagnostics,
+            retain_cold_operation(
                 frame,
                 cold,
-            ),
-            AlignmentPreamblePhase::CellDelivery => scan_alignment_delivery_step(
-                processor,
-                alignment,
-                boxes,
-                innermost_group,
-                mode,
-                job_is_all_over,
-                main_loop_active,
-                shown_mode,
-                diagnostics,
+                ColdOperation::AlignmentPreambleOpening { alignment, packing },
+            )
+        }
+        AlignmentPreamblePhase::Start { owner } => {
+            prepare_command_trace(processor, mode, *shown_mode);
+            processor
+                .begin_alignment_preamble_scan(owner)
+                .map_err(command_error)?;
+            if processor.command_trace_printed() {
+                *shown_mode = Some(mode);
+            }
+            retain_cold_operation(
                 frame,
                 cold,
-            ),
-        };
+                ColdOperation::AlignmentPreambleStart { alignment },
+            )
+        }
+        AlignmentPreamblePhase::CellOpening => {
+            let opening = processor
+                .scan_alignment_cell_opening()
+                .map_err(command_error)?;
+            retain_cold_operation(
+                frame,
+                cold,
+                ColdOperation::AlignmentCellOpening { alignment, opening },
+            )
+        }
+        AlignmentPreamblePhase::NextCellOpening => {
+            let opening = processor
+                .scan_alignment_next_cell_opening()
+                .map_err(command_error)?;
+            retain_cold_operation(
+                frame,
+                cold,
+                ColdOperation::AlignmentCellOpening { alignment, opening },
+            )
+        }
+        AlignmentPreamblePhase::AlignPeek { after_noalign } => {
+            scan_alignment_peek(cold, processor, alignment, after_noalign)
+        }
+        AlignmentPreamblePhase::NoAlignBody => scan_noalign_body(
+            processor,
+            alignment,
+            boxes,
+            innermost_group,
+            mode,
+            job_is_all_over,
+            shown_mode,
+            diagnostics,
+            frame,
+            cold,
+        ),
+        AlignmentPreamblePhase::CellDelivery => scan_alignment_delivery_step(
+            processor,
+            alignment,
+            boxes,
+            innermost_group,
+            mode,
+            job_is_all_over,
+            main_loop_active,
+            shown_mode,
+            diagnostics,
+            frame,
+            cold,
+        ),
     }
-    scan_step(
-        processor,
-        mode,
-        boxes,
-        innermost_group,
-        job_is_all_over,
-        display_eq_no,
-        main_loop_active,
-        shown_mode,
-        diagnostics,
-        frame,
-        cold,
-    )
 }
 
 #[derive(Clone, Copy)]
@@ -808,7 +615,7 @@ pub(super) fn scan_noalign_body(
     job_is_all_over: bool,
     shown_mode: &mut Option<Mode>,
     diagnostics: &mut Vec<PendingDiagnostic>,
-    frame: &mut CommandEpisode,
+    frame: &mut ScannedCommand,
     cold: &mut ColdOperationSlot,
 ) -> Result<(), ExecError> {
     prepare_command_trace(processor, mode, *shown_mode);
@@ -841,7 +648,7 @@ pub(super) fn scan_noalign_body(
         // (TeX82 §785's `no_align_group`), so it dispatches through the same
         // §1030 `reswitch:`/§1211 prefix path as any other step.
         _ => {
-            frame.admit_settled(command, None);
+            frame.replace_current(command);
             dispatch_main_control_command(
                 processor,
                 frame,
@@ -875,7 +682,7 @@ pub(super) fn scan_alignment_delivery_step(
     main_loop_active: bool,
     shown_mode: &mut Option<Mode>,
     diagnostics: &mut Vec<PendingDiagnostic>,
-    frame: &mut CommandEpisode,
+    frame: &mut ScannedCommand,
     cold: &mut ColdOperationSlot,
 ) -> Result<(), ExecError> {
     prepare_command_trace(processor, mode, *shown_mode);
@@ -973,7 +780,7 @@ pub(super) fn scan_alignment_delivery_step(
             // §1130's `vmode+endv,hmode+endv: do_endv`, not a dispatcher of
             // its own, so it takes
             // the same §1030 `reswitch:`/§1211 prefix path as any other step.
-            frame.admit_settled(command, None);
+            frame.replace_current(command);
             dispatch_main_control_command(
                 processor,
                 frame,
@@ -1041,120 +848,6 @@ pub(super) fn scan_alignment_delivery_event(
             complete_cold_scan!(cold, ColdOperation::MissingAlignmentCr)
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn scan_preflight_command(
-    processor: &mut CommandProcessor<'_>,
-    command: &mut CommandEpisode,
-    cold: &mut ColdOperationSlot,
-    mode: Mode,
-    boxes: &ReplayBoxes,
-    innermost_group: Option<GroupKind>,
-    job_is_all_over: bool,
-    display_eq_no: bool,
-    shown_mode: &mut Option<Mode>,
-    diagnostics: &mut Vec<PendingDiagnostic>,
-) -> Result<(), ExecError> {
-    if let Some(cursor) = command.cursor {
-        processor.resume_delivery_cursor(cursor);
-    }
-    processor.resume_current_command(command.current());
-    dispatch_main_control_command(
-        processor,
-        command,
-        cold,
-        mode,
-        boxes,
-        innermost_group,
-        job_is_all_over,
-        display_eq_no,
-        shown_mode,
-        diagnostics,
-        None,
-        true,
-    )
-}
-
-#[allow(clippy::too_many_arguments)] // carries command-owned replay facts
-pub(super) fn scan_step(
-    processor: &mut CommandProcessor<'_>,
-    mode: Mode,
-    boxes: &ReplayBoxes,
-    innermost_group: Option<GroupKind>,
-    job_is_all_over: bool,
-    display_eq_no: bool,
-    main_loop_active: bool,
-    shown_mode: &mut Option<Mode>,
-    diagnostics: &mut Vec<PendingDiagnostic>,
-    command_owner: &mut CommandEpisode,
-    cold: &mut ColdOperationSlot,
-) -> Result<(), ExecError> {
-    // TeX82 §1030 has two fetch labels, not one. `big_switch` uses
-    // `get_x_token`; §1034's inner character loop instead re-enters at
-    // §1038's `main_loop_lookahead`, whose bare `get_next` is what keeps a
-    // run of adjacent characters from being delivered through expansion.
-    prepare_command_trace(processor, mode, *shown_mode);
-    let mut destination = None;
-    let delivery = if main_loop_active {
-        processor.main_loop_lookahead_into(&mut destination)
-    } else {
-        processor.get_x_token_with_replay_completion_into(&mut destination)
-    };
-    match delivery.map_err(command_error)? {
-        tex_command::DeliveryStatus::End => {
-            return retain_cold_operation(command_owner, cold, ColdOperation::EndOfInput);
-        }
-        tex_command::DeliveryStatus::ReplayCompleted(episode) => {
-            return retain_cold_operation(
-                command_owner,
-                cold,
-                ColdOperation::ReplayCompleted(episode),
-            );
-        }
-        tex_command::DeliveryStatus::Command => {}
-        _ => unreachable!("main-control delivery has no alignment event"),
-    };
-    let command = destination.expect("command status initializes destination");
-    // TeX82 §§1034/1038 keeps a fetched character inside `main_loop`;
-    // it reaches neither `reswitch` nor §1030's command trace. A
-    // non-character fetched by the same lookahead does go to `reswitch` and
-    // must retain the ordinary trace boundary.
-    if !command_continues_main_loop(main_loop_active, &command) {
-        report_main_control_command_trace(processor, mode, &command, boxes, shown_mode);
-    }
-    if main_loop_active
-        && matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal)
-        && matches!(
-            command.meaning(),
-            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                UnexpandablePrimitive::NoBoundary
-            ))
-        )
-    {
-        return retain_cold_operation(
-            command_owner,
-            cold,
-            ColdOperation::NoBoundary {
-                suppress_right: true,
-            },
-        );
-    }
-    command_owner.admit_settled(command, None);
-    dispatch_main_control_command(
-        processor,
-        command_owner,
-        cold,
-        mode,
-        boxes,
-        innermost_group,
-        job_is_all_over,
-        display_eq_no,
-        shown_mode,
-        diagnostics,
-        None,
-        true,
-    )
 }
 
 pub(super) fn scan_count_register_assignment(
@@ -1676,7 +1369,7 @@ pub(super) fn scan_math_family_assignment(
 #[allow(clippy::too_many_arguments)] // carries command-owned replay facts
 pub(super) fn dispatch_main_control_command(
     processor: &mut CommandProcessor<'_>,
-    command: &mut CommandEpisode,
+    command: &mut ScannedCommand,
     cold: &mut ColdOperationSlot,
     mode: Mode,
     boxes: &ReplayBoxes,
@@ -1739,7 +1432,7 @@ pub(super) fn dispatch_main_control_command(
 #[allow(clippy::too_many_arguments)] // carries command-owned replay facts
 pub(super) fn dispatch_main_control_command_inner(
     processor: &mut CommandProcessor<'_>,
-    command: &mut CommandEpisode,
+    command: &mut ScannedCommand,
     cold: &mut ColdOperationSlot,
     mode: Mode,
     boxes: &ReplayBoxes,
@@ -1763,7 +1456,7 @@ pub(super) fn dispatch_main_control_command_inner(
             kind: *kind,
             payload: payload.clone(),
         };
-        let scanned = scan_leader_glue_command(cold, processor, &mut command.command, mode, result);
+        let scanned = scan_leader_glue_command(cold, processor, &mut command.0, mode, result);
         if !scanned? {
             return retain_cold_operation(command, cold, ColdOperation::LeadersNotFollowedByGlue);
         }
@@ -2363,7 +2056,7 @@ pub(super) fn starts_paragraph_in_vertical_mode(meaning: ResolvedMeaning) -> boo
 #[allow(clippy::too_many_arguments)] // mirrors TeX main-control dispatch inputs
 pub(super) fn scan_command(
     processor: &mut CommandProcessor<'_>,
-    command: &mut CommandEpisode,
+    command: &mut ScannedCommand,
     cold: &mut ColdOperationSlot,
     global: bool,
     flags: MeaningFlags,
