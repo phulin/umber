@@ -605,7 +605,7 @@ fn replay_context_value(context: Option<(String, u64)>) -> Result<JsValue, JsVal
 
 #[wasm_bindgen(js_name = prefetchPolicyVersion)]
 pub fn prefetch_policy_version() -> String {
-    umber::prefetch::PREFETCH_POLICY_VERSION.to_owned()
+    "literal-groups-v1".to_owned()
 }
 
 /// Shared lexical policy DTO. Hosts retain transport and provider ordering,
@@ -1200,9 +1200,7 @@ fn project_boundary_error(error: umber::LatexProjectError) -> JsValue {
 fn editor_resource_boundary_error(error: umber::EditorResourceError) -> JsValue {
     let code = match &error {
         umber::EditorResourceError::Advance(error) => result::compile_error_code(error),
-        umber::EditorResourceError::Stabilization(error) => {
-            result::tex_fixed_point_error_code(error)
-        }
+        umber::EditorResourceError::Stabilization(error) => result::project_error_code(error),
     };
     let value = js_sys::Error::new(&error.to_string());
     tag_js_error(value.into(), code)

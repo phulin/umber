@@ -275,7 +275,7 @@ fn failed_stabilization_preserves_display_and_prior_stable_output() {
         .expect("negative remote response");
     assert!(matches!(
         session.stabilize_attempt(),
-        EditorStabilizationAttempt::Error(TexFixedPointError::Compile(_))
+        EditorStabilizationAttempt::Error(LatexProjectError::Compile(_))
     ));
     assert_eq!(session.display_output(), Some(&provisional));
     assert_eq!(session.stable_output(), Some(&stable_revision_one));

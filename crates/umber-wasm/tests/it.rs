@@ -8,8 +8,8 @@ use js_sys::{Array, Date, Object, Reflect, Uint8Array};
 use tex_state::World;
 use umber::{
     CompileAttemptResult, EditorCompileSession as NativeEditorSession, EditorSessionOptions,
-    EditorStabilizationAttempt, EngineMode, FixedPointLimits, ResourceRequest, ResourceResponse,
-    SessionOptions, TexFixedPointError, TexFixedPointOutput, prepare_run_stores,
+    EditorStabilizationAttempt, EngineMode, FixedPointLimits, LatexProjectError,
+    LatexProjectOutput, ResourceRequest, ResourceResponse, SessionOptions, prepare_run_stores,
 };
 use umber_wasm::{
     CompilerSession, EditorSession, JsEditorSessionOptions, JsProjectSessionOptions,
@@ -271,8 +271,8 @@ fn editor_fixed_point_outputs_and_failures_match_native() {
         let native = native_stabilize(oscillating, limits).expect_err("typed native failure");
         assert!(matches!(
             (&native, expected_code),
-            (TexFixedPointError::PassLimit { limit: 1 }, "pass-limit")
-                | (TexFixedPointError::Oscillation { .. }, "oscillation")
+            (LatexProjectError::PassLimit { limit: 1 }, "pass-limit")
+                | (LatexProjectError::Oscillation { .. }, "oscillation")
         ));
         let wasm = wasm_stabilize(oscillating, Some(limits));
         assert_eq!(string_field(wasm.as_ref(), "kind"), "error");
@@ -1948,7 +1948,7 @@ fn session(main_path: &str) -> CompilerSession {
 fn native_stabilize(
     source: &[u8],
     limits: FixedPointLimits,
-) -> Result<Box<TexFixedPointOutput>, TexFixedPointError> {
+) -> Result<Box<LatexProjectOutput>, LatexProjectError> {
     let mut session = NativeEditorSession::new_standalone(EditorSessionOptions {
         tex: SessionOptions {
             engine: EngineMode::Tex82,
@@ -1969,7 +1969,7 @@ fn native_stabilize(
     loop {
         match session.advance() {
             CompileAttemptResult::Complete(_) => break,
-            CompileAttemptResult::Error(error) => return Err(TexFixedPointError::Compile(error)),
+            CompileAttemptResult::Error(error) => return Err(LatexProjectError::Compile(error)),
             CompileAttemptResult::NeedResources(needs) => {
                 let responses = needs
                     .required
@@ -2104,7 +2104,7 @@ fn wasm_generated_files(output: &JsValue) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-fn native_generated_files(output: &TexFixedPointOutput) -> Vec<(String, Vec<u8>)> {
+fn native_generated_files(output: &LatexProjectOutput) -> Vec<(String, Vec<u8>)> {
     output
         .generated_files
         .iter()

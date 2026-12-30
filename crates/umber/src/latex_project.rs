@@ -346,24 +346,6 @@ impl LatexProjectSession {
         Self::new_inner(reachability_store.clone(), options, true)
     }
 
-    pub(crate) fn new_tex_only(
-        reachability_store: &tex_incr::ReachabilityStore,
-        tex: SessionOptions,
-        limits: crate::FixedPointLimits,
-    ) -> Result<Self, LatexProjectError> {
-        let disabled_path = VirtualPath::user("/job/__umber_tex_only_disabled")
-            .expect("internal TeX-only detector path is valid");
-        Self::new_inner(
-            reachability_store.clone(),
-            LatexProjectOptions {
-                tex,
-                bibliography: BibliographyProjectOptions::auto(disabled_path),
-                limits,
-            },
-            false,
-        )
-    }
-
     fn new_inner(
         reachability_store: tex_incr::ReachabilityStore,
         options: LatexProjectOptions,
@@ -682,26 +664,15 @@ impl LatexProjectSession {
             )?;
             if !candidate.tex_observed {
                 let dependencies = tex_session.accepted_input_dependency_values();
-                let observations = crate::input_observation::tex_observations(
-                    dependencies.into_iter(),
-                    &snapshot,
-                    candidate.revision,
-                    Some(pass),
-                );
-                if candidate
-                    .observations
-                    .len()
-                    .saturating_add(observations.len())
-                    > crate::MAX_ACCEPTED_INPUT_OBSERVATIONS
-                {
-                    return Err(CandidateStop::Failed(LatexProjectError::Transaction(
-                        format!(
-                            "accepted input observation limit {} exceeded",
-                            crate::MAX_ACCEPTED_INPUT_OBSERVATIONS
-                        ),
-                    )));
-                }
-                candidate.observations.extend(observations);
+                push_observations(
+                    &mut candidate.observations,
+                    crate::input_observation::tex_observations(
+                        dependencies.into_iter(),
+                        &snapshot,
+                        candidate.revision,
+                        Some(pass),
+                    ),
+                )?;
                 candidate.tex_observed = true;
             }
             if !self.bibliography_enabled {
@@ -726,27 +697,15 @@ impl LatexProjectSession {
                 continue;
             }
             if !candidate.detection_observed {
-                let detection_observations =
+                push_observations(
+                    &mut candidate.observations,
                     crate::input_observation::bibliography_detection_observations(
                         &self.options.bibliography.mode,
                         &snapshot,
                         candidate.revision,
                         pass,
-                    );
-                if candidate
-                    .observations
-                    .len()
-                    .saturating_add(detection_observations.len())
-                    > crate::MAX_ACCEPTED_INPUT_OBSERVATIONS
-                {
-                    return Err(CandidateStop::Failed(LatexProjectError::Transaction(
-                        format!(
-                            "accepted input observation limit {} exceeded",
-                            crate::MAX_ACCEPTED_INPUT_OBSERVATIONS
-                        ),
-                    )));
-                }
-                candidate.observations.extend(detection_observations);
+                    ),
+                )?;
                 candidate.detection_observed = true;
             }
             match self
@@ -809,28 +768,16 @@ impl LatexProjectSession {
                                 .as_ref()
                                 .expect("finished bibliography retains its session")
                                 .accepted_inputs();
-                            let bibliography_observations =
+                            push_observations(
+                                &mut candidate.observations,
                                 crate::input_observation::bibliography_observations(
                                     inputs,
                                     &snapshot,
                                     candidate.revision,
                                     pass,
                                     owner,
-                                );
-                            if candidate
-                                .observations
-                                .len()
-                                .saturating_add(bibliography_observations.len())
-                                > crate::MAX_ACCEPTED_INPUT_OBSERVATIONS
-                            {
-                                return Err(CandidateStop::Failed(LatexProjectError::Transaction(
-                                    format!(
-                                        "accepted input observation limit {} exceeded",
-                                        crate::MAX_ACCEPTED_INPUT_OBSERVATIONS
-                                    ),
-                                )));
-                            }
-                            candidate.observations.extend(bibliography_observations);
+                                ),
+                            )?;
                             self.published_bibliography_paths =
                                 result.files().map(|file| file.path().clone()).collect();
                             for path in &self.published_bibliography_paths {
@@ -1152,6 +1099,22 @@ impl LatexProjectSession {
         self.workspace.cancel_outstanding_resources();
         self.non_file_resources.cancel_outstanding();
     }
+}
+
+fn push_observations(
+    observations: &mut Vec<crate::AcceptedInputObservation>,
+    additions: Vec<crate::AcceptedInputObservation>,
+) -> Result<(), CandidateStop> {
+    if observations.len().saturating_add(additions.len()) > crate::MAX_ACCEPTED_INPUT_OBSERVATIONS {
+        return Err(CandidateStop::Failed(LatexProjectError::Transaction(
+            format!(
+                "accepted input observation limit {} exceeded",
+                crate::MAX_ACCEPTED_INPUT_OBSERVATIONS
+            ),
+        )));
+    }
+    observations.extend(additions);
+    Ok(())
 }
 
 fn project_non_file_key(request: &ResourceRequest) -> Option<ProjectNonFileKey> {

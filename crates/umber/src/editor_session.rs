@@ -6,10 +6,10 @@ use umber_vfs::{FileRequest, VirtualPath};
 
 use crate::{
     AcceptedInputObservationLedger, CompileAttemptResult, CompileError, FixedPointLimits,
-    MemoryOutputFile, MemoryRunOutput, NeedResources, RenderedOutputId, RenderedSourceResult,
-    ResourceResponse, RetentionMetrics, RevisionId, SessionOptions, SourcePatch,
-    TexFixedPointAttempt, TexFixedPointError, TexFixedPointOutput, TexFixedPointSession,
-    VirtualCompileSession,
+    LatexProjectAttempt, LatexProjectError, LatexProjectOutput, LatexProjectSession,
+    MemoryOutputFile, MemoryRunOutput, NeedResources, ProjectConvergenceFingerprint,
+    RenderedOutputId, RenderedSourceResult, ResourceResponse, RetentionMetrics, RevisionId,
+    SessionOptions, SourcePatch, VirtualCompileSession,
 };
 
 #[derive(Clone, Debug)]
@@ -39,8 +39,8 @@ pub enum EditorSessionStatus {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EditorStabilizationAttempt {
     NeedResources(NeedResources),
-    Complete(Box<TexFixedPointOutput>),
-    Error(TexFixedPointError),
+    Complete(Box<LatexProjectOutput>),
+    Error(LatexProjectError),
 }
 
 /// Persistent editor coordinator that keeps one-pass display latency separate
@@ -48,9 +48,9 @@ pub enum EditorStabilizationAttempt {
 pub struct EditorCompileSession {
     hot: Box<VirtualCompileSession>,
     limits: FixedPointLimits,
-    display: Option<TexFixedPointOutput>,
-    stable: Option<TexFixedPointOutput>,
-    stabilizing: Option<TexFixedPointSession>,
+    display: Option<LatexProjectOutput>,
+    stable: Option<LatexProjectOutput>,
+    stabilizing: Option<LatexProjectSession>,
 }
 
 #[cfg(test)]
@@ -168,7 +168,7 @@ impl EditorCompileSession {
 
     pub fn stabilize_attempt(&mut self) -> EditorStabilizationAttempt {
         let Some(display) = self.display.as_ref() else {
-            return EditorStabilizationAttempt::Error(TexFixedPointError::InvalidPatch(
+            return EditorStabilizationAttempt::Error(LatexProjectError::InvalidPatch(
                 "cannot stabilize before an editor pass completes".into(),
             ));
         };
@@ -176,21 +176,21 @@ impl EditorCompileSession {
             return EditorStabilizationAttempt::Complete(Box::new(display.clone()));
         }
         if self.stabilizing.is_none() {
-            match TexFixedPointSession::from_provisional(&self.hot, self.limits) {
+            match LatexProjectSession::new_tex_only_from_provisional(&self.hot, self.limits) {
                 Ok(session) => self.stabilizing = Some(session),
                 Err(error) => return EditorStabilizationAttempt::Error(error),
             }
         }
         let stabilizing = self.stabilizing.as_mut().expect("created above");
         match stabilizing.compile_attempt() {
-            TexFixedPointAttempt::NeedResources(needs) => {
+            LatexProjectAttempt::NeedResources(needs) => {
                 EditorStabilizationAttempt::NeedResources(needs)
             }
-            TexFixedPointAttempt::Error(error) => {
+            LatexProjectAttempt::Error(error) => {
                 self.stabilizing = None;
                 EditorStabilizationAttempt::Error(error)
             }
-            TexFixedPointAttempt::Complete(output) => {
+            LatexProjectAttempt::Complete(output) => {
                 let mut completed = *output;
                 // The fixed-point adapter counts its first cold pass as one;
                 // include the already published provisional pass as well.
@@ -233,12 +233,12 @@ impl EditorCompileSession {
     }
 
     #[must_use]
-    pub const fn display_output(&self) -> Option<&TexFixedPointOutput> {
+    pub const fn display_output(&self) -> Option<&LatexProjectOutput> {
         self.display.as_ref()
     }
 
     #[must_use]
-    pub const fn stable_output(&self) -> Option<&TexFixedPointOutput> {
+    pub const fn stable_output(&self) -> Option<&LatexProjectOutput> {
         self.stable.as_ref()
     }
 
@@ -308,18 +308,22 @@ impl EditorCompileSession {
         self.hot.cached_file_bytes()
     }
 
-    fn output_from_hot(&self, tex: MemoryRunOutput) -> Result<TexFixedPointOutput, CompileError> {
+    fn output_from_hot(&self, tex: MemoryRunOutput) -> Result<LatexProjectOutput, CompileError> {
         let revision = self.hot.revision().expect("completed pass has a revision");
         let content_hash = self.hot.content_hash().expect("completed pass has a hash");
         let generated_fingerprint = self.hot.accepted_generated_fingerprint()?;
         let generated_files = generated_files(&tex, &generated_fingerprint);
-        Ok(TexFixedPointOutput {
+        Ok(LatexProjectOutput {
             revision,
             content_hash,
             passes: 1,
             tex,
+            bibliography: None,
             generated_files,
-            generated_fingerprint,
+            fingerprint: ProjectConvergenceFingerprint {
+                backend: None,
+                generated: generated_fingerprint,
+            },
         })
     }
 }
@@ -327,7 +331,7 @@ impl EditorCompileSession {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EditorResourceError {
     Advance(CompileError),
-    Stabilization(TexFixedPointError),
+    Stabilization(LatexProjectError),
 }
 
 impl fmt::Display for EditorResourceError {

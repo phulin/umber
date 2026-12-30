@@ -35,7 +35,6 @@ mod pdf_output;
 mod pdftex;
 #[cfg(not(target_arch = "wasm32"))]
 mod prepared_format;
-mod tex_fixed_point;
 mod virtual_compile;
 
 pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -86,10 +85,6 @@ pub use pdf_output::{
 pub use prepared_format::{PreparedFormatJob, PreparedFormatProvider};
 pub use tex_exec::{
     ResourceFailure, ResourceFulfillment, ResourceHost, ResourceOutcome, ResourceWorld,
-};
-pub use tex_fixed_point::{
-    TexFixedPointAttempt, TexFixedPointError, TexFixedPointOptions, TexFixedPointOutput,
-    TexFixedPointSession,
 };
 pub use tex_fonts::{
     AcceptedFontContainers, FeatureSetting, FontContainer, FontFeaturePolicy, FontLanguage,

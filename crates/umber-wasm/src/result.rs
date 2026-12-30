@@ -2,7 +2,7 @@ use js_sys::{Object, Reflect};
 use umber::{
     CompileAttemptResult, CompileDiagnostic, CompileError, EditorSessionStatus,
     EditorStabilizationAttempt, LatexProjectAttempt, LatexProjectError, LatexProjectOutput,
-    MemoryRunOutput, TexFixedPointError, TexFixedPointOutput,
+    MemoryRunOutput,
 };
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -40,7 +40,7 @@ pub(crate) fn project_attempt_result(
 pub(crate) fn editor_advance_result(
     result: CompileAttemptResult,
     status: Option<EditorSessionStatus>,
-    output: Option<&TexFixedPointOutput>,
+    output: Option<&LatexProjectOutput>,
 ) -> Result<JsEditorAttemptResult, JsValue> {
     let dto = match result {
         CompileAttemptResult::NeedResources(resources) => {
@@ -55,7 +55,7 @@ pub(crate) fn editor_advance_result(
                 } => wire::EditorAttemptResultDto::Provisional {
                     revision: revision_u32(revision)?,
                     stabilization_required,
-                    output: tex_fixed_point_output(output.clone())?,
+                    output: editor_compile_output(output.clone())?,
                 },
                 EditorSessionStatus::Stable {
                     revision,
@@ -65,7 +65,7 @@ pub(crate) fn editor_advance_result(
                     revision: revision_u32(revision)?,
                     passes,
                     stabilization_required,
-                    output: tex_fixed_point_output(output.clone())?,
+                    output: editor_compile_output(output.clone())?,
                 },
                 EditorSessionStatus::Stabilizing { .. } => {
                     unreachable!("advance cannot complete while stabilization is active")
@@ -94,11 +94,11 @@ pub(crate) fn editor_stabilization_result(
             revision: revision_u32(output.revision)?,
             passes: output.passes,
             stabilization_required: false,
-            output: tex_fixed_point_output(*output)?,
+            output: editor_compile_output(*output)?,
         },
         EditorStabilizationAttempt::Error(error) => wire::EditorAttemptResultDto::Error {
             phase: wire::EditorPhaseDto::Stabilization,
-            diagnostic: tex_fixed_point_diagnostic(error)?,
+            diagnostic: project_diagnostic(error)?,
         },
     };
     typed(dto)
@@ -345,8 +345,8 @@ fn project_output(output: LatexProjectOutput) -> Result<wire::ProjectCompileOutp
     })
 }
 
-pub(crate) fn tex_fixed_point_output(
-    output: TexFixedPointOutput,
+fn editor_compile_output(
+    output: LatexProjectOutput,
 ) -> Result<wire::EditorCompileOutputDto, JsValue> {
     Ok(wire::EditorCompileOutputDto {
         revision: revision_u32(output.revision)?,
@@ -458,35 +458,6 @@ fn project_error_code_dto(error: &LatexProjectError) -> wire::DiagnosticCodeDto 
         LatexProjectError::ConflictingResource(_) => wire::DiagnosticCodeDto::ConflictingResource,
         LatexProjectError::Transaction(_) => wire::DiagnosticCodeDto::Transaction,
         LatexProjectError::InvalidPatch(_) => wire::DiagnosticCodeDto::InvalidPatch,
-    }
-}
-
-fn tex_fixed_point_diagnostic(error: TexFixedPointError) -> Result<wire::DiagnosticDto, JsValue> {
-    if let TexFixedPointError::Compile(error) = error {
-        return diagnostic(error);
-    }
-    Ok(wire::DiagnosticDto {
-        code: tex_fixed_point_error_code_dto(&error),
-        message: error.to_string(),
-        location: None,
-        bibliography_diagnostics: None,
-    })
-}
-
-pub(crate) fn tex_fixed_point_error_code(error: &TexFixedPointError) -> &'static str {
-    diagnostic_code_name(tex_fixed_point_error_code_dto(error))
-}
-
-fn tex_fixed_point_error_code_dto(error: &TexFixedPointError) -> wire::DiagnosticCodeDto {
-    match error {
-        TexFixedPointError::Compile(error) => compile_error_code_dto(error),
-        TexFixedPointError::InvalidLimit { .. } => wire::DiagnosticCodeDto::InvalidOptions,
-        TexFixedPointError::PassLimit { .. } => wire::DiagnosticCodeDto::PassLimit,
-        TexFixedPointError::Oscillation { .. } => wire::DiagnosticCodeDto::Oscillation,
-        TexFixedPointError::Transaction(_) => wire::DiagnosticCodeDto::Transaction,
-        TexFixedPointError::InvalidPatch(_) => wire::DiagnosticCodeDto::InvalidPatch,
-        TexFixedPointError::UnexpectedResource(_) => wire::DiagnosticCodeDto::UnexpectedResource,
-        TexFixedPointError::ConflictingResource(_) => wire::DiagnosticCodeDto::ConflictingResource,
     }
 }
 

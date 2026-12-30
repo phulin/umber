@@ -40,8 +40,6 @@ Use this crate when behavior is about driving the engine, presenting CLI output,
 - `src/latex_project.rs`: shared-workspace transactional TeX and optional bibliography multipass orchestration, project-owned staged file/non-file admission committed after child TeX admission, convergence, and atomic project acceptance.
 - `src/latex_project/support.rs`: project candidate VFS assembly, generated-file identity, and shared resource conversion helpers.
 - `src/latex_project/tests.rs`: project convergence, bibliography publication, and rollback coverage.
-- `src/tex_fixed_point.rs`: public bibliography-free TeX fixed-point adapter over the shared project candidate machinery.
-- `src/tex_fixed_point/tests.rs`: shared primitive/LaTeX-surface fixture convergence, cold identity, generated-input selection, resource resumption, bounds, oscillation, and rollback coverage.
 - `src/lib.rs`: canonical retained-root run helpers, file resolvers, typed
   effect-before-driver finalization, and one-artifact-at-a-time DVI
   construction. Umber has no legacy lexer/gullet session adapter, including in
