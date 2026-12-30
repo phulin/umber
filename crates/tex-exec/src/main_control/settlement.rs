@@ -829,6 +829,189 @@ impl MainControl {
         )
     }
 
+    /// Concise [`Self::run_command_scan_consuming`] wrapper via [`StepEnv`].
+    pub(super) fn scan_consuming<R>(
+        &mut self,
+        env: &mut StepEnv<'_, '_>,
+        command: tex_command::CurrentCommand,
+        origin: OriginId,
+        f: impl FnOnce(&mut CommandProcessor<'_>, tex_command::CurrentCommand) -> Result<R, ExecError>,
+    ) -> Result<R, TypedOperationError> {
+        self.run_command_scan_consuming(
+            env.stores,
+            env.diagnostic_effects,
+            env.resource_provider,
+            &mut env.cursor,
+            command,
+            Some(origin),
+            f,
+        )
+    }
+
+    /// TeX82 §§1064–1066 `off_save` input recovery + diagnostic report.
+    pub(super) fn execute_off_save(
+        &mut self,
+        command: tex_command::CurrentCommand,
+        innermost_group: Option<GroupKind>,
+        origin: OriginId,
+        env: &mut StepEnv<'_, '_>,
+    ) -> Result<StepOutcome, TypedOperationError> {
+        enum OffSaveAction {
+            Drop(Token),
+            Insert(OffSaveCloser),
+        }
+        let action = self.scan_consuming(env, command, origin, |processor, command| {
+            let Some(kind) = innermost_group else {
+                let token = command.spelling().semantic_token();
+                processor.report_off_save_bottom_drop(&command);
+                return Ok(OffSaveAction::Drop(token));
+            };
+            match kind {
+                GroupKind::SemiSimple => {
+                    let endgroup = processor
+                        .frozen_primitive_token("endgroup")
+                        .map_err(command_error)?;
+                    processor
+                        .recover_off_save(command, &[endgroup])
+                        .map_err(command_error)?;
+                    Ok(OffSaveAction::Insert(OffSaveCloser::EndGroup))
+                }
+                GroupKind::MathShift => {
+                    let dollar = Token::Char {
+                        ch: '$',
+                        cat: Catcode::MathShift,
+                    };
+                    processor
+                        .recover_off_save(command, &[dollar])
+                        .map_err(command_error)?;
+                    Ok(OffSaveAction::Insert(OffSaveCloser::MathShift))
+                }
+                GroupKind::MathLeft => {
+                    let right = processor
+                        .frozen_primitive_token("right")
+                        .map_err(command_error)?;
+                    let dot = Token::Char {
+                        ch: '.',
+                        cat: Catcode::Other,
+                    };
+                    processor
+                        .recover_off_save(command, &[right, dot])
+                        .map_err(command_error)?;
+                    Ok(OffSaveAction::Insert(OffSaveCloser::NullRight))
+                }
+                _ => {
+                    let right_brace = Token::Char {
+                        ch: '}',
+                        cat: Catcode::EndGroup,
+                    };
+                    processor
+                        .recover_off_save(command, &[right_brace])
+                        .map_err(command_error)?;
+                    Ok(OffSaveAction::Insert(OffSaveCloser::RightBrace))
+                }
+            }
+        })?;
+        match action {
+            OffSaveAction::Insert(closer) => {
+                env.stores
+                    .world_mut()
+                    .publish_diagnostic_effects_preserving(env.diagnostic_effects);
+                let context = self.command.output_open_context(env.stores);
+                let mut report = env.stores.print_err("Missing ");
+                closer.print(&mut report);
+                report
+                    .print(" inserted")
+                    .help(&OFF_SAVE_HELP)
+                    .context(context);
+                report
+                    .error()
+                    .defer_recovery(env.diagnostic_effects)
+                    .map_err(|e| TypedOperationError::Application(e.into()))?;
+            }
+            OffSaveAction::Drop(token) => {
+                let name = tex_command::command_token_text(env.stores, token);
+                let context = self.command.output_open_context(env.stores);
+                crate::error_report::report_error(
+                    env.stores,
+                    env.diagnostic_effects,
+                    &format!("Extra {name}"),
+                    &["Things are pretty mixed up, but I think the worst is over."],
+                    context,
+                )
+                .map_err(TypedOperationError::Application)?;
+            }
+        }
+        Ok(StepOutcome::done())
+    }
+
+    /// TeX82 §1047 `insert_dollar_sign` recovery + diagnostic report.
+    pub(super) fn execute_missing_math_shift(
+        &mut self,
+        command: tex_command::CurrentCommand,
+        origin: OriginId,
+        env: &mut StepEnv<'_, '_>,
+    ) -> Result<StepOutcome, TypedOperationError> {
+        self.scan_consuming(env, command, origin, |processor, command| {
+            processor
+                .recover_missing_math_shift(command)
+                .map_err(command_error)
+        })?;
+        self.report_missing_math_shift_now(env.stores, env.diagnostic_effects)?;
+        Ok(StepOutcome::done())
+    }
+
+    pub(super) fn report_missing_math_shift_now(
+        &self,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) -> Result<(), TypedOperationError> {
+        let context = self.command.output_open_context(stores);
+        crate::error_report::report_error(
+            stores,
+            diagnostic_effects,
+            "Missing $ inserted",
+            &[
+                "I've inserted a begin-math/end-math symbol since I think",
+                "you left one out. Proceed, with fingers crossed.",
+            ],
+            context,
+        )
+        .map_err(TypedOperationError::Application)
+    }
+
+    pub(super) fn report_missing_alignment_cr_now(
+        &self,
+        stores: &mut Universe,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) -> Result<(), TypedOperationError> {
+        let context = self.command.output_open_context(stores);
+        crate::error_report::report_error(
+            stores,
+            diagnostic_effects,
+            "Missing \\cr inserted",
+            &["I'm guessing that you meant to end an alignment here."],
+            context,
+        )
+        .map_err(TypedOperationError::Application)
+    }
+
+    pub(super) fn report_illegal_case_now(
+        &self,
+        token: Token,
+        env: &mut StepEnv<'_, '_>,
+    ) -> Result<StepOutcome, TypedOperationError> {
+        let context = self.command.output_open_context(env.stores);
+        crate::diagnostics::report_illegal_case_with_context(
+            env.stores,
+            env.diagnostic_effects,
+            token,
+            self.modes.current_mode(),
+            Some(context),
+        )
+        .map_err(TypedOperationError::Application)?;
+        Ok(StepOutcome::done())
+    }
+
     /// Settles one direct [`StepOutcome`] through the unified post-apply seam.
     pub(super) fn finish_step_outcome(
         &mut self,

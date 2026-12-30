@@ -21,9 +21,6 @@ pub(in crate::main_control) enum ColdOperation {
         direction: tex_state::node::Direction,
         enabled: bool,
     },
-    AlignPeekRestart {
-        alignment: AlignmentIdentity,
-    },
     /// TeX82 §1128's `abs(align_state)>2` recovery: report the delivered
     /// delimiter and drop it without a backup or inserted brace.
     MisplacedAlignmentDelimiter {
@@ -34,30 +31,9 @@ pub(in crate::main_control) enum ColdOperation {
     MisplacedAlignmentCommand {
         omit: bool,
     },
-    /// TeX82 §342 has just run §789's
-    /// ``@<Insert the ⟨v_j⟩ template and |goto restart|@>``.
-    ///
-    /// This is not a `main_control` step at all: §789 runs *inside* `get_next`
-    /// and jumps back to its own `restart` label, so the fetch that triggered
-    /// it is still in progress. Umber routes the push out to the executor
-    /// because the alignment's identity lives here, but must not treat the
-    /// round trip as a return to §1030's `big_switch` -- main control is still
-    /// parked wherever it was, and §1030's two fetch labels disagree about the
-    /// `end_template` that a ⟨v_j⟩ template is about to deliver: §380's
-    /// `get_x_token` rewrites it to `endv` in place, while §1038's `x_token`
-    /// reaches §366 `expand` and §375 backs up a separate `frozen_endv` token
-    /// to be reread.
-    AlignmentTemplateEntered,
-    /// TeX82 §1132's `align_group` recovery has backed up the closing brace
-    /// and inserted frozen `\cr`; §82's `ins_error` diagnostic must run
-    /// before alignment delivery fetches that inserted row terminator.
-    MissingAlignmentCr,
     MissingMathShift,
-    ReplayCompleted(tex_command::CommandReplayEpisode),
     Math(MathRequest),
-    DisplayAlignmentRecovery,
     MathDelimiter(MathDelimiterBoundary),
-    EndOfInput,
     /// TeX82 §1045's `vmode+stop: if its_all_over then return` -- the only
     /// exit from `main_control`. §1335's `final_cleanup` has already unwound
     /// the abandoned input stack, so the job-termination effect is this
@@ -188,13 +164,6 @@ pub(in crate::main_control) enum ColdOperation {
     IllegalSetLanguage {
         token: Token,
     },
-    Rule {
-        width: Option<Scaled>,
-        height: Option<Scaled>,
-        depth: Option<Scaled>,
-        horizontal: bool,
-    },
-    HRuleHereExceptLeaders,
     Message {
         tokens: Vec<tex_state::token::TokenWord>,
         error: bool,
@@ -220,77 +189,6 @@ pub(in crate::main_control) enum ColdOperation {
     },
     /// e-TeX 2.6 [49.1292]'s operand-free, any-mode `\showgroups`.
     ShowGroups,
-    VSplit(ScannedVSplit),
-    BoxRegister {
-        index: u16,
-        copy: bool,
-        ships_out: bool,
-    },
-    Unbox {
-        primitive: UnexpandablePrimitive,
-        index: u16,
-        error_context: tex_command::DiagnosticContextCoordinate,
-    },
-    /// e-TeX 2.6 `etex.ch` [45.999]'s operand-free extensions of TeX82's
-    /// `un_vbox` command. The selected saved list is detached and spliced
-    /// into the current list atomically; unlike `\unvbox`, no register
-    /// number is scanned.
-    SavedVerticalDiscards(UnexpandablePrimitive),
-    LastBox {
-        error_context: tex_command::DiagnosticContextCoordinate,
-    },
-    Leaders {
-        kind: GlueKind,
-        payload: LeaderPayload,
-        glue: GlueSpec,
-        shared_zero_glue: bool,
-    },
-    LeaderRegister {
-        kind: GlueKind,
-        index: u16,
-        copy: bool,
-        glue: GlueSpec,
-        shared_zero_glue: bool,
-    },
-    MissingLeaderPayload,
-    LeadersNotFollowedByGlue,
-    BeginShipout,
-    BeginAlignment {
-        vertical: bool,
-        owner: Option<tex_state::interner::Symbol>,
-    },
-    AlignmentPreambleOpening {
-        alignment: AlignmentIdentity,
-        packing: ScannedPackingSpec,
-    },
-    AlignmentPreambleStart {
-        alignment: AlignmentIdentity,
-    },
-    AlignmentCellOpening {
-        alignment: AlignmentIdentity,
-        opening: AlignmentCellOpening,
-    },
-    /// TeX82's `do_endv` completed a command-owned v-template.  Applying
-    /// this result retires that exact frame before the backed-up delimiter
-    /// resumes through `get_next`.
-    AlignmentCellFinish {
-        alignment: AlignmentIdentity,
-    },
-    /// TeX82 §37 delivered the alignment-closing right brace, so `fin_align`
-    /// must complete before the outer suspended delivery context resumes.
-    AlignmentFinish {
-        alignment: AlignmentIdentity,
-        /// TeX82's live `line` at the closing right-brace delivery. The
-        /// source can retire before the cold `fin_align` setting pass emits
-        /// its box diagnostic, so the operation owns this scalar explicitly.
-        current_line: u32,
-    },
-    /// TeX82 §37 has consumed `\\noalign` and its compulsory opening brace.
-    /// Command control owns both deliveries; the executor now owns the
-    /// no-align group's structural entry.
-    BeginNoAlign {
-        alignment: AlignmentIdentity,
-    },
     /// TeX82 §1127's `align_error` has backed up the delimiter and inserted
     /// this balancing brace. Applying the step emits the matching `ins_error`
     /// diagnostic before replay fetches the inserted token.
@@ -330,79 +228,9 @@ pub(in crate::main_control) enum ColdOperation {
     },
     OutputRoutineOpeningBrace,
     EndOutputRoutine,
-    AlignmentPeekCell {
-        alignment: AlignmentIdentity,
-        omit: bool,
-    },
-    NoAlignEndGroup {
-        alignment: AlignmentIdentity,
-    },
-    BeginBox(ScannedBoxConstruction),
-    BeginLeaderBox {
-        construction: ScannedBoxConstruction,
-        kind: GlueKind,
-    },
-    /// TeX82 §1073's box-shift prefixes (`\raise`, `\lower`, `\moveleft`,
-    /// `\moveright`): the already-signed shift amount (tex.web's
-    /// `box_context`) plus `scan_box`'s own `make_box` operand (§1084).
-    /// `ScannedBoxShiftPayload::Construction` shares the `BeginBox`/
-    /// `BoxEndGroup` body-closing machinery; the other
-    /// variants resolve to a node immediately, exactly like `\box<n>`,
-    /// `\lastbox`, and `\vsplit` do outside a shift.
-    BoxShift(ScannedBoxShift),
-    /// TeX82's "Forbidden cases" `you_cant`/`report_illegal_case` recovery
-    /// for a box-shift prefix used in the wrong mode (`vmode+vmove`,
-    /// `hmode+hmove`, `mmode+hmove`): the dimension is never scanned, unlike
-    /// `\prevdepth`'s mode check, which runs only after its value is
-    /// scanned.
-    IllegalBoxShift {
-        token: Token,
-    },
-    /// TeX82 §1099's `begin_insert_or_adjust` for `\insert` and `\vadjust`.
-    /// The class-number bound check (0..=255) and the reserved-255 recovery
-    /// both need `Universe` diagnostics, so replay receives only the raw
-    /// scanned class (fixed at 255 for `\vadjust`); the body's mandatory
-    /// opening brace was already consumed by `scan_left_brace`. It shares the
-    /// same brace-matching machinery as `BeginBox`/`BoxEndGroup`.
-    BeginInsert(ScannedInsertConstruction),
-    /// TeX82's "Forbidden cases" `vmode+vadjust`: `\vadjust` never reaches
-    /// its mandatory `scan_left_brace` in vertical mode, matching
-    /// `IllegalBoxShift`/`IllegalItalicCorrection`'s same-shaped recovery.
-    IllegalInsertOrAdjust {
-        token: Token,
-    },
-    /// TeX82 §1144's `@<Forbidden cases@>=non_math(eq_no)` (added to the
-    /// shared Forbidden-cases list first built at §1048): `\eqno`/`\leqno`
-    /// outside math mode take `report_illegal_case` ("You can't use
-    /// `\eqno' in ... mode") rather than §1047's `insert_dollar_sign`, even
-    /// though tex.web registers them under the same `eq_no` command code as
-    /// the math-request vocabulary `scan_math_request` otherwise
-    /// dispatches. Reaching this arm proves `mode` is not
-    /// `Math`/`DisplayMath` (that gate would have consumed the primitive
-    /// first via `Request::EquationNumber`), matching
-    /// `IllegalBoxShift`/`IllegalItalicCorrection`/`IllegalInsertOrAdjust`'s
-    /// same-shaped recovery. `mmode+eq_no` itself (gated by
-    /// `privileged`/`cur_group`) is unaffected.
     IllegalEqNo {
         token: Token,
     },
-    /// TeX82 §§1051 and 1130's `mmode+halign: if privileged ...`:
-    /// inline math has negative `mmode`, so `privileged` diagnoses the
-    /// command and returns before `init_align` scans any preamble input.
-    IllegalHAlign {
-        token: Token,
-    },
-    /// TeX82 §1048's `@<Forbidden cases@>=...,any_mode(last_item),...` (the
-    /// same module `IllegalBoxShift`'s `vmode+vmove`/`hmode+hmove`/
-    /// `mmode+hmove` triple comes from, and that `IllegalEqNo`'s §1144
-    /// addition later extends): `\lastpenalty`, `\lastkern`, and `\lastskip`
-    /// have no assignment form and no standalone typesetting meaning in any
-    /// mode -- they are legal only as an internal-value operand inside a
-    /// scan (`CommandProcessor::internal_value_from_command`'s `LastPenalty`/
-    /// `LastKern`/`LastSkip` arms). Reaching main control with one of these
-    /// as the delivered command therefore always means `report_illegal_case`,
-    /// matching `IllegalBoxShift`/`IllegalInsertOrAdjust`/`IllegalEqNo`'s
-    /// same-shaped recovery.
     IllegalLastItem {
         token: Token,
         context: String,
@@ -411,12 +239,6 @@ pub(in crate::main_control) enum ColdOperation {
     BoxEndGroup {
         ships_out: bool,
         current_line: i32,
-    },
-    /// TeX82 §1101 and e-TeX 2.6 `etex.ch` [26.424]'s `make_mark`: a fully
-    /// expanded balanced general text, appended as the selected mark class.
-    Mark {
-        class: u16,
-        tokens: Vec<tex_state::token::TokenWord>,
     },
     Paragraph {
         current_line: i32,

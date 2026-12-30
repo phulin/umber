@@ -17,7 +17,7 @@ use tex_command::{
     ScannedAccentBase, ScannedBoxConstruction, ScannedBoxKind, ScannedBoxShift,
     ScannedBoxShiftPayload, ScannedDiscretionaryOpening, ScannedDisplayDiagnostic,
     ScannedInsertConstruction, ScannedLeaderPayload,
-    ScannedMathMuMaterial, ScannedPackingSpec, ScannedSetBoxPath, ScannedVSplit,
+    ScannedMathMuMaterial, ScannedPackingSpec, ScannedSetBoxPath,
     SourceRegistration, SourceRegistrationError,
 };
 use tex_command::{
@@ -84,7 +84,9 @@ mod code_table;
 mod cold;
 mod delivery;
 mod discretionary;
+mod exec_alignment;
 mod exec_assignments;
+mod exec_boxes;
 mod exec_pdf;
 mod executor_facts;
 mod resources;
@@ -1956,11 +1958,9 @@ impl MainControl {
                 }
                 _ => None,
             },
-            resumes_interrupted_fetch: matches!(scanned, ColdOperation::AlignmentTemplateEntered),
+            resumes_interrupted_fetch: false,
         };
-        if !parking.resumes_interrupted_fetch {
-            self.main_loop_active = false;
-        }
+        self.main_loop_active = false;
         parking
     }
 
@@ -4871,7 +4871,7 @@ impl MainControl {
             FetchedStep::NoBoundaryRight(role) => *role,
             _ => None,
         };
-        let mut output_start = OperationOutputStart {
+        let output_start = OperationOutputStart {
             outer_paragraph_was_active,
             source_role,
             artifact_count: stores.world().committed_artifacts().len(),
@@ -4879,31 +4879,20 @@ impl MainControl {
             prepared_page_count: self.prepared_dvi_pages.len(),
         };
 
-        let mut cold: ColdOperationSlot = None;
         match fetched {
             FetchedStep::EndOfInput => {
                 self.main_loop_active = false;
-                let step = if self.root_completion == RootCompletionPolicy::RequireTeXEnd {
-                    self.handle_root_end_of_input(stores)
-                } else {
-                    ReplayStep::EndOfInput
-                };
-                return self.finish_step_outcome(
-                    StepOutcome::step(step),
-                    output_start,
-                    stores,
-                    diagnostic_effects,
-                );
+                self.finish_end_of_input(output_start, stores, diagnostic_effects)
             }
             FetchedStep::ReplayCompleted(episode) => {
                 self.main_loop_active = false;
                 self.completed_replay_episode = Some(episode);
-                return self.finish_step_outcome(
+                self.finish_step_outcome(
                     StepOutcome::done(),
                     output_start,
                     stores,
                     diagnostic_effects,
-                );
+                )
             }
             FetchedStep::NoBoundaryRight(_) => {
                 self.main_loop_active = false;
@@ -4914,16 +4903,16 @@ impl MainControl {
                     self.fuel.fuel_mut(),
                 )
                 .map_err(TypedOperationError::Application)?;
-                return self.finish_step_outcome(
+                self.finish_step_outcome(
                     StepOutcome::done(),
                     output_start,
                     stores,
                     diagnostic_effects,
-                );
+                )
             }
             FetchedStep::Command { command, cursor } => {
                 let display_eq_no = self.modes.current_list().display_eq_no().is_some();
-                return self.execute_command_step(
+                self.execute_command_step(
                     command,
                     cursor,
                     None,
@@ -4933,135 +4922,15 @@ impl MainControl {
                     stores,
                     diagnostic_effects,
                     resource_provider,
-                );
+                )
             }
-            FetchedStep::AlignmentOrDisplayTail => {
-                self.ensure_primitive_handles(stores);
-                if self.enter_main_control(stores) {
-                    publish_named_token_list_pushes(
-                        &mut self.command,
-                        stores,
-                        diagnostic_effects,
-                        &mut self.operation_observations,
-                    );
-                }
-                let display_alignment_tail = mode == Mode::DisplayMath
-                    && self.modes.current_list().has_display_alignment();
-                let alignment_preamble = (!display_alignment_tail)
-                    .then(|| alignment_preamble(self.active_alignment.as_mut()))
-                    .flatten();
-                let innermost_group = stores.innermost_group_kind();
-                let mut diagnostics = Vec::new();
-                let cursor;
-                let fetched_command = {
-                    let mut host_facts = ExecutorHostFacts {
-                        modes: &self.modes,
-                        pdf_ignore_depth: self.pdf_ignore_depth,
-                        telemetry: &mut self.episode_telemetry,
-                    };
-                    let mut processor = open_processor_with_provider(
-                        &mut self.command,
-                        self.fuel.fuel_mut(),
-                        &mut self.capabilities,
-                        &mut host_facts,
-                        resource_provider.as_deref_mut(),
-                        &mut self.declined_resource_attempt,
-                        &mut self.operation_observations,
-                        diagnostic_effects,
-                        stores,
-                    );
-                    processor.set_output_routine_active(self.boxes.output_routine_active);
-                    let mut frame = ScannedCommand::default();
-                    let result = if display_alignment_tail {
-                        match processor
-                            .next_do_assignments_command()
-                            .map_err(command_error)
-                        {
-                            Ok(Some(command)) => match command.meaning() {
-                                meaning
-                                    if tex_command::exceeds_max_non_prefixed_command(
-                                        static_meaning(meaning),
-                                    ) || matches!(
-                                        meaning,
-                                        ResolvedMeaning::Static(Meaning::CharToken {
-                                            cat: Catcode::MathShift,
-                                            ..
-                                        })
-                                    ) =>
-                                {
-                                    Ok(Some((command, None, false)))
-                                }
-                                _ => processor.back_input(command).map_err(command_error).and_then(
-                                    |()| {
-                                        retain_cold_operation(
-                                            &mut frame,
-                                            &mut cold,
-                                            ColdOperation::DisplayAlignmentRecovery,
-                                        )
-                                        .map(|()| None)
-                                    },
-                                ),
-                            },
-                            Ok(None) => retain_cold_operation(
-                                &mut frame,
-                                &mut cold,
-                                ColdOperation::EndOfInput,
-                            )
-                            .map(|()| None),
-                            Err(error) => Err(error),
-                        }
-                    } else {
-                        scan_alignment_step(
-                            &mut processor,
-                            mode,
-                            &self.boxes,
-                            alignment_preamble.expect("alignment delivery owns active alignment"),
-                            innermost_group,
-                            self.main_loop_active,
-                            &mut self.shown_mode,
-                            &mut frame,
-                            &mut cold,
-                        )
-                        .map(|opt| opt.map(|(command, alignment)| (command, alignment, true)))
-                    };
-                    cursor = Some(processor.delivery_cursor());
-                    diagnostics.extend(
-                        processor
-                            .take_semantic_diagnostics()
-                            .into_iter()
-                            .map(PendingDiagnostic::Command),
-                    );
-                    result
-                };
-                self.capture_first_reported_command_error_context(stores);
-                self.capture_first_causal_context(stores, &diagnostics);
-                let fetched_command = fetched_command.map_err(TypedOperationError::Scan)?;
-                report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
-                    .map_err(TypedOperationError::Scan)?;
-                if let Some((command, alignment, set_box_allowed)) = fetched_command {
-                    output_start.source_role = command.active_source_role();
-                    return self.execute_command_step(
-                        command,
-                        cursor,
-                        alignment,
-                        set_box_allowed,
-                        false,
-                        output_start,
-                        stores,
-                        diagnostic_effects,
-                        resource_provider,
-                    );
-                }
-            }
+            FetchedStep::AlignmentOrDisplayTail => self.execute_alignment_or_display_tail(
+                output_start,
+                stores,
+                diagnostic_effects,
+                resource_provider,
+            ),
         }
-
-        self.finish_cold_slot(
-            &mut cold,
-            output_start,
-            stores,
-            diagnostic_effects,
-            resource_provider,
-        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5079,6 +4948,17 @@ impl MainControl {
     ) -> Result<ReplayStep, TypedOperationError> {
         self.ensure_primitive_handles(stores);
         let mode = self.modes.current_mode();
+        if self.boxes.pending_leader.is_some() {
+            self.main_loop_active = false;
+            let mut env = StepEnv {
+                stores,
+                diagnostic_effects,
+                resource_provider,
+                cursor,
+            };
+            let outcome = self.execute_pending_leader_glue(command, mode, &mut env)?;
+            return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
+        }
         let (command, origin, global, flags, suppress_left_boundary) =
             match self.prepare_substantive_command(
                 command,
@@ -5104,13 +4984,41 @@ impl MainControl {
                         diagnostic_effects,
                     );
                 }
-                PreparedCommand::Cold(mut cold) => {
-                    return self.finish_cold_slot(
-                        &mut cold,
+                PreparedCommand::EndOfInput => {
+                    self.main_loop_active = false;
+                    return self.finish_end_of_input(output_start, stores, diagnostic_effects);
+                }
+                PreparedCommand::ReplayCompleted(episode) => {
+                    self.main_loop_active = false;
+                    self.completed_replay_episode = Some(episode);
+                    return self.finish_step_outcome(
+                        StepOutcome::done(),
                         output_start,
                         stores,
                         diagnostic_effects,
-                        resource_provider,
+                    );
+                }
+                PreparedCommand::TemplateEntered => {
+                    let _active = self.active_alignment.as_mut().ok_or(
+                        TypedOperationError::Application(ExecError::MissingToken {
+                            context: "active replay alignment",
+                        }),
+                    )?;
+                    return self.finish_step_outcome(
+                        StepOutcome::preserve_parking(),
+                        output_start,
+                        stores,
+                        diagnostic_effects,
+                    );
+                }
+                PreparedCommand::MissingAlignmentCr => {
+                    self.main_loop_active = false;
+                    self.report_missing_alignment_cr_now(stores, diagnostic_effects)?;
+                    return self.finish_step_outcome(
+                        StepOutcome::done(),
+                        output_start,
+                        stores,
+                        diagnostic_effects,
                     );
                 }
             };
@@ -5147,8 +5055,60 @@ impl MainControl {
             )?;
             return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
         }
-
+        if matches!(mode, Mode::Vertical | Mode::InternalVertical)
+            && starts_paragraph_in_vertical_mode(command.meaning())
+        {
+            self.main_loop_active = false;
+            let mut env = StepEnv {
+                stores,
+                diagnostic_effects,
+                resource_provider,
+                cursor,
+            };
+            self.scan_consuming(&mut env, command, origin, |p, cmd| {
+                p.back_input(cmd).map_err(command_error)
+            })?;
+            start_paragraph(
+                &mut self.command,
+                &mut self.modes,
+                env.stores,
+                env.diagnostic_effects,
+                true,
+            )
+            .map_err(TypedOperationError::Application)?;
+            return self.finish_step_outcome(
+                StepOutcome::done(),
+                output_start,
+                stores,
+                diagnostic_effects,
+            );
+        }
         let innermost_group = stores.innermost_group_kind();
+        if Self::is_box_or_rule_command(command.meaning(), mode) {
+            self.main_loop_active = false;
+            let mut env = StepEnv {
+                stores,
+                diagnostic_effects,
+                resource_provider,
+                cursor,
+            };
+            let outcome =
+                self.execute_box_or_rule_command(command, &mut env, origin, mode, innermost_group)?;
+            return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
+        }
+        if Self::is_alignment_command(command.meaning()) {
+            self.main_loop_active = false;
+            let mut env = StepEnv {
+                stores,
+                diagnostic_effects,
+                resource_provider,
+                cursor,
+            };
+            let outcome =
+                self.execute_alignment_command(command, &mut env, origin, mode, innermost_group)?;
+            return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
+        }
+
         let job_is_all_over = crate::page_output::job_is_all_over(stores);
         let mut cold: ColdOperationSlot = None;
         let mut diagnostics = Vec::new();
@@ -5238,18 +5198,17 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<PreparedCommand, TypedOperationError> {
-        let needs_reswitch = self.boxes.pending_leader.is_some()
-            || matches!(
-                command.meaning(),
-                ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
-                    UnexpandablePrimitive::Global
-                        | UnexpandablePrimitive::Long
-                        | UnexpandablePrimitive::Outer
-                        | UnexpandablePrimitive::Protected
-                        | UnexpandablePrimitive::IgnoreSpaces
-                        | UnexpandablePrimitive::NoBoundary
-                ))
-            );
+        let needs_reswitch = matches!(
+            command.meaning(),
+            ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
+                UnexpandablePrimitive::Global
+                    | UnexpandablePrimitive::Long
+                    | UnexpandablePrimitive::Outer
+                    | UnexpandablePrimitive::Protected
+                    | UnexpandablePrimitive::IgnoreSpaces
+                    | UnexpandablePrimitive::NoBoundary
+            ))
+        );
         if !needs_reswitch {
             let origin = command.origin();
             let global = effective_global(
@@ -5295,49 +5254,8 @@ impl MainControl {
             processor.resume_current_command(&command);
             let mut slot = Some(command);
             let prepared = (|| -> Result<PreparedCommand, ExecError> {
-                if self.boxes.pending_leader.is_some()
-                    && matches!(
-                        slot.as_ref().expect("slot holds command").meaning(),
-                        ResolvedMeaning::Static(
-                            Meaning::CharToken {
-                                cat: Catcode::Space,
-                                ..
-                            } | Meaning::Relax
-                        )
-                    )
-                {
-                    let mut destination = None;
-                    if next_non_blank_non_relax_x_token_into(&mut processor, &mut destination)
-                        .map_err(command_error)?
-                        != tex_command::DeliveryStatus::Command
-                    {
-                        return Err(ExecError::MissingToken {
-                            context: "leader glue",
-                        });
-                    }
-                    slot = destination;
-                }
                 let origin = slot.as_ref().expect("slot holds command").origin();
                 let res = (|| -> Result<PreparedCommand, ExecError> {
-                    if let Some((kind, payload)) = self.boxes.pending_leader.as_ref() {
-                        let result = LeaderGlueResult::Payload {
-                            kind: *kind,
-                            payload: payload.clone(),
-                        };
-                        let mut cold: ColdOperationSlot = None;
-                        let scanned = scan_leader_glue_command(
-                            &mut cold,
-                            &mut processor,
-                            &mut slot,
-                            mode,
-                            result,
-                        )?;
-                        if !scanned {
-                            cold = Some(ColdOperation::LeadersNotFollowedByGlue);
-                        }
-                        return Ok(PreparedCommand::Cold(cold));
-                    }
-
                     let mut suppress_left_boundary = false;
                     loop {
                         let mut prefixed = false;
@@ -5435,14 +5353,10 @@ impl MainControl {
                                         .map_err(command_error)?
                                     {
                                         tex_command::DeliveryStatus::End => {
-                                            return Ok(PreparedCommand::Cold(Some(
-                                                ColdOperation::EndOfInput,
-                                            )));
+                                            return Ok(PreparedCommand::EndOfInput);
                                         }
                                         tex_command::DeliveryStatus::ReplayCompleted(episode) => {
-                                            return Ok(PreparedCommand::Cold(Some(
-                                                ColdOperation::ReplayCompleted(episode),
-                                            )));
+                                            return Ok(PreparedCommand::ReplayCompleted(episode));
                                         }
                                         tex_command::DeliveryStatus::AlignmentEndTemplate => {
                                             let event =
@@ -5451,14 +5365,10 @@ impl MainControl {
                                                         .take()
                                                         .expect("alignment status sets slot"),
                                                 );
-                                            let mut cold = None;
-                                            scan_alignment_delivery_event(
-                                                &mut cold,
-                                                &mut processor,
-                                                alignment,
-                                                event,
-                                            )?;
-                                            return Ok(PreparedCommand::Cold(cold));
+                                            processor
+                                                .begin_alignment_v_template(alignment, event)
+                                                .map_err(command_error)?;
+                                            return Ok(PreparedCommand::TemplateEntered);
                                         }
                                         tex_command::DeliveryStatus::AlignmentClosingBrace => {
                                             let event =
@@ -5467,14 +5377,10 @@ impl MainControl {
                                                         .take()
                                                         .expect("alignment status sets slot"),
                                                 );
-                                            let mut cold = None;
-                                            scan_alignment_delivery_event(
-                                                &mut cold,
-                                                &mut processor,
-                                                alignment,
-                                                event,
-                                            )?;
-                                            return Ok(PreparedCommand::Cold(cold));
+                                            processor
+                                                .recover_alignment_closing_brace(event)
+                                                .map_err(command_error)?;
+                                            return Ok(PreparedCommand::MissingAlignmentCr);
                                         }
                                         tex_command::DeliveryStatus::Command
                                             if matches!(
@@ -5508,9 +5414,7 @@ impl MainControl {
                                     .map_err(command_error)?
                                     != tex_command::DeliveryStatus::Command
                                 {
-                                    return Ok(PreparedCommand::Cold(Some(
-                                        ColdOperation::EndOfInput,
-                                    )));
+                                    return Ok(PreparedCommand::EndOfInput);
                                 }
                                 destination.take().expect("command status sets slot")
                             };
@@ -5613,57 +5517,10 @@ impl MainControl {
         let operation = cold
             .as_mut()
             .expect("scanned step owns its operation leaf");
-        let alignment_preamble = match &*operation {
-            ColdOperation::AlignmentPreambleStart { alignment } => {
-                let alignment = *alignment;
-                let preamble = self
-                    .command
-                    .take_completed_alignment_preamble(alignment)
-                    .map_err(|_| {
-                        TypedOperationError::Resource(ExecError::MissingToken {
-                            context: "completed alignment preamble",
-                        })
-                    })?;
-                let mut columns = Vec::with_capacity(preamble.columns.len());
-                for templates in preamble.columns {
-                    let u_template = templates
-                        .u_template
-                        .as_deref()
-                        .map(|words| stores.allocate_token_list(words))
-                        .transpose()
-                        .map_err(|_| {
-                            TypedOperationError::Resource(ExecError::MissingToken {
-                                context: "alignment u-template allocation",
-                            })
-                        })?;
-                    let v_template =
-                        stores
-                            .allocate_token_list(&templates.v_template)
-                            .map_err(|_| {
-                                TypedOperationError::Resource(ExecError::MissingToken {
-                                    context: "alignment v-template allocation",
-                                })
-                            })?;
-                    columns.push(PreparedAlignmentCellTemplates {
-                        u_template,
-                        v_template,
-                    });
-                }
-                Some(PreparedAlignmentPreamble {
-                    alignment,
-                    columns,
-                    tabskips: preamble.tabskips,
-                    default_tabskip: preamble.default_tabskip,
-                    repeat_start: preamble.repeat_start,
-                })
-            }
-            _ => None,
-        };
         let step = self
             .execute_cold_episode(
                 stores,
                 operation,
-                alignment_preamble,
                 output_start,
                 diagnostic_effects,
                 resource_provider,
@@ -5679,36 +5536,13 @@ impl MainControl {
         &mut self,
         stores: &mut Universe,
         operation: &mut ColdOperation,
-        alignment_preamble: Option<PreparedAlignmentPreamble>,
         output_start: OperationOutputStart,
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         let parking = self.suspend_main_control_parking(operation);
-        if let Some(preamble) = alignment_preamble {
-            if preamble.columns.is_empty() {
-                return Err(ExecError::MissingToken {
-                    context: "first alignment preamble column",
-                });
-            }
-            let active = self
-                .active_alignment
-                .as_mut()
-                .filter(|active| active.identity == preamble.alignment)
-                .ok_or(ExecError::MissingToken {
-                    context: "active alignment preamble",
-                })?;
-            active.columns = preamble.columns;
-            active.tabskips = preamble.tabskips;
-            active.default_tabskip = preamble.default_tabskip;
-            active.repeat_start = preamble.repeat_start;
-            active.column = 0;
-            active.preamble_start_pending = false;
-            active.align_peek_pending = true;
-        }
-        let resident = &*operation;
         if matches!(
-            resident,
+            &*operation,
             ColdOperation::OffSave(_)
                 | ColdOperation::AlignmentRecovery { .. }
                 | ColdOperation::Message { .. }
@@ -5717,48 +5551,7 @@ impl MainControl {
                 .world_mut()
                 .publish_diagnostic_effects_preserving(diagnostic_effects);
         }
-        let scanned = &*operation;
-        let begins_alignment = matches!(&scanned, ColdOperation::BeginAlignment { .. });
-        let suspends_alignment = begins_alignment && self.active_alignment.is_some();
-        let begins_alignment_cell =
-            matches!(&scanned, ColdOperation::AlignmentPreambleStart { .. });
-        let installs_u_template = match &scanned {
-            ColdOperation::AlignmentCellOpening {
-                alignment,
-                opening: AlignmentCellOpening::Template,
-            } => Some(*alignment),
-            ColdOperation::AlignmentPeekCell {
-                alignment,
-                omit: false,
-            } => Some(*alignment),
-            _ => None,
-        };
-        let installs_omit_cell = match &scanned {
-            ColdOperation::AlignmentCellOpening {
-                alignment,
-                opening: AlignmentCellOpening::Omit,
-            } => Some(*alignment),
-            ColdOperation::AlignmentPeekCell {
-                alignment,
-                omit: true,
-            } => Some(*alignment),
-            _ => None,
-        };
-        let finishes_alignment_cell = match &scanned {
-            ColdOperation::AlignmentCellFinish { alignment } => {
-                self.command.alignment_cell_finish_observation(*alignment)
-            }
-            _ => None,
-        };
-        let completes_alignment_cell =
-            matches!(&scanned, ColdOperation::AlignmentCellFinish { .. });
-        let finishes_alignment = match &scanned {
-            ColdOperation::AlignmentFinish { alignment, .. } => {
-                self.command.alignment_finish_observation(*alignment)
-            }
-            _ => None,
-        };
-        let end = match &scanned {
+        let end = match &*operation {
             ColdOperation::End {
                 dump,
                 incomplete_conditions,
@@ -5797,58 +5590,6 @@ impl MainControl {
         {
             result = Ok(self.handle_root_end_of_input(stores));
         }
-        let extra_tab_recovery = result
-            .as_ref()
-            .ok()
-            .filter(|_| completes_alignment_cell)
-            .and_then(|_| self.command.take_alignment_extra_tab_recovery_observation());
-        let mut extra_observations = Vec::new();
-        if result.is_ok() {
-            if suspends_alignment
-                && let Some(alignment) = self.command.alignment_suspend_observation()
-            {
-                extra_observations.push(CommandObservation::Alignment(alignment));
-            }
-            if begins_alignment && let Some(alignment) = self.command.alignment_begin_observation()
-            {
-                extra_observations.push(CommandObservation::Alignment(alignment));
-            }
-            if begins_alignment_cell
-                && let Some(alignment) = self.command.alignment_cell_begin_observation()
-            {
-                extra_observations.push(CommandObservation::Alignment(alignment));
-            }
-            if let Some(alignment) = installs_u_template
-                && let Some(input) = self
-                    .command
-                    .alignment_u_template_push_observation(alignment)
-            {
-                extra_observations.push(CommandObservation::Input(input));
-                if let Some(template) = self
-                    .command
-                    .alignment_u_template_push_alignment_observation(alignment)
-                {
-                    extra_observations.push(CommandObservation::Alignment(template));
-                }
-            }
-            if let Some(alignment) = installs_omit_cell
-                && let Some(omit) = self.command.alignment_omit_cell_observation(alignment)
-            {
-                extra_observations.push(CommandObservation::Alignment(omit));
-            }
-            if let Some(recovery) = extra_tab_recovery {
-                extra_observations.push(CommandObservation::Alignment(recovery));
-            }
-            if let Some(finish) = finishes_alignment_cell {
-                extra_observations.push(CommandObservation::Alignment(finish));
-            }
-            if let Some(finish) = finishes_alignment {
-                extra_observations.push(CommandObservation::Alignment(finish));
-                if let Some(resume) = self.command.alignment_resume_observation() {
-                    extra_observations.push(CommandObservation::Alignment(resume));
-                }
-            }
-        }
         self.finish_applied_step(
             result,
             output_start,
@@ -5857,7 +5598,7 @@ impl MainControl {
                 pending_page_output: post_apply_facts.page_output,
                 fires_afterassignment: false,
                 emit_termination_effect: end.is_some(),
-                extra_observations,
+                extra_observations: Vec::new(),
             },
             stores,
             diagnostic_effects,
@@ -6680,7 +6421,10 @@ enum PreparedCommand {
         suppress_left_boundary: bool,
     },
     Done(StepOutcome),
-    Cold(ColdOperationSlot),
+    EndOfInput,
+    ReplayCompleted(tex_command::CommandReplayEpisode),
+    TemplateEntered,
+    MissingAlignmentCr,
 }
 
 /// The complete copy-small settlement of one admitted semantic apply.
