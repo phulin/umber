@@ -6,8 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
@@ -34,8 +33,7 @@ pub use tex_out::html::RenderedOutputId;
 use tex_state::env::banks::IntParam;
 use tex_state::{
     ArtifactOrigin, AssignmentScope, CodeTableKind, CommittedArtifact, ContentHash,
-    DetachedFormatImage, EditorLayout, EditorLayoutError, EffectRecord, FragmentStore, JobClock,
-    LayoutGeneration, LayoutResolvedOrigin, Piece, ResolvedSourceLocation, Universe, World,
+    DetachedFormatImage, EffectRecord, JobClock, ResolvedSourceLocation, Universe, World,
     WorldError,
 };
 
@@ -81,21 +79,6 @@ impl ResourceReplayRegionKey {
             boundary,
             ordinal,
         }
-    }
-
-    #[must_use]
-    pub const fn position(self) -> u64 {
-        self.position
-    }
-
-    #[must_use]
-    pub const fn boundary(self) -> ResourceReplayBoundary {
-        self.boundary
-    }
-
-    #[must_use]
-    pub const fn ordinal(self) -> u32 {
-        self.ordinal
     }
 
     #[must_use]
@@ -160,92 +143,8 @@ pub struct RetentionMetrics {
     pub job_start_anchor_bytes: usize,
 }
 
-/// Capture and materialization costs for the session's frozen JobStart base.
-/// Capture happens once for a fresh session; loaded formats reuse their
-/// already-validated bytes. Restore is a cold fallback operation and never
-/// runs at an ordinary paragraph boundary.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct JobStartAnchorMetrics {
-    /// Byte-exact schema-12 image retained by the anchor.
-    pub image_bytes: usize,
-    /// Fixed session semantics required to interpret the image as JobStart.
-    pub session_metadata_bytes: usize,
-    pub bytes: usize,
-    pub capture_latency: Duration,
-    pub restore_count: u64,
-    pub restore_latency: Duration,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct JobStartSessionMetadata {
-    profile: CommandProfile,
-    compatibility: CommandCompatibility,
-    job_clock: JobClock,
-}
-
-#[derive(Clone, Debug)]
-struct FrozenJobStartAnchor {
-    image: Arc<[u8]>,
-    session: Option<JobStartSessionMetadata>,
-    metrics: JobStartAnchorMetrics,
-}
-
-impl FrozenJobStartAnchor {
-    fn loaded(image: DetachedFormatImage) -> Self {
-        let image: Arc<[u8]> = image.into_bytes().into();
-        Self {
-            metrics: JobStartAnchorMetrics {
-                image_bytes: image.len(),
-                bytes: image.len(),
-                ..JobStartAnchorMetrics::default()
-            },
-            image,
-            session: None,
-        }
-    }
-
-    fn captured(
-        image: DetachedFormatImage,
-        session: JobStartSessionMetadata,
-        capture_latency: Duration,
-    ) -> Self {
-        let mut anchor = Self::loaded(image);
-        anchor.bind_session(session);
-        anchor.metrics.capture_latency = capture_latency;
-        anchor
-    }
-
-    fn materialize_image(
-        &mut self,
-        session: JobStartSessionMetadata,
-    ) -> Result<DetachedFormatImage, SessionError> {
-        match self.session {
-            Some(bound) if bound != session => {
-                return Err(SessionError::JobStartSessionMismatch);
-            }
-            Some(_) => {}
-            None => self.bind_session(session),
-        }
-        let started = Timer::start();
-        let image = DetachedFormatImage::try_from_bytes(self.image.as_ref().to_vec())
-            .map_err(SessionError::Format)?;
-        self.metrics.restore_count = self.metrics.restore_count.saturating_add(1);
-        self.metrics.restore_latency = self
-            .metrics
-            .restore_latency
-            .saturating_add(started.elapsed());
-        Ok(image)
-    }
-
-    fn bind_session(&mut self, session: JobStartSessionMetadata) {
-        debug_assert!(self.session.is_none());
-        self.session = Some(session);
-        self.metrics.session_metadata_bytes = size_of::<JobStartSessionMetadata>();
-        self.metrics.bytes = self
-            .metrics
-            .image_bytes
-            .saturating_add(self.metrics.session_metadata_bytes);
-    }
+fn materialize_job_start_image(image: &[u8]) -> Result<DetachedFormatImage, SessionError> {
+    DetachedFormatImage::try_from_bytes(image.to_vec()).map_err(SessionError::Format)
 }
 
 /// Work and reuse observed while accepting a revision.
@@ -260,27 +159,17 @@ pub struct ReuseMetrics {
     pub reexecuted_bytes: usize,
     pub reexecuted_tokens: usize,
     pub reexecuted_commands: usize,
-    pub reexecuted_macro_text_span_tokens: usize,
-    pub reexecuted_source_text_span_tokens: usize,
     pub reexecuted_paragraphs: usize,
     pub same_history_attempts: usize,
     pub same_history_hash_mismatches: usize,
     pub trace_nodes_walked: usize,
-    pub trace_leaf_hits: usize,
-    pub trace_subtree_hits: usize,
     pub trace_retained_bytes: usize,
     pub suffixes_adopted: usize,
     pub same_history_stop: SameHistoryStop,
     pub restart_fork_latency: Duration,
-    pub revision_setup_latency: Duration,
-    pub executor_latency: Duration,
     pub reexecution_latency: Duration,
-    pub output_snapshot_latency: Duration,
     pub trace_validation_latency: Duration,
-    pub trace_replay_latency: Duration,
     pub splice_latency: Duration,
-    pub substrate_transition_latency: Duration,
-    pub acceptance_latency: Duration,
 }
 
 /// High-level execution path used to produce one accepted revision.
@@ -288,9 +177,7 @@ pub struct ReuseMetrics {
 pub enum RevisionExecutionPath {
     #[default]
     Cold,
-    FastEdit,
     SlowEdit,
-    ExternalInputDelta,
     ForcedJobStartFallback,
 }
 
@@ -339,10 +226,6 @@ impl AcceptedOutput {
     #[must_use]
     pub fn pdf(&self) -> Option<&tex_state::DetachedPdfCompletion> {
         self.completion.pdf()
-    }
-
-    pub fn into_completion(self) -> DetachedEngineCompletion {
-        Arc::try_unwrap(self.completion).unwrap_or_else(|shared| (*shared).clone())
     }
 
     #[must_use]
@@ -432,8 +315,6 @@ pub struct RevisionTransaction {
     base_content_hash: ContentHash,
     revision: RevisionId,
     source: String,
-    fragments: FragmentStore,
-    layout: EditorLayout,
     content_hash: ContentHash,
     restart_boundary: Option<BoundaryKey>,
     edit_map: Option<RevisionEditMap>,
@@ -449,7 +330,7 @@ pub struct RevisionTransaction {
     checkpoint_metadata_bytes: usize,
     detached_boundary_bytes: usize,
     checkpoint_protected_overage_bytes: usize,
-    job_start_anchor: FrozenJobStartAnchor,
+    job_start_image: Arc<[u8]>,
     _candidate_lease: CandidateLease,
 }
 
@@ -457,16 +338,6 @@ impl RevisionTransaction {
     #[must_use]
     pub const fn revision(&self) -> RevisionId {
         self.revision
-    }
-
-    #[must_use]
-    pub const fn content_hash(&self) -> ContentHash {
-        self.content_hash
-    }
-
-    #[must_use]
-    pub fn source(&self) -> &str {
-        &self.source
     }
 
     /// Rejects this completed candidate, dropping its current generation and
@@ -500,14 +371,11 @@ struct CandidatePlan {
     base_content_hash: ContentHash,
     revision: RevisionId,
     source: String,
-    fragments: FragmentStore,
-    layout: EditorLayout,
     execution_path: RevisionExecutionPath,
     restart_limit: Option<usize>,
     edit_map: Option<RevisionEditMap>,
     restart_boundary: Option<BoundaryKey>,
     restart_fork_latency: Duration,
-    revision_setup_latency: Duration,
 }
 
 struct InheritedBoundary {
@@ -528,7 +396,7 @@ struct CandidateCompletion {
     checkpoint_metadata_bytes: usize,
     detached_boundary_bytes: usize,
     checkpoint_protected_overage_bytes: usize,
-    job_start_anchor: FrozenJobStartAnchor,
+    job_start_image: Arc<[u8]>,
 }
 
 /// Command spellings and fresh-state conventions layered over a canonical
@@ -560,7 +428,6 @@ pub struct RevisionCandidate {
     initex: bool,
     dvi_output: bool,
     pdf_output_mode: Option<bool>,
-    root_framing: SourceFramingPolicy,
     root_framing_name: Option<String>,
     root_source_is_byte_projection: bool,
     job_clock: JobClock,
@@ -582,7 +449,7 @@ pub struct RevisionCandidate {
     inherited_boundary: Option<InheritedBoundary>,
     runtime: Option<CandidateRuntime>,
     candidate_lease: Option<CandidateLease>,
-    job_start_anchor: Option<FrozenJobStartAnchor>,
+    job_start_image: Option<Arc<[u8]>>,
     materialized_job_start: bool,
     comparison_history: Arc<[BoundaryRecord]>,
     comparison_start: Option<usize>,
@@ -597,20 +464,11 @@ pub enum RevisionCandidateResult {
 }
 
 impl RevisionCandidate {
-    fn job_start_session_metadata(&self) -> JobStartSessionMetadata {
-        JobStartSessionMetadata {
-            profile: self.profile,
-            compatibility: self.compatibility,
-            job_clock: self.job_clock,
-        }
-    }
-
     fn new_retained_generation(
         &mut self,
     ) -> Result<tex_exec::RetainedEngineGeneration, SessionError> {
-        let metadata = self.job_start_session_metadata();
-        if let Some(anchor) = self.job_start_anchor.as_mut() {
-            let image = anchor.materialize_image(metadata)?;
+        if let Some(image) = self.job_start_image.as_deref() {
+            let image = materialize_job_start_image(image)?;
             self.materialized_job_start = true;
             return tex_exec::RetainedEngineGeneration::from_format_owned_with_page_node_identity_demand(
                 self.reachability_store.clone(),
@@ -706,30 +564,31 @@ impl RevisionCandidate {
                     self.replayed_delivered_tokens = self
                         .replayed_delivered_tokens
                         .saturating_add(delivered_after.saturating_sub(delivered_before) as u64);
-                    let (anchor, attempt_fuel, replay_region) = {
+                    let (anchor_slot, attempt_fuel, replay_region) = {
                         let (_, _, _, control) = attached.parts();
-                        let anchor = runtime.take_latest_replay_anchor();
-                        let replay_region = anchor
-                            .as_ref()
-                            .map(|anchor| anchor.region_key(runtime, self));
+                        let anchor_slot = runtime.latest_replay_anchor_slot();
+                        let replay_region =
+                            anchor_slot.map(|slot| slot.region_key(runtime, self));
                         (
-                            anchor,
+                            anchor_slot,
                             control.fuel_burned().saturating_sub(fuel_before),
                             replay_region,
                         )
                     };
-                    let Some(anchor) = anchor else {
+                    let Some(anchor_slot) = anchor_slot else {
                         return (Err(SessionError::ResourceReplayAnchorMissing), attempt_fuel);
                     };
                     self.resource_replay_region = replay_region;
-                    let replayed_from_job_start = matches!(anchor.slot, ReplayAnchorSlot::JobStart);
+                    let replayed_from_job_start = matches!(anchor_slot, ReplayAnchorSlot::JobStart);
                     let releases = {
                         let (_, _, mut checkpoints, _) = attached.parts();
                         runtime
                             .history
-                            .rewind_after_anchor(&anchor, &mut checkpoints)
+                            .rewind_after_anchor(anchor_slot, &mut checkpoints)
                     };
-                    if let Err(error) = attached.rewind_to_checkpoint(&anchor.key) {
+                    if let Err(error) =
+                        attached.rewind_to_checkpoint(runtime.replay_anchor_key(anchor_slot))
+                    {
                         return (Err(SessionError::RetainedEngine(error)), attempt_fuel);
                     }
                     for release in releases {
@@ -749,27 +608,16 @@ impl RevisionCandidate {
                             return (Err(error.into()), attempt_fuel);
                         }
                     }
-                    runtime.restore_replay_anchor(anchor);
                     if replayed_from_job_start {
-                        let options = CandidateControlOptions {
-                            job_name: &self.job_name,
-                            source_path: &self.source_path,
-                            bytes: Arc::from(source_file_bytes(
-                                &self.plan.source,
-                                self.root_source_is_byte_projection,
-                            )),
-                            profile: self.profile,
-                            compatibility: self.compatibility,
-                            initex: self.initex,
-                            emit_dvi: self.dvi_output,
-                            root_framing: self.root_framing,
-                            root_framing_name: self.root_framing_name.as_deref(),
-                        };
+                        let bytes: Arc<[u8]> = Arc::from(source_file_bytes(
+                            &self.plan.source,
+                            self.root_source_is_byte_projection,
+                        ));
                         let (universe, _, _, control) = attached.parts();
                         control
                             .capabilities_mut()
                             .set_startup_job_name(&self.job_name);
-                        if let Err(error) = start_candidate_job(universe, control, options) {
+                        if let Err(error) = start_candidate_job(universe, control, self, bytes) {
                             return (Err(error), attempt_fuel);
                         }
                     }
@@ -869,11 +717,7 @@ impl RevisionCandidate {
 
     #[must_use]
     pub fn retention_metrics(&self) -> RetentionMetrics {
-        let diagnostic_bytes = self
-            .plan
-            .fragments
-            .retained_bytes()
-            .saturating_add(self.plan.layout.retained_bytes());
+        let diagnostic_bytes = self.plan.source.len();
         let output_bytes = self.completed.as_ref().map_or(0, |completion| {
             detached_output_bytes(&completion.completion)
         });
@@ -899,10 +743,7 @@ impl RevisionCandidate {
             protected_overage_bytes: self.completed.as_ref().map_or(0, |completion| {
                 completion.checkpoint_protected_overage_bytes
             }),
-            job_start_anchor_bytes: self
-                .job_start_anchor
-                .as_ref()
-                .map_or(0, |anchor| anchor.metrics.bytes),
+            job_start_anchor_bytes: self.job_start_image.as_ref().map_or(0, |image| image.len()),
         }
     }
 
@@ -911,7 +752,7 @@ impl RevisionCandidate {
         &self,
         frozen: &tex_exec::FrozenDiagnosticOrigin,
     ) -> Option<ResolvedSourceLocation> {
-        resolve_frozen(frozen, &self.plan.source, &self.plan.layout)
+        resolve_frozen(frozen)
     }
 
     /// Returns the terminal, handle-free resource projection after completion.
@@ -955,34 +796,28 @@ fn arm_candidate_owner_unwind_for_test() {
 struct CandidateRuntime {
     history: LiveHistoryState,
     delivered_commands: usize,
-    job_start_anchor: Option<FrozenJobStartAnchor>,
+    job_start_image: Option<Arc<[u8]>>,
 }
 
-struct ReplayAnchorLease {
-    slot: ReplayAnchorSlot,
-    key: tex_exec::RetainedCheckpointKey,
-}
-
+#[derive(Clone, Copy)]
 enum ReplayAnchorSlot {
     JobStart,
     CurrentCandidate,
     History(usize),
 }
 
-impl ReplayAnchorLease {
+impl ReplayAnchorSlot {
     fn region_key(
-        &self,
+        self,
         runtime: &CandidateRuntime,
         candidate: &RevisionCandidate,
     ) -> ResourceReplayRegionKey {
-        let boundary = match self.slot {
-            ReplayAnchorSlot::JobStart => {
+        let boundary = match self {
+            Self::JobStart => {
                 return ResourceReplayRegionKey::new(0, ResourceReplayBoundary::JobStart, 0);
             }
-            ReplayAnchorSlot::CurrentCandidate => candidate.plan.restart_boundary,
-            ReplayAnchorSlot::History(index) => {
-                runtime.history.records.get(index).map(BoundaryRecord::key)
-            }
+            Self::CurrentCandidate => candidate.plan.restart_boundary,
+            Self::History(index) => runtime.history.entries.get(index).map(|entry| entry.record.key()),
         };
         boundary.map_or_else(
             || ResourceReplayRegionKey::new(0, ResourceReplayBoundary::JobStart, 0),
@@ -998,49 +833,40 @@ impl ReplayAnchorLease {
 }
 
 impl CandidateRuntime {
-    fn take_latest_replay_anchor(&mut self) -> Option<ReplayAnchorLease> {
-        if let Some((index, key)) = self
+    fn latest_replay_anchor_slot(&self) -> Option<ReplayAnchorSlot> {
+        if let Some(index) = self
             .history
-            .checkpoint_keys
-            .iter_mut()
-            .enumerate()
-            .rev()
-            .find_map(|(index, key)| key.take().map(|key| (index, key)))
+            .entries
+            .iter()
+            .rposition(|entry| entry.key.is_some())
         {
-            return Some(ReplayAnchorLease {
-                slot: ReplayAnchorSlot::History(index),
-                key,
-            });
+            return Some(ReplayAnchorSlot::History(index));
         }
-        if let Some(key) = self.history.current_candidate_replay_anchor.take() {
-            return Some(ReplayAnchorLease {
-                slot: ReplayAnchorSlot::CurrentCandidate,
-                key,
-            });
+        if self.history.current_candidate_replay_anchor.is_some() {
+            return Some(ReplayAnchorSlot::CurrentCandidate);
         }
         self.history
             .job_start_replay_anchor
-            .take()
-            .map(|key| ReplayAnchorLease {
-                slot: ReplayAnchorSlot::JobStart,
-                key,
-            })
+            .is_some()
+            .then_some(ReplayAnchorSlot::JobStart)
     }
 
-    fn restore_replay_anchor(&mut self, anchor: ReplayAnchorLease) {
-        match anchor.slot {
-            ReplayAnchorSlot::JobStart => {
-                debug_assert!(self.history.job_start_replay_anchor.is_none());
-                self.history.job_start_replay_anchor = Some(anchor.key);
-            }
-            ReplayAnchorSlot::CurrentCandidate => {
-                debug_assert!(self.history.current_candidate_replay_anchor.is_none());
-                self.history.current_candidate_replay_anchor = Some(anchor.key);
-            }
-            ReplayAnchorSlot::History(index) => {
-                debug_assert!(self.history.checkpoint_keys[index].is_none());
-                self.history.checkpoint_keys[index] = Some(anchor.key);
-            }
+    fn replay_anchor_key(&self, slot: ReplayAnchorSlot) -> &tex_exec::RetainedCheckpointKey {
+        match slot {
+            ReplayAnchorSlot::JobStart => self
+                .history
+                .job_start_replay_anchor
+                .as_ref()
+                .expect("JobStart replay anchor remains retained"),
+            ReplayAnchorSlot::CurrentCandidate => self
+                .history
+                .current_candidate_replay_anchor
+                .as_ref()
+                .expect("candidate replay anchor remains retained"),
+            ReplayAnchorSlot::History(index) => self.history.entries[index]
+                .key
+                .as_ref()
+                .expect("history replay anchor remains retained"),
         }
     }
 }
@@ -1055,15 +881,19 @@ struct LiveConvergence {
     schedule_diverged: bool,
 }
 
+struct LiveHistoryEntry {
+    record: BoundaryRecord,
+    key: Option<tex_exec::RetainedCheckpointKey>,
+    retention: Option<tex_exec::CheckpointRetention>,
+}
+
 struct LiveHistoryState {
     revision: RevisionId,
-    records: Vec<BoundaryRecord>,
+    entries: Vec<LiveHistoryEntry>,
     occurrences: HashMap<(usize, EngineBoundary), u32>,
     paragraphs: usize,
-    checkpoint_keys: Vec<Option<tex_exec::RetainedCheckpointKey>>,
     job_start_replay_anchor: Option<tex_exec::RetainedCheckpointKey>,
     current_candidate_replay_anchor: Option<tex_exec::RetainedCheckpointKey>,
-    checkpoint_retentions: Vec<Option<tex_exec::CheckpointRetention>>,
     checkpoint_budget: usize,
     shared_owner_charges: BTreeMap<
         (
@@ -1091,19 +921,24 @@ impl LiveHistoryState {
     ) -> Self {
         Self {
             revision,
-            records: Vec::new(),
+            entries: Vec::new(),
             occurrences: HashMap::new(),
             paragraphs: 0,
-            checkpoint_keys: Vec::new(),
             job_start_replay_anchor: None,
             current_candidate_replay_anchor: None,
-            checkpoint_retentions: Vec::new(),
             checkpoint_budget,
             shared_owner_charges: BTreeMap::new(),
             checkpoint_metadata_bytes: 0,
             protected_overage_bytes: 0,
             convergence,
         }
+    }
+
+    fn take_records(&mut self) -> Vec<BoundaryRecord> {
+        std::mem::take(&mut self.entries)
+            .into_iter()
+            .map(|entry| entry.record)
+            .collect()
     }
 
     fn convergence_target(&mut self, record: &BoundaryRecord) -> Option<BoundaryKey> {
@@ -1114,7 +949,7 @@ impl LiveHistoryState {
         // A restored rooted candidate carries the selected boundary as its
         // inherited first row. A materialized JobStart publishes the same
         // anchor before consuming input. Neither is newly executed work.
-        if self.records.is_empty() && record.key == comparison.restart {
+        if self.entries.is_empty() && record.key == comparison.restart {
             return None;
         }
         let Some(old) = comparison.accepted.get(comparison.next_old) else {
@@ -1159,28 +994,30 @@ impl LiveHistoryState {
         let boundary = evidence.boundary();
         let position = evidence.position();
         let ordinal = evidence.ordinal();
-        debug_assert!(self.records.is_empty());
+        debug_assert!(self.entries.is_empty());
         if inherited.publish_record {
-            self.records.push(BoundaryRecord {
-                revision: self.revision,
-                key: BoundaryKey {
-                    position,
-                    boundary,
-                    ordinal,
-                },
-                effect_prefix: evidence.effect_prefix(),
-                artifact_prefix: evidence.artifact_prefix(),
-                reachable_state_identity: evidence.reachable_state_identity(),
-                direct_convergence_source: None,
-            });
             self.occurrences
                 .insert((position, boundary), ordinal.saturating_add(1));
             self.observe_shared_owners(inherited.retention);
             self.checkpoint_metadata_bytes = self
                 .checkpoint_metadata_bytes
                 .max(inherited.retention.checkpoint_metadata_bytes());
-            self.checkpoint_keys.push(Some(inherited.key));
-            self.checkpoint_retentions.push(Some(inherited.retention));
+            self.entries.push(LiveHistoryEntry {
+                record: BoundaryRecord {
+                    revision: self.revision,
+                    key: BoundaryKey {
+                        position,
+                        boundary,
+                        ordinal,
+                    },
+                    effect_prefix: evidence.effect_prefix(),
+                    artifact_prefix: evidence.artifact_prefix(),
+                    reachable_state_identity: evidence.reachable_state_identity(),
+                    direct_convergence_source: None,
+                },
+                key: Some(inherited.key),
+                retention: Some(inherited.retention),
+            });
         } else {
             // The accepted history already owns the detached evidence for
             // this selected root. The fork moved the same owner-relative key
@@ -1191,7 +1028,10 @@ impl LiveHistoryState {
     }
 
     fn retained_restart_root_count(&self) -> usize {
-        self.checkpoint_keys.iter().flatten().count()
+        self.entries
+            .iter()
+            .filter(|entry| entry.key.is_some())
+            .count()
     }
 
     fn restart_metadata_bytes(&self) -> usize {
@@ -1200,7 +1040,7 @@ impl LiveHistoryState {
     }
 
     fn detached_boundary_bytes(&self) -> usize {
-        self.records
+        self.entries
             .len()
             .saturating_mul(size_of::<BoundaryRecord>())
     }
@@ -1259,51 +1099,49 @@ impl LiveHistoryState {
     /// even though the aggregate engine roots are rewound separately.
     fn rewind_after_anchor(
         &mut self,
-        anchor: &ReplayAnchorLease,
+        slot: ReplayAnchorSlot,
         retained: &mut tex_exec::RetainedCheckpointStore<'_>,
     ) -> Vec<tex_exec::EngineCheckpointRelease> {
-        let (keep, selected_source) = match anchor.slot {
+        let (keep, selected_source) = match slot {
             ReplayAnchorSlot::History(index) => (
-                index.saturating_add(1).min(self.records.len()),
-                self.records
+                index.saturating_add(1).min(self.entries.len()),
+                self.entries
                     .get(index)
-                    .and_then(|record| record.direct_convergence_source),
+                    .and_then(|entry| entry.record.direct_convergence_source),
             ),
             ReplayAnchorSlot::JobStart => (
-                self.records
+                self.entries
                     .iter()
-                    .position(|record| record.key.boundary == EngineBoundary::JobStart)
+                    .position(|entry| entry.record.key.boundary == EngineBoundary::JobStart)
                     .map_or(0, |index| index.saturating_add(1)),
                 None,
             ),
             ReplayAnchorSlot::CurrentCandidate => (0, None),
         };
         let mut releases = Vec::new();
-        while self.checkpoint_keys.len() > keep {
-            let key = self.checkpoint_keys.pop().flatten();
-            let retention = self.checkpoint_retentions.pop().flatten();
-            if let Some(key) = key {
+        while self.entries.len() > keep {
+            let entry = self.entries.pop().expect("entry exceeds keep length");
+            if let Some(key) = entry.key {
                 let release = retained
                     .release(key)
                     .expect("replayed candidate suffix owns a live checkpoint key");
                 releases.push(release);
-                if let Some(retention) = retention {
+                if let Some(retention) = entry.retention {
                     self.release_shared_owners(retention);
                 }
             }
         }
-        self.records.truncate(keep);
         self.paragraphs = self
-            .records
+            .entries
             .iter()
-            .filter(|record| record.key.boundary == EngineBoundary::OuterParagraphEnd)
+            .filter(|entry| entry.record.key.boundary == EngineBoundary::OuterParagraphEnd)
             .count();
         self.occurrences.clear();
-        for record in &self.records {
+        for entry in &self.entries {
             self.occurrences
-                .entry((record.key.position, record.key.boundary))
-                .and_modify(|next| *next = (*next).max(record.key.ordinal.saturating_add(1)))
-                .or_insert(record.key.ordinal.saturating_add(1));
+                .entry((entry.record.key.position, entry.record.key.boundary))
+                .and_modify(|next| *next = (*next).max(entry.record.key.ordinal.saturating_add(1)))
+                .or_insert(entry.record.key.ordinal.saturating_add(1));
         }
         if let Some(convergence) = self.convergence.as_mut() {
             convergence.next_old = selected_source
@@ -1324,39 +1162,38 @@ impl LiveHistoryState {
     }
 
     fn restart_victim(&self) -> Option<usize> {
-        self.records
+        self.entries
             .iter()
             .enumerate()
-            .find(|(index, record)| {
+            .find(|(index, entry)| {
                 *index != 0
-                    && self.checkpoint_keys[*index].is_some()
-                    && record.key.boundary == EngineBoundary::OuterParagraphEnd
+                    && entry.key.is_some()
+                    && entry.record.key.boundary == EngineBoundary::OuterParagraphEnd
             })
             .or_else(|| {
-                self.checkpoint_keys
+                self.entries
                     .iter()
                     .enumerate()
-                    .find(|(index, key)| *index != 0 && key.is_some())
-                    .map(|(index, _)| (index, &self.records[index]))
+                    .find(|(index, entry)| *index != 0 && entry.key.is_some())
             })
             .map(|(index, _)| index)
     }
 
     fn evidence_victim(&self) -> Option<usize> {
-        if self.records.len() <= 2 {
+        if self.entries.len() <= 2 {
             return None;
         }
-        let newest = self.records.len() - 1;
-        self.records
+        let newest = self.entries.len() - 1;
+        self.entries
             .iter()
             .enumerate()
-            .find(|(index, record)| {
+            .find(|(index, entry)| {
                 *index != 0
                     && *index != newest
-                    && record.key.boundary == EngineBoundary::OuterParagraphEnd
+                    && entry.record.key.boundary == EngineBoundary::OuterParagraphEnd
             })
             .or_else(|| {
-                self.records
+                self.entries
                     .iter()
                     .enumerate()
                     .find(|(index, _)| *index != 0 && *index != newest)
@@ -1370,13 +1207,16 @@ impl LiveHistoryState {
     ) -> Option<tex_exec::EngineCheckpointRelease> {
         while self.retained_bytes() > self.checkpoint_budget {
             if let Some(victim) = self.restart_victim() {
-                let key = self.checkpoint_keys[victim]
+                let entry = &mut self.entries[victim];
+                let key = entry
+                    .key
                     .take()
                     .expect("restart victim owns a retained key");
                 let release = retained
                     .release(key)
                     .expect("publication owns the retained checkpoint key");
-                let retention = self.checkpoint_retentions[victim]
+                let retention = entry
+                    .retention
                     .take()
                     .expect("restart victim owns a retention descriptor");
                 self.release_shared_owners(retention);
@@ -1387,11 +1227,9 @@ impl LiveHistoryState {
             let Some(victim) = self.evidence_victim() else {
                 break;
             };
-            debug_assert!(self.checkpoint_keys[victim].is_none());
-            self.records.remove(victim);
-            self.checkpoint_keys.remove(victim);
-            let retention = self.checkpoint_retentions.remove(victim);
-            debug_assert!(retention.is_none());
+            let removed = self.entries.remove(victim);
+            debug_assert!(removed.key.is_none());
+            debug_assert!(removed.retention.is_none());
         }
         self.protected_overage_bytes = self.retained_bytes().saturating_sub(self.checkpoint_budget);
         None
@@ -1446,7 +1284,6 @@ impl CheckpointSink for LiveHistorySink<'_, '_> {
             record.direct_convergence_source = Some(old_key);
             self.state.record_convergence_match(old_key, record.key);
         }
-        self.state.records.push(record);
         let retention = checkpoint.retention();
         let evidence = tex_exec::RetainedBoundaryEvidence::new(
             self.state.revision.raw(),
@@ -1463,8 +1300,11 @@ impl CheckpointSink for LiveHistorySink<'_, '_> {
             // paragraph unwind in place. It is intentionally kept out of the
             // accepted history/budget rows; the protected JobStart lane row is
             // settled with the candidate generation itself.
-            self.state.checkpoint_keys.push(None);
-            self.state.checkpoint_retentions.push(None);
+            self.state.entries.push(LiveHistoryEntry {
+                record,
+                key: None,
+                retention: None,
+            });
             self.state.job_start_replay_anchor =
                 Some(self.retained.retain_boundary(checkpoint, evidence));
             return;
@@ -1474,10 +1314,12 @@ impl CheckpointSink for LiveHistorySink<'_, '_> {
             .state
             .checkpoint_metadata_bytes
             .max(retention.checkpoint_metadata_bytes());
-        self.state
-            .checkpoint_keys
-            .push(Some(self.retained.retain_boundary(checkpoint, evidence)));
-        self.state.checkpoint_retentions.push(Some(retention));
+        let key = self.retained.retain_boundary(checkpoint, evidence);
+        self.state.entries.push(LiveHistoryEntry {
+            record,
+            key: Some(key),
+            retention: Some(retention),
+        });
     }
 
     fn take_checkpoint_release(&mut self) -> Option<tex_exec::EngineCheckpointRelease> {
@@ -1549,21 +1391,11 @@ fn initialize_candidate_runtime(
             return Err(error.into());
         }
     }
-    let options = CandidateControlOptions {
-        job_name: &candidate.job_name,
-        source_path: &candidate.source_path,
-        bytes: Arc::from(source_file_bytes(
-            &candidate.plan.source,
-            candidate.root_source_is_byte_projection,
-        )),
-        profile: candidate.profile,
-        compatibility: candidate.compatibility,
-        initex: candidate.initex,
-        emit_dvi: candidate.dvi_output,
-        root_framing: candidate.root_framing,
-        root_framing_name: candidate.root_framing_name.as_deref(),
-    };
-    prepare_candidate_control(universe, &options, control, materialized_job_start)?;
+    let bytes: Arc<[u8]> = Arc::from(source_file_bytes(
+        &candidate.plan.source,
+        candidate.root_source_is_byte_projection,
+    ));
+    prepare_candidate_control(universe, candidate, control, materialized_job_start)?;
     if !rooted_restart
         && candidate.profile.dialect() == tex_command::CommandDialect::Pdftex14029
         && let Some(enabled) = candidate.pdf_output_mode
@@ -1591,7 +1423,7 @@ fn initialize_candidate_runtime(
             .restart_boundary
             .expect("a rooted restart has an exact selected boundary")
             .position;
-        control.rebind_root_source_for_editor(Arc::clone(&options.bytes), anchor)?;
+        control.rebind_root_source_for_editor(Arc::clone(&bytes), anchor)?;
     }
     control
         .set_fuel_limit(candidate.cumulative_fuel_limit)
@@ -1634,27 +1466,19 @@ fn initialize_candidate_runtime(
             ) {
                 return Err(error.into());
             }
-            if candidate.job_start_anchor.is_none() {
-                let started = Timer::start();
-                let image = match universe.capture_format_image() {
-                    Ok(image) => image,
-                    Err(error) => {
-                        return Err(SessionError::Format(error));
-                    }
-                };
-                candidate.job_start_anchor = Some(FrozenJobStartAnchor::captured(
-                    image,
-                    candidate.job_start_session_metadata(),
-                    started.elapsed(),
-                ));
+            if candidate.job_start_image.is_none() {
+                let image = universe
+                    .capture_format_image()
+                    .map_err(SessionError::Format)?;
+                candidate.job_start_image = Some(image.into_bytes().into());
             }
         }
-        start_candidate_job(universe, control, options)?;
+        start_candidate_job(universe, control, candidate, bytes)?;
     }
     Ok(CandidateRuntime {
         history,
         delivered_commands: 0,
-        job_start_anchor: candidate.job_start_anchor.clone(),
+        job_start_image: candidate.job_start_image.clone(),
     })
 }
 
@@ -1701,7 +1525,7 @@ fn execute_plan_inner(
     let CandidateRuntime {
         history,
         delivered_commands,
-        job_start_anchor,
+        job_start_image,
     } = runtime;
     let mut sink = LiveHistorySink {
         state: history,
@@ -1802,7 +1626,7 @@ fn execute_plan_inner(
                     return Ok(PlanExecution::Complete(
                         Box::new(CandidateCompletion {
                             completion,
-                            history: std::mem::take(&mut sink.state.records),
+                            history: sink.state.take_records(),
                             dependencies,
                             delivered_commands: *delivered_commands,
                             format_dump: None,
@@ -1811,7 +1635,7 @@ fn execute_plan_inner(
                             checkpoint_metadata_bytes,
                             detached_boundary_bytes,
                             checkpoint_protected_overage_bytes,
-                            job_start_anchor: job_start_anchor
+                            job_start_image: job_start_image
                                 .take()
                                 .expect("every executing candidate owns a frozen JobStart anchor"),
                         }),
@@ -1855,7 +1679,7 @@ fn execute_plan_inner(
                     return Ok(PlanExecution::Complete(
                         Box::new(CandidateCompletion {
                             completion,
-                            history: std::mem::take(&mut sink.state.records),
+                            history: sink.state.take_records(),
                             dependencies,
                             delivered_commands: *delivered_commands,
                             format_dump,
@@ -1864,7 +1688,7 @@ fn execute_plan_inner(
                             checkpoint_metadata_bytes,
                             detached_boundary_bytes,
                             checkpoint_protected_overage_bytes,
-                            job_start_anchor: job_start_anchor
+                            job_start_image: job_start_image
                                 .take()
                                 .expect("every executing candidate owns a frozen JobStart anchor"),
                         }),
@@ -1964,8 +1788,9 @@ fn install_latex_compatibility(universe: &mut Universe) -> Result<(), SessionErr
 fn install_plain_catcodes(universe: &mut Universe) -> Result<(), SessionError> {
     use tex_state::token::Catcode;
 
+    // `tex-state`'s INITEX defaults already assign Escape (`\`), Space (` `),
+    // Comment (`%`), and Letter (`A-Z`, `a-z`).
     for (character, catcode) in [
-        ('\\', Catcode::Escape),
         ('{', Catcode::BeginGroup),
         ('}', Catcode::EndGroup),
         ('$', Catcode::MathShift),
@@ -1973,9 +1798,7 @@ fn install_plain_catcodes(universe: &mut Universe) -> Result<(), SessionError> {
         ('#', Catcode::Parameter),
         ('^', Catcode::Superscript),
         ('_', Catcode::Subscript),
-        (' ', Catcode::Space),
         ('~', Catcode::Active),
-        ('%', Catcode::Comment),
     ] {
         universe
             .assign_code(
@@ -1986,77 +1809,55 @@ fn install_plain_catcodes(universe: &mut Universe) -> Result<(), SessionError> {
             )
             .map_err(SessionError::Universe)?;
     }
-    for character in ('A'..='Z').chain('a'..='z') {
-        universe
-            .assign_code(
-                CodeTableKind::Catcode,
-                character,
-                i64::from(Catcode::Letter as u8),
-                AssignmentScope::Global,
-            )
-            .map_err(SessionError::Universe)?;
-    }
     Ok(())
-}
-
-struct CandidateControlOptions<'a> {
-    job_name: &'a str,
-    source_path: &'a str,
-    bytes: Arc<[u8]>,
-    profile: CommandProfile,
-    compatibility: CommandCompatibility,
-    initex: bool,
-    emit_dvi: bool,
-    root_framing: SourceFramingPolicy,
-    root_framing_name: Option<&'a str>,
 }
 
 fn prepare_candidate_control(
     universe: &mut Universe,
-    options: &CandidateControlOptions<'_>,
+    candidate: &RevisionCandidate,
     control: &mut Option<MainControl>,
     materialized_job_start: bool,
 ) -> Result<(), SessionError> {
     if materialized_job_start
-        && options.initex
+        && candidate.initex
         && !universe.reopen_empty_hyphenation_patterns_for_initex_job_start()
     {
         return Err(SessionError::Format(tex_state::FormatError::InvalidState(
             "fresh INITEX JobStart anchor contains initialized hyphenation data".to_owned(),
         )));
     }
-    if control.is_none() && options.initex && !materialized_job_start {
+    if control.is_none() && candidate.initex && !materialized_job_start {
         tex_command::install_tex82_expandable_primitives(universe);
         tex_exec::install_unexpandable_primitives(universe);
         if matches!(
-            options.profile.dialect(),
+            candidate.profile.dialect(),
             tex_command::CommandDialect::Etex26 | tex_command::CommandDialect::Pdftex14029
         ) {
             tex_command::install_etex_expandable_primitives(universe);
             tex_exec::install_etex_unexpandable_primitives(universe);
         }
-        if options.profile.dialect() == tex_command::CommandDialect::Pdftex14029 {
+        if candidate.profile.dialect() == tex_command::CommandDialect::Pdftex14029 {
             universe.enable_pdf_output();
             tex_command::install_pdftex_expandable_primitives(universe);
             tex_command::install_pdftex_unexpandable_primitives(universe);
         }
-        if options.compatibility == CommandCompatibility::Latex {
+        if candidate.compatibility == CommandCompatibility::Latex {
             install_latex_compatibility(universe)?;
         }
     }
     control.get_or_insert_with(|| {
-        if options.initex {
-            MainControl::prepared_initex(options.profile)
+        if candidate.initex {
+            MainControl::prepared_initex(candidate.profile)
         } else {
-            MainControl::with_profile(options.profile)
+            MainControl::with_profile(candidate.profile)
         }
     });
     let control = control
         .as_mut()
         .expect("candidate control was inserted in the owner slot");
-    debug_assert_eq!(control.command_profile(), options.profile);
-    control.set_initex_mode(options.initex);
-    if options.profile.dialect() == tex_command::CommandDialect::Pdftex14029 {
+    debug_assert_eq!(control.command_profile(), candidate.profile);
+    control.set_initex_mode(candidate.initex);
+    if candidate.profile.dialect() == tex_command::CommandDialect::Pdftex14029 {
         control.set_engine_binary(tex_exec::EngineBinaryIdentity::Pdftex14029);
     }
     // The frozen JobStart anchor is captured before startup framing invokes
@@ -2064,17 +1865,18 @@ fn prepare_candidate_control(
     // here as part of the pre-job aggregate. Startup repeats this selection
     // idempotently after materialization.
     control.prepare_job_start_stores(universe);
-    control.set_dvi_output(options.emit_dvi);
+    control.set_dvi_output(candidate.dvi_output);
     control
         .capabilities_mut()
-        .set_startup_job_name(options.job_name);
+        .set_startup_job_name(&candidate.job_name);
     Ok(())
 }
 
 fn start_candidate_job(
     universe: &mut Universe,
     control: &mut MainControl,
-    options: CandidateControlOptions<'_>,
+    candidate: &RevisionCandidate,
+    bytes: Arc<[u8]>,
 ) -> Result<(), SessionError> {
     // tex.web §241 refreshes the four volatile clock cells at the same
     // lifecycle boundary that opens §536's transcript and frames §534's
@@ -2082,13 +1884,16 @@ fn start_candidate_job(
     // parenthesis cannot overtake the banner/log prefix.
     control.begin_job_for_input(
         universe,
-        options.root_framing_name.unwrap_or(options.source_path),
-        options.job_name,
+        candidate
+            .root_framing_name
+            .as_deref()
+            .unwrap_or(&candidate.source_path),
+        &candidate.job_name,
     );
-    let mut registration = SourceRegistration::new(RegisteredSourceKind::Generated, options.bytes)
-        .with_name(options.source_path)
-        .with_framing(options.root_framing);
-    if let Some(name) = options.root_framing_name {
+    let mut registration = SourceRegistration::new(RegisteredSourceKind::Generated, bytes)
+        .with_name(candidate.source_path.as_str())
+        .with_framing(SourceFramingPolicy::Canonical);
+    if let Some(name) = candidate.root_framing_name.as_deref() {
         registration = registration.with_framing_name(name);
     }
     control.register_root_source(registration)?;
@@ -2105,121 +1910,21 @@ pub enum RenderedSourceResult {
     OutputMismatch { accepted: RenderedOutputId },
 }
 
-#[derive(Debug)]
-struct PageRenderMap {
-    event_units: Vec<u32>,
-    origins: Vec<ArtifactOrigin>,
-}
-
-impl PageRenderMap {
-    fn retained_bytes(&self) -> usize {
-        self.event_units
-            .capacity()
-            .saturating_mul(size_of::<u32>())
-            .saturating_add(
-                self.origins
-                    .capacity()
-                    .saturating_mul(size_of::<ArtifactOrigin>()),
-            )
-    }
-
-    fn origin(&self, event: u32, unit: Option<u32>) -> Option<ArtifactOrigin> {
-        let event = usize::try_from(event).ok()?;
-        let start = *self.event_units.get(event)? as usize;
-        let end = *self.event_units.get(event.checked_add(1)?)? as usize;
-        let origins = self.origins.get(start..end)?;
-        let origin = match unit {
-            Some(unit) => origins.get(usize::try_from(unit).ok()?)?.clone(),
-            None => origins
-                .iter()
-                .find(|origin| **origin != ArtifactOrigin::Unknown)?
-                .clone(),
-        };
-        (origin != ArtifactOrigin::Unknown).then_some(origin)
-    }
-}
-
-#[derive(Debug)]
-struct RenderMapCache {
-    pages: BTreeMap<usize, PageRenderMap>,
-    clock: VecDeque<usize>,
-    retained_bytes: usize,
-    max_retained_bytes: usize,
-}
-
 struct RetainedRevisionGeneration {
     revision: RevisionId,
     generation: tex_exec::RetainedEngineGeneration,
     checkpoint_count: usize,
 }
 
-impl RenderMapCache {
-    fn new(max_retained_bytes: usize) -> Self {
-        Self {
-            pages: BTreeMap::new(),
-            clock: VecDeque::new(),
-            retained_bytes: 0,
-            max_retained_bytes,
-        }
-    }
-
-    fn set_budget(&mut self, max_retained_bytes: usize) {
-        self.max_retained_bytes = max_retained_bytes;
-        self.evict_to_fit(0);
-    }
-
-    fn clear(&mut self) {
-        self.pages.clear();
-        self.clock.clear();
-        self.retained_bytes = 0;
-    }
-
-    fn touch(&mut self, page: usize) {
-        self.clock.retain(|candidate| *candidate != page);
-        self.clock.push_back(page);
-    }
-
-    fn admit(&mut self, page: usize, map: PageRenderMap) {
-        let charge = map
-            .retained_bytes()
-            .saturating_add(size_of::<usize>())
-            .saturating_add(size_of::<PageRenderMap>());
-        if charge > self.max_retained_bytes {
-            return;
-        }
-        self.evict_to_fit(charge);
-        self.pages.insert(page, map);
-        self.touch(page);
-        self.retained_bytes = self.retained_bytes.saturating_add(charge);
-    }
-
-    fn evict_to_fit(&mut self, incoming: usize) {
-        while self.retained_bytes.saturating_add(incoming) > self.max_retained_bytes {
-            let Some(page) = self.clock.pop_front() else {
-                break;
-            };
-            let Some(map) = self.pages.remove(&page) else {
-                continue;
-            };
-            let charge = map
-                .retained_bytes()
-                .saturating_add(size_of::<usize>())
-                .saturating_add(size_of::<PageRenderMap>());
-            self.retained_bytes = self.retained_bytes.saturating_sub(charge);
-        }
-    }
-}
-
 /// Long-lived incremental session backed by one reachability store and
 /// retaining only an opaque coarse generation lease.
 pub struct Session {
     job_name: String,
+    source_path: String,
     reachability_store: ReachabilityStore,
     revision: RevisionId,
     output_id: RenderedOutputId,
     source: String,
-    fragments: FragmentStore,
-    layout: EditorLayout,
     content_hash: ContentHash,
     history: Vec<BoundaryRecord>,
     dependencies: Vec<tex_state::InputDependency>,
@@ -2234,13 +1939,11 @@ pub struct Session {
     /// to the authoritative `\pdfoutput` cell after format materialization
     /// and before JobStart; it is not a downstream DVI receipt request.
     pdf_output_mode: Option<bool>,
-    root_framing: SourceFramingPolicy,
     root_framing_name: Option<String>,
     root_source_is_byte_projection: bool,
     command_profile: CommandProfile,
     command_compatibility: CommandCompatibility,
     initex: bool,
-    render_maps: RefCell<RenderMapCache>,
     /// The sole accepted runtime generation. A candidate owns the only other
     /// generation while it is being driven; detached history never enters
     /// this slot.
@@ -2251,18 +1954,10 @@ pub struct Session {
     candidate_lease: Arc<CandidateLeaseState>,
     /// Complete immutable pre-job base. It is checkpoint-owned data, not a
     /// retained runtime generation or a mutable journal lineage.
-    job_start_anchor: Option<FrozenJobStartAnchor>,
+    job_start_image: Option<Arc<[u8]>>,
 }
 
 impl Session {
-    fn job_start_session_metadata(&self) -> JobStartSessionMetadata {
-        JobStartSessionMetadata {
-            profile: self.effective_command_profile(),
-            compatibility: self.command_compatibility,
-            job_clock: self.job_clock,
-        }
-    }
-
     /// Starts an editor session with no admitted generation.
     ///
     /// The caller supplies the reachability store and source directly; no
@@ -2357,28 +2052,16 @@ impl Session {
         root_source_is_byte_projection: bool,
         checkpoint_budget: usize,
     ) -> Result<Self, SessionError> {
-        let source_path = source_path.into();
-        let mut fragments = FragmentStore::new();
-        let (fragment, _) = fragments.append(Arc::from(source.as_bytes()), revision.raw())?;
-        let fragment_len = u32::try_from(source.len())
-            .map_err(|_| SessionError::Layout(EditorLayoutError::DocumentTooLarge))?;
-        let layout = EditorLayout::new(
-            source_path.clone(),
-            LayoutGeneration::new(revision.raw()),
-            vec![Piece::new(fragment, 0, fragment_len)],
-            &fragments,
-        )?;
         let mut output_id = [0; 16];
         getrandom::fill(&mut output_id).map_err(SessionError::OutputIdentity)?;
         Ok(Self {
             job_name: job_name.into(),
+            source_path: source_path.into(),
             reachability_store,
             revision,
             output_id: RenderedOutputId::from_bytes(output_id),
             content_hash: ContentHash::from_bytes(source.as_bytes()),
             source,
-            fragments,
-            layout,
             history: Vec::new(),
             dependencies: Vec::new(),
             checkpoint_budget,
@@ -2389,19 +2072,17 @@ impl Session {
             utf8_input_as_bytes: false,
             dvi_output: true,
             pdf_output_mode: None,
-            root_framing: SourceFramingPolicy::Canonical,
             root_framing_name: None,
             root_source_is_byte_projection,
             command_profile: CommandProfile::TEX82,
             command_compatibility: CommandCompatibility::Profile,
             initex: true,
-            render_maps: RefCell::new(RenderMapCache::new(usize::MAX)),
             prior_generation: None,
             accepted_completion: None,
             retired_generations: 0,
             converged_candidate_generations: 0,
             candidate_lease: CandidateLeaseState::new(),
-            job_start_anchor: None,
+            job_start_image: None,
         })
     }
 
@@ -2469,7 +2150,7 @@ impl Session {
             !self.candidate_lease.is_claimed(),
             "format admission precedes candidate construction"
         );
-        self.job_start_anchor = Some(FrozenJobStartAnchor::loaded(image));
+        self.job_start_image = Some(image.into_bytes().into());
         self.initex = false;
         Ok(())
     }
@@ -2488,11 +2169,6 @@ impl Session {
             "job clock is fixed after execution"
         );
         self.job_clock = clock;
-    }
-
-    pub fn set_root_source_framing(&mut self, framing: SourceFramingPolicy) {
-        assert!(self.history.is_empty(), "framing is fixed after execution");
-        self.root_framing = framing;
     }
 
     pub fn set_root_source_framing_name(&mut self, name: impl Into<String>) {
@@ -2523,27 +2199,9 @@ impl Session {
         source_file_bytes(source, self.root_source_is_byte_projection)
     }
 
-    pub fn set_render_cache_budget(&self, max_retained_bytes: usize) {
-        self.render_maps.borrow_mut().set_budget(max_retained_bytes);
-    }
-
-    pub fn evict_rebuildable_caches(&mut self) {
-        self.render_maps.borrow_mut().clear();
-    }
-
     #[must_use]
     pub fn retention_metrics(&self) -> Option<RetentionMetrics> {
-        self.accepted_retention.map(|mut retention| {
-            retention.output_bytes = retention
-                .output_bytes
-                .saturating_add(self.render_maps.borrow().retained_bytes);
-            retention
-        })
-    }
-
-    #[must_use]
-    pub fn job_start_anchor_metrics(&self) -> Option<JobStartAnchorMetrics> {
-        self.job_start_anchor.as_ref().map(|anchor| anchor.metrics)
+        self.accepted_retention
     }
 
     /// Number of previously accepted coarse generations retired as complete
@@ -2635,14 +2293,11 @@ impl Session {
             base_content_hash: self.content_hash,
             revision: self.revision,
             source: self.source.clone(),
-            fragments: self.fragments.clone(),
-            layout: clone_layout(&self.layout, &self.fragments)?,
             execution_path: RevisionExecutionPath::Cold,
             restart_limit: None,
             edit_map: None,
             restart_boundary: None,
             restart_fork_latency: Duration::ZERO,
-            revision_setup_latency: Duration::ZERO,
         })
     }
 
@@ -2674,56 +2329,20 @@ impl Session {
         )
     }
 
-    pub fn start_external_input_delta_candidate(
-        &mut self,
-    ) -> Result<RevisionCandidate, SessionError> {
-        self.candidate(CandidatePlan {
-            base_revision: self.revision,
-            base_content_hash: self.content_hash,
-            revision: self.revision,
-            source: self.source.clone(),
-            fragments: self.fragments.clone(),
-            layout: clone_layout(&self.layout, &self.fragments)?,
-            execution_path: RevisionExecutionPath::ExternalInputDelta,
-            restart_limit: None,
-            edit_map: None,
-            restart_boundary: None,
-            restart_fork_latency: Duration::ZERO,
-            revision_setup_latency: Duration::ZERO,
-        })
-    }
-
     fn start_advance_candidate_with_path(
         &mut self,
         next_revision: RevisionId,
         edit: Edit,
         execution_path: RevisionExecutionPath,
     ) -> Result<RevisionCandidate, SessionError> {
-        let started = Timer::start();
         self.validate_edit(next_revision, &edit)?;
         let mut next = self.source.clone();
         next.replace_range(edit.range.clone(), &edit.replacement);
-        let (expanded_range, expanded_replacement) = line_expanded_replacement(&self.source, &edit);
-        let mut fragments = self.fragments.clone();
-        let (fragment, _) = fragments.append(
-            Arc::from(expanded_replacement.as_bytes()),
-            next_revision.raw(),
-        )?;
-        let layout = replace_layout_range(
-            &self.layout,
-            &fragments,
-            expanded_range,
-            fragment,
-            expanded_replacement.len(),
-            LayoutGeneration::new(next_revision.raw()),
-        )?;
         self.candidate(CandidatePlan {
             base_revision: self.revision,
             base_content_hash: self.content_hash,
             revision: next_revision,
             source: next,
-            fragments,
-            layout,
             execution_path,
             restart_limit: (execution_path == RevisionExecutionPath::SlowEdit)
                 .then_some(edit.range.start),
@@ -2734,7 +2353,6 @@ impl Session {
             }),
             restart_boundary: None,
             restart_fork_latency: Duration::ZERO,
-            revision_setup_latency: started.elapsed(),
         })
     }
 
@@ -2777,32 +2395,29 @@ impl Session {
             });
             plan.restart_boundary = Some(selected_boundary);
             (Some(generation), inherited_boundary)
+        } else if self.prior_generation.is_some() {
+            let image = self
+                .job_start_image
+                .as_deref()
+                .ok_or(SessionError::MissingJobStartAnchor)?;
+            let image = materialize_job_start_image(image)?;
+            let generation =
+                tex_exec::RetainedEngineGeneration::from_format_owned_with_page_node_identity_demand(
+                    self.reachability_store.clone(),
+                    World::memory_with_clock(self.job_clock),
+                    image,
+                    true,
+                )
+                .map_err(SessionError::Format)?;
+            plan.restart_boundary = self
+                .history
+                .iter()
+                .find(|record| record.key.boundary == EngineBoundary::JobStart)
+                .map(|record| record.key);
+            materialized_job_start = true;
+            (Some(generation), None)
         } else {
-            let metadata = self.job_start_session_metadata();
-            if self.prior_generation.is_some() {
-                let anchor = self
-                    .job_start_anchor
-                    .as_mut()
-                    .ok_or(SessionError::MissingJobStartAnchor)?;
-                let image = anchor.materialize_image(metadata)?;
-                let generation =
-                    tex_exec::RetainedEngineGeneration::from_format_owned_with_page_node_identity_demand(
-                        self.reachability_store.clone(),
-                        World::memory_with_clock(self.job_clock),
-                        image,
-                        true,
-                    )
-                    .map_err(SessionError::Format)?;
-                plan.restart_boundary = self
-                    .history
-                    .iter()
-                    .find(|record| record.key.boundary == EngineBoundary::JobStart)
-                    .map(|record| record.key);
-                materialized_job_start = true;
-                (Some(generation), None)
-            } else {
-                (None, None)
-            }
+            (None, None)
         };
         let comparison_history: Arc<[BoundaryRecord]> = Arc::from(self.history.clone());
         let comparison_start = inherited_boundary.as_ref().and_then(|_| {
@@ -2818,7 +2433,7 @@ impl Session {
             session_output_id: self.output_id,
             reachability_store: self.reachability_store.clone(),
             job_name: self.job_name.clone(),
-            source_path: plan.layout.path().to_owned(),
+            source_path: self.source_path.clone(),
             plan,
             registered_inputs: self.registered_inputs.clone(),
             profile: self.effective_command_profile(),
@@ -2827,7 +2442,6 @@ impl Session {
             initex: self.initex,
             dvi_output: self.dvi_output,
             pdf_output_mode: self.pdf_output_mode,
-            root_framing: self.root_framing,
             root_framing_name: self.root_framing_name.clone(),
             root_source_is_byte_projection: self.root_source_is_byte_projection,
             job_clock: self.job_clock,
@@ -2849,7 +2463,7 @@ impl Session {
             inherited_boundary,
             runtime: None,
             candidate_lease: Some(candidate_lease),
-            job_start_anchor: self.job_start_anchor.clone(),
+            job_start_image: self.job_start_image.clone(),
             materialized_job_start,
             comparison_history,
             comparison_start,
@@ -2891,7 +2505,6 @@ impl Session {
             edit: candidate.plan.edit_map,
             source_len: candidate.plan.source.len(),
             delivered_commands: completion.delivered_commands,
-            revision_setup_latency: candidate.plan.revision_setup_latency,
             restart_fork_latency: candidate.plan.restart_fork_latency,
             pages_retyped: completion.completion.pages().len(),
         });
@@ -2981,8 +2594,6 @@ impl Session {
             edit_map: candidate.plan.edit_map,
             convergence_source_boundary,
             source: candidate.plan.source,
-            fragments: candidate.plan.fragments,
-            layout: candidate.plan.layout,
             completion: completion.completion,
             history: completion.history,
             dependencies: completion.dependencies,
@@ -2994,7 +2605,7 @@ impl Session {
             checkpoint_metadata_bytes: completion.checkpoint_metadata_bytes,
             detached_boundary_bytes: completion.detached_boundary_bytes,
             checkpoint_protected_overage_bytes: completion.checkpoint_protected_overage_bytes,
-            job_start_anchor: completion.job_start_anchor,
+            job_start_image: completion.job_start_image,
             _candidate_lease: candidate_lease,
         })
     }
@@ -3097,11 +2708,8 @@ impl Session {
                 checkpoint_count,
             })
         };
-        let acceptance = Timer::start();
         self.revision = transaction.revision;
         self.source = transaction.source;
-        self.fragments = transaction.fragments;
-        self.layout = transaction.layout;
         self.content_hash = transaction.content_hash;
         if converged {
             let edit_map = transaction
@@ -3186,9 +2794,8 @@ impl Session {
         if let Some(incoming) = incoming {
             self.prior_generation = Some(incoming);
         }
-        self.job_start_anchor = Some(transaction.job_start_anchor);
+        self.job_start_image = Some(transaction.job_start_image);
         self.dependencies = transaction.dependencies;
-        self.render_maps.borrow_mut().clear();
         let output_bytes = detached_output_bytes(&transaction.completion);
         let retained_checkpoint = converged.then_some(prior_retention).flatten();
         let converged_checkpoint_count = self
@@ -3229,23 +2836,16 @@ impl Session {
                 .map_or(transaction.detached_boundary_bytes, |_| {
                     converged_detached_boundary_bytes
                 }),
-            diagnostic_bytes: self
-                .fragments
-                .retained_bytes()
-                .saturating_add(self.layout.retained_bytes()),
+            diagnostic_bytes: self.source.len(),
             output_bytes,
             protected_overage_bytes: retained_checkpoint
                 .map_or(transaction.checkpoint_protected_overage_bytes, |_| {
                     converged_checkpoint_root_bytes.saturating_sub(self.checkpoint_budget)
                 }),
-            job_start_anchor_bytes: self
-                .job_start_anchor
-                .as_ref()
-                .map_or(0, |anchor| anchor.metrics.bytes),
+            job_start_anchor_bytes: self.job_start_image.as_ref().map_or(0, |image| image.len()),
         };
         self.accepted_retention = Some(retention);
-        let mut reuse = transaction.reuse;
-        reuse.acceptance_latency = acceptance.elapsed();
+        let reuse = transaction.reuse;
         let completion = Arc::new(transaction.completion);
         self.accepted_completion = Some(Arc::clone(&completion));
         Ok(AcceptedOutput {
@@ -3350,7 +2950,7 @@ impl Session {
         let Some((start, end)) = start.zip(end) else {
             return Ok(None);
         };
-        if recipe.logical_path != self.layout.path() || start > end || end > self.source.len() {
+        if recipe.logical_path != self.source_path || start > end || end > self.source.len() {
             return Ok(None);
         }
         let (line, column) = line_column(&self.source, start);
@@ -3364,41 +2964,6 @@ impl Session {
                 excerpt: self.source[start..end].to_owned(),
             },
         )))
-    }
-
-    pub fn rendered_source_origin(
-        &self,
-        output: &AcceptedOutput,
-        page: u32,
-        event: u32,
-        unit: Option<u32>,
-    ) -> Result<Option<LayoutResolvedOrigin>, SessionError> {
-        if output.output_id != self.output_id || output.revision != self.revision {
-            return Ok(None);
-        }
-        let Some(ArtifactOrigin::Detached(recipe)) =
-            self.rendered_artifact_origin(output, page, event, unit)?
-        else {
-            return Ok(None);
-        };
-        if recipe.logical_path != self.layout.path() {
-            return Ok(Some(LayoutResolvedOrigin::Foreign));
-        }
-        let (Ok(start), Ok(end)) = (usize::try_from(recipe.start), usize::try_from(recipe.end))
-        else {
-            return Ok(Some(LayoutResolvedOrigin::Unknown));
-        };
-        if start > end || end > self.source.len() {
-            return Ok(Some(LayoutResolvedOrigin::Unknown));
-        }
-        let (line, column) = line_column(&self.source, start);
-        Ok(Some(LayoutResolvedOrigin::Current {
-            path: recipe.logical_path,
-            doc_offset_lo: start as u64,
-            doc_offset_hi: end as u64,
-            line,
-            column,
-        }))
     }
 
     fn rendered_artifact_origin(
@@ -3419,19 +2984,7 @@ impl Session {
         else {
             return Ok(None);
         };
-        let mut maps = self.render_maps.borrow_mut();
-        if let Some(origin) = maps
-            .pages
-            .get(&page_index)
-            .map(|map| map.origin(event, unit))
-        {
-            maps.touch(page_index);
-            return Ok(origin);
-        }
-        let map = build_page_render_map(artifact, page)?;
-        let origin = map.origin(event, unit);
-        maps.admit(page_index, map);
-        Ok(origin)
+        lookup_page_render_origin(artifact, page, event, unit)
     }
 }
 
@@ -3506,77 +3059,45 @@ fn dvi_bytes(completion: &DetachedEngineCompletion) -> Result<Vec<u8>, DviError>
     writer.finish()
 }
 
-fn build_page_render_map(
+fn lookup_page_render_origin(
     artifact: &CommittedArtifact,
     page: u32,
-) -> Result<PageRenderMap, SessionError> {
+    event: u32,
+    unit: Option<u32>,
+) -> Result<Option<ArtifactOrigin>, SessionError> {
     let page_artifact = tex_out::PageArtifact::from_bytes(artifact.bytes()).map_err(|error| {
         SessionError::RenderSource(format!("page {page} artifact decode failed: {error}"))
     })?;
     let positioned = tex_out::positioned::lower_page(&page_artifact, page)
         .map_err(|error| SessionError::RenderSource(error.to_string()))?;
-    let mut event_units = Vec::with_capacity(positioned.events.len().saturating_add(1));
-    let mut origins = Vec::new();
-    event_units.push(0);
-    for event in positioned.events {
-        if let tex_out::positioned::PositionedEvent::TextRun(run) = event {
-            for source in run.sources {
-                origins.push(
-                    source
-                        .map(|source| {
-                            artifact.render_origin(
-                                source.node_ordinal as usize,
-                                source.source_index as usize,
-                            )
-                        })
-                        .unwrap_or(ArtifactOrigin::Unknown),
-                );
-            }
-        }
-        event_units.push(u32::try_from(origins.len()).map_err(|_| {
-            SessionError::RenderSource("rendered source map exceeds u32 capacity".to_owned())
-        })?);
-    }
-    Ok(PageRenderMap {
-        event_units,
-        origins,
-    })
-}
-
-fn line_expanded_replacement(old: &str, edit: &Edit) -> (std::ops::Range<usize>, String) {
-    let start = old.as_bytes()[..edit.range.start]
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |position| position + 1);
-    let end = if edit.range.start != edit.range.end
-        && old.as_bytes().get(edit.range.end.wrapping_sub(1)) == Some(&b'\n')
-    {
-        edit.range.end
-    } else {
-        old.as_bytes()[edit.range.end..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(old.len(), |position| edit.range.end + position + 1)
+    let Some(tex_out::positioned::PositionedEvent::TextRun(run)) =
+        usize::try_from(event).ok().and_then(|i| positioned.events.get(i))
+    else {
+        return Ok(None);
     };
-    let mut replacement = String::with_capacity(
-        edit.range.start - start + edit.replacement.len() + end - edit.range.end,
-    );
-    replacement.push_str(&old[start..edit.range.start]);
-    replacement.push_str(&edit.replacement);
-    replacement.push_str(&old[edit.range.end..end]);
-    (start..end, replacement)
-}
-
-fn clone_layout(
-    layout: &EditorLayout,
-    fragments: &FragmentStore,
-) -> Result<EditorLayout, SessionError> {
-    Ok(EditorLayout::new(
-        layout.path(),
-        layout.generation(),
-        layout.pieces().to_vec(),
-        fragments,
-    )?)
+    let resolve = |source: Option<tex_out::positioned::PositionedSourceRef>| {
+        source
+            .map(|source| {
+                artifact.render_origin(source.node_ordinal as usize, source.source_index as usize)
+            })
+            .unwrap_or(ArtifactOrigin::Unknown)
+    };
+    let origin = match unit {
+        Some(unit) => {
+            let Some(&source) = usize::try_from(unit).ok().and_then(|i| run.sources.get(i)) else {
+                return Ok(None);
+            };
+            resolve(source)
+        }
+        None => run
+            .sources
+            .iter()
+            .copied()
+            .map(resolve)
+            .find(|origin| *origin != ArtifactOrigin::Unknown)
+            .unwrap_or(ArtifactOrigin::Unknown),
+    };
+    Ok((origin != ArtifactOrigin::Unknown).then_some(origin))
 }
 
 fn line_column(source: &str, offset: usize) -> (u32, u32) {
@@ -3592,68 +3113,6 @@ fn line_column(source: &str, offset: usize) -> (u32, u32) {
         .unwrap_or(u32::MAX)
         .saturating_add(1);
     (line, column)
-}
-
-fn replace_layout_range(
-    old: &EditorLayout,
-    fragments: &FragmentStore,
-    replaced: std::ops::Range<usize>,
-    replacement: tex_state::FragmentId,
-    replacement_len: usize,
-    generation: LayoutGeneration,
-) -> Result<EditorLayout, SessionError> {
-    let replaced_start = u64::try_from(replaced.start)
-        .map_err(|_| SessionError::Layout(EditorLayoutError::DocumentTooLarge))?;
-    let replaced_end = u64::try_from(replaced.end)
-        .map_err(|_| SessionError::Layout(EditorLayoutError::DocumentTooLarge))?;
-    let replacement_len = u32::try_from(replacement_len)
-        .map_err(|_| SessionError::Layout(EditorLayoutError::DocumentTooLarge))?;
-    let mut pieces = Vec::with_capacity(old.pieces().len().saturating_add(2));
-    let mut inserted = false;
-    for (index, piece) in old.pieces().iter().enumerate() {
-        if piece.start() == piece.end() {
-            continue;
-        }
-        let doc_start = old.doc_starts()[index];
-        let doc_end = doc_start + u64::from(piece.end() - piece.start());
-        if doc_end <= replaced_start {
-            pieces.push(piece.clone());
-            continue;
-        }
-        if doc_start >= replaced_end {
-            if !inserted {
-                pieces.push(Piece::new(replacement, 0, replacement_len));
-                inserted = true;
-            }
-            pieces.push(piece.clone());
-            continue;
-        }
-        if doc_start < replaced_start {
-            let left_end = piece.start()
-                + u32::try_from(replaced_start - doc_start)
-                    .map_err(|_| SessionError::Layout(EditorLayoutError::DocumentTooLarge))?;
-            pieces.push(Piece::new(piece.fragment(), piece.start(), left_end));
-        }
-        if !inserted {
-            pieces.push(Piece::new(replacement, 0, replacement_len));
-            inserted = true;
-        }
-        if doc_end > replaced_end {
-            let right_start = piece.start()
-                + u32::try_from(replaced_end - doc_start)
-                    .map_err(|_| SessionError::Layout(EditorLayoutError::DocumentTooLarge))?;
-            pieces.push(Piece::new(piece.fragment(), right_start, piece.end()));
-        }
-    }
-    if !inserted {
-        pieces.push(Piece::new(replacement, 0, replacement_len));
-    }
-    Ok(EditorLayout::new(
-        old.path(),
-        generation,
-        pieces,
-        fragments,
-    )?)
 }
 
 fn detached_output_bytes(completion: &DetachedEngineCompletion) -> usize {
@@ -3677,22 +3136,10 @@ fn detached_output_bytes(completion: &DetachedEngineCompletion) -> usize {
         )
 }
 
-fn resolve_frozen(
-    frozen: &tex_exec::FrozenDiagnosticOrigin,
-    source: &str,
-    layout: &EditorLayout,
-) -> Option<ResolvedSourceLocation> {
+fn resolve_frozen(frozen: &tex_exec::FrozenDiagnosticOrigin) -> Option<ResolvedSourceLocation> {
     match frozen {
         tex_exec::FrozenDiagnosticOrigin::Resolved(location) => Some(location.clone()),
         tex_exec::FrozenDiagnosticOrigin::Generated { fallback, .. } => Some(fallback.clone()),
-        tex_exec::FrozenDiagnosticOrigin::Root(_) => Some(ResolvedSourceLocation {
-            path: layout.path().to_owned(),
-            start: 0,
-            end: 0,
-            line: 1,
-            column: 1,
-            excerpt: source.lines().next().unwrap_or_default().to_owned(),
-        }),
     }
 }
 
@@ -3793,8 +3240,6 @@ pub enum SessionError {
     CandidateAlreadyLive,
     CandidateNotComplete,
     MissingJobStartAnchor,
-    JobStartSessionMismatch,
-    UnexpectedResource,
     ResourceReplayAnchorMissing,
     ResourceNoProgress {
         need: Box<ResourceNeed>,
@@ -3812,13 +3257,10 @@ pub enum SessionError {
         name: String,
     },
     World(WorldError),
-    State(tex_state::StateError),
     Epoch(tex_state::SessionEpochError),
     RetainedEngine(tex_exec::RetainedEngineAccessError),
     RetainedEngineFork(tex_exec::RetainedEngineForkError),
     Universe(tex_state::UniverseError),
-    Fragment(tex_state::source_map::SourceMapError),
-    Layout(EditorLayoutError),
     RenderSource(String),
 }
 
@@ -3846,10 +3288,6 @@ impl fmt::Display for SessionError {
             Self::MissingJobStartAnchor => {
                 f.write_str("accepted session has no frozen JobStart anchor")
             }
-            Self::JobStartSessionMismatch => {
-                f.write_str("frozen JobStart anchor belongs to different session semantics")
-            }
-            Self::UnexpectedResource => f.write_str("resource fulfillment does not match"),
             Self::ResourceReplayAnchorMissing => {
                 f.write_str("resource miss has no retained full checkpoint replay anchor")
             }
@@ -3869,7 +3307,6 @@ impl fmt::Display for SessionError {
                 "format preloads classic TFM font {name}; OpenTypePreferred requires fonts to be selected through typed resources before layout"
             ),
             Self::World(error) => write!(f, "incremental world failed: {error}"),
-            Self::State(error) => write!(f, "incremental generation failed: {error:?}"),
             Self::Epoch(error) => write!(f, "incremental session epoch failed: {error:?}"),
             Self::RetainedEngine(error) => {
                 write!(f, "incremental retained generation failed: {error:?}")
@@ -3878,8 +3315,6 @@ impl fmt::Display for SessionError {
                 write!(f, "incremental checkpoint fork failed: {error}")
             }
             Self::Universe(error) => write!(f, "incremental runtime setup failed: {error:?}"),
-            Self::Fragment(error) => write!(f, "editor fragment allocation failed: {error}"),
-            Self::Layout(error) => write!(f, "editor layout update failed: {error}"),
             Self::RenderSource(error) => write!(f, "rendered source query failed: {error}"),
         }
     }
@@ -3947,18 +3382,6 @@ impl From<SourceRegistrationError> for SessionError {
 impl From<WorldError> for SessionError {
     fn from(value: WorldError) -> Self {
         Self::World(value)
-    }
-}
-
-impl From<tex_state::source_map::SourceMapError> for SessionError {
-    fn from(value: tex_state::source_map::SourceMapError) -> Self {
-        Self::Fragment(value)
-    }
-}
-
-impl From<EditorLayoutError> for SessionError {
-    fn from(value: EditorLayoutError) -> Self {
-        Self::Layout(value)
     }
 }
 

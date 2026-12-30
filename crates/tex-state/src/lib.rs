@@ -94,7 +94,6 @@ mod provenance_resolver;
 mod resource;
 pub mod scaled;
 mod shipout_scratch;
-pub mod source_fragments;
 pub mod source_map;
 pub(crate) mod state_hash;
 mod stores;
@@ -184,10 +183,6 @@ pub use provenance_resolver::{
 pub use shipout_scratch::{
     ShipoutListId, ShipoutNodeSource, ShipoutScratchListId, ShipoutScratchNode, ShipoutTokenField,
     ShipoutTokenSource,
-};
-pub use source_fragments::{
-    EditorLayout, EditorLayoutError, FragmentId, FragmentStore, LayoutGeneration,
-    LayoutResolvedOrigin, Piece, PieceId, RootSpanId,
 };
 pub use universe::{
     DefinitionPromotion, EngineBoundaryHasher, InteractionMode, NodePromotionError,

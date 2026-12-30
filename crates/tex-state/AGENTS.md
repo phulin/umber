@@ -225,11 +225,6 @@ All production mutation of live TeX state should pass through `Universe` or simi
 - `src/scaled.rs`: Compatibility re-export for shared TeX scaled-point arithmetic.
 - `src/source_map.rs`: Rollback-coupled logical source regions, validated positions/spans, immutable World/generated backing identities, and an O(1) live registered-span byte charge independent of logical coordinate gaps.
 - `src/source_map/tests.rs`: Source-region anchors, validation, overflow, rollback/reuse, coordinate-independent retention charge, and O(1)-mark tests.
-- `src/source_fragments.rs`: Session-scoped immutable source fragments, editor
-  piece tables, demand-selected generation backing, rebound root registration,
-  and layout-aware stable-recipe resolution.
-- `src/source_fragments/layout_index.rs`: Fragment-and-offset index for logarithmic current/deleted piece resolution across repeated views.
-- `src/source_fragments/tests.rs`: Fragment range, deletion, fork-liveness, anchor, allocator, snapshot, and line-index cache tests.
 - `src/state_hash.rs`: Deterministic semantic state hasher used by snapshots,
   replay convergence checks, and the Universe-owned executor-boundary builder
   which resolves child/font/value coordinates and erases diagnostic identity.

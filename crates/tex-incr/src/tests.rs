@@ -348,24 +348,15 @@ fn loaded_format_checkpoint_survives_rejection_and_seeds_later_revisions() {
         .expect("initial format checkpoint admission");
     assert_eq!(
         loaded
-            .job_start_anchor
-            .as_ref()
-            .expect("loaded anchor")
-            .image
-            .as_ref(),
+            .job_start_image
+            .as_deref()
+            .expect("loaded anchor"),
         image_bytes,
         "format admission retains the validated bytes exactly"
     );
     assert!(loaded.prior_generation.is_none());
     assert_eq!(loaded.retained_generation_count(), 0);
     assert_eq!(loaded.current_retained_checkpoint_count(), 0);
-    let anchor = loaded
-        .job_start_anchor_metrics()
-        .expect("loaded format owns an immutable anchor");
-    assert!(anchor.bytes > 0);
-    assert_eq!(anchor.image_bytes, image_bytes.len());
-    assert_eq!(anchor.session_metadata_bytes, 0);
-    assert_eq!(anchor.restore_count, 0);
 
     let rejected = loaded.start_cold_candidate().expect("first candidate");
     assert!(
@@ -373,32 +364,12 @@ fn loaded_format_checkpoint_survives_rejection_and_seeds_later_revisions() {
         "cold materialization is lazy"
     );
     assert_eq!(loaded.retained_generation_count(), 0);
-    assert_eq!(
-        loaded
-            .job_start_anchor_metrics()
-            .expect("anchor metrics")
-            .restore_count,
-        0
-    );
     drop(rejected);
     assert_eq!(loaded.retained_generation_count(), 0);
 
     let first = loaded.cold().expect("replacement first candidate");
     assert!(terminal_effect_text(&first).contains("first=41"));
-    assert_eq!(
-        loaded
-            .job_start_anchor_metrics()
-            .expect("anchor metrics")
-            .restore_count,
-        1
-    );
-    assert_eq!(
-        loaded
-            .job_start_anchor_metrics()
-            .expect("anchor metrics")
-            .session_metadata_bytes,
-        size_of::<JobStartSessionMetadata>()
-    );
+    assert_eq!(first.retention.job_start_anchor_bytes, image_bytes.len());
     let first_generation = loaded
         .prior_generation
         .as_ref()
@@ -536,13 +507,6 @@ fn loaded_job_start_round_trip_preserves_dense_hyphenation_and_pdf_identity() {
         loaded.history()[0].reachable_state_identity(),
         Some(first_job_start),
         "byte-identical anchor materialization reproduces every aggregate owner root"
-    );
-    assert_eq!(
-        loaded
-            .job_start_anchor_metrics()
-            .expect("anchor metrics")
-            .restore_count,
-        2
     );
 }
 
@@ -1701,10 +1665,6 @@ fn fully_pruned_live_roots_select_explicit_job_start() {
     .expect("session");
     incremental.cold().expect("baseline");
     assert_eq!(incremental.current_retained_checkpoint_count(), 0);
-    let restores_before = incremental
-        .job_start_anchor_metrics()
-        .expect("frozen anchor")
-        .restore_count;
 
     let edited = source.replacen('C', "D", 1);
     let accepted = incremental
@@ -1716,13 +1676,6 @@ fn fully_pruned_live_roots_select_explicit_job_start() {
     assert_eq!(
         accepted.reuse.restart_boundary.map(|key| key.boundary),
         Some(EngineBoundary::JobStart)
-    );
-    assert_eq!(
-        incremental
-            .job_start_anchor_metrics()
-            .expect("frozen anchor")
-            .restore_count,
-        restores_before + 1
     );
     let mut cold = session(RevisionId::new(2), &edited);
     let expected = cold.cold().expect("cold comparison");

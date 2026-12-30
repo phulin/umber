@@ -49,10 +49,7 @@ impl RegisteredSource {
         Self { start, byte_len }
     }
 
-    pub(crate) const fn start(self) -> SourcePos {
-        self.start
-    }
-
+    #[cfg(test)]
     pub(crate) const fn byte_len(self) -> u64 {
         self.byte_len
     }
@@ -179,11 +176,6 @@ impl GeneratedSource {
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
-    }
-
-    #[cfg(test)]
-    pub(crate) fn backing(&self) -> SharedBytes {
-        self.bytes.clone()
     }
 
     #[must_use]

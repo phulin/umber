@@ -13,7 +13,6 @@ use crate::Mode;
 /// rolls speculative provenance back.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FrozenDiagnosticOrigin {
-    Root(tex_state::RootSpanId),
     Generated {
         span: tex_state::DetachedGeneratedSourceSpan,
         fallback: tex_state::ResolvedSourceLocation,

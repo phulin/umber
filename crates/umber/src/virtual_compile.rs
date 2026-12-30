@@ -2220,7 +2220,6 @@ impl VirtualCompileSession {
                         .map_err(|error| compile_error_from_session(&error, None))?;
                 }
                 session.set_dvi_output(self.outputs.contains(OutputCapability::Dvi));
-                session.set_render_cache_budget(self.limits.output_bytes);
                 let startup_name = self
                     .main_path
                     .as_str()
