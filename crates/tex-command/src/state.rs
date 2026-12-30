@@ -1413,13 +1413,9 @@ impl CommandState {
         old_end: usize,
         new_end: usize,
     ) -> Result<bool, SourceRegistrationError> {
-        self.input.levels.rehome_generated_source(
-            accepted,
-            bytes,
-            old_start,
-            old_end,
-            new_end,
-        )
+        self.input
+            .levels
+            .rehome_generated_source(accepted, bytes, old_start, old_end, new_end)
     }
 
     fn take_registered_source(

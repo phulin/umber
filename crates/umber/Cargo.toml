@@ -4,13 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "gentle-profile"
-path = "src/bin/gentle_profile.rs"
-required-features = ["profiling-runner"]
-test = false
-bench = false
-
-[[bin]]
 name = "distribution-startup-benchmark"
 path = "src/bin/distribution_startup_benchmark.rs"
 test = false
@@ -25,13 +18,11 @@ bench = false
 [features]
 default = []
 shadow = ["tex-state/shadow"]
-profiling-runner = ["dep:test-support"]
 
 [dependencies]
 bib-engine = { path = "../bib-engine" }
 hayro-syntax.workspace = true
 sha2.workspace = true
-test-support = { path = "../test-support", optional = true }
 tex-arith = { path = "../tex-arith" }
 tex-command = { path = "../tex-command" }
 tex-exec = { path = "../tex-exec" }

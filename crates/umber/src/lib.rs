@@ -52,8 +52,7 @@ pub use editor_session::{
     EditorStabilizationAttempt,
 };
 pub use engine_session::{
-    DEFAULT_NO_PROGRESS_LIMIT, EngineSession, ExpansionStats, SessionError, SessionState,
-    StartupInput,
+    DEFAULT_NO_PROGRESS_LIMIT, EngineSession, SessionError, SessionState, StartupInput,
 };
 pub use fixed_point::FixedPointLimits;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1642,18 +1641,7 @@ pub fn run_memory_collecting_artifacts_with_profile(
     emit_dvi: bool,
 ) -> Result<RunResult, SessionError> {
     let _ = emit_dvi;
-    let mut host = FileSessionResolvers::new(Path::new("texput.tex"), Vec::new(), Vec::new());
-    let mut session = EngineSession::new(stores, profile);
-    session.project_terminal_text_to_root_body();
-    session.register_retained_fragment_with_invocation(
-        "texput",
-        "texput",
-        SourceRegistration::new(
-            RegisteredSourceKind::Generated,
-            Arc::<[u8]>::from(source.as_bytes()),
-        ),
-    )?;
-    session.run(&mut host, &mut NoCheckpoints)
+    run_memory_fragment(source, EngineSession::new(stores, profile))
 }
 
 #[cfg(test)]
@@ -1662,8 +1650,14 @@ pub(crate) fn run_memory_collecting_initex_artifacts_with_profile(
     stores: &mut Universe,
     profile: CommandProfile,
 ) -> Result<RunResult, SessionError> {
+    run_memory_fragment(source, EngineSession::prepared_initex(stores, profile))
+}
+
+fn run_memory_fragment(
+    source: &str,
+    mut session: EngineSession<'_>,
+) -> Result<RunResult, SessionError> {
     let mut host = FileSessionResolvers::new(Path::new("texput.tex"), Vec::new(), Vec::new());
-    let mut session = EngineSession::prepared_initex(stores, profile);
     session.project_terminal_text_to_root_body();
     session.register_retained_fragment_with_invocation(
         "texput",

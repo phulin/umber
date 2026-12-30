@@ -1924,7 +1924,9 @@ pub(super) fn dispatch_main_control_command_inner(
                                     .take()
                                     .expect("alignment status initializes destination"),
                             );
-                            return scan_alignment_delivery_event(cold, processor, alignment, event);
+                            return scan_alignment_delivery_event(
+                                cold, processor, alignment, event,
+                            );
                         }
                         tex_command::DeliveryStatus::AlignmentClosingBrace => {
                             let event = tex_command::AlignmentDeliveryEvent::ClosingBrace(
@@ -1932,7 +1934,9 @@ pub(super) fn dispatch_main_control_command_inner(
                                     .take()
                                     .expect("alignment status initializes destination"),
                             );
-                            return scan_alignment_delivery_event(cold, processor, alignment, event);
+                            return scan_alignment_delivery_event(
+                                cold, processor, alignment, event,
+                            );
                         }
                         tex_command::DeliveryStatus::Command
                             if matches!(

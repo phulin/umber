@@ -10,9 +10,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use tex_command::{
-    CommandDeliveryBoundary, CommandDialect, CommandObservation, CommandObserver, CommandProfile,
-    ObservedToken, RegisteredSourceKind, ResourceProvider, SourceRegistration,
-    SourceRegistrationError,
+    CommandDialect, CommandObservation, CommandObserver, CommandProfile, RegisteredSourceKind,
+    ResourceProvider, SourceRegistration, SourceRegistrationError,
 };
 use tex_exec::{
     CanonicalStepFailure, CanonicalStepResult, CanonicalStepRunner, CheckpointSink, DiagnosticStep,
@@ -57,114 +56,6 @@ fn map_step_failure(error: CanonicalStepFailure) -> SessionError {
 
 /// Default bound for a host that repeatedly declines the same typed need.
 pub const DEFAULT_NO_PROGRESS_LIMIT: u8 = 8;
-
-/// Typed, host-neutral statistics projected from committed command
-/// deliveries. The counters are observational and never participate in TeX
-/// execution or user-facing CLI behavior.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ExpansionStats {
-    pub token_frame_steps: u64,
-    pub provenance_resolutions: u64,
-    pub character_tokens: u64,
-    pub meaning_lookups: u64,
-    pub meaning_cache_hits: u64,
-    pub meaning_cache_misses: u64,
-    pub literal_spans: u64,
-    pub literal_tokens: u64,
-    pub segmentation_cache_hits: u64,
-    pub segmentation_cache_misses: u64,
-    pub builder_appends: u64,
-    pub source_text_span_attempts: u64,
-    pub source_text_spans: u64,
-    pub source_text_tokens: u64,
-    pub frame_step_nanos: u64,
-    pub provenance_nanos: u64,
-    pub classification_meaning_nanos: u64,
-    pub builder_append_nanos: u64,
-    pub frame_step_timer_samples: u64,
-    pub provenance_timer_samples: u64,
-    pub classification_meaning_timer_samples: u64,
-    pub builder_append_timer_samples: u64,
-}
-
-impl ExpansionStats {
-    #[must_use]
-    pub fn character_fraction(self) -> f64 {
-        if self.token_frame_steps == 0 {
-            0.0
-        } else {
-            self.character_tokens as f64 / self.token_frame_steps as f64
-        }
-    }
-
-    #[must_use]
-    pub fn mean_literal_run(self) -> f64 {
-        if self.literal_spans == 0 {
-            0.0
-        } else {
-            self.literal_tokens as f64 / self.literal_spans as f64
-        }
-    }
-
-    #[must_use]
-    pub fn mean_source_text_run(self) -> f64 {
-        if self.source_text_spans == 0 {
-            0.0
-        } else {
-            self.source_text_tokens as f64 / self.source_text_spans as f64
-        }
-    }
-
-    #[must_use]
-    pub fn attributed_nanos(self) -> u64 {
-        self.frame_step_nanos
-            .saturating_add(self.provenance_nanos)
-            .saturating_add(self.classification_meaning_nanos)
-            .saturating_add(self.builder_append_nanos)
-    }
-}
-
-#[derive(Default)]
-struct ExpansionObserver {
-    stats: ExpansionStats,
-    in_source_span: bool,
-    in_literal_span: bool,
-}
-
-impl CommandObserver for ExpansionObserver {
-    fn committed(&mut self, observation: CommandObservation) {
-        let CommandObservation::Command(command) = observation else {
-            return;
-        };
-        if command.boundary != CommandDeliveryBoundary::Expanded {
-            return;
-        }
-        self.stats.token_frame_steps = self.stats.token_frame_steps.saturating_add(1);
-        self.stats.meaning_lookups = self.stats.meaning_lookups.saturating_add(1);
-        let character = matches!(command.spelling, ObservedToken::Character { .. });
-        if character {
-            self.stats.character_tokens = self.stats.character_tokens.saturating_add(1);
-            self.stats.literal_tokens = self.stats.literal_tokens.saturating_add(1);
-            if !self.in_literal_span {
-                self.stats.literal_spans = self.stats.literal_spans.saturating_add(1);
-            }
-        }
-        self.in_literal_span = character;
-        if command.provenance.has_origin {
-            self.stats.provenance_resolutions = self.stats.provenance_resolutions.saturating_add(1);
-        }
-        let source = command.provenance.source_range.is_some();
-        self.stats.source_text_span_attempts =
-            self.stats.source_text_span_attempts.saturating_add(1);
-        if source {
-            self.stats.source_text_tokens = self.stats.source_text_tokens.saturating_add(1);
-            if !self.in_source_span {
-                self.stats.source_text_spans = self.stats.source_text_spans.saturating_add(1);
-            }
-        }
-        self.in_source_span = source;
-    }
-}
 
 /// Buffers observations from one candidate attempt until its result is known.
 /// A resource miss rewinds to an earlier full checkpoint, so publishing the
@@ -485,10 +376,7 @@ impl<'a> EngineSession<'a> {
             }
         }
     }
-    #[must_use]
-    pub fn new(stores: &'a mut Universe, profile: CommandProfile) -> Self {
-        let mut control = MainControl::with_profile(profile);
-        control.bind_primitive_handles(stores);
+    fn from_control(stores: &'a mut Universe, control: MainControl, initex: bool) -> Self {
         Self {
             artifact_cursor: stores.world().committed_artifacts().len(),
             effect_cursor: stores.world().effect_records().len(),
@@ -497,7 +385,7 @@ impl<'a> EngineSession<'a> {
             terminal_input_cursor: None,
             stores,
             control,
-            initex: false,
+            initex,
             loaded_job_framing: false,
             root_registered: false,
             root_framing_is_command_owned: false,
@@ -515,6 +403,13 @@ impl<'a> EngineSession<'a> {
             retry_materialization: None,
             pending_resource: None,
         }
+    }
+
+    #[must_use]
+    pub fn new(stores: &'a mut Universe, profile: CommandProfile) -> Self {
+        let mut control = MainControl::with_profile(profile);
+        control.bind_primitive_handles(stores);
+        Self::from_control(stores, control, false)
     }
 
     /// Creates a retained TeX82 INITEX session for building a format from
@@ -524,32 +419,8 @@ impl<'a> EngineSession<'a> {
     /// `\patterns` and installs the TeX82 primitive meanings in `stores`.
     #[must_use]
     pub fn tex82_initex(stores: &'a mut Universe) -> Self {
-        Self {
-            artifact_cursor: stores.world().committed_artifacts().len(),
-            effect_cursor: stores.world().effect_records().len(),
-            terminal_text_cursor: stores.world().effect_pos(),
-            project_root_body_terminal_text: false,
-            terminal_input_cursor: None,
-            control: MainControl::tex82_initex(stores),
-            stores,
-            initex: true,
-            loaded_job_framing: false,
-            root_registered: false,
-            root_framing_is_command_owned: false,
-            startup_input_name: None,
-            startup_invocation_line: None,
-            started: false,
-            headline_printed: false,
-            terminated: false,
-            finished: false,
-            terminal_step: None,
-            no_progress_limit: DEFAULT_NO_PROGRESS_LIMIT,
-            mode_transitions: vec![tex_exec::Mode::Vertical],
-            replay_mode_transition_len: None,
-            output_ledger: tex_exec::OutputLedger::default(),
-            retry_materialization: None,
-            pending_resource: None,
-        }
+        let control = MainControl::tex82_initex(stores);
+        Self::from_control(stores, control, true)
     }
 
     /// Creates an INITEX session after the composed engine mode has installed
@@ -558,32 +429,7 @@ impl<'a> EngineSession<'a> {
     pub fn prepared_initex(stores: &'a mut Universe, profile: CommandProfile) -> Self {
         let mut control = MainControl::prepared_initex(profile);
         control.bind_primitive_handles(stores);
-        Self {
-            artifact_cursor: stores.world().committed_artifacts().len(),
-            effect_cursor: stores.world().effect_records().len(),
-            terminal_text_cursor: stores.world().effect_pos(),
-            project_root_body_terminal_text: false,
-            terminal_input_cursor: None,
-            control,
-            stores,
-            initex: true,
-            loaded_job_framing: false,
-            root_registered: false,
-            root_framing_is_command_owned: false,
-            startup_input_name: None,
-            startup_invocation_line: None,
-            started: false,
-            headline_printed: false,
-            terminated: false,
-            finished: false,
-            terminal_step: None,
-            no_progress_limit: DEFAULT_NO_PROGRESS_LIMIT,
-            mode_transitions: vec![tex_exec::Mode::Vertical],
-            replay_mode_transition_len: None,
-            output_ledger: tex_exec::OutputLedger::default(),
-            retry_materialization: None,
-            pending_resource: None,
-        }
+        Self::from_control(stores, control, true)
     }
 
     #[must_use]
@@ -873,6 +719,14 @@ impl<'a> EngineSession<'a> {
         &mut self,
         checkpoints: &mut dyn CheckpointSink,
     ) -> Result<SessionState, SessionError> {
+        self.advance_until_waiting_inner(checkpoints, None)
+    }
+
+    fn advance_until_waiting_inner(
+        &mut self,
+        checkpoints: &mut dyn CheckpointSink,
+        observer: Option<&mut dyn tex_command::CommandObserver>,
+    ) -> Result<SessionState, SessionError> {
         self.ensure_started(checkpoints)?;
         if let Some(pending) = self.pending_resource.as_ref() {
             if pending.is_waiting_for_answer() {
@@ -880,9 +734,18 @@ impl<'a> EngineSession<'a> {
             }
             self.restore_pending_resource(checkpoints)?;
         }
-        let mut observer = None;
-        let mut resource_provider = None;
-        self.advance_inner(checkpoints, &mut observer, &mut resource_provider)
+        let mut transactional_observer = observer.map(TransactionalObserver::new);
+        let result = {
+            let mut observer = transactional_observer.as_mut();
+            let mut resource_provider = None;
+            self.advance_inner(checkpoints, &mut observer, &mut resource_provider)
+        };
+        if matches!(result, Ok(SessionState::Complete(_)))
+            && let Some(transactional_observer) = transactional_observer
+        {
+            transactional_observer.commit();
+        }
+        result
     }
 
     fn ensure_started(&mut self, checkpoints: &mut dyn CheckpointSink) -> Result<(), SessionError> {
@@ -994,23 +857,7 @@ impl<'a> EngineSession<'a> {
         checkpoints: &mut dyn CheckpointSink,
         observer: &mut dyn tex_command::CommandObserver,
     ) -> Result<SessionState, SessionError> {
-        self.ensure_started(checkpoints)?;
-        if let Some(pending) = self.pending_resource.as_ref() {
-            if pending.is_waiting_for_answer() {
-                return Ok(SessionState::NeedResource(pending.need().clone()));
-            }
-            self.restore_pending_resource(checkpoints)?;
-        }
-        let mut transactional_observer = TransactionalObserver::new(observer);
-        let result = {
-            let mut observer = Some(&mut transactional_observer);
-            let mut resource_provider = None;
-            self.advance_inner(checkpoints, &mut observer, &mut resource_provider)
-        };
-        if matches!(result, Ok(SessionState::Complete(_))) {
-            transactional_observer.commit();
-        }
-        result
+        self.advance_until_waiting_inner(checkpoints, Some(observer))
     }
 
     fn advance_inner(
@@ -1167,18 +1014,6 @@ impl<'a> EngineSession<'a> {
         checkpoints: &mut dyn CheckpointSink,
     ) -> Result<RunResult, SessionError> {
         self.run_inner(host, checkpoints, None)
-    }
-
-    /// Runs through the same retained resource protocol while projecting
-    /// committed expanded-delivery and provenance counters for profiling.
-    pub fn run_with_expansion_stats(
-        &mut self,
-        host: &mut dyn ResourceHost,
-        checkpoints: &mut dyn CheckpointSink,
-    ) -> Result<(RunResult, ExpansionStats), SessionError> {
-        let mut observer = ExpansionObserver::default();
-        let result = self.run_with_observer(host, checkpoints, &mut observer)?;
-        Ok((result, observer.stats))
     }
 
     /// Observed variant of [`Self::run`] over the same production session.
@@ -1851,36 +1686,6 @@ mod tests {
                     .is_some_and(|(echo, opening)| echo < opening),
                 "terminal={terminal:?} log={log:?}"
             );
-        });
-    }
-
-    #[test]
-    fn expansion_stats_project_only_committed_expanded_deliveries_with_provenance() {
-        with_fresh_stores(|stores| {
-            let mut session = EngineSession::tex82_initex(stores);
-            session
-                .register_authored_job("stats.tex", b"\\number42\\end".to_vec().into())
-                .expect("stats root registers");
-            let (_, stats) = session
-                .run_with_expansion_stats(&mut WorldHost, &mut Vec::new())
-                .expect("stats fixture completes");
-            assert_eq!(
-                stats,
-                ExpansionStats {
-                    token_frame_steps: 10,
-                    provenance_resolutions: 9,
-                    character_tokens: 5,
-                    meaning_lookups: 10,
-                    literal_spans: 2,
-                    literal_tokens: 5,
-                    source_text_span_attempts: 10,
-                    source_text_spans: 1,
-                    source_text_tokens: 3,
-                    ..ExpansionStats::default()
-                }
-            );
-            assert!(stats.character_fraction().is_finite());
-            assert!(stats.mean_source_text_run().is_finite());
         });
     }
 

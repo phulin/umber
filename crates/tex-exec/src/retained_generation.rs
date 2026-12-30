@@ -586,9 +586,7 @@ impl RetainedEngineGeneration {
         wants_page_node_semantic_identity: bool,
     ) -> Result<Self, FormatError> {
         store.check_slot_available().map_err(|error| {
-            FormatError::InvalidState(format!(
-                "reachability store rejected generation: {error:?}"
-            ))
+            FormatError::InvalidState(format!("reachability store rejected generation: {error:?}"))
         })?;
         let universe = Universe::from_format_in_epoch(
             &store.epoch,
@@ -657,7 +655,11 @@ impl RetainedEngineGeneration {
             .map_err(RetainedEngineForkError::Access)?;
         let budget_counters = retained.budget_counters();
         let (universe, control, ledger) = retained
-            .fork_state(&mut source.universe, source.command.as_ref(), &source.ledger)
+            .fork_state(
+                &mut source.universe,
+                source.command.as_ref(),
+                &source.ledger,
+            )
             .map_err(RetainedEngineForkError::Restore)?;
         let boundaries = source
             .boundaries
@@ -1482,7 +1484,9 @@ mod tests {
             .with_admitted(|admitted| consume_fork(admitted, 52, true))
             .expect("candidate admission");
         assert_eq!(before, 41);
-        accepted_candidate.park_control().expect("park accepted candidate");
+        accepted_candidate
+            .park_control()
+            .expect("park accepted candidate");
         accepted.retire().expect("old prior retires");
         assert!(!accepted_witness.is_live());
         assert_eq!(

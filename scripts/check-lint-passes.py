@@ -85,7 +85,6 @@ UNCOVERED_ENABLED_FEATURES = {
     "tex-state/shadow": "verification-only mirror; enabled by scripts/check-tools.sh through `umber`",
     "tex-out/dvi-tools": "opt-in tool binary; linted by scripts/check-tools.sh",
     "umber/shadow": "verification-only mirror; no routine build enables it",
-    "umber/profiling-runner": "opt-in profiling binary; linted by scripts/check-tools.sh",
     "parity-harness/reference-tools": "opt-in reference tooling; linted by scripts/check-tools.sh",
 }
 

@@ -118,11 +118,10 @@ episode, so it needed no flag at all.
 
 ## 3. `required-features` is the fourth thing, and it stays
 
-Three features gate an artifact rather than an axis: `tex-out/dvi-tools`,
-`umber/profiling-runner`, and `parity-harness/reference-tools` are each
-`required-features` on a `[[bin]]`. They look like clutter next to the three
-axes, and moving each binary into its own `tools/` crate would delete all
-three names.
+Two features gate an artifact rather than an axis: `tex-out/dvi-tools` and
+`parity-harness/reference-tools` are each `required-features` on a `[[bin]]` or
+optional tool surface. (`umber/profiling-runner` and its `gentle-profile`
+binary were deleted alongside the `profiling` axis.)
 
 Measured against build time, that trade is a loss, and it was tried and
 reverted rather than reasoned about abstractly. `required-features` already

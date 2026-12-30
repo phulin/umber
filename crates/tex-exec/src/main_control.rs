@@ -2286,12 +2286,9 @@ impl MainControl {
                 self.completed_replay_episode = Some(*episode);
                 Ok(ReplayStep::Continue)
             }
-            ColdOperation::Math(request) => self.apply_math_request(
-                *request,
-                stores,
-                diagnostic_effects,
-                resource_provider,
-            ),
+            ColdOperation::Math(request) => {
+                self.apply_math_request(*request, stores, diagnostic_effects, resource_provider)
+            }
             ColdOperation::DisplayAlignmentRecovery => {
                 self.recover_display_alignment_closer(stores, diagnostic_effects, resource_provider)
             }
@@ -2318,12 +2315,9 @@ impl MainControl {
             // TeX82 §1123's `make_accent` runs §1270's `do_assignments`
             // between the accent code and §1124's base character, so it
             // executes whole commands of its own before it can finish.
-            ColdOperation::Accent(accent) => self.apply_accent(
-                *accent,
-                stores,
-                diagnostic_effects,
-                resource_provider,
-            ),
+            ColdOperation::Accent(accent) => {
+                self.apply_accent(*accent, stores, diagnostic_effects, resource_provider)
+            }
             ColdOperation::InputStream { request, resource } => match request {
                 tex_command::InputStreamRequest::Open {
                     stream, file_name, ..
@@ -2409,7 +2403,8 @@ impl MainControl {
     /// `\output` was entered that many deliveries late.
     /// Updates TeX's checked save-stack high-water mark from the admitted context.
     pub(super) fn record_save_stack_usage(&mut self, stores: &CommandContext<'_>) {
-        let checked = Self::save_stack_words(stores, &self.boxes, &self.command, self.command_profile());
+        let checked =
+            Self::save_stack_words(stores, &self.boxes, &self.command, self.command_profile());
         self.max_save_stack = self.max_save_stack.max(checked);
     }
 
@@ -3034,11 +3029,8 @@ impl MainControl {
         let status = match status {
             Ok(status) => status,
             Err(error) => {
-                let result = self.finish_resource_preflight_failure(
-                    stores,
-                    error,
-                    &mut diagnostic_effects,
-                );
+                let result =
+                    self.finish_resource_preflight_failure(stores, error, &mut diagnostic_effects);
                 if matches!(result, Ok(StepResult::Suspended(_))) {
                     self.discard_direct_operation(stores, operation_mark);
                 } else {
@@ -3213,11 +3205,8 @@ impl MainControl {
             return Ok(ReplayStep::Continue);
         };
         drop(context);
-        let base = self.do_assignments_then_accent_base(
-            stores,
-            diagnostic_effects,
-            resource_provider,
-        )?;
+        let base =
+            self.do_assignments_then_accent_base(stores, diagnostic_effects, resource_provider)?;
         let accent_origin = scanned.accent_provenance.primary;
         let etex_extended = self.command_profile() == CommandProfile::ETEX26;
         let mut context = stores.command_context().expect("live generation");
@@ -3484,12 +3473,8 @@ impl MainControl {
             .len()
             > enclosing_depth
         {
-            let step = self.execute_nested_operation(
-                stores,
-                None,
-                diagnostic_effects,
-                resource_provider,
-            )?;
+            let step =
+                self.execute_nested_operation(stores, None, diagnostic_effects, resource_provider)?;
             // `execute_live_math_choice_group` fuses the body into its opener's
             // outer operation, but TeX finishes each nested command before
             // fetching the next one. Publish its completed diagnostic

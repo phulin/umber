@@ -283,70 +283,6 @@ pub struct ReuseMetrics {
     pub acceptance_latency: Duration,
 }
 
-/// Accepted token-delivery telemetry for one editor revision.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ExpansionStats {
-    pub token_frame_steps: u64,
-    pub provenance_resolutions: u64,
-    pub character_tokens: u64,
-    pub meaning_lookups: u64,
-    pub literal_spans: u64,
-    pub literal_tokens: u64,
-    pub segmentation_cache_hits: u64,
-    pub segmentation_cache_misses: u64,
-    pub builder_appends: u64,
-    pub source_text_span_attempts: u64,
-    pub source_text_spans: u64,
-    pub source_text_tokens: u64,
-    pub meaning_cache_hits: u64,
-    pub meaning_cache_misses: u64,
-    pub frame_step_nanos: u64,
-    pub provenance_nanos: u64,
-    pub classification_meaning_nanos: u64,
-    pub builder_append_nanos: u64,
-    pub frame_step_timer_samples: u64,
-    pub provenance_timer_samples: u64,
-    pub classification_meaning_timer_samples: u64,
-    pub builder_append_timer_samples: u64,
-}
-
-impl ExpansionStats {
-    #[must_use]
-    pub fn character_fraction(self) -> f64 {
-        if self.token_frame_steps == 0 {
-            0.0
-        } else {
-            self.character_tokens as f64 / self.token_frame_steps as f64
-        }
-    }
-
-    #[must_use]
-    pub fn mean_literal_run(self) -> f64 {
-        if self.literal_spans == 0 {
-            0.0
-        } else {
-            self.literal_tokens as f64 / self.literal_spans as f64
-        }
-    }
-
-    #[must_use]
-    pub fn mean_source_text_run(self) -> f64 {
-        if self.source_text_spans == 0 {
-            0.0
-        } else {
-            self.source_text_tokens as f64 / self.source_text_spans as f64
-        }
-    }
-
-    #[must_use]
-    pub const fn attributed_nanos(self) -> u64 {
-        self.frame_step_nanos
-            .saturating_add(self.provenance_nanos)
-            .saturating_add(self.classification_meaning_nanos)
-            .saturating_add(self.builder_append_nanos)
-    }
-}
-
 /// High-level execution path used to produce one accepted revision.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RevisionExecutionPath {
@@ -507,7 +443,6 @@ pub struct RevisionTransaction {
     dependencies: Vec<tex_state::InputDependency>,
     reuse: ReuseMetrics,
     format_dump: Option<DetachedFormatDump>,
-    expansion_stats: ExpansionStats,
     generation: tex_exec::RetainedEngineGeneration,
     checkpoint_retained_bytes: usize,
     checkpoint_shared_owner_bytes: usize,
@@ -2308,7 +2243,6 @@ pub struct Session {
     command_profile: CommandProfile,
     command_compatibility: CommandCompatibility,
     initex: bool,
-    expansion_stats: ExpansionStats,
     render_maps: RefCell<RenderMapCache>,
     /// The sole accepted runtime generation. A candidate owns the only other
     /// generation while it is being driven; detached history never enters
@@ -2464,7 +2398,6 @@ impl Session {
             command_profile: CommandProfile::TEX82,
             command_compatibility: CommandCompatibility::Profile,
             initex: true,
-            expansion_stats: ExpansionStats::default(),
             render_maps: RefCell::new(RenderMapCache::new(usize::MAX)),
             prior_generation: None,
             accepted_completion: None,
@@ -3058,7 +2991,6 @@ impl Session {
             dependencies: completion.dependencies,
             reuse,
             format_dump: completion.format_dump,
-            expansion_stats: ExpansionStats::default(),
             generation,
             checkpoint_retained_bytes: completion.checkpoint_retained_bytes,
             checkpoint_shared_owner_bytes: completion.checkpoint_shared_owner_bytes,
@@ -3259,7 +3191,6 @@ impl Session {
         }
         self.job_start_anchor = Some(transaction.job_start_anchor);
         self.dependencies = transaction.dependencies;
-        self.expansion_stats = transaction.expansion_stats;
         self.render_maps.borrow_mut().clear();
         let output_bytes = detached_output_bytes(&transaction.completion);
         let retained_checkpoint = converged.then_some(prior_retention).flatten();
@@ -3385,11 +3316,6 @@ impl Session {
             return Err(SessionError::InvalidEditRange);
         }
         Ok(())
-    }
-
-    #[must_use]
-    pub const fn accepted_expansion_stats(&self) -> ExpansionStats {
-        self.expansion_stats
     }
 
     pub fn rendered_source_location(

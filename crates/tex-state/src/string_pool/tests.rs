@@ -95,9 +95,7 @@ fn warmed_borrowed_hits_move_no_storage() {
         pool.buckets.capacity(),
     );
     let hits = (0..4_096).all(|_| {
-        !std::hint::black_box(
-            pool.insert(std::hint::black_box("retained-control-sequence-name")),
-        )
+        !std::hint::black_box(pool.insert(std::hint::black_box("retained-control-sequence-name")))
     });
 
     assert!(hits);

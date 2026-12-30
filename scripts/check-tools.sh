@@ -31,7 +31,7 @@ OPTIONAL_CHECK_ARGS="${selected_args[*]}" optional_check_begin check-tools.sh \
   arxiv-corpus arxiv-census texlive-parity-tools oracle-contract \
   parity-harness fixturegen texlive-wasm-publish \
   copy-attribution clippy-reference-tools \
-  clippy-profiling-runner clippy-dvi-tools
+  clippy-dvi-tools
 
 optional_check_step_requiring "python3 tar gzip" arxiv-corpus \
   scripts/test-arxiv-corpus.sh
@@ -82,9 +82,6 @@ tools_clippy() {
 optional_check_step_requiring "cargo" clippy-reference-tools tools_clippy \
   -p profile-analyzer -p parity-harness \
   --all-targets --features parity-harness/reference-tools -- -D warnings
-optional_check_step_requiring "cargo" clippy-profiling-runner tools_clippy \
-  -p umber --bin gentle-profile \
-  --features profiling-runner -- -D warnings
 optional_check_step_requiring "cargo" clippy-dvi-tools tools_clippy \
   -p tex-out --bin texout-dvitype --features dvi-tools -- -D warnings
 

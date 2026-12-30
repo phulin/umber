@@ -766,6 +766,23 @@ impl NativeCompileSession {
         self.compile_internal(cancellation, false)
     }
 
+    fn discard_and_reset(&mut self) {
+        self.session.discard_suspended_candidate();
+        self.distribution.reset_lookup_manifest();
+    }
+
+    fn record_admitted_files(
+        &mut self,
+        admitted_files: &[(FileRequest, ResolvedFile)],
+    ) -> Result<(), NativeRunError> {
+        self.distribution
+            .note_engine_admitted(&mut self.host_telemetry.resolver, admitted_files);
+        if let Some(admissions) = &mut self.input_admissions {
+            admissions.record_files(admitted_files)?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::disallowed_methods)] // Process telemetry; TeX state never observes it.
     fn compile_internal(
         &mut self,
@@ -774,8 +791,7 @@ impl NativeCompileSession {
     ) -> Result<MemoryRunOutput, NativeRunError> {
         loop {
             if cancellation.is_cancelled() {
-                self.session.discard_suspended_candidate();
-                self.distribution.reset_lookup_manifest();
+                self.discard_and_reset();
                 return Err(NativeRunError::Cancelled);
             }
             let compile_attempt_started = Instant::now();
@@ -837,26 +853,18 @@ impl NativeCompileSession {
                             .ok_or_else(|| {
                                 "native provider omitted a blocking file answer".to_owned()
                             })?;
-                        for (request, _) in &resolved.staged_files {
-                            prefetch.observe_staged_file(request);
-                        }
-                        for (request, file) in &resolved.admitted_files {
-                            let dependencies =
-                                distribution.dependencies_for([request.key().clone()]);
-                            prefetch.observe_verified_file_with_metadata(
-                                request,
-                                &file.virtual_path,
-                                file.bytes.as_ref(),
-                                dependencies,
-                            );
-                        }
+                        observe_resolved_files(
+                            prefetch,
+                            distribution,
+                            &resolved.staged_files,
+                            &resolved.admitted_files,
+                        );
                         synchronous_admitted.extend(resolved.admitted_files);
                         Ok(answer)
                     })
             };
             if let Some(error) = synchronous_error {
-                self.session.discard_suspended_candidate();
-                self.distribution.reset_lookup_manifest();
+                self.discard_and_reset();
                 return Err(error);
             }
             self.host_telemetry.compile_attempt_time = self
@@ -866,11 +874,7 @@ impl NativeCompileSession {
             if !matches!(attempt, CompileAttemptResult::Error(_))
                 && !synchronous_admitted.is_empty()
             {
-                self.distribution
-                    .note_engine_admitted(&mut self.host_telemetry.resolver, &synchronous_admitted);
-                if let Some(admissions) = &mut self.input_admissions {
-                    admissions.record_files(&synchronous_admitted)?;
-                }
+                self.record_admitted_files(&synchronous_admitted)?;
             }
             match attempt {
                 CompileAttemptResult::Complete(output) => {
@@ -955,8 +959,7 @@ impl NativeCompileSession {
                     ) {
                         Ok(resolved) => resolved,
                         Err(error) => {
-                            self.session.discard_suspended_candidate();
-                            self.distribution.reset_lookup_manifest();
+                            self.discard_and_reset();
                             return Err(error);
                         }
                     };
@@ -965,16 +968,14 @@ impl NativeCompileSession {
                         .resolver_time
                         .saturating_add(resolver_started.elapsed());
                     if cancellation.is_cancelled() {
-                        self.session.discard_suspended_candidate();
-                        self.distribution.reset_lookup_manifest();
+                        self.discard_and_reset();
                         return Err(NativeRunError::Cancelled);
                     }
                     let generated_transaction = match self.session.generated_transaction_identity()
                     {
                         Ok(identity) => identity,
                         Err(error) => {
-                            self.session.discard_suspended_candidate();
-                            self.distribution.reset_lookup_manifest();
+                            self.discard_and_reset();
                             return Err(NativeRunError::Compile(error.to_string()));
                         }
                     };
@@ -990,8 +991,7 @@ impl NativeCompileSession {
                             .retire_unadmitted_prefetch(&batch.prefetch_hints, &[]);
                         self.prefetch
                             .retire_unadmitted_prefetch(&actual_file_requests, &[]);
-                        self.session.discard_suspended_candidate();
-                        self.distribution.reset_lookup_manifest();
+                        self.discard_and_reset();
                         return Err(NativeRunError::Compile(error.to_string()));
                     }
                     let planned_files = resolved
@@ -1004,26 +1004,13 @@ impl NativeCompileSession {
                         .retire_unadmitted_prefetch(&batch.prefetch_hints, &planned_files);
                     self.prefetch
                         .retire_unadmitted_prefetch(&actual_file_requests, &planned_files);
-                    self.distribution.note_engine_admitted(
-                        &mut self.host_telemetry.resolver,
+                    self.record_admitted_files(&resolved.admitted_files)?;
+                    observe_resolved_files(
+                        &mut self.prefetch,
+                        &self.distribution,
+                        &resolved.staged_files,
                         &resolved.admitted_files,
                     );
-                    if let Some(admissions) = &mut self.input_admissions {
-                        admissions.record_files(&resolved.admitted_files)?;
-                    }
-                    for (request, _) in &resolved.staged_files {
-                        self.prefetch.observe_staged_file(request);
-                    }
-                    for (request, file) in &resolved.admitted_files {
-                        let dependencies =
-                            self.distribution.dependencies_for([request.key().clone()]);
-                        self.prefetch.observe_verified_file_with_metadata(
-                            request,
-                            &file.virtual_path,
-                            file.bytes.as_ref(),
-                            dependencies,
-                        );
-                    }
                     self.drain_prefetch_closure(cancellation)?;
                     self.host_telemetry.provision_time = self
                         .host_telemetry
@@ -1075,23 +1062,13 @@ impl NativeCompileSession {
                 .collect::<Vec<_>>();
             self.prefetch
                 .retire_unadmitted_prefetch(&hints, &planned_files);
-            self.distribution
-                .note_engine_admitted(&mut self.host_telemetry.resolver, &resolved.admitted_files);
-            if let Some(admissions) = &mut self.input_admissions {
-                admissions.record_files(&resolved.admitted_files)?;
-            }
-            for (request, _) in &resolved.staged_files {
-                self.prefetch.observe_staged_file(request);
-            }
-            for (request, file) in &resolved.admitted_files {
-                let dependencies = self.distribution.dependencies_for([request.key().clone()]);
-                self.prefetch.observe_verified_file_with_metadata(
-                    request,
-                    &file.virtual_path,
-                    file.bytes.as_ref(),
-                    dependencies,
-                );
-            }
+            self.record_admitted_files(&resolved.admitted_files)?;
+            observe_resolved_files(
+                &mut self.prefetch,
+                &self.distribution,
+                &resolved.staged_files,
+                &resolved.admitted_files,
+            );
         }
     }
 
@@ -1241,6 +1218,26 @@ impl NativeCompileSession {
             self.resource_restart_batch_drops,
             planner_decisions,
             dropped_planner_decisions,
+        );
+    }
+}
+
+fn observe_resolved_files(
+    prefetch: &mut PrefetchPlanner,
+    distribution: &DistributionResolver,
+    staged_files: &[(FileRequest, ResolvedFile)],
+    admitted_files: &[(FileRequest, ResolvedFile)],
+) {
+    for (request, _) in staged_files {
+        prefetch.observe_staged_file(request);
+    }
+    for (request, file) in admitted_files {
+        let dependencies = distribution.dependencies_for([request.key().clone()]);
+        prefetch.observe_verified_file_with_metadata(
+            request,
+            &file.virtual_path,
+            file.bytes.as_ref(),
+            dependencies,
         );
     }
 }

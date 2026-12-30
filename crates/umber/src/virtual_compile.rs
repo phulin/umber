@@ -592,7 +592,6 @@ pub enum CompileAttemptResult {
 pub struct AcceptedFinalization {
     pub completion: tex_exec::DetachedEngineCompletion,
     pub format_dump: Option<tex_exec::DetachedFormatDump>,
-    pub expansion_stats: tex_incr::ExpansionStats,
     pub virtual_font_resources: PdfVirtualFontResources,
     pub pdf_font_closure_receipt: PdfFontClosureReceipt,
     pub pdf_raw_object_file_receipt: PdfRawObjectFileReceipt,
@@ -946,14 +945,6 @@ impl RenderUpdate {
     }
 }
 
-enum CandidateExecution {
-    Initial {
-        session: Box<tex_incr::Session>,
-        accepted: Result<Box<tex_incr::AcceptedOutput>, tex_incr::SessionError>,
-    },
-    Transaction(Result<Box<tex_incr::RevisionTransaction>, tex_incr::SessionError>),
-}
-
 enum RetainedExecution {
     Initial {
         session: Box<tex_incr::Session>,
@@ -971,24 +962,30 @@ struct RetainedCandidate {
 
 impl RetainedCandidate {
     fn engine_retention(&self) -> tex_incr::RetentionMetrics {
-        match &self.execution {
-            RetainedExecution::Initial { candidate, .. }
-            | RetainedExecution::Pending(candidate) => candidate.retention_metrics(),
-        }
+        self.execution.candidate().retention_metrics()
     }
 }
 
 impl RetainedExecution {
+    fn candidate(&self) -> &tex_incr::RevisionCandidate {
+        match self {
+            RetainedExecution::Initial { candidate, .. }
+            | RetainedExecution::Pending(candidate) => candidate,
+        }
+    }
+
+    fn candidate_mut(&mut self) -> &mut tex_incr::RevisionCandidate {
+        match self {
+            RetainedExecution::Initial { candidate, .. }
+            | RetainedExecution::Pending(candidate) => candidate,
+        }
+    }
+
     fn resolve_frozen_diagnostic_primary(
         &self,
         frozen: &tex_exec::FrozenDiagnosticOrigin,
     ) -> Option<CompileSourceLocation> {
-        let resolved = match self {
-            RetainedExecution::Initial { candidate, .. }
-            | RetainedExecution::Pending(candidate) => {
-                candidate.resolve_frozen_diagnostic_primary(frozen)
-            }
-        }?;
+        let resolved = self.candidate().resolve_frozen_diagnostic_primary(frozen)?;
         Some(CompileSourceLocation {
             file: resolved.path,
             byte_start: resolved.start,
@@ -1041,18 +1038,6 @@ enum PreparedExecution {
         accepted: Box<tex_incr::AcceptedOutput>,
     },
     Transaction(Box<tex_incr::RevisionTransaction>),
-}
-
-impl CandidateExecution {
-    fn into_prepared(self) -> Result<PreparedExecution, tex_incr::SessionError> {
-        match self {
-            Self::Initial { session, accepted } => Ok(PreparedExecution::Initial {
-                session,
-                accepted: accepted?,
-            }),
-            Self::Transaction(transaction) => Ok(PreparedExecution::Transaction(transaction?)),
-        }
-    }
 }
 
 impl PreparedExecution {
@@ -1265,7 +1250,6 @@ impl VirtualCompileSession {
         let session = self.incremental.ok_or_else(|| {
             CompileError::Incremental("the accepted incremental session is missing".to_owned())
         })?;
-        let expansion_stats = session.accepted_expansion_stats();
         // A consumed session cannot reuse its accepted completion. Release its
         // shared owner before extracting the owned pages for finalization.
         drop(session);
@@ -1278,7 +1262,6 @@ impl VirtualCompileSession {
         Ok(AcceptedFinalization {
             completion,
             format_dump,
-            expansion_stats,
             virtual_font_resources: self.virtual_font_resources,
             pdf_font_closure_receipt,
             pdf_raw_object_file_receipt,
@@ -2369,33 +2352,19 @@ impl VirtualCompileSession {
         if self.initial_prefetch_hints.is_some() {
             let prefetch_hints = self.take_prefetch_hints(&[], &[]);
             if !prefetch_hints.is_empty() {
-                check_resource_batch_limit(&[], &[], &prefetch_hints, self.limits.resolved_files)?;
-                self.resources
-                    .workspace
-                    .expect(&FileRequestBatch::with_probes(
-                        std::iter::empty(),
-                        std::iter::empty(),
-                        prefetch_hints.iter().filter_map(|request| match request {
-                            ResourceRequest::File(request) => Some(request.clone()),
-                            ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
-                        }),
-                    ));
-                self.begin_non_file_batch(&[], &[], &prefetch_hints);
-                self.awaiting = Some(BTreeSet::new());
                 self.startup_prefetch_generation = Some(self.response_generation);
-                retained.workspace = pending_workspace;
-                retained.response_generation = self.response_generation;
-                retained.suspension_serial = match &retained.execution {
-                    RetainedExecution::Initial { candidate, .. }
-                    | RetainedExecution::Pending(candidate) => candidate.suspension_serial(),
-                };
-                self.candidate = Some(retained);
-                self.start_resource_wait();
-                return Ok(CompileAttemptResult::NeedResources(NeedResources {
-                    required: Vec::new(),
-                    probes: Vec::new(),
+                let suspension_serial = retained.execution.candidate().suspension_serial();
+                return self.suspend_for_resources(
+                    retained,
+                    pending_workspace,
+                    Vec::new(),
+                    Vec::new(),
                     prefetch_hints,
-                }));
+                    suspension_serial,
+                    true,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    None,
+                );
             }
         }
         let unavailable_fonts = self.unavailable_font_keys();
@@ -2428,16 +2397,11 @@ impl VirtualCompileSession {
                 .saturating_add(vfs_stage_started.elapsed());
         }
         let cancellation = tex_exec::Cancellation::new();
-        let drive = match &mut retained.execution {
-            RetainedExecution::Initial { candidate, .. }
-            | RetainedExecution::Pending(candidate) => {
-                candidate.drive_with_resource_resolvers(&mut resolvers, &cancellation)
-            }
-        };
-        self.execution_telemetry = match &retained.execution {
-            RetainedExecution::Initial { candidate, .. }
-            | RetainedExecution::Pending(candidate) => candidate.execution_telemetry(),
-        };
+        let drive = retained
+            .execution
+            .candidate_mut()
+            .drive_with_resource_resolvers(&mut resolvers, &cancellation);
+        self.execution_telemetry = retained.execution.candidate().execution_telemetry();
         #[cfg(not(target_arch = "wasm32"))]
         let request_extraction_started = Instant::now();
         let (file_misses, file_probes, font_misses, fatal, synchronous) = resolvers.finish();
@@ -2480,58 +2444,19 @@ impl VirtualCompileSession {
                 .collect::<Vec<_>>();
             probes.sort_by_key(resource_sort_key);
             probes.dedup();
-            let awaiting = required
-                .iter()
-                .chain(&probes)
-                .map(resource_request_key)
-                .collect::<BTreeSet<_>>();
-            if awaiting.iter().any(|key| self.resource_is_bound(key)) {
-                return Err(CompileError::NoProgress);
-            }
-            self.awaiting = Some(awaiting);
             let prefetch_hints = self.take_prefetch_hints(&required, &probes);
-            check_resource_batch_limit(
-                &required,
-                &probes,
-                &prefetch_hints,
-                self.limits.resolved_files,
-            )?;
-            self.resources
-                .workspace
-                .expect(&FileRequestBatch::with_probes(
-                    required.iter().filter_map(|request| match request {
-                        ResourceRequest::File(request) => Some(request.clone()),
-                        ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
-                    }),
-                    probes.iter().filter_map(|request| match request {
-                        ResourceRequest::File(request) => Some(request.clone()),
-                        ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
-                    }),
-                    prefetch_hints.iter().filter_map(|request| match request {
-                        ResourceRequest::File(request) => Some(request.clone()),
-                        ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
-                    }),
-                ));
-            self.begin_non_file_batch(&required, &probes, &prefetch_hints);
-            retained.workspace = pending_workspace;
-            retained.response_generation = self.response_generation;
-            retained.suspension_serial = match &retained.execution {
-                RetainedExecution::Initial { candidate, .. }
-                | RetainedExecution::Pending(candidate) => candidate.suspension_serial(),
-            };
-            self.candidate = Some(retained);
-            self.start_resource_wait();
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.request_extraction_time = self
-                    .request_extraction_time
-                    .saturating_add(request_extraction_started.elapsed());
-            }
-            return Ok(CompileAttemptResult::NeedResources(NeedResources {
+            let suspension_serial = retained.execution.candidate().suspension_serial();
+            return self.suspend_for_resources(
+                retained,
+                pending_workspace,
                 required,
                 probes,
                 prefetch_hints,
-            }));
+                suspension_serial,
+                true,
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(request_extraction_started),
+            );
         }
         if let Some(fatal) = fatal {
             return Err(fatal);
@@ -2550,12 +2475,11 @@ impl VirtualCompileSession {
         if self.outputs.contains(OutputCapability::Pdf) {
             #[cfg(not(target_arch = "wasm32"))]
             let pdf_request_extraction_started = Instant::now();
-            let completion = match &retained.execution {
-                RetainedExecution::Initial { candidate, .. }
-                | RetainedExecution::Pending(candidate) => candidate
-                    .completion_resource_discovery()
-                    .expect("a completed drive exposes detached resource discovery"),
-            };
+            let completion = retained
+                .execution
+                .candidate()
+                .completion_resource_discovery()
+                .expect("a completed drive exposes detached resource discovery");
             let unavailable_pk_fonts = self.unavailable_pk_font_keys();
             let raw_object_files =
                 discover_pdf_raw_object_files(completion.pdf(), &self.resources.workspace)
@@ -2595,61 +2519,30 @@ impl VirtualCompileSession {
                     .map(ResourceRequestKey::PkFont),
             );
             if !discovery.required.is_empty() || !discovery.probes.is_empty() {
-                let required = discovery.required;
-                let probes = discovery.probes;
-                check_resource_batch_limit(&required, &probes, &[], self.limits.resolved_files)?;
-                let awaiting = required
-                    .iter()
-                    .chain(&probes)
-                    .map(resource_request_key)
-                    .collect::<BTreeSet<_>>();
-                if awaiting.iter().any(|key| self.resource_is_bound(key)) {
-                    return Err(CompileError::NoProgress);
-                }
-                self.awaiting = Some(awaiting);
-                self.resources
-                    .workspace
-                    .expect(&FileRequestBatch::with_probes(
-                        required.iter().filter_map(|request| match request {
-                            ResourceRequest::File(request) => Some(request.clone()),
-                            ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
-                        }),
-                        probes.iter().filter_map(|request| match request {
-                            ResourceRequest::File(request) => Some(request.clone()),
-                            ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
-                        }),
-                        std::iter::empty(),
-                    ));
-                self.begin_non_file_batch(&required, &probes, &[]);
-                retained.workspace = pending_workspace;
-                retained.response_generation = self.response_generation;
-                retained.suspension_serial = retained.suspension_serial.saturating_add(1);
-                self.candidate = Some(retained);
-                self.start_resource_wait();
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    self.request_extraction_time = self
-                        .request_extraction_time
-                        .saturating_add(pdf_request_extraction_started.elapsed());
-                }
-                return Ok(CompileAttemptResult::NeedResources(NeedResources {
-                    required,
-                    probes,
-                    prefetch_hints: Vec::new(),
-                }));
+                let suspension_serial = retained.suspension_serial.saturating_add(1);
+                return self.suspend_for_resources(
+                    retained,
+                    pending_workspace,
+                    discovery.required,
+                    discovery.probes,
+                    Vec::new(),
+                    suspension_serial,
+                    true,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Some(pdf_request_extraction_started),
+                );
             }
         }
         if self.outputs.contains(OutputCapability::Html) {
             #[cfg(not(target_arch = "wasm32"))]
             let html_request_extraction_started = Instant::now();
-            let pages = match &retained.execution {
-                RetainedExecution::Initial { candidate, .. }
-                | RetainedExecution::Pending(candidate) => candidate
-                    .completion_resource_discovery()
-                    .expect("a completed drive exposes detached resource discovery")
-                    .completion()
-                    .pages(),
-            };
+            let pages = retained
+                .execution
+                .candidate()
+                .completion_resource_discovery()
+                .expect("a completed drive exposes detached resource discovery")
+                .completion()
+                .pages();
             let unavailable_fonts = self.unavailable_font_keys();
             let required = discover_html_paint_resources(
                 pages.iter().map(tex_exec::DetachedPreparedPage::artifact),
@@ -2666,25 +2559,18 @@ impl VirtualCompileSession {
                         .entry(request.key.clone())
                         .or_insert_with(|| request.clone());
                 }
-                check_resource_batch_limit(&required, &[], &[], self.limits.resolved_files)?;
-                self.awaiting = Some(required.iter().map(resource_request_key).collect());
-                self.begin_non_file_batch(&required, &[], &[]);
-                retained.workspace = pending_workspace;
-                retained.response_generation = self.response_generation;
-                retained.suspension_serial = retained.suspension_serial.saturating_add(1);
-                self.candidate = Some(retained);
-                self.start_resource_wait();
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    self.request_extraction_time = self
-                        .request_extraction_time
-                        .saturating_add(html_request_extraction_started.elapsed());
-                }
-                return Ok(CompileAttemptResult::NeedResources(NeedResources {
+                let suspension_serial = retained.suspension_serial.saturating_add(1);
+                return self.suspend_for_resources(
+                    retained,
+                    pending_workspace,
                     required,
-                    probes: Vec::new(),
-                    prefetch_hints: Vec::new(),
-                }));
+                    Vec::new(),
+                    Vec::new(),
+                    suspension_serial,
+                    false,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Some(html_request_extraction_started),
+                );
             }
         }
         let execution = match retained.execution {
@@ -2692,23 +2578,89 @@ impl VirtualCompileSession {
                 mut session,
                 candidate,
             } => {
-                let accepted = session.accept_cold_candidate(candidate).map(Box::new);
-                CandidateExecution::Initial { session, accepted }
+                let accepted = session
+                    .accept_cold_candidate(candidate)
+                    .map(Box::new)
+                    .map_err(|error| compile_error_from_session(&error, None))?;
+                PreparedExecution::Initial { session, accepted }
             }
-            RetainedExecution::Pending(candidate) => CandidateExecution::Transaction(
+            RetainedExecution::Pending(candidate) => PreparedExecution::Transaction(
                 self.incremental
                     .as_mut()
                     .expect("a pending candidate requires an accepted incremental session")
                     .prepare_revision_candidate(candidate)
-                    .map(Box::new),
+                    .map(Box::new)
+                    .map_err(|error| compile_error_from_session(&error, None))?,
             ),
-        }
-        .into_prepared()
-        .map_err(|error| compile_error_from_session(&error, None))?;
+        };
         let mut generated_transaction = pending_workspace.begin_generated();
         let publication = self.prepare_publication(&execution, &mut generated_transaction)?;
         generated_transaction.accept().map_err(map_transaction)?;
         self.accept_publication(execution, pending_workspace, publication)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn suspend_for_resources(
+        &mut self,
+        mut retained: Box<RetainedCandidate>,
+        pending_workspace: ProjectWorkspace,
+        required: Vec<ResourceRequest>,
+        probes: Vec<ResourceRequest>,
+        prefetch_hints: Vec<ResourceRequest>,
+        suspension_serial: u64,
+        expect_files: bool,
+        #[cfg(not(target_arch = "wasm32"))] extraction_started: Option<Instant>,
+    ) -> Result<CompileAttemptResult, CompileError> {
+        check_resource_batch_limit(
+            &required,
+            &probes,
+            &prefetch_hints,
+            self.limits.resolved_files,
+        )?;
+        let awaiting = required
+            .iter()
+            .chain(&probes)
+            .map(resource_request_key)
+            .collect::<BTreeSet<_>>();
+        if awaiting.iter().any(|key| self.resource_is_bound(key)) {
+            return Err(CompileError::NoProgress);
+        }
+        self.awaiting = Some(awaiting);
+        if expect_files {
+            self.resources
+                .workspace
+                .expect(&FileRequestBatch::with_probes(
+                    required.iter().filter_map(|request| match request {
+                        ResourceRequest::File(request) => Some(request.clone()),
+                        ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
+                    }),
+                    probes.iter().filter_map(|request| match request {
+                        ResourceRequest::File(request) => Some(request.clone()),
+                        ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
+                    }),
+                    prefetch_hints.iter().filter_map(|request| match request {
+                        ResourceRequest::File(request) => Some(request.clone()),
+                        ResourceRequest::Font(_) | ResourceRequest::PkFont(_) => None,
+                    }),
+                ));
+        }
+        self.begin_non_file_batch(&required, &probes, &prefetch_hints);
+        retained.workspace = pending_workspace;
+        retained.response_generation = self.response_generation;
+        retained.suspension_serial = suspension_serial;
+        self.candidate = Some(retained);
+        self.start_resource_wait();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(started) = extraction_started {
+            self.request_extraction_time = self
+                .request_extraction_time
+                .saturating_add(started.elapsed());
+        }
+        Ok(CompileAttemptResult::NeedResources(NeedResources {
+            required,
+            probes,
+            prefetch_hints,
+        }))
     }
 
     fn publish_synchronous_admissions(
@@ -2901,17 +2853,9 @@ impl VirtualCompileSession {
     /// never replace the region with a suspension or retry counter.
     #[must_use]
     pub fn resource_replay_context(&self) -> Option<(String, u64)> {
-        let candidate = self.candidate.as_ref()?;
-        let key = match &candidate.execution {
-            RetainedExecution::Initial { candidate, .. }
-            | RetainedExecution::Pending(candidate) => candidate.resource_replay_region_key()?,
-        };
-        let discarded_work = match &candidate.execution {
-            RetainedExecution::Initial { candidate, .. }
-            | RetainedExecution::Pending(candidate) => {
-                candidate.execution_telemetry().discarded_fuel
-            }
-        };
+        let candidate = self.candidate.as_ref()?.execution.candidate();
+        let key = candidate.resource_replay_region_key()?;
+        let discarded_work = candidate.execution_telemetry().discarded_fuel;
         Some((key.wire_key(), discarded_work))
     }
 

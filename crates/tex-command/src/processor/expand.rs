@@ -989,8 +989,11 @@ impl CommandProcessor<'_, '_> {
                 ExpandablePrimitive::EndTemplate,
                 report_trace,
             ),
-            ExpandedCommandAction::Expand(ExpansionDispatch::Macro) => self
-                .with_expansion_depth(|processor| processor.macro_call_hot(&mut command).map(|_| ())),
+            ExpandedCommandAction::Expand(ExpansionDispatch::Macro) => {
+                self.with_expansion_depth(|processor| {
+                    processor.macro_call_hot(&mut command).map(|_| ())
+                })
+            }
             ExpandedCommandAction::Expand(ExpansionDispatch::Undefined) => {
                 self.expand_undefined_hot(&command, report_trace)
             }
@@ -1030,8 +1033,11 @@ impl CommandProcessor<'_, '_> {
                 ExpandablePrimitive::EndTemplate,
                 report_trace,
             ),
-            ExpandedCommandAction::Expand(ExpansionDispatch::Macro) => self
-                .with_expansion_depth(|processor| processor.macro_call_hot(&mut command).map(|_| ())),
+            ExpandedCommandAction::Expand(ExpansionDispatch::Macro) => {
+                self.with_expansion_depth(|processor| {
+                    processor.macro_call_hot(&mut command).map(|_| ())
+                })
+            }
             ExpandedCommandAction::Expand(ExpansionDispatch::Undefined) => {
                 self.expand_undefined_hot(&command, report_trace)
             }
