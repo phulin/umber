@@ -54,8 +54,6 @@ pub(super) fn normalize_page(
     let mut effects = effects;
     let snap_reference = if color_target == tex_state::PdfColorStackTarget::Page {
         stores
-            .command_context()
-            .expect("shipout normalization runs inside an admitted command episode")
             .pdf_snap_reference()
     } else {
         (
@@ -76,8 +74,6 @@ pub(super) fn normalize_page(
     }
     if color_target == tex_state::PdfColorStackTarget::Page {
         let restorations = stores
-            .command_context()
-            .expect("shipout normalization runs inside an admitted command episode")
             .pdf_page_color_stack_restorations();
         for restoration in restorations {
             effects.push(PageEffect::PdfColorStack {
@@ -451,13 +447,13 @@ fn normalize_index(
         }
         NormalizeNode::Math(math) => {
             let replacement = {
-                let mut command = stores.command_context().expect("live generation");
+                let command = &mut *stores;
                 // A math list surviving to direct shipout is normalization
                 // scratch outside command delivery. Its box dimensions are
                 // not a canonical command-operation geometry transition.
                 let mut geometry = crate::geometry::IgnorePackGeometry;
                 crate::math::finish_math_list_node_to_shipout_scratch(
-                    &mut command,
+                    command,
                     diagnostic_effects,
                     &mut geometry,
                     math,
@@ -743,8 +739,6 @@ fn append_prepared_pdf_thread(
     }
     let identity = render_prepared_pdf_identity(stores, identifier);
     let (thread, bead) = stores
-        .command_context()
-        .expect("PDF thread execution runs inside an admitted command episode")
         .append_pdf_thread_bead(identity.clone())
         .map_err(|_| ExecError::PdfObjectCapacity)?;
     let identifier = match identity {
@@ -756,21 +750,17 @@ fn append_prepared_pdf_thread(
         }
     };
     let mut attribute_bytes = String::new();
-    let context = stores
-        .command_context()
-        .expect("PDF thread token traversal runs inside an admitted command episode");
-    context
+    stores
         .visit_shipout_tokens(attributes, |token| {
             tex_state::token_show::append_token_string_text(
-                &context,
+                stores,
                 token.semantic_token(),
                 &mut attribute_bytes,
             );
             Ok::<(), core::convert::Infallible>(())
         })
         .expect("infallible PDF thread token rendering");
-    let margin = context.dimen_param(DimenParam::PDF_THREAD_MARGIN);
-    drop(context);
+    let margin = stores.dimen_param(DimenParam::PDF_THREAD_MARGIN);
     let marker = tex_out::PdfThreadEffect {
         thread_object: thread.object(),
         bead_object: bead.bead_object(),
@@ -801,13 +791,10 @@ fn render_prepared_pdf_identity(
         PreparedPdfIdentifier::Number(number) => tex_state::PdfDestinationIdentity::Number(number),
         PreparedPdfIdentifier::Tokens(tokens) => {
             let mut text = String::new();
-            let context = stores
-                .command_context()
-                .expect("PDF identifier traversal runs inside an admitted command episode");
-            context
+            stores
                 .visit_shipout_tokens(tokens, |token| {
                     tex_state::token_show::append_token_string_text(
-                        &context,
+                        stores,
                         token.semantic_token(),
                         &mut text,
                     );
@@ -835,8 +822,6 @@ fn append_prepared_pdf_destination(
     }
     let identity = render_prepared_pdf_identity(stores, identifier);
     let definition = stores
-        .command_context()
-        .expect("PDF destination execution runs inside an admitted command episode")
         .define_pdf_destination(identity.clone(), structure)
         .map_err(|_| ExecError::PdfObjectCapacity)?;
     if definition.duplicate {
@@ -891,9 +876,7 @@ fn append_prepared_pdf_destination(
             identifier,
             structure,
             kind,
-            margin: stores
-                .dimen_param(DimenParam::PDF_DEST_MARGIN)
-                .expect("shipout reads admitted pdfdestmargin"),
+            margin: stores.dimen_param(DimenParam::PDF_DEST_MARGIN),
         }));
     Ok(())
 }
@@ -941,8 +924,6 @@ fn append_whatsit_effect(
         }
         PreparedWhatsit::PdfColorStack { id, source } => {
             let emission = stores
-                .command_context()
-                .expect("PDF color execution runs inside an admitted command episode")
                 .apply_shipout_pdf_color_stack(source, id, overlay.color_target);
             match emission {
                 Ok(emission) => overlay.effects.push(PageEffect::PdfColorStack {
@@ -1008,17 +989,11 @@ fn append_whatsit_effect(
             // TeX82 §1374 closes the old stream before it attempts the
             // replacement, even when every subsequent open attempt fails.
             stores
-                .command_context()
-                .expect("deferred stream execution runs inside an admitted command episode")
                 .close_output_stream(slot);
             let path = retry_openout_target(stores, path, &output_open_context)?;
             stores
-                .command_context()
-                .expect("deferred stream execution runs inside an admitted command episode")
                 .open_output_stream(slot, path.clone().into());
             stores
-                .command_context()
-                .expect("deferred stream execution runs inside an admitted command episode")
                 .set_last_stream_open_context(output_open_context);
             let effect_ordinal = u32::try_from(stores.world().effect_records().len()).map_err(
                 |_| {
@@ -1033,8 +1008,6 @@ fn append_whatsit_effect(
             // requires the `StreamOpen` record to still be the last effect.
             if announce_openout {
                 let tracing_online = stores
-                    .command_context()
-                    .expect("live generation")
                     .int_param(tex_state::env::banks::IntParam::TRACING_ONLINE);
                 let (terminal_line_is_open, log_line_is_open) =
                     stores.world().printable_lines_are_open();
@@ -1054,8 +1027,6 @@ fn append_whatsit_effect(
         Whatsit::CloseOut { slot } if !suppress_deferred_streams => {
             if let Some(slot) = slot {
                 stores
-                    .command_context()
-                    .expect("deferred stream execution runs inside an admitted command episode")
                     .close_output_stream(slot);
                 effects.push(PageEffect::CloseOut { stream: slot.raw() });
             }
@@ -1107,8 +1078,6 @@ fn append_whatsit_effect(
         }
         Whatsit::PdfReferenceObject { object } => {
             stores
-                .command_context()
-                .expect("PDF object publication runs inside an admitted command episode")
                 .reference_pdf_raw_object(object)
                 .map_err(|_| ExecError::PdfReferencedObjectNotFound)?;
         }
@@ -1183,13 +1152,9 @@ fn append_whatsit_effect(
             depth,
         } => {
             let artifact = stores
-                .command_context()
-                .expect("PDF form execution runs inside an admitted command episode")
                 .pdf_form_artifact(object);
             if artifact.is_none() {
                 let form = stores
-                    .command_context()
-                    .expect("PDF form execution runs inside an admitted command episode")
                     .pdf_form(object)
                     .ok_or(ExecError::PdfReferencedObjectNotFound)?;
                 let artifact = super::stage_form(
@@ -1199,14 +1164,11 @@ fn append_whatsit_effect(
                     expansion.write_expander,
                     expansion.replay_expander,
                 )?;
-                let mut command = stores
-                    .command_context()
-                    .expect("PDF form execution runs inside an admitted command episode");
-                command.publish_pdf_traversal_positions(
+                stores.publish_pdf_traversal_positions(
                     artifact.last_position(),
                     artifact.snap_reference(),
                 );
-                command.set_pdf_form_artifact(object, artifact);
+                stores.set_pdf_form_artifact(object, artifact);
             }
             effects.push(PageEffect::PdfRefXForm {
                 object,
@@ -1258,12 +1220,7 @@ pub(super) fn deferred_write_sink(
     sink: tex_state::PrintSink,
 ) -> Option<tex_state::PrintSink> {
     let selector = tex_state::print::Selector::for_interaction(stores.interaction_mode());
-    let mut stream_is_open = |slot| {
-        stores
-            .command_context()
-            .expect("deferred write runs inside an admitted command episode")
-            .output_stream_is_open(slot)
-    };
+    let stream_is_open = |slot| stores.output_stream_is_open(slot);
     match sink {
         tex_state::PrintSink::Stream(slot) if stream_is_open(slot) => Some(sink),
         tex_state::PrintSink::Stream(_) | tex_state::PrintSink::TerminalAndLog => selector.sink(),
@@ -1307,8 +1264,6 @@ fn retry_openout_target(
             .print("Please type another output file name");
         drop(report);
         let replacement = stores
-            .command_context()
-            .expect("output retry runs inside an admitted command episode")
             .input_ln(tex_state::CommandLineSource::Terminal { prompt: ": " })
             .ok_or(ExecError::Fatal(tex_command::FatalError::emergency_stop(
                 "End of file on the terminal!",

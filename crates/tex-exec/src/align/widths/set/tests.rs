@@ -7,7 +7,7 @@ fn sp(raw: i32) -> Scaled {
     Scaled::from_raw(raw * Scaled::UNITY)
 }
 
-fn resolved_nodes(stores: &CommandContext<'_>, list: PageListId) -> Vec<Node> {
+fn resolved_nodes(stores: &Universe, list: PageListId) -> Vec<Node> {
     stores
         .page_node_list(&list)
         .expect("test list belongs to the page arena")
@@ -66,7 +66,7 @@ fn unset_cell<List>(
 #[test]
 fn set_alignment_list_extends_running_rules_and_offsets_display_rules() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let diagnostic_context = crate::pack_report::ExecutionDiagnosticContext::source_free("");
         let empty = PageListId::empty();
 
@@ -97,7 +97,7 @@ fn set_alignment_list_extends_running_rules_and_offsets_display_rules() {
             },
             empty.clone(),
             Scaled::from_raw(0),
-            &mut stores,
+            stores,
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
             &mut crate::geometry::IgnorePackGeometry,
             &diagnostic_context,
@@ -137,7 +137,7 @@ fn set_alignment_list_extends_running_rules_and_offsets_display_rules() {
             },
             empty.clone(),
             Scaled::from_raw(0),
-            &mut stores,
+            stores,
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
             &mut crate::geometry::IgnorePackGeometry,
             &diagnostic_context,
@@ -176,7 +176,7 @@ fn set_alignment_list_extends_running_rules_and_offsets_display_rules() {
             },
             empty,
             sp(5),
-            &mut stores,
+            stores,
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
             &mut crate::geometry::IgnorePackGeometry,
             &diagnostic_context,
@@ -210,7 +210,7 @@ fn set_alignment_list_extends_running_rules_and_offsets_display_rules() {
 #[test]
 fn materialize_spanned_cell_adds_tabskip_and_empty_boxes() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let diagnostic_context = crate::pack_report::ExecutionDiagnosticContext::source_free("");
         let empty = PageListId::empty();
         let middle = GlueSpec {
@@ -273,7 +273,7 @@ fn materialize_spanned_cell_adds_tabskip_and_empty_boxes() {
             &prototype,
             empty,
             sp(5),
-            &mut stores,
+            stores,
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
             &mut crate::geometry::IgnorePackGeometry,
             &diagnostic_context,
@@ -326,7 +326,7 @@ fn set_alignment_preserves_final_node_order_and_running_rules() {
     // retain their relative positions, running rules use prototype dimensions,
     // and each unset row becomes a set box at that same position.
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let diagnostic_context = crate::pack_report::ExecutionDiagnosticContext::source_free("");
         let empty = PageListId::empty();
         let cell = Node::Unset(unset_cell(
@@ -388,7 +388,7 @@ fn set_alignment_preserves_final_node_order_and_running_rules() {
             },
             empty,
             Scaled::from_raw(0),
-            &mut stores,
+            stores,
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
             &mut crate::geometry::IgnorePackGeometry,
             &diagnostic_context,

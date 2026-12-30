@@ -2,7 +2,7 @@
 
 use tex_state::interner::InternerBudget;
 use tex_state::token::{OriginId, Token, TracedTokenWord};
-use tex_state::{CommandContext, Universe};
+use tex_state::{Universe};
 
 use crate::input::{PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, TokenBehavior};
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Assert a successful raw delivery at tests that inspect its command value.
-pub(crate) fn expect_raw_command(processor: &mut CommandProcessor<'_, '_>) -> CurrentCommand {
+pub(crate) fn expect_raw_command(processor: &mut CommandProcessor<'_>) -> CurrentCommand {
     let mut destination = None;
     assert_eq!(
         processor
@@ -23,7 +23,7 @@ pub(crate) fn expect_raw_command(processor: &mut CommandProcessor<'_, '_>) -> Cu
 }
 
 /// Assert a successful source-token delivery at tests that inspect its value.
-pub(crate) fn expect_token_command(processor: &mut CommandProcessor<'_, '_>) -> CurrentCommand {
+pub(crate) fn expect_token_command(processor: &mut CommandProcessor<'_>) -> CurrentCommand {
     let mut destination = None;
     assert_eq!(
         processor
@@ -35,7 +35,7 @@ pub(crate) fn expect_token_command(processor: &mut CommandProcessor<'_, '_>) -> 
 }
 
 /// Assert a successful expanded delivery at tests that inspect its command.
-pub(crate) fn expect_expanded_command(processor: &mut CommandProcessor<'_, '_>) -> CurrentCommand {
+pub(crate) fn expect_expanded_command(processor: &mut CommandProcessor<'_>) -> CurrentCommand {
     let mut destination = None;
     assert_eq!(
         processor
@@ -73,13 +73,13 @@ pub(crate) fn push(command: &mut CommandState, tokens: impl IntoIterator<Item = 
     );
 }
 
-pub(crate) fn processor<'episode, 'admission>(
+pub(crate) fn processor<'episode>(
     command: &'episode mut CommandState,
-    context: &'episode mut CommandContext<'admission>,
+    context: &'episode mut Universe,
     capabilities: &'episode mut CommandHostCapabilities,
     fuel: &'episode mut CommandFuelLedger,
     diagnostic_effects: &'episode mut tex_state::diagnostic::DiagnosticEffects,
-) -> CommandProcessor<'episode, 'admission> {
+) -> CommandProcessor<'episode> {
     CommandProcessor::new(
         command,
         context,

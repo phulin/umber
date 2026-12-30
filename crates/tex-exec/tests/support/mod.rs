@@ -19,7 +19,7 @@ pub(crate) fn with_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
 
 pub(crate) fn with_plain_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
     with_universe(|universe| {
-        let mut context = universe.command_context().expect("command admission");
+        let context = &mut *universe;
         for (character, catcode) in [
             ('{', Catcode::BeginGroup),
             ('}', Catcode::EndGroup),
@@ -38,7 +38,6 @@ pub(crate) fn with_plain_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R
                 )
                 .expect("plain category code installs");
         }
-        drop(context);
         test(universe)
     })
 }

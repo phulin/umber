@@ -22,7 +22,7 @@ Private state-machine modules must not be widened for compatibility with
 retired input or expansion APIs.
 
 Line acquisition is **not** a host capability. tex.web §31's `input_ln` is
-`tex_state::CommandContext::input_ln`, alongside `\ifeof`'s §501
+`tex_state::Universe::input_ln`, alongside `\ifeof`'s §501
 `read_stream_at_eof`, because a terminal line and a `\read` stream are
 `Universe` state rather than a host acquisition keyed by request, and because
 `tests/it/boundaries.rs` forbids `CommandHostCapabilities` from every file on the
@@ -30,7 +30,7 @@ line path. It is the one line source for both of tex.web's callers -- §363's
 `firm_up_the_line` and §483-§486's `\read` -- and §71's `prompt_input(#)`
 prints its own prompt inside the acquisition, so the command core has no
 print channel of its own outside the borrowed
-`tex_state::CommandContext::begin_diagnostic` diagnostic channel
+`tex_state::Universe::begin_diagnostic` diagnostic channel
 `\tracingifs` uses with the executor's operation-local detached-effect
 collector (see `src/conditionals.rs`).
 
@@ -471,7 +471,7 @@ collector (see `src/conditionals.rs`).
 - `src/conditionals.rs`: private independent condition-stack machine; also
   renders e-TeX 2.6's `\tracingifs` `{...}` trace lines at conditional entry
   and at each `\or`/`\else`/`\fi` delimiter resolution, printed directly
-  through `tex_state::CommandContext::begin_diagnostic` into the enclosing
+  through `tex_state::Universe::begin_diagnostic` into the enclosing
   operation's detached-effect collector because tex.web's `show_cur_cmd_chr`
   fires from inside `conditional`/`pass_text` itself rather than through the
   executor.
@@ -483,7 +483,7 @@ collector (see `src/conditionals.rs`).
   `retire_input_top` source branch. The
   source-only boundary probe checks the validated top row directly; ordinary
   token and macro retirement never searches the enclosing input stack. Prints
-  through the ambient selector (`CommandContext::printer`), not
+  through the ambient selector (`Universe::printer`), not
   `begin_diagnostic`'s `\tracingonline` redirect: unlike
   `\tracingassigns`/`\tracinggroups`/`\tracingifs`, `file_warning` is not
   `stat`-gated in `etex.ch`. The same module owns `if_warning` and the

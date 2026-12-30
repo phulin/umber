@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::env::banks::{DimenParam, GlueParam, IntParam};
 use tex_state::glue::GlueSpec;
@@ -30,7 +30,7 @@ impl MathConversionErrorContext {
 }
 
 pub(crate) fn finish_math_list_node(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: MathListNode,
@@ -51,7 +51,7 @@ pub(crate) fn finish_math_list_node(
 /// rows. Child coordinates point back to immutable page rows when a native
 /// math node already owns such material; no node graph is rehomed.
 pub(crate) fn finish_math_list_node_to_shipout_scratch(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: MathListNode,
@@ -91,7 +91,7 @@ pub(crate) fn finish_math_list_node_to_shipout_scratch(
 }
 
 pub(crate) fn finish_inline_math_list_node(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: MathListNode,
@@ -109,7 +109,7 @@ pub(crate) fn finish_inline_math_list_node(
 }
 
 fn finish_math_list_node_with_reads(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: MathListNode,
@@ -157,7 +157,7 @@ fn finish_math_list_node_with_reads(
 
 #[allow(clippy::too_many_arguments)] // Math lowering keeps style, penalties, params, and error context independent.
 pub(super) fn convert_math_hlist_with_error_context(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     input: PageListId,
@@ -171,7 +171,7 @@ pub(super) fn convert_math_hlist_with_error_context(
 }
 
 fn convert_math_hlist_with_sink(
-    sink: &mut LoweredMathSink<'_, '_>,
+    sink: &mut LoweredMathSink<'_>,
     input: PageListId,
     style: Style,
     penalties: bool,
@@ -182,8 +182,8 @@ fn convert_math_hlist_with_sink(
     sink.take_root_nodes()
 }
 
-struct LoweredMathSink<'a, 'ctx> {
-    stores: &'a mut CommandContext<'ctx>,
+struct LoweredMathSink<'a> {
+    stores: &'a mut Universe,
     diagnostic_effects: &'a mut DiagnosticEffects,
     geometry: &'a mut dyn crate::geometry::PackGeometrySink,
     error_context: Option<&'a MathConversionErrorContext>,
@@ -191,9 +191,9 @@ struct LoweredMathSink<'a, 'ctx> {
     family_mask: Cell<u64>,
 }
 
-impl<'a, 'ctx> LoweredMathSink<'a, 'ctx> {
+impl<'a> LoweredMathSink<'a> {
     fn new(
-        stores: &'a mut CommandContext<'ctx>,
+        stores: &'a mut Universe,
         diagnostic_effects: &'a mut DiagnosticEffects,
         geometry: &'a mut dyn crate::geometry::PackGeometrySink,
         error_context: Option<&'a MathConversionErrorContext>,
@@ -538,7 +538,7 @@ impl<'a, 'ctx> LoweredMathSink<'a, 'ctx> {
     }
 }
 
-impl TypesetState for LoweredMathSink<'_, '_> {
+impl TypesetState for LoweredMathSink<'_> {
     fn font_char_metrics(&self, font: FontId, code: u8) -> Option<tex_fonts::CharMetrics> {
         self.stores.font_character_metrics(font, char::from(code))
     }
@@ -552,7 +552,7 @@ impl TypesetState for LoweredMathSink<'_, '_> {
     }
 }
 
-impl MathTypesetState for LoweredMathSink<'_, '_> {
+impl MathTypesetState for LoweredMathSink<'_> {
     fn math_family_font(&self, size: tex_state::math::MathFontSize, family: u8) -> FontId {
         let index = u32::from(size.index()) * 16 + u32::from(family);
         self.family_mask
@@ -594,7 +594,7 @@ impl MathTypesetState for LoweredMathSink<'_, '_> {
     }
 }
 
-impl MathParamState for LoweredMathSink<'_, '_> {
+impl MathParamState for LoweredMathSink<'_> {
     fn int_param(&self, param: IntParam) -> i32 {
         self.stores.int_param(param)
     }
@@ -610,7 +610,7 @@ impl MathParamState for LoweredMathSink<'_, '_> {
     }
 }
 
-impl LoweredMathSink<'_, '_> {
+impl LoweredMathSink<'_> {
     fn commit_math_events(&mut self, layout: &MathLayout) {
         for event in layout.conversion_events() {
             match *event {
@@ -765,7 +765,7 @@ impl LoweredMathSink<'_, '_> {
 }
 
 pub(crate) fn finish_math_lists_owned(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     nodes: tex_state::page_node_arena::PageListId,

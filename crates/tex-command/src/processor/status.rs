@@ -93,7 +93,7 @@ impl CommandState {
     }
 }
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Enters one processor-owned scanner episode.
     ///
     /// The returned value retains both the installed semantic status and the

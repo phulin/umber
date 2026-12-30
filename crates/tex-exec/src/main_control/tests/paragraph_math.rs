@@ -479,13 +479,7 @@ fn vertical_par_resets_normal_paragraph_parameters_without_material() {
     with_etex(
         br"\parshape=1 3pt 40pt\hangindent=5pt\hangafter=2\looseness=2\par",
         |stores| {
-            assert_eq!(
-                stores
-                    .dimen_param(DimenParam::HANG_INDENT)
-                    .expect("dimension parameter")
-                    .raw(),
-                0
-            );
+            assert_eq!(stores.dimen_param(DimenParam::HANG_INDENT).raw(), 0);
             assert_eq!(stores.int_param(IntParam::HANG_AFTER), 1);
             assert_eq!(stores.int_param(IntParam::LOOSENESS), 0);
             assert!(admitted!(stores, |context| context.paragraph_shape()).is_empty());

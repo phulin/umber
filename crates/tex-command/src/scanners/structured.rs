@@ -78,7 +78,7 @@ pub use pdf_values::{
     ScannedPdfFontAction,
 };
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     // Structured scans run synchronously through the sole command processor.
     // Their typed results cross to the executor only after scanning completes;
     // no scanner continuation survives a resource boundary.

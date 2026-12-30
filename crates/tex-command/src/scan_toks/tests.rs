@@ -29,10 +29,10 @@ fn case_shift_empty_and_nested_groups_replay_the_final_span_directly() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -81,10 +81,10 @@ fn balanced_collection_collects_nested_tokens() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -151,10 +151,10 @@ fn eof_recovery_renders_balanced_text_only_after_the_runaway_exists() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -202,10 +202,10 @@ fn eof_recovery_streams_macro_parameter_and_replacement_slices_once() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -252,10 +252,10 @@ fn outer_recovery_renders_only_the_collected_balanced_prefix() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -300,10 +300,10 @@ fn expanded_collection_keeps_its_builder_live_across_nested_macro_retirement() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -382,10 +382,10 @@ fn expanded_scan_adopts_unexpanded_child_tokens_without_recursive_expansion() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -428,10 +428,10 @@ fn macro_definition_scan_shares_one_checked_builder_coordinate() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -473,10 +473,10 @@ fn macro_definition_hash_brace_shares_one_checked_builder_boundary() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -536,10 +536,10 @@ fn expanded_macro_definition_keeps_its_builder_across_nested_macro_retirement() 
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -577,10 +577,10 @@ fn ordinary_definition_body_constructs_no_per_token_command() {
             let mut capabilities = CommandHostCapabilities::default();
             let mut fuel = crate::CommandFuelLedger::default();
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-            let mut context = universe.command_context().expect("context");
+            let context = &mut *universe;
             let mut processor = crate::test_harness::processor(
                 &mut command,
-                &mut context,
+                context,
                 &mut capabilities,
                 &mut fuel,
                 &mut effects,
@@ -632,10 +632,10 @@ fn direct_definition_collection_matches_observed_recovery_at_every_fuel_cut() {
             let mut fuel = crate::CommandFuelLedger::new(limit).expect("fuel");
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut observer = Observer;
-            let mut context = universe.command_context().expect("context");
+            let context = &mut *universe;
             let processor = crate::test_harness::processor(
                 &mut command,
-                &mut context,
+                context,
                 &mut capabilities,
                 &mut fuel,
                 &mut effects,
@@ -773,10 +773,10 @@ fn batched_definition_runs_match_scalar_collection_from_resident_sources() {
             let mut fuel = crate::CommandFuelLedger::new(limit).expect("fuel");
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut observer = Observer;
-            let mut context = universe.command_context().expect("context");
+            let context = &mut *universe;
             let processor = crate::test_harness::processor(
                 &mut command,
-                &mut context,
+                context,
                 &mut capabilities,
                 &mut fuel,
                 &mut effects,

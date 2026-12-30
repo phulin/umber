@@ -29,7 +29,7 @@ fn glue(width: i32) -> GlueSpec {
 #[test]
 fn global_token_writes_keep_displaced_values_live_through_assignment_trace() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
         let displaced_register = stores
             .allocate_token_list(&[token('a')])
@@ -41,7 +41,7 @@ fn global_token_writes_keep_displaced_values_live_through_assignment_trace() {
             .allocate_token_list(&[token('b')])
             .expect("token list");
 
-        AssignmentCommitter::new(&mut stores, &mut diagnostic_effects).toks(
+        AssignmentCommitter::new(stores, &mut diagnostic_effects).toks(
             0,
             Some(replacement_register),
             ObservationValue::Integer(0),
@@ -70,7 +70,7 @@ fn global_token_writes_keep_displaced_values_live_through_assignment_trace() {
             .allocate_token_list(&[token('d')])
             .expect("token list");
 
-        AssignmentCommitter::new(&mut stores, &mut diagnostic_effects).token_parameter(
+        AssignmentCommitter::new(stores, &mut diagnostic_effects).token_parameter(
             parameter.raw(),
             Some(replacement_parameter),
             ObservationValue::Integer(0),
@@ -95,7 +95,7 @@ fn global_token_writes_keep_displaced_values_live_through_assignment_trace() {
 #[test]
 fn local_token_write_undo_is_the_assignment_trace_liveness_negative_control() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
         let displaced = stores
             .allocate_token_list(&[token('a')])
@@ -108,7 +108,7 @@ fn local_token_write_undo_is_the_assignment_trace_liveness_negative_control() {
             .allocate_token_list(&[token('b')])
             .expect("token list");
 
-        AssignmentCommitter::new(&mut stores, &mut diagnostic_effects).toks(
+        AssignmentCommitter::new(stores, &mut diagnostic_effects).toks(
             0,
             Some(replacement),
             ObservationValue::Integer(0),
@@ -136,7 +136,7 @@ fn local_token_write_undo_is_the_assignment_trace_liveness_negative_control() {
 #[test]
 fn global_glue_writes_keep_displaced_values_live_through_assignment_trace() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
         stores
             .assign_int_param(IntParam::TRACING_ASSIGNS, 1, AssignmentScope::Global)
@@ -146,7 +146,7 @@ fn global_glue_writes_keep_displaced_values_live_through_assignment_trace() {
         stores
             .assign_glue_register(0, Some(displaced_skip), AssignmentScope::Global)
             .expect("register");
-        AssignmentCommitter::new(&mut stores, &mut diagnostic_effects).skip(
+        AssignmentCommitter::new(stores, &mut diagnostic_effects).skip(
             0,
             glue(2),
             true,
@@ -163,7 +163,7 @@ fn global_glue_writes_keep_displaced_values_live_through_assignment_trace() {
         stores
             .assign_mu_glue_register(0, Some(displaced_muskip), AssignmentScope::Global)
             .expect("register");
-        AssignmentCommitter::new(&mut stores, &mut diagnostic_effects).skip(
+        AssignmentCommitter::new(stores, &mut diagnostic_effects).skip(
             0,
             glue(4),
             true,
@@ -182,7 +182,7 @@ fn global_glue_writes_keep_displaced_values_live_through_assignment_trace() {
                 AssignmentScope::Global,
             )
             .expect("parameter");
-        AssignmentCommitter::new(&mut stores, &mut diagnostic_effects).glue_parameter(
+        AssignmentCommitter::new(stores, &mut diagnostic_effects).glue_parameter(
             parameter.raw(),
             glue(6),
             "baselineskip".into(),
@@ -198,7 +198,7 @@ fn global_glue_writes_keep_displaced_values_live_through_assignment_trace() {
 #[test]
 fn local_glue_write_undo_is_the_assignment_trace_liveness_negative_control() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
         stores
             .assign_int_param(IntParam::TRACING_ASSIGNS, 1, AssignmentScope::Global)
@@ -209,7 +209,7 @@ fn local_glue_write_undo_is_the_assignment_trace_liveness_negative_control() {
             .expect("register");
         stores.begin_group(GroupKind::Simple, 0).expect("group");
 
-        AssignmentCommitter::new(&mut stores, &mut diagnostic_effects).skip(
+        AssignmentCommitter::new(stores, &mut diagnostic_effects).skip(
             0,
             glue(2),
             false,

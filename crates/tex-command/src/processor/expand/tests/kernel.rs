@@ -56,10 +56,10 @@ fn nested_readers(observed: bool, limit: u64) -> (String, u64, bool) {
         let mut fuel = crate::CommandFuelLedger::new(limit).expect("fuel");
         let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
         let mut observer = RecordingObserver::default();
-        let mut context = universe.command_context().expect("context");
+        let context = &mut *universe;
         let processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut effects,
@@ -132,10 +132,10 @@ fn attaching_observer_between_deliveries_selects_the_new_episode() {
         let mut fuel = crate::CommandFuelLedger::new(3).expect("fuel");
         let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
         let mut observer = RecordingObserver::default();
-        let mut context = universe.command_context().expect("context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut effects,
@@ -198,10 +198,10 @@ fn resumed_replacement_reads_the_live_meaning_after_backup() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut effects,
@@ -239,10 +239,10 @@ fn reused_raw_destination_is_cleared_at_eof_and_fuel_failure() {
             let mut capabilities = CommandHostCapabilities::default();
             let mut fuel = crate::CommandFuelLedger::new(limit).expect("fuel");
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-            let mut context = universe.command_context().expect("context");
+            let context = &mut *universe;
             let mut processor = crate::test_harness::processor(
                 &mut command,
-                &mut context,
+                context,
                 &mut capabilities,
                 &mut fuel,
                 &mut effects,

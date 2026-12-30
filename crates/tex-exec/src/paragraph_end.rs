@@ -1,6 +1,6 @@
 //! Source-free paragraph completion transaction for canonical command control.
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_typeset::linebreak::WidowPenaltySelector;
 
@@ -49,7 +49,7 @@ impl<'a> ParagraphEnd<'a> {
     pub(crate) fn finish(
         self,
         nest: &mut ModeNest,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         geometry: &mut dyn crate::geometry::PackGeometrySink,
         fuel: &mut tex_command::CommandFuel,
@@ -92,7 +92,7 @@ impl<'a> ParagraphEnd<'a> {
 /// TeX82 §1096 `end_graf` with command-owned diagnostic context.
 pub(crate) fn end_paragraph_with_fuel(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: ExecutionDiagnosticContext<'_>,
@@ -110,7 +110,7 @@ pub(crate) fn end_paragraph_with_fuel(
 
 pub(crate) fn end_paragraph_with_context(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
@@ -128,7 +128,7 @@ pub(crate) fn end_paragraph_with_context(
 
 pub(crate) fn interrupt_paragraph_for_display(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,

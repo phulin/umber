@@ -37,8 +37,6 @@ fn output_routine_dimension_edit_and_box255_transfer_succeed() {
         assert_eq!(stores.world().committed_artifacts().len(), 1);
         assert!(
             stores
-                .command_context()
-                .expect("admission")
                 .box_register(0)
                 .is_some()
         );
@@ -588,7 +586,7 @@ fn post_apply_facts_preserve_character_font_and_page_output_decisions() {
                 .into_loaded_font("cmr10", "cmr10.tfm", tex_fonts::font_content_hash(CMR10));
             context.intern_font(loaded)
         });
-        let mut context = stores.command_context().expect("post-apply test admission");
+        let context = &mut *stores;
         context
             .assign_current_font(font, tex_state::AssignmentScope::Global)
             .expect("test font assignment");

@@ -19,7 +19,7 @@ use crate::observation::{
     CommandProvenance, observed_token,
 };
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Delivers one raw command directly into caller-provided final storage.
     pub fn get_next_into(
         &mut self,
@@ -332,7 +332,7 @@ impl CommandProcessor<'_, '_> {
 /// forms apply the same frozen-sentinel rules.
 #[inline]
 pub(super) fn observed_command_spelling_for(
-    state: &tex_state::CommandContext<'_>,
+    state: &tex_state::Universe,
     spelling: TracedTokenWord,
     control_sequence: Option<Symbol>,
     meaning: ResolvedMeaning,

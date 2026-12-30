@@ -17,7 +17,7 @@ use crate::observation::{
 use super::CommandProcessor;
 use super::alignment::AlignmentDeliveryState;
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Restores the immediately preceding raw delivery to TeX's input.
     ///
     /// This is TeX.web's `back_input`: token equality is insufficient because

@@ -997,12 +997,14 @@ impl DefinitionArena {
 
     #[must_use]
     #[inline(always)]
-    pub(crate) fn get(&self, id: DefinitionRef) -> DefinitionView<'_> {
+    pub(crate) fn get(&self, id: DefinitionRef) -> DefinitionView {
         let stored = self
             .entries
             .get(id.index())
             .expect("definition entry is live");
-        DefinitionView { stored }
+        DefinitionView {
+            stored: Rc::clone(stored),
+        }
     }
 
     #[must_use]
@@ -1058,8 +1060,9 @@ fn definition_memory_words(word_len: usize) -> usize {
         .expect("validated definition length has a canonical word count")
 }
 
-pub struct DefinitionView<'a> {
-    stored: &'a StoredDefinition,
+#[derive(Clone)]
+pub struct DefinitionView {
+    stored: Rc<StoredDefinition>,
 }
 
 #[derive(Clone, Copy)]
@@ -1146,7 +1149,7 @@ impl Iterator for DefinitionWordIter<'_> {
 
 impl ExactSizeIterator for DefinitionWordIter<'_> {}
 
-impl DefinitionView<'_> {
+impl DefinitionView {
     #[must_use]
     pub fn parameter_pattern(&self) -> MacroParameterPattern {
         self.stored.pattern

@@ -45,8 +45,6 @@ fn accepted_pdf_finalization_retains_artifact_payloads_and_page_suffix() {
             )
             .expect("three package-independent pages ship");
             let completion = stores
-                .command_context()
-                .expect("admit terminal PDF completion")
                 .detach_pdf_completion()
                 .expect("detach three-page PDF");
             for page in completion.pages() {
@@ -134,8 +132,6 @@ fn external_pdf_resource_keeps_one_owner_through_finalization() {
         )
         .expect("external PDF page ships");
         let completion = stores
-            .command_context()
-            .expect("admit external-image completion")
             .detach_pdf_completion()
             .expect("detach external-image PDF");
         (completion, acquired)
@@ -268,8 +264,6 @@ fn pdf_form_retains_a_nested_external_image_resource() {
         )
         .expect("form containing an external image ships");
         stores
-            .command_context()
-            .expect("admit form-image completion")
             .detach_pdf_completion()
             .expect("detach form-image PDF")
     })
@@ -385,8 +379,6 @@ fn detached_nested_vf_preserves_exact_local_tfm_identity_and_resources() {
             )
             .expect("nested VF root page ships");
             stores
-                .command_context()
-                .expect("admit nested-VF completion")
                 .detach_pdf_completion()
                 .expect("detach nested-VF PDF")
         })
@@ -581,8 +573,6 @@ fn detached_vf_retains_selected_default_resource_but_not_unreached_definitions()
         )
         .expect("VF root page ships");
         let completion = stores
-            .command_context()
-            .expect("admit selected-default completion")
             .detach_pdf_completion()
             .expect("detach selected-default PDF");
         let root_vf = vf();

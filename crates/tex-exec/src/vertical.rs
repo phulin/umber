@@ -1,4 +1,4 @@
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::env::banks::{DimenParam, GlueParam};
 use tex_state::glue::GlueSpec;
@@ -10,7 +10,7 @@ use crate::{ExecError, Mode, ModeNest};
 
 pub(crate) fn append_node_to_current_list(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     node: Node,
 ) -> Result<(), ExecError> {
     if matches!(nest.current_mode(), Mode::Vertical | Mode::InternalVertical) {
@@ -23,7 +23,7 @@ pub(crate) fn append_node_to_current_list(
 
 pub(crate) fn append_node_to_vertical_list(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     node: Node,
 ) -> Result<(), ExecError> {
     append_vertical_baseline_glue(nest, stores, &node)?;
@@ -35,7 +35,7 @@ pub(crate) fn append_node_to_vertical_list(
 /// publishes this page-owned node before sealing its transferable wrapper.
 pub(crate) fn append_vertical_baseline_glue(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     node: &Node,
 ) -> Result<(), ExecError> {
     let Some((height, _)) = vertical_baseline_dimensions(node) else {
@@ -98,7 +98,7 @@ pub(crate) fn append_vertical_baseline_glue(
 
 pub(crate) fn append_vertical_node_after_baseline(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     node: Node,
 ) {
     let depth = vertical_baseline_dimensions(&node).map(|(_, depth)| depth);
@@ -110,7 +110,7 @@ pub(crate) fn append_vertical_node_after_baseline(
 
 pub(crate) fn append_vertical_contribution(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     node: Node,
 ) {
     if is_outer_vertical(nest) {
@@ -122,7 +122,7 @@ pub(crate) fn append_vertical_contribution(
 
 pub(crate) fn build_page_if_outer_vertical_with_error_context(
     nest: &ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     error_context: &str,
 ) -> Result<(), ExecError> {
@@ -138,7 +138,7 @@ pub(crate) fn build_page_if_outer_vertical_with_error_context(
 
 pub(crate) fn build_page_if_outer_vertical_with_diagnostic_context(
     nest: &ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     diagnostic_context: &crate::diagnostics::ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
@@ -154,7 +154,7 @@ pub(crate) fn build_page_if_outer_vertical_with_diagnostic_context(
 
 pub(crate) fn build_page_if_outer_vertical(
     nest: &ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     command: &tex_command::CommandState,
 ) -> Result<(), ExecError> {

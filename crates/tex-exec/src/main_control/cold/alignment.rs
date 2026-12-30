@@ -11,7 +11,7 @@ pub(in crate::main_control) fn begin_next_replay_alignment_cell(
     command: &mut CommandMachine<'_, '_>,
     active_alignment: &mut Option<ActiveReplayAlignment>,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
 ) -> Result<(), ExecError> {
     let active = active_alignment
         .as_mut()
@@ -188,7 +188,7 @@ pub(in crate::main_control) fn begin_next_replay_alignment_cell(
 pub(in crate::main_control) fn report_extra_alignment_tab(
     command: &CommandState,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
 ) -> Result<(), ExecError> {
     let context = command.output_open_context(stores);
     crate::error_report::report_error(
@@ -213,7 +213,7 @@ pub(in crate::main_control) fn report_extra_alignment_tab(
 /// as every other canonical group exit does.
 pub(in crate::main_control) fn replace_alignment_entry_save_level(
     command: &mut CommandMachine<'_, '_>,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
 ) -> Result<(), ExecError> {
     let aftergroup = leave_alignment_save_level(
         command.state,
@@ -234,7 +234,7 @@ pub(in crate::main_control) fn replace_alignment_entry_save_level(
 pub(in crate::main_control) fn leave_alignment_save_level(
     command: &mut CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     context: &'static str,
 ) -> Result<Vec<tex_state::token::TracedTokenWord>, ExecError> {
     leave_group_payloads(stores, command, diagnostic_effects, GroupKind::Align)
@@ -250,7 +250,7 @@ pub(in crate::main_control) fn leave_alignment_save_level(
 pub(in crate::main_control) fn leave_fin_align_save_level(
     command: &mut CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     confusion_site: &'static str,
 ) -> Result<Vec<tex_state::token::TracedTokenWord>, ExecError> {
     leave_group_payloads(stores, command, diagnostic_effects, GroupKind::Align)
@@ -288,7 +288,7 @@ pub(in crate::main_control) fn replay_alignment_cell_mode(kind: AlignmentKind) -
 pub(in crate::main_control) fn begin_replay_alignment_cell(
     active: &mut ActiveReplayAlignment,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
 ) -> Result<(), ExecError> {
     if !active.row_open {
@@ -339,7 +339,7 @@ pub(in crate::main_control) fn begin_replay_alignment_cell(
 pub(in crate::main_control) fn capture_replay_alignment_cell(
     active: &mut ActiveReplayAlignment,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
@@ -430,7 +430,7 @@ pub(in crate::main_control) fn capture_replay_alignment_cell(
 pub(in crate::main_control) fn finish_replay_alignment_row(
     active: &mut ActiveReplayAlignment,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
@@ -521,7 +521,7 @@ impl<'a> AlignmentFinishSite<'a> {
 pub(in crate::main_control) fn finish_replay_alignment(
     active: &mut ActiveReplayAlignment,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
@@ -554,7 +554,7 @@ pub(in crate::main_control) fn finish_replay_alignment(
 pub(in crate::main_control) fn finish_replay_alignment_with_origin(
     active: &mut ActiveReplayAlignment,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     alignment: &mut crate::mode::ModeLevelSummary,
@@ -634,7 +634,7 @@ pub(in crate::main_control) fn finish_replay_alignment_with_origin(
 /// construction contexts into an immutable diagnostic value without changing
 /// any engine stack.
 pub(in crate::main_control) fn detached_showgroups(
-    stores: &tex_state::CommandContext<'_>,
+    stores: &tex_state::Universe,
     active_alignment: &Option<ActiveReplayAlignment>,
     boxes: &ReplayBoxes,
     active_discretionaries: &[ActiveDiscretionary],

@@ -491,6 +491,50 @@ impl Drop for PublishedTokenList {
     }
 }
 
+/// Shared immutable slice of packed node token words.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NodeTokenWords(Rc<[TokenWord]>);
+
+impl std::ops::Deref for NodeTokenWords {
+    type Target = [TokenWord];
+
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<[TokenWord]> for NodeTokenWords {
+    #[inline(always)]
+    fn as_ref(&self) -> &[TokenWord] {
+        &self.0
+    }
+}
+
+impl PartialEq<[TokenWord]> for NodeTokenWords {
+    fn eq(&self, other: &[TokenWord]) -> bool {
+        &*self.0 == other
+    }
+}
+
+impl PartialEq<&[TokenWord]> for NodeTokenWords {
+    fn eq(&self, other: &&[TokenWord]) -> bool {
+        &*self.0 == *other
+    }
+}
+
+impl<const N: usize> PartialEq<[TokenWord; N]> for NodeTokenWords {
+    fn eq(&self, other: &[TokenWord; N]) -> bool {
+        &*self.0 == other.as_slice()
+    }
+}
+
+impl<const N: usize> PartialEq<&[TokenWord; N]> for NodeTokenWords {
+    fn eq(&self, other: &&[TokenWord; N]) -> bool {
+        &*self.0 == other.as_slice()
+    }
+}
+
 impl TokenListArena {
     pub(crate) const fn cursor(&self) -> u32 {
         self.next_serial
@@ -619,6 +663,35 @@ impl TokenListArena {
     #[inline(always)]
     pub(crate) fn get(&self, id: TokenListId) -> TokenListView {
         TokenListView { list: id }
+    }
+
+    #[must_use]
+    pub(crate) fn node_words_owned(
+        &self,
+        key: crate::node::NodeTokenKey,
+    ) -> Option<NodeTokenWords> {
+        if key.is_empty() {
+            return (key == crate::node::NodeTokenKey::default())
+                .then(|| NodeTokenWords(Rc::from([])));
+        }
+        let [
+            owner,
+            block_ordinal,
+            incarnation,
+            offset,
+            len,
+            publication_serial,
+        ] = key.coordinates();
+        if owner != self.owner || incarnation != 1 || offset != 0 {
+            return None;
+        }
+        let published = self.published.get(block_ordinal as usize)?;
+        if published.publication_serial != publication_serial
+            || published.words.len() != len as usize
+        {
+            return None;
+        }
+        Some(NodeTokenWords(Rc::clone(&published.words)))
     }
 
     #[must_use]

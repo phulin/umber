@@ -1,6 +1,6 @@
 //! Semantic application of typed cold operations.
 //!
-//! The handler mutates one admitted [`tex_state::CommandContext`], the
+//! The handler mutates one admitted [`tex_state::Universe`], the
 //! [`ModeNest`], and the [`CommandState`] used by fused hot dispatch.
 //! It owns no fallback executor and performs no input delivery.
 
@@ -11,7 +11,7 @@ use super::pdf::*;
 use super::support::*;
 
 pub(in crate::main_control) fn enter_group(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     command: &mut tex_command::CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
     kind: GroupKind,
@@ -25,7 +25,7 @@ pub(in crate::main_control) fn enter_group(
 }
 
 pub(in crate::main_control) fn leave_group_payloads(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     command: &mut tex_command::CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
     kind: GroupKind,
@@ -60,7 +60,7 @@ pub(in crate::main_control) fn leave_group_payloads(
 pub(in crate::main_control) fn commit_scalar_assignment(
     operation: &ColdOperation,
     profile: CommandProfile,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
 ) -> Option<crate::assignments::committer::MutationReceipt> {
     let mut committer = AssignmentCommitter::new(stores, diagnostic_effects);
@@ -116,7 +116,7 @@ pub(in crate::main_control) fn commit_scalar_assignment(
 #[allow(clippy::too_many_arguments)] // applies the complete canonical replay state atomically
 pub(in crate::main_control) fn apply(
     scanned: &mut ColdOperation,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     modes: &mut ModeNest,
     next_alignment_identity: &mut u64,
     active_alignment: &mut Option<ActiveReplayAlignment>,
@@ -1544,7 +1544,7 @@ pub(in crate::main_control) fn apply(
                 report_font_size_recovery(stores, command.diagnostic_effects, recovery)?;
             }
             let bind_null_font =
-                |stores: &mut tex_state::CommandContext<'_>,
+                |stores: &mut tex_state::Universe,
                  diagnostic_effects: &mut DiagnosticEffects| {
                     let record = font_definition_mutation(
                         stores,

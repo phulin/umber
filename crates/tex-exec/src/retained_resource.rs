@@ -268,7 +268,7 @@ impl<'a> ResourceHostProvider<'a> {
 impl ResourceProvider for ResourceHostProvider<'_> {
     fn resolve(
         &mut self,
-        state: &mut tex_state::CommandContext<'_>,
+        state: &mut tex_state::Universe,
         need: &ResourceNeed,
     ) -> ResourceResolution {
         let mut effects = Vec::new();

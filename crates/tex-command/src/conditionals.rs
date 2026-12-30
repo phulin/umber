@@ -406,7 +406,7 @@ impl ConditionStack {
     }
 }
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Begins an iterative `\if` or `\ifcat` comparison. The condition frame
     /// is installed before the first expanded operand so nested predicates
     /// inherit the same evaluating-limit semantics as TeX82 part 28.
@@ -492,7 +492,7 @@ impl IfRelation {
     }
 }
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Executes a classified conditional directly from its packed primitive.
     /// The expanded delivery loop has already performed the only meaning
     /// lookup, so this path does not manufacture a rich opener merely to

@@ -105,16 +105,10 @@ Command operands are scanned by `tex-command` into typed request and result valu
   completed leaves directly into the borrowed caller slot while returning only
   compact control outcomes; `apply.rs` mutably borrows the cold branch owned by
   `ColdExecutionEpisode` (or the admitted run for rootless direct operations)
-  and consumes only its semantic leaves. Ordinary application admits the
-  borrow-only `CommandContext` directly, lending `Universe`'s semantically
-  separated command stores and returning only detached copy-small settlement
-  facts; `alignment.rs`, `pdf.rs`, and `support.rs` isolate the corresponding
-  complex families without introducing another executor. Residual transaction
-  and cold scanning constructs its admitted `CommandContext` directly and
-  reborrows it through tracked-region projection, main-control entry, and
-  scanner settlement. The admission ends before diagnostic reporting, resource
-  preparation, full-checkpoint replay, semantic apply, or rollback; nested cold
-  execution carries only the already-known tracking bit.
+  and consumes only its semantic leaves. Ordinary application mutates
+  `Universe` directly and returns only detached copy-small settlement facts;
+  `alignment.rs`, `pdf.rs`, and `support.rs` isolate the corresponding
+  complex families without introducing another executor.
 - `src/canonical_step.rs`: shared bounded-step result protocol and the direct
   caller-owned fixed-chunk output ledger for exact-cut paragraph checkpoint
   publication, exact prior/current settlement, resource fulfillment,
@@ -164,8 +158,8 @@ Command operands are scanned by `tex-command` into typed request and result valu
   propagation. Context needed after a command borrow ends is passed as an
   owned rendered string, never recovered from a retained input/source handle.
   Page-activity diagnostics similarly detach their node, insertion, count, and
-  dimension evidence through one short-lived `CommandContext` before rendering.
-  Hot execution reporters accept an admitted `CommandContext` plus the detached
+  dimension evidence from `Universe` before rendering.
+  Hot execution reporters accept `&mut Universe` plus the detached
   `ExecutionDiagnosticContext`; focused tests pin routing and context rendering.
   `ExecError::Fatal` is TeX82 §81's non-local exit and only main control may
   catch it.
@@ -211,8 +205,7 @@ Command operands are scanned by `tex-command` into typed request and result valu
   evidence with optional checkpoint roots and owner-relative keys. An attached
   checkpoint-control guard restores `MainControl` without allocation or panic
   during unwind.
-- `src/typeset_context.rs`: crate-private pure-kernel trait adapter over one
-  already-admitted `CommandContext`; it owns no state, owner, or arena root.
+- `src/typeset_context.rs`: crate-private pure-kernel trait adapter over `&mut Universe`; it owns no state, owner, or arena root.
 - `src/**/tests.rs` and crate-local `#[cfg(test)]` modules: active semantic,
   replay, diagnostic, state, and exact-operand regression coverage selected by
   the library test target.

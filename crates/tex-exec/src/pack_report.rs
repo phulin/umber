@@ -28,7 +28,7 @@ mod tests;
 
 use std::fmt::Write as _;
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::env::banks::IntParam;
 use tex_state::node::Node;
@@ -92,7 +92,7 @@ impl PackedDirection {
 /// `packed` is the finished box: §663 abbreviates its list and §198 shows the
 /// box itself.
 pub(crate) fn report_pack_diagnostics(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     context: &PackDiagnosticContext,
     direction: PackedDirection,
@@ -116,7 +116,7 @@ pub(crate) fn report_pack_diagnostics(
 /// e-TeX [33.649]'s LR anomaly report followed by TeX82 §663's common
 /// horizontal-box diagnostic tail.
 pub(crate) fn report_lr_problems(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     context: &PackDiagnosticContext,
     missing: usize,
@@ -146,7 +146,7 @@ pub(crate) fn report_lr_problems(
 }
 
 fn report_one(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     context: &PackDiagnosticContext,
     direction: PackedDirection,
@@ -255,7 +255,7 @@ fn origin_text(context: &PackDiagnosticContext) -> String {
 /// its replacement count. e-TeX 2.6's §175 change prints its L/R direction
 /// subtypes as `[]` instead of ordinary math `$` markers.
 fn short_display(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     list: tex_state::page_node_arena::PageListId,
     list_layout: DiagnosticListLayout,
 ) -> String {
@@ -285,7 +285,7 @@ impl ShortDisplayRenderer {
     }
 
     #[cfg(test)]
-    pub(crate) fn render_nodes(&mut self, stores: &CommandContext<'_>, nodes: &[Node]) -> String {
+    pub(crate) fn render_nodes(&mut self, stores: &Universe, nodes: &[Node]) -> String {
         let mut out = String::new();
         append_short_display_nodes(
             stores,
@@ -299,7 +299,7 @@ impl ShortDisplayRenderer {
 
     pub(crate) fn render_node_range(
         &mut self,
-        stores: &CommandContext<'_>,
+        stores: &Universe,
         nodes: tex_state::node_view::NodeCursor<'_>,
         range: core::ops::Range<usize>,
     ) -> String {
@@ -319,7 +319,7 @@ impl ShortDisplayRenderer {
     #[cfg(test)]
     fn render_list(
         &mut self,
-        stores: &CommandContext<'_>,
+        stores: &Universe,
         list: tex_state::page_node_arena::PageListId,
     ) -> String {
         self.render_list_with_layout(stores, list, DiagnosticListLayout::FrozenList)
@@ -327,7 +327,7 @@ impl ShortDisplayRenderer {
 
     fn render_list_with_layout(
         &mut self,
-        stores: &CommandContext<'_>,
+        stores: &Universe,
         list: tex_state::page_node_arena::PageListId,
         list_layout: DiagnosticListLayout,
     ) -> String {
@@ -338,7 +338,7 @@ impl ShortDisplayRenderer {
 }
 
 fn append_short_display(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     list: tex_state::page_node_arena::PageListId,
     list_layout: DiagnosticListLayout,
     font_in_short_display: &mut Option<u32>,
@@ -375,7 +375,7 @@ enum DiscReplacementLayout {
 
 #[cfg(test)]
 fn append_short_display_nodes(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     nodes: &[Node],
     disc_layout: DiscReplacementLayout,
     font_in_short_display: &mut Option<u32>,
@@ -393,7 +393,7 @@ fn append_short_display_nodes(
 }
 
 fn append_short_display_cursor(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     nodes: tex_state::node_view::NodeCursor<'_>,
     start: usize,
     end: usize,
@@ -478,7 +478,7 @@ fn append_short_display_cursor(
 }
 
 fn append_short_char(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     font: tex_state::ids::FontId,
     ch: char,
     font_in_short_display: &mut Option<u32>,

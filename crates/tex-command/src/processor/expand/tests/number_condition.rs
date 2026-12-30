@@ -113,10 +113,10 @@ fn number_reports_a_genuinely_missing_operand_and_preserves_the_token() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -533,10 +533,10 @@ fn low_fuel_nested_if_controls_balance_their_inline_frames() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::new(128).expect("small fuel ledger");
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,

@@ -66,8 +66,6 @@ impl MainControl {
             return;
         };
         stores
-            .command_context()
-            .expect("live generation")
             .print_file_open(name);
     }
 
@@ -89,9 +87,9 @@ impl MainControl {
             .terminal_line_was_empty
             .unwrap_or(self.startup_terminal_line.is_empty());
         let action = {
-            let mut context = stores.command_context().expect("live generation");
+            let context = &mut *stores;
             crate::job::prompt_for_more_input(
-                &mut context,
+                context,
                 &self.startup_terminal_line,
                 previous_line_was_empty,
             )
@@ -145,15 +143,12 @@ impl MainControl {
         // reached it through §§516--520's `end_name`. The following §537
         // `a_make_name_string` result is immediately flushed when it is last.
         let components = tex_command::FileNameComponents::from_tex_name(startup_name);
-        let mut context = stores
-            .command_context()
-            .expect("startup accounting requires a live generation");
+        let context = &mut *stores;
         for component in [&components.area, &components.name, &components.extension] {
             if !component.is_empty() {
                 context.slow_make_string_pool_string(component);
             }
         }
-        drop(context);
         let id = self.register_root_source(source)?;
         if has_resolved_name {
             self.open_registered_root_framing(stores);
@@ -177,24 +172,18 @@ impl MainControl {
             // §§534--536 retain the startup name component as `job_name`
             // and the transcript's opened name before §537 retains the
             // requested and host-resolved input names below.
-            let mut context = stores
-                .command_context()
-                .expect("startup accounting requires a live generation");
+            let context = &mut *stores;
             if !stem.is_empty() {
                 context.make_string_pool_string(&stem);
                 context.make_string_pool_string(&format!("{stem}.log"));
             }
         }
         stores
-            .command_context()
-            .expect("startup accounting requires a live generation")
             .make_string_pool_string(requested_name);
         if let Some(resolved_name) = resolved_name
             && resolved_name != requested_name
         {
             stores
-                .command_context()
-                .expect("startup accounting requires a live generation")
                 .make_string_pool_string(resolved_name);
         }
     }

@@ -1,6 +1,6 @@
 use super::*;
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Scans TeX's balanced general text through the canonical `scan_toks`
     /// collector. `expanded` controls its TeX82 expanded-collection mode.
     pub fn scan_balanced_text(

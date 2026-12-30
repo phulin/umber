@@ -1405,8 +1405,6 @@ fn initialize_candidate_runtime(
         // override in the JobStart transition so later checkpoint restarts
         // retain TeX's own live `\pdfoutput` value.
         universe
-            .command_context()
-            .expect("JobStart output-mode override has live state")
             .assign_int_param(
                 IntParam::PDF_OUTPUT,
                 i32::from(enabled),
@@ -1758,8 +1756,6 @@ fn validate_materialized_font_policy(
 ) -> Result<(), SessionError> {
     if required == Some(tex_fonts::FontLayoutPolicy::OpenTypePreferred)
         && let Some(font) = universe
-            .command_context()
-            .map_err(SessionError::Universe)?
             .font_artifact_recipes()
             .into_iter()
             .skip(1)
@@ -1780,7 +1776,7 @@ fn install_latex_compatibility(universe: &mut Universe) -> Result<(), SessionErr
                 i64::from(tex_state::token::Catcode::Other as u8),
                 AssignmentScope::Global,
             )
-            .map_err(SessionError::Universe)?;
+            .map_err(|error| SessionError::Universe(error.into()))?;
     }
     Ok(())
 }
@@ -1807,7 +1803,7 @@ fn install_plain_catcodes(universe: &mut Universe) -> Result<(), SessionError> {
                 i64::from(catcode as u8),
                 AssignmentScope::Global,
             )
-            .map_err(SessionError::Universe)?;
+            .map_err(|error| SessionError::Universe(error.into()))?;
     }
     Ok(())
 }
@@ -2699,7 +2695,7 @@ impl Session {
                 previous
                     .generation
                     .retire()
-                    .map_err(SessionError::Universe)?;
+                    .map_err(|error| SessionError::Universe(error.into()))?;
                 self.retired_generations = self.retired_generations.saturating_add(1);
             }
             Some(RetainedRevisionGeneration {

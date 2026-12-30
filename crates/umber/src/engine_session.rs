@@ -488,11 +488,7 @@ impl<'a> EngineSession<'a> {
     /// Renders one execution error through this session's admitted
     /// diagnostic and provenance boundary.
     pub fn format_execution_error(&mut self, error: &tex_exec::ExecError) -> String {
-        let mut context = self
-            .stores
-            .command_context()
-            .expect("retained session has a live generation");
-        error.format_with_provenance(&mut context)
+        error.format_with_provenance(self.stores)
     }
 
     /// Bounds only consecutive host declines for one suspension epoch.
@@ -694,11 +690,7 @@ impl<'a> EngineSession<'a> {
                 self.startup_input_name = Some(name);
                 return Ok(id);
             }
-            let permits_terminal_input = self
-                .stores
-                .command_context()
-                .map(|context| context.interaction_permits_terminal_input())
-                .unwrap_or(false);
+            let permits_terminal_input = self.stores.interaction_permits_terminal_input();
             if !permits_terminal_input {
                 let mut report = self.stores.print_err("Emergency stop");
                 report.help(&["*** (job aborted, file error in nonstop mode)"]);
@@ -1605,12 +1597,11 @@ mod tests {
         with_fresh_stores(|stores| {
             crate::prepare_run_stores(stores);
             let mut session = EngineSession::new(stores, CommandProfile::TEX82);
-            let mut context = session.stores.command_context().expect("admit font setup");
+            let context = &mut session.stores;
             let font = context.intern_font(packed_episode_font());
             context
                 .assign_current_font(font, tex_state::AssignmentScope::Global)
                 .expect("select packed-episode font");
-            drop(context);
             session
                 .register_authored_job("packed.tex", source)
                 .expect("root registers");
@@ -1979,8 +1970,6 @@ mod tests {
 
     fn hyphen_positions(stores: &mut Universe, word: &str) -> Vec<usize> {
         stores
-            .command_context()
-            .expect("admit hyphenation test context")
             .hyphen_positions_for_language(0, word, 2, 3)
     }
 
@@ -2539,12 +2528,11 @@ mod tests {
             br"\message{prefix}\count0=1 A\par\message{suffix}\input child\end",
             |stores, root| {
                 let mut session = EngineSession::new(stores, CommandProfile::TEX82);
-                let mut context = session.stores.command_context().expect("admit font setup");
+                let context = &mut session.stores;
                 let font = context.intern_font(packed_episode_font());
                 context
                     .assign_current_font(font, tex_state::AssignmentScope::Global)
                     .expect("select packed-episode font");
-                drop(context);
                 session
                     .register_authored_job("job.tex", root)
                     .expect("root registers");
@@ -2724,7 +2712,7 @@ mod tests {
                 .expect("bounded INITEX source completes");
             drop(session);
 
-            let context = stores.command_context().expect("admit clock projection");
+            let context = &*stores;
             assert_eq!(
                 context.int_param(tex_state::env::banks::IntParam::TIME),
                 clock.time
@@ -3220,8 +3208,6 @@ mod tests {
                 with_fresh_stores(|image_stores| {
                     crate::prepare_pdftex_run_stores(image_stores);
                     image_stores
-                        .command_context()
-                        .expect("admit PDF output setup")
                         .assign_int_param(
                             tex_state::env::banks::IntParam::PDF_OUTPUT,
                             1,
@@ -3252,9 +3238,7 @@ mod tests {
                     assert_eq!(image_record.path(), Path::new("image.png"));
                     let image_hash = image_record.hash();
                     drop(image_session);
-                    let context = image_stores
-                        .command_context()
-                        .expect("admit image result reader");
+                    let context = image_stores;
                     let image = context
                         .internal_integer(tex_state::meaning::InternalInteger::PdfLastXImage)
                         .and_then(|raw| u32::try_from(raw).ok())

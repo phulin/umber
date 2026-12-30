@@ -28,14 +28,7 @@ pub fn install_tex82_unexpandable_primitives(universe: &mut Universe) {
 pub fn register_tex82_unexpandable_primitives(
     universe: &mut Universe,
 ) -> Result<(), tex_state::FormatError> {
-    let nullfont_identifier = universe
-        .command_context()
-        .map_err(|_| {
-            tex_state::FormatError::InvalidState(
-                "loaded TeX state has no command context".to_owned(),
-            )
-        })?
-        .font_identifier_symbol(tex_state::font::NULL_FONT);
+    let nullfont_identifier = universe.font_identifier_symbol(tex_state::font::NULL_FONT);
     if nullfont_identifier.is_none() {
         return Err(tex_state::FormatError::InvalidState(
             "loaded TeX format has no nullfont identifier".to_owned(),
@@ -236,9 +229,7 @@ fn configure_nullfont(universe: &mut Universe, install: bool, meaning: Meaning) 
         universe.install_primitive_meaning("nullfont", meaning);
     }
     if install {
-        let mut context = universe
-            .command_context()
-            .expect("nullfont installation requires a live engine state");
+        let context = universe;
         if context
             .font_identifier_symbol(tex_state::font::NULL_FONT)
             .is_some()

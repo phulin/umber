@@ -1,4 +1,4 @@
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::env::banks::GlueParam;
 use tex_state::glue::GlueSpec;
 use tex_state::node::{BoxLr, BoxNode, BoxNodeFields, GlueKind, KernKind, Node};
@@ -19,10 +19,10 @@ enum PrototypeBoundary {
 /// line's box setting survive until `app_display`; the paragraph material
 /// itself remains owned by the vertical list.
 pub(crate) fn display_line_prototype(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     last_line: BoxNode,
 ) -> BoxNode {
-    let boundary = |stores: &CommandContext<'_>, parameter, kind| {
+    let boundary = |stores: &Universe, parameter, kind| {
         let spec = stores
             .glue_param(parameter)
             .map_or(GlueSpec::ZERO, |id| stores.glue(id));
@@ -71,7 +71,7 @@ pub(crate) fn display_line_prototype(
 /// the display transparent to the surrounding TeXXeT paragraph direction.
 #[allow(clippy::too_many_arguments)] // Display packaging preserves the independent §1200 geometry inputs.
 pub(super) fn package_directed_display_line(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -210,7 +210,7 @@ pub(super) fn package_directed_display_line(
 }
 
 fn cancel_display_skip(
-    _stores: &mut CommandContext<'_>,
+    _stores: &mut Universe,
     original: &tex_state::glue::GlueSpec,
     kind: GlueKind,
     displacement: Scaled,

@@ -26,7 +26,7 @@ fn log_text(stores: &tex_state::Universe) -> String {
 fn ordinary_hpack_reports_once_without_decorating_its_list() {
     crate::test_harness::with_nonstop_universe(|universe| {
         universe.set_interaction_mode(tex_state::InteractionMode::Batch);
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
         let mut geometry = crate::geometry::IgnorePackGeometry;
         let context = crate::pack_report::PackDiagnosticContext::default();
@@ -37,7 +37,7 @@ fn ordinary_hpack_reports_once_without_decorating_its_list() {
         let expected_children = list.clone();
 
         let packed = hpack(
-            &mut stores,
+            stores,
             &mut diagnostic_effects,
             &mut geometry,
             &context,
@@ -49,8 +49,6 @@ fn ordinary_hpack_reports_once_without_decorating_its_list() {
                 overfull_rule: Scaled::from_raw(5 * Scaled::UNITY),
             },
         );
-
-        drop(stores);
         universe
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);
@@ -68,7 +66,7 @@ fn vtop_readjusts_leading_glue_height_and_depth() {
     // leading-glue vtop height zero and transfers the total size to depth.
     const NEGATIVE_THREE_MM: Scaled = Scaled::from_raw(-559_403);
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
         let mut geometry = crate::geometry::IgnorePackGeometry;
         let context = crate::pack_report::PackDiagnosticContext {
@@ -88,7 +86,7 @@ fn vtop_readjusts_leading_glue_height_and_depth() {
         }]);
 
         let packed = vtop(
-            &mut stores,
+            stores,
             &mut diagnostic_effects,
             &mut geometry,
             &context,

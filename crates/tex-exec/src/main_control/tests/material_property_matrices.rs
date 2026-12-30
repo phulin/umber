@@ -10,7 +10,7 @@ use tex_state::node::{GlueKind, KernKind, Node, Whatsit};
 use tex_state::page::{PageDimension, PageMark};
 use tex_state::scaled::Scaled;
 use tex_state::token::{Token, TokenWord};
-use tex_state::{CommandContext, ResolvedMeaning, Universe};
+use tex_state::{ResolvedMeaning, Universe};
 
 use super::{MainControl, MainControlStep, mode_vec};
 
@@ -276,9 +276,9 @@ fn word_text(words: &[TokenWord]) -> String {
         .collect()
 }
 
-fn rooted_text(context: &CommandContext<'_>, tokens: tex_state::node::NodeTokenKey) -> String {
+fn rooted_text(context: &Universe, tokens: tex_state::node::NodeTokenKey) -> String {
     word_text(
-        context
+        &context
             .node_token_words(tokens)
             .expect("live node token key"),
     )
@@ -305,7 +305,7 @@ fn page_mark_is_none(universe: &mut Universe, mark: PageMark) -> bool {
 }
 
 fn page_vec_context(
-    context: &CommandContext<'_>,
+    context: &Universe,
     root: tex_state::page_node_arena::PageListId,
 ) -> Vec<Node> {
     context
@@ -317,7 +317,7 @@ fn page_vec_context(
         .collect()
 }
 
-fn shapes_context(context: &CommandContext<'_>, nodes: &[Node]) -> Vec<Shape> {
+fn shapes_context(context: &Universe, nodes: &[Node]) -> Vec<Shape> {
     nodes
         .iter()
         .map(|node| match node {

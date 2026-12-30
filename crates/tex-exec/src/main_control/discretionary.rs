@@ -15,20 +15,20 @@ impl MainControl {
             self.modes.current_mode(),
             Mode::Vertical | Mode::InternalVertical
         ) {
-            let mut context = stores.command_context().expect("live generation");
+            let context = &mut *stores;
             start_paragraph(
                 &mut self.command,
                 &mut self.modes,
-                &mut context,
+                context,
                 diagnostic_effects,
                 true,
             )?;
         }
         {
-            let mut context = stores.command_context().expect("live generation");
+            let context = &mut *stores;
             crate::box_runtime::flush_pending_hchars_with_fuel(
                 &mut self.modes,
-                &mut context,
+                context,
                 diagnostic_effects,
                 self.fuel.fuel_mut(),
             )?;
@@ -58,9 +58,9 @@ impl MainControl {
                 .try_into()
                 .unwrap_or(i32::MAX),
         )?;
-        let mut context = stores.command_context().expect("live generation");
+        let context = &mut *stores;
         enter_group(
-            &mut context,
+            context,
             &mut self.command,
             diagnostic_effects,
             GroupKind::Disc,
@@ -78,10 +78,10 @@ impl MainControl {
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
         let mut level = {
-            let mut context = stores.command_context().expect("live generation");
+            let context = &mut *stores;
             crate::box_runtime::commit_current_list(
                 &mut self.modes,
-                &mut context,
+                context,
                 diagnostic_effects,
                 self.fuel.fuel_mut(),
             )?
@@ -91,7 +91,6 @@ impl MainControl {
         // this discretionary part while `show_box(p)` reports and flushes the
         // entire suffix beginning at the offending node.
         let (nodes, deleted, prefix_end) = {
-            let mut stores = stores.command_context().expect("live generation");
             let part_nodes = level.list().nodes(&stores);
             let part_len = part_nodes.len();
             let first_forbidden = match part_nodes.try_for_each_range(0..part_len, |index, node| {
@@ -118,7 +117,7 @@ impl MainControl {
             let deleted = first_forbidden
                 .map(|index| stores.slice_page_node_sequence(&part, index..part_len));
             let aftergroup = leave_group_payloads(
-                &mut stores,
+                stores,
                 &mut self.command,
                 diagnostic_effects,
                 GroupKind::Disc,
@@ -126,7 +125,7 @@ impl MainControl {
             .map_err(|_| ExecError::MissingToken {
                 context: "discretionary group",
             })?;
-            self.schedule_aftergroup_tokens(&mut stores, diagnostic_effects, aftergroup)?;
+            self.schedule_aftergroup_tokens(stores, diagnostic_effects, aftergroup)?;
             (nodes, deleted, prefix_end)
         };
 
@@ -144,15 +143,13 @@ impl MainControl {
             (part_count, replacement_too_long)
         };
         if let Some(deleted) = deleted {
-            let mut stores = stores.command_context().expect("live generation");
             let context = self.command.output_open_context(&stores);
-            report_improper_discretionary(&mut stores, diagnostic_effects, deleted, context)?;
+            report_improper_discretionary(stores, diagnostic_effects, deleted, context)?;
         }
         if replacement_too_long {
-            let mut stores = stores.command_context().expect("live generation");
             let context = self.command.output_open_context(&stores);
             crate::error_report::report_ordered_error(
-                &mut stores,
+                stores,
                 diagnostic_effects,
                 "Discretionary list is too long",
                 &["Wow---I never thought anybody would tweak me here."],
@@ -162,9 +159,9 @@ impl MainControl {
         if part_count < 3 {
             let mut diagnostics = Vec::new();
             {
-                let mut context = stores.command_context().expect("live generation");
+                let context = &mut *stores;
                 self.with_processor(
-                    &mut context,
+                    context,
                     diagnostic_effects,
                     resource_provider,
                     |processor| {
@@ -202,14 +199,14 @@ impl MainControl {
         {
             // TeX82 §1120 diagnoses and deletes only a nonempty third part
             // in math mode; the discretionary and its first two parts survive.
-            let mut command_context = stores.command_context().expect("live generation");
+            let command_context = &mut *stores;
             let context = self.command.output_open_context(&command_context);
             // Section 1120 calls `unsave` before diagnosing a forbidden
             // nonempty replacement in math mode. Publish that completed
             // restoration program before the synchronous error dialogue.
             command_context.publish_diagnostic_effects_before_synchronous_print(diagnostic_effects);
             report_escaped_error(
-                &mut command_context,
+                command_context,
                 diagnostic_effects,
                 "Illegal math ",
                 "discretionary",
@@ -227,7 +224,7 @@ impl MainControl {
             .try_into()
             .expect("TeX discretionary replacement count fits a quarterword");
         self.modes.current_list_mutation().push(
-            &mut stores.command_context().expect("live generation"),
+            stores,
             Node::Disc {
                 kind: DiscKind::Discretionary,
                 pre,
@@ -250,20 +247,19 @@ impl MainControl {
             self.modes.current_mode(),
             Mode::Vertical | Mode::InternalVertical
         ) {
-            let mut context = stores.command_context().expect("live generation");
+            let context = &mut *stores;
             start_paragraph(
                 &mut self.command,
                 &mut self.modes,
-                &mut context,
+                context,
                 diagnostic_effects,
                 true,
             )?;
         }
         let pre = {
-            let mut stores = stores.command_context().expect("live generation");
             crate::box_runtime::flush_pending_hchars_with_fuel(
                 &mut self.modes,
-                &mut stores,
+                stores,
                 diagnostic_effects,
                 self.fuel.fuel_mut(),
             )?;
@@ -280,7 +276,7 @@ impl MainControl {
                     // `new_character`: an absent glyph warns and leaves the
                     // pre-break list empty.
                     crate::diagnostics::report_missing_character_warning(
-                        &mut stores,
+                        stores,
                         diagnostic_effects,
                         font,
                         char::from(hyphen),
@@ -293,7 +289,7 @@ impl MainControl {
         };
         let empty = tex_state::page_node_arena::PageListId::empty();
         self.modes.current_list_mutation().push(
-            &mut stores.command_context().expect("live generation"),
+            stores,
             Node::Disc {
                 kind: DiscKind::ExplicitHyphen,
                 pre,

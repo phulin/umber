@@ -21,23 +21,19 @@ fn writes(universe: &tex_state::Universe) -> Vec<(PrintSink, String)> {
 fn extended_missing_character_forces_online_routing_inside_admission() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let before = universe.world().effect_records().len();
-        let mut command = universe
-            .command_context()
-            .expect("admitted diagnostic state");
-        command
+        universe
             .assign_int_param(IntParam::TRACING_LOST_CHARS, 2, AssignmentScope::Global)
             .expect("set tracinglostchars");
-        let font = command.current_font();
+        let font = universe.current_font();
         let mut diagnostic_effects = DiagnosticEffects::new();
         super::report_missing_character_warning(
-            &mut command,
+            universe,
             &mut diagnostic_effects,
             font,
             '?',
             true,
         );
-        assert_eq!(command.int_param(IntParam::TRACING_LOST_CHARS), 2);
-        drop(command);
+        assert_eq!(universe.int_param(IntParam::TRACING_LOST_CHARS), 2);
         universe
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);
@@ -61,25 +57,25 @@ fn forced_online_missing_character_uses_the_joint_print_nl_offset_test() {
         universe
             .world_mut()
             .write_text(PrintSink::TerminalAndLog, "(");
-        let font = universe.current_font().expect("live nullfont identity");
+        let font = universe.current_font();
 
         let mut first = DiagnosticEffects::new();
         {
-            let mut command = universe.command_context().expect("first admission");
+            let command = &mut *universe;
             command
                 .assign_int_param(IntParam::TRACING_LOST_CHARS, 1, AssignmentScope::Global)
                 .expect("enable ordinary warning");
-            super::report_missing_character_warning(&mut command, &mut first, font, 'b', true);
+            super::report_missing_character_warning(command, &mut first, font, 'b', true);
         }
         universe.world_mut().publish_diagnostic_effects(first);
 
         let mut second = DiagnosticEffects::new();
         {
-            let mut command = universe.command_context().expect("second admission");
+            let command = &mut *universe;
             command
                 .assign_int_param(IntParam::TRACING_LOST_CHARS, 2, AssignmentScope::Global)
                 .expect("enable forced-online warning");
-            super::report_missing_character_warning(&mut command, &mut second, font, 'c', true);
+            super::report_missing_character_warning(command, &mut second, font, 'c', true);
         }
         universe.world_mut().publish_diagnostic_effects(second);
 
@@ -109,16 +105,12 @@ fn infinite_shrink_report_uses_only_detached_output_context() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let context =
             ExecutionDiagnosticContext::new(41, 37, true, "\nl.41 detached diagnostic context\n");
-        let mut command = universe
-            .command_context()
-            .expect("admitted diagnostic state");
         super::report_page_infinite_shrinkage(
-            &mut command,
+            universe,
             &mut DiagnosticEffects::new(),
             &context,
         )
         .expect("nonstop mode recovers from the diagnostic");
-        drop(command);
 
         let text = writes(universe)
             .into_iter()
@@ -134,16 +126,12 @@ fn ignored_split_error_preserves_forced_online_text() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let context = ExecutionDiagnosticContext::source_free("unused");
         let before = universe.world().effect_records().len();
-        let mut command = universe
-            .command_context()
-            .expect("admitted diagnostic state");
-        command
+        universe
             .assign_int_param(IntParam::IGNORE_PRIMITIVE_ERROR, 1, AssignmentScope::Global)
             .expect("set ignore primitive error");
         let mut diagnostic_effects = DiagnosticEffects::new();
-        super::report_split_infinite_shrinkage(&mut command, &mut diagnostic_effects, &context)
+        super::report_split_infinite_shrinkage(universe, &mut diagnostic_effects, &context)
             .expect("ignored error recovers");
-        drop(command);
         universe
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);

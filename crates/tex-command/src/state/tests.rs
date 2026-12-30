@@ -118,24 +118,16 @@ impl CommandObserver for NamedPushObserver {
 fn named_token_list_pushes_publish_directly_to_the_optional_observer_in_order() {
     crate::test_harness::with_universe(|universe| {
         let tokens = universe
-            .command_context()
-            .expect("named-push token context")
             .allocate_token_list(&[word('x').token_word()])
             .expect("named-push token list");
         let mut state = CommandState::default();
-        let context = universe
-            .command_context()
-            .expect("named-push installation context");
-        state.push_everypar(&context, tokens.clone());
-        state.push_everymath(&context, tokens, false);
-        drop(context);
+        state.push_everypar(universe, tokens.clone());
+        state.push_everymath(universe, tokens, false);
 
         let mut observer = NamedPushObserver::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         state.publish_named_token_list_pushes(
-            &mut universe
-                .command_context()
-                .expect("named-push publication context"),
+            universe,
             &mut diagnostic_effects,
             Some(&mut observer),
         );
@@ -174,7 +166,7 @@ fn warmed_parameterless_macro_rows_copy_only_compact_definition_keys() {
             .allocate_definition(&[], &[])
             .expect("empty macro definition");
         let name = universe.intern("ownerprobe").expect("macro name").symbol();
-        let context = universe.command_context().expect("command context");
+        let context = &*universe;
         let mut state = CommandState::default();
 
         let mut run = |activations: u64| {
@@ -247,9 +239,9 @@ fn default_command_state_is_quiescent_at_a_cold_summary_boundary() {
 fn nested_group_payloads_restore_exact_save_order() {
     crate::test_harness::with_universe(|universe| {
         let mut command = CommandState::default();
-        let mut state = universe.command_context().expect("admitted state");
+        let state = &mut *universe;
         command
-            .begin_group(&mut state, tex_state::GroupKind::Simple, 1)
+            .begin_group(state, tex_state::GroupKind::Simple, 1)
             .expect("outer group");
         command.save_aftergroup(&state, word('a')).expect("outer a");
         command.save_aftergroup(&state, word('b')).expect("outer b");
@@ -257,7 +249,7 @@ fn nested_group_payloads_restore_exact_save_order() {
         assert_eq!(outer_projection.0, 2);
         assert!(outer_projection.1.is_some());
         command
-            .begin_group(&mut state, tex_state::GroupKind::Math, 2)
+            .begin_group(state, tex_state::GroupKind::Math, 2)
             .expect("inner group");
         command.save_aftergroup(&state, word('c')).expect("inner c");
         command.save_aftergroup(&state, word('d')).expect("inner d");
@@ -267,7 +259,7 @@ fn nested_group_payloads_restore_exact_save_order() {
 
         assert_eq!(
             command
-                .end_group(&mut state, tex_state::GroupKind::Math)
+                .end_group(state, tex_state::GroupKind::Math)
                 .expect("inner closes")
                 .into_aftergroup(),
             vec![word('c'), word('d')]
@@ -279,7 +271,7 @@ fn nested_group_payloads_restore_exact_save_order() {
         );
         assert_eq!(
             command
-                .end_group(&mut state, tex_state::GroupKind::Simple)
+                .end_group(state, tex_state::GroupKind::Simple)
                 .expect("outer closes")
                 .into_aftergroup(),
             vec![word('a'), word('b')]
@@ -291,7 +283,7 @@ fn nested_group_payloads_restore_exact_save_order() {
 fn stale_state_group_rejection_precedes_payload_mutation() {
     crate::test_harness::with_universe(|universe| {
         let mut command = CommandState::default();
-        let mut state = universe.command_context().expect("admitted state");
+        let state = &mut *universe;
         state
             .begin_group(tex_state::GroupKind::Simple, 1)
             .expect("bypass creates stale state");

@@ -56,14 +56,14 @@ impl MainControl {
             return;
         }
 
-        let mut context = stores.command_context().expect("diagnostic admission");
-        self.promote_recoverable_in_context(&mut context, candidate);
+        let context = &mut *stores;
+        self.promote_recoverable_in_context(context, candidate);
     }
 
     /// Completes promotion while the caller owns the admitted command context.
     fn promote_recoverable_in_context(
         &mut self,
-        context: &mut tex_state::CommandContext<'_>,
+        context: &mut tex_state::Universe,
         candidate: tex_state::diagnostic::RecoverableDiagnostic,
     ) {
         let (
@@ -162,7 +162,7 @@ impl MainControl {
         if self.first_causal_context.is_none()
             && let Some(cause_kind) = diagnostics.iter().find_map(PendingDiagnostic::causal_kind)
         {
-            let context = stores.command_context().expect("diagnostic admission");
+            let context = &*stores;
             self.first_causal_context = Some(crate::FrozenDiagnosticContext::capture(
                 &context,
                 self.command.diagnostic_input_context(8),
@@ -173,7 +173,7 @@ impl MainControl {
 
     pub(super) fn capture_first_reported_command_error_context(&mut self, stores: &mut Universe) {
         if self.first_causal_context.is_none() && stores.world().error_channel().error_count() > 0 {
-            let context = stores.command_context().expect("live generation");
+            let context = &*stores;
             self.first_causal_context = Some(crate::FrozenDiagnosticContext::capture(
                 &context,
                 self.command.diagnostic_input_context(8),
@@ -370,9 +370,7 @@ impl MainControl {
 
     pub(super) fn begin_direct_operation(&mut self, stores: &mut Universe) -> DirectOperationMark {
         DirectOperationMark {
-            state: stores
-                .begin_state_operation()
-                .expect("live generation has a state operation journal"),
+            state: stores.begin_state_operation(),
             mode: self.modes.begin_journal(),
             scratch_macro_depth: self.command.scratch_macro_depth(),
             active_box_len: self.boxes.active_boxes.len(),
@@ -385,7 +383,7 @@ impl MainControl {
     /// assign scalars does not re-capture every coordinate per command.
     pub(super) fn roll_admitted_direct_operation(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         mark: &mut DirectOperationMark,
     ) {
         stores.roll_state_operation(&mut mark.state);
@@ -404,9 +402,7 @@ impl MainControl {
     ) {
         self.promote_first_recoverable(stores, diagnostic_effects);
         let DirectOperationMark { state, mode, .. } = mark;
-        stores
-            .commit_state_operation(state)
-            .expect("direct operation owns the active state operation");
+        stores.commit_state_operation(state);
         self.modes
             .commit_journal(mode)
             .expect("direct operation owns the top mode journal frame");
@@ -465,8 +461,7 @@ impl MainControl {
             initial_effect_pos,
         } = context;
         let error = {
-            let mut stores = stores.command_context().expect("live generation");
-            error.freeze_diagnostic_origin(&mut stores, self.command.diagnostic_input_context(8))
+            error.freeze_diagnostic_origin(stores, self.command.diagnostic_input_context(8))
         };
         // pdftex.web §32b's `pdf_error` calls TeX82 §93 `succumb`; §53's
         // shipout traversal can report that fatal after BoxEndGroup has
@@ -502,7 +497,7 @@ impl MainControl {
         self.promote_first_recoverable(stores, &mut diagnostic_effects);
         let context = self
             .command
-            .output_open_context(&stores.command_context().expect("live generation"));
+            .output_open_context(&stores);
         crate::diagnostics::report_irrecoverable_error(stores, fatal, context);
         self.captured_fatal_origin = match &error {
             ExecError::Captured { site, frozen, .. } if fatal != FatalError::TooManyErrors => {
@@ -578,7 +573,7 @@ impl MainControl {
         // currently pending; otherwise its observations survive into the
         // next command step and that command's raw delivery overtakes them.
         let pending_page_output =
-            PendingPageOutputFacts::capture(&stores.command_context().expect("live generation"));
+            PendingPageOutputFacts::capture(&stores);
         let opens_output_batch = !self.page_output_observations.is_empty()
             || (pending_page_output.fire_up.is_some() && !self.boxes.output_routine_active);
         self.fire_pending_page_output(stores, diagnostic_effects, pending_page_output)?;
@@ -591,7 +586,7 @@ impl MainControl {
             // and executed before its own `begin_token_list` trace.
             publish_named_token_list_pushes(
                 &mut self.command,
-                &mut stores.command_context().expect("live generation"),
+                stores,
                 diagnostic_effects,
                 &mut self.operation_observations,
             );
@@ -625,7 +620,7 @@ impl MainControl {
             output_start.source_role,
             stores,
         );
-        let context = stores.command_context().expect("save-stack admission");
+        let context = &*stores;
         self.record_save_stack_usage(&context);
         Ok(applied)
     }
@@ -645,9 +640,7 @@ impl MainControl {
         }
         let root_is_active = source_role == Some(tex_command::SourceRole::RootDocument)
             && self.command.current_file_source_id() == self.root_main_source;
-        let context = stores
-            .command_context()
-            .expect("paragraph checkpoint admission");
+        let context = &*stores;
         if root_is_active
             && context.execution_group_depth() == 0
             && self.modes.current_mode() == Mode::Vertical
@@ -688,12 +681,12 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<StepResult, ExecError> {
         let error = {
-            let mut context = stores.command_context().expect("live generation");
-            error.freeze_diagnostic_origin(&mut context, self.command.diagnostic_input_context(8))
+            let context = &mut *stores;
+            error.freeze_diagnostic_origin(context, self.command.diagnostic_input_context(8))
         };
         if let Some(fatal) = error.as_fatal() {
             if self.first_causal_context.is_none() {
-                let context = stores.command_context().expect("live generation");
+                let context = &*stores;
                 self.first_causal_context = Some(crate::FrozenDiagnosticContext::capture(
                     &context,
                     self.command.diagnostic_input_context(8),
@@ -703,7 +696,7 @@ impl MainControl {
             self.promote_first_recoverable(stores, diagnostic_effects);
             let context = self
                 .command
-                .output_open_context(&stores.command_context().expect("live generation"));
+                .output_open_context(&stores);
             crate::diagnostics::report_irrecoverable_error(stores, fatal, context);
             self.captured_fatal_origin = match &error {
                 ExecError::Captured { site, frozen, .. } if fatal != FatalError::TooManyErrors => {

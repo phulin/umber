@@ -1,4 +1,4 @@
-use tex_state::CommandContext;
+use tex_state::Universe;
 #[cfg(test)]
 mod tests;
 
@@ -14,7 +14,7 @@ use super::{ResolvedWidths, unset_axis_size};
 pub(super) fn resolve_widths(
     state: &AlignState,
     rows: tex_state::node_view::NodeCursor<'_>,
-    stores: &CommandContext<'_>,
+    stores: &Universe,
 ) -> Result<ResolvedWidths, ExecError> {
     let requirements = collect_width_requirements(state.kind(), rows, stores)?;
     let column_count = requirements
@@ -49,7 +49,7 @@ fn initial_tabskips(state: &AlignState, columns: usize) -> Vec<tex_state::node::
 fn collect_width_requirements(
     kind: AlignmentKind,
     rows: tex_state::node_view::NodeCursor<'_>,
-    stores: &CommandContext<'_>,
+    stores: &Universe,
 ) -> Result<Vec<AlignmentWidthRequirement>, ExecError> {
     let mut requirements = Vec::new();
     for node in rows.iter() {

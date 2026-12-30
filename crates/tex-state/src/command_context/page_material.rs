@@ -3,7 +3,7 @@
 use super::*;
 use crate::page_node_arena::{PageListError, PageMaterialActiveListBuilder};
 
-impl<'a> CommandContext<'a> {
+impl crate::Universe {
     #[must_use]
     pub fn page_node_semantic_identity_enabled(&self) -> bool {
         self.page.identity_enabled()
@@ -11,7 +11,7 @@ impl<'a> CommandContext<'a> {
 
     /// Publishes one complete page-lifetime list inside this admitted episode.
     pub fn publish_page_nodes(&mut self, nodes: Vec<crate::node::Node>) -> PageListId {
-        let etex_node_sizes = self.resident.engine_usage.uses_etex_node_sizes();
+        let etex_node_sizes = self.command_retained.engine_usage.uses_etex_node_sizes();
         let words = nodes.iter().fold((0_usize, 0_usize), |words, node| {
             let node_words = node.tex_memory_words(etex_node_sizes);
             (
@@ -23,8 +23,7 @@ impl<'a> CommandContext<'a> {
             self.assert_live_node_font_roots(node);
         }
         let list = PageListId::from_vec(nodes, self.page.identity_enabled());
-        self.resident
-            .engine_usage
+        self.command_retained.engine_usage
             .observe_transient_memory(words.0, words.1);
         list
     }
@@ -54,10 +53,9 @@ impl<'a> CommandContext<'a> {
         node: crate::node::Node,
     ) {
         self.assert_live_node_font_roots(&node);
-        let etex_node_sizes = self.resident.engine_usage.uses_etex_node_sizes();
+        let etex_node_sizes = self.command_retained.engine_usage.uses_etex_node_sizes();
         let words = node.tex_memory_words(etex_node_sizes);
-        self.resident
-            .engine_usage
+        self.command_retained.engine_usage
             .observe_transient_memory(words.0, words.1);
         builder.push(node);
     }
@@ -164,7 +162,7 @@ impl<'a> CommandContext<'a> {
         root: &PageListId,
     ) -> Result<ShipoutScratchListId, PageListError> {
         fn copy(
-            context: &mut CommandContext<'_>,
+            context: &mut crate::Universe,
             source: &PageListId,
             copied: &mut std::collections::HashMap<PageListId, ShipoutScratchListId>,
         ) -> Result<ShipoutScratchListId, PageListError> {
@@ -266,8 +264,7 @@ impl<'a> CommandContext<'a> {
                 let key = identifier(tokens.clone(), source.field)
                     .or_else(|| payload(tokens, source.field))
                     .expect("shipout token field belongs to its page source");
-                self.admitted
-                    .node_token_words(key)
+                self.core_ref().node_token_words(key)
                     .expect("page shipout token key belongs to the admitted generation")
                     .iter()
                     .copied()
@@ -283,8 +280,7 @@ impl<'a> CommandContext<'a> {
                 let key = identifier(node.clone(), source.field)
                     .or_else(|| payload(node, source.field))
                     .expect("shipout token field belongs to its scratch source");
-                self.admitted
-                    .node_token_words(key)
+                self.core_ref().node_token_words(key)
                     .expect("scratch shipout token key belongs to the admitted generation")
                     .iter()
                     .copied()
@@ -328,8 +324,7 @@ impl<'a> CommandContext<'a> {
                     ) => tokens,
                     _ => panic!("page shipout token field matches its source node"),
                 };
-                self.admitted
-                    .append_node_tokens_to_builder(&builder, tokens)?;
+                self.core_mut().generation_mut().token_lists_mut().append_node_words_to_builder(&builder, tokens)?;
             }
             crate::ShipoutListId::Scratch(list) => {
                 let node = self
@@ -361,8 +356,7 @@ impl<'a> CommandContext<'a> {
                     ) => tokens,
                     _ => panic!("scratch shipout token field matches its source node"),
                 };
-                self.admitted
-                    .append_node_tokens_to_builder(&builder, tokens)?;
+                self.core_mut().generation_mut().token_lists_mut().append_node_words_to_builder(&builder, tokens)?;
             }
         }
         self.seal_token_list_builder(builder)

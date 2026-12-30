@@ -157,10 +157,7 @@ fn admitted_online_diagnostic_overrides_tracingonline_without_assigning_it() {
             .expect("set tracingonline");
         let mut effects = super::DiagnosticEffects::new();
         {
-            let command = universe
-                .command_context()
-                .expect("admitted command context");
-            let mut diagnostic = command.begin_online_diagnostic(&mut effects);
+            let mut diagnostic = universe.begin_online_diagnostic(&mut effects);
             diagnostic.print("missing character");
             diagnostic.end(false);
         }

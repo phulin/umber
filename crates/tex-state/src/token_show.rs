@@ -11,7 +11,7 @@ use crate::env::banks::IntParam;
 use crate::interner::ControlSequenceKind;
 use crate::meaning::{Meaning, MeaningFlags, ResolvedMeaning, UnexpandablePrimitive};
 use crate::token::{Catcode, Token, TokenWord};
-use crate::{CommandContext, Universe};
+use crate::Universe;
 
 /// Borrow-only state needed by TeX's token-spelling routines.
 pub trait TokenDisplayState {
@@ -27,14 +27,14 @@ pub trait TokenDisplayState {
 
 impl TokenDisplayState for Universe {
     fn display_resolve(&self, symbol: crate::interner::Symbol) -> Option<&str> {
-        self.resolve(symbol)
+        Some(self.resolve(symbol))
     }
 
     fn display_control_sequence_kind(
         &self,
         symbol: crate::interner::Symbol,
     ) -> Option<ControlSequenceKind> {
-        self.control_sequence_kind(symbol)
+        Some(self.control_sequence_kind(symbol))
     }
 
     fn display_catcode(&self, ch: char) -> Catcode {
@@ -60,38 +60,6 @@ pub(crate) trait MeaningDisplayState: TokenDisplayState {
 }
 
 impl MeaningDisplayState for Universe {
-    fn display_active_character_symbol(&self, ch: char) -> Option<crate::interner::Symbol> {
-        self.active_character_symbol(ch)
-            .map(|symbol| symbol.symbol())
-    }
-
-    fn display_meaning(&self, symbol: crate::interner::Symbol) -> Option<ResolvedMeaning> {
-        self.meaning(symbol).ok()
-    }
-
-    fn display_macro_words(&self, definition: DefinitionRef) -> (Vec<TokenWord>, Vec<TokenWord>) {
-        let admitted = self.admitted().expect("live universe");
-        let definition = admitted.definition(definition);
-        (
-            definition.parameter_text().to_vec(),
-            definition.replacement_text().to_vec(),
-        )
-    }
-
-    fn display_font_name(&self, font: crate::ids::FontId) -> String {
-        self.font_name(font).to_owned()
-    }
-
-    fn display_primitive_name(&self, meaning: Meaning) -> Option<&str> {
-        self.primitive_name(meaning)
-    }
-
-    fn display_symbol_name(&self, symbol: crate::interner::Symbol) -> Option<&str> {
-        self.resolve(symbol)
-    }
-}
-
-impl MeaningDisplayState for CommandContext<'_> {
     fn display_active_character_symbol(&self, ch: char) -> Option<crate::interner::Symbol> {
         self.active_character_symbol(ch)
     }

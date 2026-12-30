@@ -24,7 +24,7 @@ use crate::observation::{
     RecoveryKind, RecoveryRecord,
 };
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Records a recovery level that replays one inserted token.
     ///
     /// TeX's trace names the input push and the recovery insertion separately,

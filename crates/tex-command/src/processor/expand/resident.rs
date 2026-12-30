@@ -85,7 +85,7 @@ fn read_selected_run(
     }
 }
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Settles the input transition that ended a resident run, so the
     /// caller's next run resumes on the newly exposed frame: TeX82 §324's
     /// end of a drained token list, or §357's out-parameter reference in a

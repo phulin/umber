@@ -309,8 +309,6 @@ impl OutputLedger {
             .pdf()
             .then(|| {
                 universe
-                    .command_context()
-                    .map_err(crate::EngineCompletionError::Admission)?
                     .detach_pdf_completion()
                     .map_err(crate::EngineCompletionError::Pdf)
             })

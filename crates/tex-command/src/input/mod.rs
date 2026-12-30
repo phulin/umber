@@ -267,8 +267,8 @@ impl ContextHead {
     }
 }
 
-struct TokenContextStorage<'a, 'state> {
-    stores: &'a tex_state::CommandContext<'state>,
+struct TokenContextStorage<'a> {
+    stores: &'a tex_state::Universe,
     replay_lane: &'a ReplayLane,
     scratch: &'a crate::execution_scratch::ExecutionScratch,
 }
@@ -282,7 +282,7 @@ impl InputState {
     /// each selected level.
     pub(crate) fn output_open_context(
         &self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
         self.render_context_for_levels(&self.levels, None, stores, scratch)
@@ -297,7 +297,7 @@ impl InputState {
     /// a blank separator before an ordinary token-list level.
     pub(crate) fn open_context_starts_with_print_ln(
         &self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> bool {
         let widths = stores.error_context_widths();
@@ -368,7 +368,7 @@ impl InputState {
     pub(crate) fn output_retiring_source_context(
         &self,
         retiring: &SourceLevel,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
         self.render_context_for_levels(&self.levels, Some(retiring), stores, scratch)
@@ -376,7 +376,7 @@ impl InputState {
 
     pub(crate) fn output_close_context(
         &self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
         let output_index = self.levels.iter().position(|level| {
@@ -401,7 +401,7 @@ impl InputState {
         &self,
         input_levels: &[InputLevel],
         retiring_source: Option<&SourceLevel>,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         scratch: &crate::execution_scratch::ExecutionScratch,
     ) -> String {
         let widths = stores.error_context_widths();
@@ -556,7 +556,7 @@ impl InputState {
     }
 
     fn macro_body_context_level(
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         body: &MacroBodyCursor,
         position: usize,
         widths: tex_state::print::ErrorContextWidths,
@@ -622,7 +622,7 @@ impl InputState {
 
     fn terminal_context_level(
         line: &str,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         widths: tex_state::print::ErrorContextWidths,
     ) -> tex_state::print::ErrorContextLevel {
         let mut before = ContextTail::new(widths.half_error_line());
@@ -839,7 +839,7 @@ impl InputState {
 
     /// §314's `<Print type of token list>` and §315's pseudoprint.
     fn token_context_level(
-        storage: TokenContextStorage<'_, '_>,
+        storage: TokenContextStorage<'_>,
         level: &InputLevel,
         current: bool,
         widths: tex_state::print::ErrorContextWidths,
@@ -853,7 +853,7 @@ impl InputState {
             scratch,
         } = storage;
         fn span_len(
-            _stores: &tex_state::CommandContext<'_>,
+            _stores: &tex_state::Universe,
             span: &PackedTokenSpanHandle,
             _scratch: &crate::execution_scratch::ExecutionScratch,
         ) -> usize {
@@ -861,7 +861,7 @@ impl InputState {
         }
 
         fn span_token(
-            _stores: &tex_state::CommandContext<'_>,
+            _stores: &tex_state::Universe,
             span: &PackedTokenSpanHandle,
             replay_lane: &ReplayLane,
             index: usize,
@@ -873,7 +873,7 @@ impl InputState {
         }
 
         fn render_token(
-            stores: &tex_state::CommandContext<'_>,
+            stores: &tex_state::Universe,
             token: tex_state::token::Token,
             raw: &mut String,
             rendered: &mut String,
@@ -885,7 +885,7 @@ impl InputState {
         }
 
         fn render_selector_text(
-            stores: &tex_state::CommandContext<'_>,
+            stores: &tex_state::Universe,
             text: &str,
             rendered: &mut String,
         ) {
@@ -1018,14 +1018,14 @@ impl InputState {
     }
 
     fn macro_argument_context_level(
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         scratch: &crate::execution_scratch::ExecutionScratch,
         argument: &MacroArgumentCursor,
         position: usize,
         widths: tex_state::print::ErrorContextWidths,
     ) -> Option<tex_state::print::ErrorContextLevel> {
         fn render_token(
-            stores: &tex_state::CommandContext<'_>,
+            stores: &tex_state::Universe,
             token: tex_state::token::Token,
             raw: &mut String,
             rendered: &mut String,

@@ -216,7 +216,7 @@ pub(crate) enum ExpressionPhase {
     Operator { factor: ExpressionValue },
 }
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// e-TeX 2.6 `scan_expr`, from the already-delivered expression primitive
     /// through its committed typed result (etex.ch [53a.4945--5360]).
     pub(crate) fn scan_expression_primitive(

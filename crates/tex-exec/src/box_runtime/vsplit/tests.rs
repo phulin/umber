@@ -5,7 +5,7 @@ use tex_state::node::{GlueKind, GlueSpecOrigin};
 fn split_shrink_normalization_keeps_unaffected_nodes_and_candidate_glue() {
     crate::test_harness::with_nonstop_universe(|universe| {
         universe.set_interaction_mode(tex_state::InteractionMode::Nonstop);
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let infinite = GlueSpec {
             shrink: Scaled::from_raw(1),
             shrink_order: Order::Fil,
@@ -39,7 +39,7 @@ fn split_shrink_normalization_keeps_unaffected_nodes_and_candidate_glue() {
         let context = crate::diagnostics::ExecutionDiagnosticContext::default();
 
         let unchanged = normalize_split_infinite_shrink(
-            &mut stores,
+            stores,
             source.clone(),
             &[],
             &context,
@@ -52,7 +52,7 @@ fn split_shrink_normalization_keeps_unaffected_nodes_and_candidate_glue() {
         );
 
         let normalized = normalize_split_infinite_shrink(
-            &mut stores,
+            stores,
             source,
             &[1, 3, 5],
             &context,

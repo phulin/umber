@@ -33,7 +33,7 @@ use tex_command::{CommandHostCapabilities, CommandProfile};
 use tex_state::env::banks::IntParam;
 use tex_state::print::{ErrorHistory, Printer, Selector};
 use tex_state::world::PrintSink;
-use tex_state::{CommandContext, EngineUsageStatistics, PdfNavigationWarning, Universe};
+use tex_state::{EngineUsageStatistics, PdfNavigationWarning, Universe};
 
 /// pdftex.web §2's `banner`: the production reference engine's start-up string.
 ///
@@ -418,17 +418,12 @@ pub(crate) fn begin_job_with_terminal_banner(
         // loaded job. INITEX construction accounting is sealed separately
         // into the format baseline.
         stores
-            .command_context()
-            .expect("job framing belongs to a live generation")
             .make_string_pool_string(&log_name);
     } else if initex {
         // TeX82 §§534--537 retain the opened transcript name before INITEX
         // reaches §1328's format dump. The scanned job-name component was
         // already retained at the startup filename seam and is reused here.
-        let mut command = stores
-            .command_context()
-            .expect("job framing belongs to a live generation");
-        command.make_string_pool_string(&log_name);
+        stores.make_string_pool_string(&log_name);
     }
 
     // §61: the terminal's very first output -- `format_ident` and a
@@ -582,7 +577,7 @@ pub(crate) fn print_history_note(stores: &mut Universe) {
 /// §31 drops the line's trailing space before setting `limit`, so the
 /// terminator the `**` line ends with is not part of `startup_terminal_line`.
 fn terminal_exhausted_context(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     startup_terminal_line: &str,
     interactive: bool,
 ) -> String {
@@ -644,7 +639,7 @@ pub(crate) enum EndOfInputAction {
 }
 
 pub(crate) fn prompt_for_more_input(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     startup_terminal_line: &str,
     buffered_line_is_empty: bool,
 ) -> EndOfInputAction {
@@ -683,7 +678,7 @@ pub(crate) fn prompt_for_more_input(
 /// all places, since the reason this report exists is that the terminal has
 /// nothing left to answer with.
 fn report_emergency_stop(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     startup_terminal_line: &str,
     interactive: bool,
 ) -> tex_command::FatalError {

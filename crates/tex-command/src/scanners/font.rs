@@ -9,7 +9,7 @@ use tex_state::meaning::{Meaning, ResolvedMeaning, UnexpandablePrimitive};
 use crate::scanners::MathFamilySize;
 use crate::{CommandError, CommandProcessor, processor::DeliveryStatus};
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Scans TeX82 §577's `scan_font_ident` through canonical expanded
     /// delivery.
     ///

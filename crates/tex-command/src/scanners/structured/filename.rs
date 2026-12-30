@@ -1,6 +1,6 @@
 use super::*;
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// TeX's `scan_file_name`, returning a typed boundary instead of an input
     /// cursor or a backed-up raw command.
     pub fn scan_file_name(&mut self) -> Result<ScannedFileName, Box<CommandError>> {

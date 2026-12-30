@@ -10,9 +10,9 @@ use tex_state::node_view::NodeCursor;
 use tex_state::page_node_arena::{PageListId, PageMaterialActiveListBuilder};
 use tex_state::scaled::Scaled;
 use tex_state::token::OriginId;
-use tex_state::{CommandContext, EngineMode};
+use tex_state::{EngineMode, Universe};
 #[cfg(test)]
-use tex_state::{EngineBoundaryHasher, Universe};
+use tex_state::EngineBoundaryHasher;
 
 use crate::ExecError;
 
@@ -48,7 +48,7 @@ pub const IGNORE_DEPTH: Scaled = Scaled::from_raw(-65_536_000);
 /// TeX82 and original e-TeX use the fixed `IGNORE_DEPTH` constant. pdfTeX
 /// exposes that value as the assignable `\pdfignoreddimen` parameter and
 /// consults the live cell at every prevdepth initialization and comparison.
-pub(crate) fn ignored_depth(stores: &CommandContext<'_>) -> Scaled {
+pub(crate) fn ignored_depth(stores: &Universe) -> Scaled {
     if stores.primitive_resolved("pdfignoreddimen").is_some() {
         stores.dimen_param(tex_state::env::banks::DimenParam::PDF_IGNORED_DIMEN)
     } else {
@@ -59,7 +59,7 @@ pub(crate) fn ignored_depth(stores: &CommandContext<'_>) -> Scaled {
 /// Returns the ignored-depth sentinel through a prebound immutable registry
 /// handle on the ordinary executor capability-refresh path.
 pub(crate) fn ignored_depth_with_handle(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     pdf_ignore_depth: Option<tex_state::PrimitiveHandle>,
 ) -> Scaled {
     if pdf_ignore_depth
@@ -242,12 +242,12 @@ impl ModeList {
             && !self.display_alignment
     }
     #[must_use]
-    pub fn nodes<'a>(&'a self, _stores: &CommandContext<'_>) -> NodeCursor<'a> {
+    pub fn nodes<'a>(&'a self, _stores: &Universe) -> NodeCursor<'a> {
         self.nodes.cursor()
     }
 
     #[must_use]
-    pub fn physical_nodes<'a>(&'a self, stores: &CommandContext<'_>) -> NodeCursor<'a> {
+    pub fn physical_nodes<'a>(&'a self, stores: &Universe) -> NodeCursor<'a> {
         self.nodes(stores)
     }
 
@@ -255,7 +255,7 @@ impl ModeList {
         std::mem::take(&mut self.nodes)
     }
 
-    pub(crate) fn last_node_root(&self, stores: &mut CommandContext<'_>) -> Option<PageListId> {
+    pub(crate) fn last_node_root(&self, stores: &mut Universe) -> Option<PageListId> {
         let index = self.nodes.len().checked_sub(1)?;
         Some(stores.slice_page_node_sequence(&self.nodes, index..index + 1))
     }
@@ -265,7 +265,7 @@ impl ModeList {
         self.nodes.is_empty()
     }
 
-    pub fn push(&mut self, stores: &mut CommandContext<'_>, node: Node) {
+    pub fn push(&mut self, stores: &mut Universe, node: Node) {
         let prev = std::mem::take(&mut self.nodes);
         let next = stores.publish_page_nodes(vec![node]);
         self.nodes = stores.append_page_nodes(prev, next);
@@ -273,7 +273,7 @@ impl ModeList {
 
     pub fn construct(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         initialize: impl FnOnce(tex_state::NodeDestination<'_>),
     ) {
         let prev = std::mem::take(&mut self.nodes);
@@ -283,7 +283,7 @@ impl ModeList {
 
     pub fn append(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         nodes: impl IntoIterator<Item = Node>,
     ) {
         let nodes = nodes.into_iter().collect::<Vec<_>>();
@@ -294,7 +294,7 @@ impl ModeList {
         }
     }
 
-    pub fn append_list(&mut self, stores: &mut CommandContext<'_>, nodes: PageListId) {
+    pub fn append_list(&mut self, stores: &mut Universe, nodes: PageListId) {
         if nodes.is_empty() {
             return;
         }
@@ -306,7 +306,7 @@ impl ModeList {
     /// escape this list's write barrier.
     pub(crate) fn with_node_mut<R>(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         index: usize,
         mutate: impl FnOnce(&mut Node) -> R,
     ) -> Option<R> {
@@ -322,7 +322,7 @@ impl ModeList {
     #[cfg(test)]
     pub(crate) fn with_reconstitution_target<R>(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         mutate: impl for<'a> FnOnce(&'a mut Vec<Node>) -> R,
     ) -> R {
         let mut nodes = self.nodes.as_slice().to_vec();
@@ -334,7 +334,7 @@ impl ModeList {
     #[cfg(test)]
     pub(crate) fn push_reconstituted(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         insertion: Option<(usize, Node)>,
         first: Node,
         second: Option<Node>,
@@ -461,7 +461,7 @@ impl ModeList {
     /// `\lastbox` must not search backwards past intervening material. The
     /// removed box also loses any raise/lower shift before it is used in its
     /// new box context, matching TeX82's `shift_amount(cur_box) := 0`.
-    pub fn take_last_box(&mut self, stores: &mut CommandContext<'_>) -> Option<Node> {
+    pub fn take_last_box(&mut self, stores: &mut Universe) -> Option<Node> {
         match self.nodes.cursor().last() {
             Some(tex_state::node_view::NodeView::HList(_))
             | Some(tex_state::node_view::NodeView::VList(_)) => {}
@@ -479,7 +479,7 @@ impl ModeList {
         Some(node)
     }
 
-    pub fn pop_last_node(&mut self, stores: &mut CommandContext<'_>) -> Option<Node> {
+    pub fn pop_last_node(&mut self, stores: &mut Universe) -> Option<Node> {
         let node = self.nodes.cursor().last()?.to_owned();
         let end = self.nodes.len() - 1;
         self.nodes = stores.slice_page_node_sequence(&self.nodes, 0..end);
@@ -488,7 +488,7 @@ impl ModeList {
 
     pub(crate) fn remove_node_range(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         range: std::ops::RangeInclusive<usize>,
     ) -> PageListId {
         let start = *range.start();
@@ -507,7 +507,7 @@ impl ModeList {
     /// Mutates the tail node without allowing its mutable reference to escape.
     pub(crate) fn with_last_node_mut<R>(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         mutate: impl FnOnce(&mut Node) -> R,
     ) -> Option<R> {
         self.with_node_mut(stores, self.nodes.len().checked_sub(1)?, mutate)
@@ -586,25 +586,25 @@ pub(crate) struct ModeListMutation<'a> {
 }
 
 impl ModeListMutation<'_> {
-    pub(crate) fn push(&mut self, stores: &mut CommandContext<'_>, node: Node) {
+    pub(crate) fn push(&mut self, stores: &mut Universe, node: Node) {
         self.list.push(stores, node);
     }
 
     pub(crate) fn construct(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         initialize: impl FnOnce(tex_state::NodeDestination<'_>),
     ) {
         self.list.construct(stores, initialize);
     }
 
-    pub(crate) fn nodes<'b>(&'b self, stores: &CommandContext<'_>) -> NodeCursor<'b> {
+    pub(crate) fn nodes<'b>(&'b self, stores: &Universe) -> NodeCursor<'b> {
         self.list.nodes(stores)
     }
 
     pub(crate) fn append(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         nodes: impl IntoIterator<Item = Node>,
     ) {
         self.list.append(stores, nodes);
@@ -614,9 +614,9 @@ impl ModeListMutation<'_> {
     /// and ligature-work scratch remain borrowed.
     pub(crate) fn append_pending_constructed(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         produce: impl FnOnce(
-            &mut CommandContext<'_>,
+            &mut Universe,
             &[PendingHChar],
             &mut crate::box_runtime::hmode::OpenTypeShapingScratch,
             &mut crate::box_runtime::hmode::LigatureWorkList,
@@ -654,17 +654,17 @@ impl ModeListMutation<'_> {
         self.list.take_nodes()
     }
 
-    pub(crate) fn append_list(&mut self, stores: &mut CommandContext<'_>, nodes: PageListId) {
+    pub(crate) fn append_list(&mut self, stores: &mut Universe, nodes: PageListId) {
         self.list.append_list(stores, nodes);
     }
 
-    pub(crate) fn pop_last_node(&mut self, stores: &mut CommandContext<'_>) -> Option<Node> {
+    pub(crate) fn pop_last_node(&mut self, stores: &mut Universe) -> Option<Node> {
         self.list.pop_last_node(stores)
     }
 
     pub(crate) fn remove_node_range(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         range: std::ops::RangeInclusive<usize>,
     ) -> PageListId {
         self.list.remove_node_range(stores, range)
@@ -672,7 +672,7 @@ impl ModeListMutation<'_> {
 
     pub(crate) fn with_node_mut<R>(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         index: usize,
         mutate: impl for<'a> FnOnce(&'a mut Node) -> R,
     ) -> Option<R> {
@@ -681,7 +681,7 @@ impl ModeListMutation<'_> {
 
     pub(crate) fn with_last_node_mut<R>(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         mutate: impl for<'a> FnOnce(&'a mut Node) -> R,
     ) -> Option<R> {
         self.list.with_last_node_mut(stores, mutate)
@@ -690,7 +690,7 @@ impl ModeListMutation<'_> {
     #[cfg(test)]
     pub(crate) fn with_reconstitution_target<R>(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         mutate: impl for<'a> FnOnce(&'a mut Vec<Node>) -> R,
     ) -> R {
         self.list.with_reconstitution_target(stores, mutate)
@@ -699,7 +699,7 @@ impl ModeListMutation<'_> {
     #[cfg(test)]
     pub(crate) fn push_reconstituted(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         insertion: Option<(usize, Node)>,
         first: Node,
         second: Option<Node>,
@@ -783,7 +783,7 @@ impl ModeListMutation<'_> {
 
     pub(crate) fn set_incomplete_fraction(
         &mut self,
-        _stores: &CommandContext<'_>,
+        _stores: &Universe,
         fraction: IncompleteFraction,
     ) {
         self.list.set_incomplete_fraction(fraction);
@@ -799,7 +799,7 @@ impl ModeListMutation<'_> {
 
     pub(crate) fn set_display_interrupt(
         &mut self,
-        _stores: &CommandContext<'_>,
+        _stores: &Universe,
         interrupt: DisplayInterrupt,
     ) {
         self.list.set_display_interrupt(interrupt);
@@ -809,7 +809,7 @@ impl ModeListMutation<'_> {
         self.list.take_display_interrupt()
     }
 
-    pub(crate) fn set_display_eq_no(&mut self, _stores: &CommandContext<'_>, eq_no: DisplayEqNo) {
+    pub(crate) fn set_display_eq_no(&mut self, _stores: &Universe, eq_no: DisplayEqNo) {
         self.list.set_display_eq_no(eq_no);
     }
 
@@ -819,7 +819,7 @@ impl ModeListMutation<'_> {
 
     pub(crate) fn set_display_alignment(
         &mut self,
-        _stores: &CommandContext<'_>,
+        _stores: &Universe,
         nodes: PageListId,
         prev_depth: Option<Scaled>,
     ) {
@@ -1063,7 +1063,7 @@ impl HorizontalModeScratch {
 
     pub(crate) fn reshape_open_type_runs_list(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         source: tex_state::page_node_arena::PageListId,
     ) -> tex_state::page_node_arena::PageListId {
         self.work_lent = true;
@@ -1154,7 +1154,7 @@ pub struct DisplayInterrupt {
 
 impl DisplayInterrupt {
     pub(crate) fn new(
-        _stores: &CommandContext<'_>,
+        _stores: &Universe,
         active_directions: Vec<tex_state::node::Direction>,
         prototype: Option<BoxNode>,
     ) -> Self {
@@ -1945,7 +1945,7 @@ impl ModeNest {
 
     pub(crate) fn reshape_open_type_runs_list(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         source: tex_state::page_node_arena::PageListId,
     ) -> tex_state::page_node_arena::PageListId {
         self.storage
@@ -1953,7 +1953,7 @@ impl ModeNest {
             .reshape_open_type_runs_list(stores, source)
     }
 
-    pub fn push_current_node(&mut self, stores: &mut CommandContext<'_>, node: Node) {
+    pub fn push_current_node(&mut self, stores: &mut Universe, node: Node) {
         self.current_list_mutation().push(stores, node);
     }
 

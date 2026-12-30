@@ -1,6 +1,6 @@
 //! Source-free leader payload and contribution runtime.
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::glue::GlueSpec;
 use tex_state::meaning::UnexpandablePrimitive;
@@ -36,7 +36,7 @@ pub(crate) fn leader_glue_kind(primitive: UnexpandablePrimitive) -> GlueKind {
 }
 
 pub(crate) fn take_register_payload(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     index: u16,
     copy: bool,
 ) -> Option<LeaderPayload> {
@@ -59,7 +59,7 @@ pub(crate) fn take_register_payload(
 #[allow(clippy::too_many_arguments)] // Leader contribution keeps mode, glue, fuel, and diagnostics independent.
 pub(crate) fn append_leader_contribution(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     kind: GlueKind,
     payload: LeaderPayload,

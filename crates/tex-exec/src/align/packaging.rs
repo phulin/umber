@@ -1,4 +1,4 @@
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 #[cfg(test)]
 mod tests;
@@ -36,7 +36,7 @@ pub(crate) enum UnsetPackContext {
 /// every present and future §796 packaging site inherits it.
 #[allow(clippy::too_many_arguments)] // TeX unset packing keeps pack services and node facts explicit.
 pub(crate) fn make_unset_node(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,

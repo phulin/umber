@@ -10,7 +10,7 @@ use crate::observation::{
 
 use super::CommandProcessor;
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     pub(super) fn token_words_string_text(&mut self, words: &[TracedTokenWord]) -> String {
         let mut text = String::new();
         let _ = self.state.int_param(IntParam::ESCAPE_CHAR);

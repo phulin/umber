@@ -1,6 +1,6 @@
 use super::*;
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Completes one TeX82 §1151 `scan_math` field.
     ///
     /// §1151 is a classification, not an absorption:

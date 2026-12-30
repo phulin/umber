@@ -18,7 +18,7 @@ fn rule(height: i32) -> Node {
     }
 }
 
-fn insertion(stores: &mut CommandContext<'_>, class: u16, height: i32) -> Node {
+fn insertion(stores: &mut Universe, class: u16, height: i32) -> Node {
     let content = stores.publish_page_nodes(vec![rule(height)]);
     Node::Ins {
         class,
@@ -34,13 +34,13 @@ fn insertion(stores: &mut CommandContext<'_>, class: u16, height: i32) -> Node {
 fn fire_up_recovers_hbox_insertion_register_before_distribution() {
     crate::test_harness::with_nonstop_universe(|universe| {
         universe.set_interaction_mode(tex_state::InteractionMode::Nonstop);
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let diagnostic_context = ExecutionDiagnosticContext::source_free("fire-up context");
         let class = 7;
-        let first = insertion(&mut stores, class, 11);
-        let unrelated = insertion(&mut stores, class + 1, 12);
-        let last = insertion(&mut stores, class, 13);
-        let later = insertion(&mut stores, class, 14);
+        let first = insertion(stores, class, 11);
+        let unrelated = insertion(stores, class + 1, 12);
+        let last = insertion(stores, class, 13);
+        let later = insertion(stores, class, 14);
         let page_nodes = stores.publish_page_nodes(vec![
             first,
             unrelated.clone(),
@@ -74,7 +74,7 @@ fn fire_up_recovers_hbox_insertion_register_before_distribution() {
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         let mut geometry = crate::geometry::IgnorePackGeometry;
         let distributed = distribute_insertions(
-            &mut stores,
+            stores,
             &mut diagnostic_effects,
             &mut geometry,
             &diagnostic_context,
@@ -119,7 +119,6 @@ fn fire_up_recovers_hbox_insertion_register_before_distribution() {
             .map(|node| node.to_owned())
             .collect::<Vec<_>>();
         assert_eq!(register_children, [rule(11), rule(13)]);
-        drop(stores);
         universe
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);
@@ -133,19 +132,17 @@ fn fire_up_recovers_hbox_insertion_register_before_distribution() {
 #[test]
 fn input_free_box255_recovery_uses_explicit_context() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         let deleted = stores.publish_page_nodes(vec![rule(7)]);
 
         report_box255_not_void(
-            &mut stores,
+            stores,
             &mut diagnostic_effects,
             deleted,
             Some("l.31 published output continuation"),
         )
         .expect("recovery is nonfatal");
-
-        drop(stores);
         universe
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);
@@ -167,10 +164,10 @@ fn input_free_box255_recovery_uses_explicit_context() {
 #[test]
 fn fire_up_preserves_void_and_vbox_insertion_queues() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         assert!(
             insertion_box_nodes(
-                &mut stores,
+                stores,
                 &mut tex_state::diagnostic::DiagnosticEffects::new(),
                 2,
                 &crate::diagnostics::ExecutionDiagnosticContext::default(),
@@ -198,7 +195,7 @@ fn fire_up_preserves_void_and_vbox_insertion_queues() {
             .expect("box assignment");
 
         let insertion_nodes = insertion_box_nodes(
-            &mut stores,
+            stores,
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
             2,
             &crate::diagnostics::ExecutionDiagnosticContext::default(),
@@ -231,7 +228,7 @@ fn fire_up_preserves_void_and_vbox_insertion_queues() {
 #[test]
 fn earlier_break_preserves_unrelated_pending_penalty() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         stores.append_page_contribution(Node::Penalty(EJECT_PENALTY));
         let glue = GlueSpec {
             width: Scaled::from_raw(0),
@@ -249,7 +246,7 @@ fn earlier_break_preserves_unrelated_pending_penalty() {
         let after_break = stores.publish_page_nodes(vec![chosen_break.clone()]);
 
         let (penalty, after_break) =
-            output_penalty_and_rewrite_break(&mut stores, after_break, fire_up(1, 2));
+            output_penalty_and_rewrite_break(stores, after_break, fire_up(1, 2));
 
         assert_eq!(penalty, INF_PENALTY);
         assert_eq!(
@@ -272,12 +269,12 @@ fn earlier_break_preserves_unrelated_pending_penalty() {
 #[test]
 fn chosen_pending_penalty_is_rewritten() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         stores.append_page_contribution(Node::Penalty(EJECT_PENALTY));
         let after_break = tex_state::page_node_arena::PageListId::empty();
 
         let (penalty, after_break) =
-            output_penalty_and_rewrite_break(&mut stores, after_break, fire_up(1, 1));
+            output_penalty_and_rewrite_break(stores, after_break, fire_up(1, 1));
 
         assert_eq!(penalty, EJECT_PENALTY);
         assert!(matches!(
@@ -295,9 +292,9 @@ fn chosen_pending_penalty_is_rewritten() {
 #[test]
 fn end_cleanup_uses_tex_its_all_over_penalty() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
 
-        append_end_job_contributions(&mut stores);
+        append_end_job_contributions(stores);
 
         assert_eq!(
             stores.page_contributions().back(),
@@ -312,7 +309,7 @@ fn job_is_all_over_only_when_page_and_contributions_are_empty() {
     // (dead_cycles=0)`. A residual contribution alone keeps `\end` from
     // ending the job, which is what makes the end-job trio reachable.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         assert!(job_is_all_over(&stores));
 
         let residual = Node::HList(BoxNode::new(BoxNodeFields {
@@ -328,9 +325,7 @@ fn job_is_all_over_only_when_page_and_contributions_are_empty() {
         }));
         stores.append_page_contribution(residual);
         assert!(!job_is_all_over(&stores));
-
-        drop(stores);
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         stores.set_page_integer(PageInteger::DeadCycles, 1);
         assert!(!job_is_all_over(&stores));
     });

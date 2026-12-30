@@ -5,7 +5,7 @@ enum WriteSource<'a> {
     Durable(tex_state::TokenListId),
 }
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Scans TeX82 §1350's `new_write_whatsit` stream number for a
     /// `write_node_size` extension.
     ///

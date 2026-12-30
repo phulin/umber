@@ -15,7 +15,7 @@ use crate::{CommandError, RegisteredSourceKind, SourceNameClass, SourceRegistrat
 
 use super::CommandProcessor;
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// e-TeX 2.6 etex.ch §53a `pseudo_start`.
     pub(super) fn expand_scantokens(&mut self) -> Result<(), CommandError> {
         let scanned = self.scan_toks(crate::scan_toks::ScanToksMode::GeneralText {

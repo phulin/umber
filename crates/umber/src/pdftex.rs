@@ -75,10 +75,10 @@ mod tests {
     impl PdftexTestStores<'_> {
         fn context<R>(
             &mut self,
-            use_context: impl FnOnce(&mut tex_state::CommandContext<'_>) -> R,
+            use_context: impl FnOnce(&mut tex_state::Universe) -> R,
         ) -> R {
-            let mut context = self.0.command_context().expect("admit pdfTeX test context");
-            use_context(&mut context)
+            let context = &mut self.0;
+            use_context(context)
         }
 
         fn intern(&mut self, name: &str) -> tex_state::interner::SymbolId {
@@ -3013,8 +3013,6 @@ mod tests {
 
     fn token_list_text(stores: &mut Universe, id: TokenListId) -> String {
         stores
-            .command_context()
-            .expect("admit test token-list reader")
             .token_list(id)
             .iter()
             .filter_map(|word| match word.token() {
@@ -3025,9 +3023,7 @@ mod tests {
     }
 
     fn token_parameter_text(stores: &mut Universe, parameter: TokParam) -> String {
-        let context = stores
-            .command_context()
-            .expect("admit test token-parameter reader");
+        let context = stores;
         context
             .token_parameter(parameter)
             .expect("read test token parameter")

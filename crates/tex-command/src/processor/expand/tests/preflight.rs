@@ -25,10 +25,10 @@ fn expandable_preflight_delivery_uses_one_caller_owned_command_slot() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::new(2).expect("expanded delivery fuel");
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -89,10 +89,10 @@ fn source_macro_preflight_materializes_only_when_observed() {
             let mut fuel = crate::CommandFuelLedger::new(2).expect("preflight fuel");
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut observer = RecordingObserver::default();
-            let mut context = universe.command_context().expect("command context");
+            let context = &mut *universe;
             let processor = crate::test_harness::processor(
                 &mut command,
-                &mut context,
+                context,
                 &mut capabilities,
                 &mut fuel,
                 &mut effects,
@@ -155,10 +155,10 @@ fn preflight_end_template_inserts_and_reads_frozen_endv() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::new(2).expect("template fuel");
         let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut effects,
@@ -194,10 +194,10 @@ fn empty_macro_preflight_reaches_end_without_an_expanded_command() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::new(2).expect("preflight fuel");
         let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut effects,
@@ -226,10 +226,10 @@ fn unexpandable_preflight_classifies_once_and_reuses_one_slot() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::new(1).expect("raw delivery fuel");
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,

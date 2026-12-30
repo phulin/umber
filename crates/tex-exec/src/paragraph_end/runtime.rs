@@ -76,7 +76,7 @@ impl ArenaPostLineMaterializer {
         }
     }
 
-    fn materialize_next(&mut self, stores: &mut CommandContext<'_>) -> Option<ArenaBrokenLine> {
+    fn materialize_next(&mut self, stores: &mut Universe) -> Option<ArenaBrokenLine> {
         let decision = *self.breaks.get(self.line_no)?;
         let diagnostic_decision = tex_typeset::linebreak::BreakDecision {
             position: self
@@ -154,7 +154,7 @@ impl ArenaPostLineChannel {
 
     fn materialize(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         selection: PostLineSelection<'_>,
         output_lineages: &mut Vec<tex_state::node_sequence::DirectHighCellLineage>,
     ) -> tex_state::page_node_arena::PageListId {
@@ -560,7 +560,7 @@ fn post_line_discardable(node: tex_state::node_view::DirectNodeView<'_>) -> bool
 
 pub(crate) fn display_line_dimensions(
     nest: &ModeNest,
-    stores: &CommandContext<'_>,
+    stores: &Universe,
 ) -> LineDimensions {
     let params = ParagraphParams {
         left_skip: glue_parameter_value(stores, GlueParam::LEFT_SKIP),
@@ -598,7 +598,7 @@ pub(crate) fn display_line_dimensions(
 #[allow(clippy::too_many_arguments)] // Paragraph finalization keeps policy and admitted execution services explicit.
 pub(crate) fn break_current_paragraph(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     widow_penalty_selector: tex_typeset::linebreak::WidowPenaltySelector,
     reset_paragraph: bool,
     diagnostic_context: crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -786,7 +786,7 @@ pub(crate) fn break_current_paragraph(
 }
 
 fn discretionary_diagnostics_differ_list(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     physical: &tex_state::page_node_arena::PageListId,
     semantic: &tex_state::page_node_arena::PageListId,
 ) -> bool {
@@ -851,7 +851,7 @@ fn discretionary_diagnostics_differ_list(
 }
 
 fn clear_discretionary_replacements(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     source: tex_state::page_node_arena::PageListId,
     empty: &tex_state::page_node_arena::PageListId,
 ) -> tex_state::page_node_arena::PageListId {
@@ -886,7 +886,7 @@ fn clear_discretionary_replacements(
 }
 
 fn filter_migrating_material_list(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     source: tex_state::page_node_arena::PageListId,
 ) -> tex_state::page_node_arena::PageListId {
     let nodes = source
@@ -899,7 +899,7 @@ fn filter_migrating_material_list(
 }
 
 fn extract_migrating_material_list(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     source: tex_state::page_node_arena::PageListId,
 ) -> (
     tex_state::page_node_arena::PageListId,
@@ -922,7 +922,7 @@ fn extract_migrating_material_list(
 
 fn append_migrated_contributions(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     nodes: tex_state::page_node_arena::PageListId,
 ) {
     if nodes.is_empty() {
@@ -936,7 +936,7 @@ fn append_migrated_contributions(
 }
 
 fn materialize_pdf_line_list(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     mut nodes: tex_state::page_node_arena::PageListId,
     material_start: usize,
     target: Scaled,
@@ -977,7 +977,7 @@ fn materialize_pdf_line_list(
 }
 
 fn apply_line_expansion_list(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     nodes: tex_state::page_node_arena::PageListId,
     target: Scaled,
 ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
@@ -1003,7 +1003,7 @@ fn apply_line_expansion_list(
 }
 
 fn expanded_line_node(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     nodes: &tex_state::page_node_arena::PageListId,
     index: usize,
     line_ratio: i32,
@@ -1113,7 +1113,7 @@ fn expanded_line_node(
 /// offending specification is copied and normalized, while recovery is
 /// reported at most once for the whole paragraph.
 fn normalize_paragraph_infinite_shrink(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     params: &mut ParagraphParams,
     nodes: tex_state::page_node_arena::PageListId,
     tracing: bool,
@@ -1192,7 +1192,7 @@ fn normalize_paragraph_infinite_shrink(
 }
 
 fn normalize_paragraph_glue(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     spec: &mut tex_state::glue::GlueSpec,
     tracing: bool,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -1256,7 +1256,7 @@ impl PdfLineDimensions {
     }
 }
 
-fn pdf_line_dimensions(stores: &mut CommandContext<'_>) -> PdfLineDimensions {
+fn pdf_line_dimensions(stores: &mut Universe) -> PdfLineDimensions {
     PdfLineDimensions {
         ignored: stores.dimen_param(DimenParam::PDF_IGNORED_DIMEN),
         first_height: stores.dimen_param(DimenParam::PDF_FIRST_LINE_HEIGHT),
@@ -1292,7 +1292,7 @@ struct BrokenParagraphPlan {
 #[allow(clippy::too_many_arguments)] // Paragraph entry context must accompany the list through both line-break passes.
 fn break_hlist_with_trace(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     hlist: tex_state::page_node_arena::PageListId,
     line_params: LineBreakParams,
@@ -1369,7 +1369,7 @@ fn break_hlist_with_trace(
 }
 
 fn report_line_break_trace(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     tape: &ParagraphTape<'_>,
     trace: &[LineBreakTrace],
@@ -1533,7 +1533,7 @@ fn report_line_break_trace(
 /// memoizes this pure result. The admitted hot kernel itself owns no memo
 /// runtime or generation-crossing cache values.
 pub fn cached_pretolerance_plan(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     tape: &ParagraphTape<'_>,
     line_params: &LineBreakParams,
 ) -> Option<tex_typeset::linebreak::BreakPlan> {
@@ -1544,7 +1544,7 @@ pub fn cached_pretolerance_plan(
     )
 }
 
-fn snapshot_paragraph_params(nest: &ModeNest, stores: &mut CommandContext<'_>) -> ParagraphParams {
+fn snapshot_paragraph_params(nest: &ModeNest, stores: &mut Universe) -> ParagraphParams {
     ParagraphParams {
         left_skip: glue_parameter_value(stores, GlueParam::LEFT_SKIP),
         right_skip: glue_parameter_value(stores, GlueParam::RIGHT_SKIP),
@@ -1577,7 +1577,7 @@ fn snapshot_paragraph_params(nest: &ModeNest, stores: &mut CommandContext<'_>) -
     }
 }
 
-fn line_break_params(stores: &CommandContext<'_>, params: &ParagraphParams) -> LineBreakParams {
+fn line_break_params(stores: &Universe, params: &ParagraphParams) -> LineBreakParams {
     LineBreakParams {
         pretolerance: params.pretolerance,
         tolerance: params.tolerance,
@@ -1651,7 +1651,7 @@ fn line_shape(params: &ParagraphParams) -> LineShape {
 
 pub(crate) fn normal_paragraph(
     _nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
 ) {
     // e-TeX [47.1070] resets a non-null interline array through `eq_define`,
@@ -1704,7 +1704,7 @@ pub(crate) fn normal_paragraph(
 
 pub(crate) fn start_paragraph(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     indent: bool,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -1758,13 +1758,13 @@ pub(crate) fn start_paragraph(
 
 fn reset_after_par(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
 ) {
     normal_paragraph(nest, stores, diagnostic_effects);
 }
 
-fn glue_parameter_value(stores: &CommandContext<'_>, parameter: GlueParam) -> GlueSpec {
+fn glue_parameter_value(stores: &Universe, parameter: GlueParam) -> GlueSpec {
     stores
         .glue_param(parameter)
         .map_or(GlueSpec::ZERO, |id| stores.glue(id))
@@ -1778,7 +1778,7 @@ use tex_state::font::PdfFontCode;
 use tex_state::glue::{GlueSpec, Order};
 use tex_state::node::{BoxNode, Direction, GlueKind, KernKind, Node};
 use tex_state::scaled::Scaled;
-use tex_state::{CommandContext, PenaltyArrayKind};
+use tex_state::{Universe, PenaltyArrayKind};
 use tex_typeset::PackSpec;
 use tex_typeset::linebreak::{
     LineBreakParams, LineBreakPass, LineBreakResult, LineBreakTrace, LineDimensions, LineShape,

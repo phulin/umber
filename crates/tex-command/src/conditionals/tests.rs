@@ -57,7 +57,7 @@ fn install(
     Token::Cs(symbol.symbol())
 }
 
-fn next_character(processor: &mut CommandProcessor<'_, '_>) -> char {
+fn next_character(processor: &mut CommandProcessor<'_>) -> char {
     let mut destination = None;
     assert_eq!(
         processor
@@ -74,7 +74,7 @@ fn next_character(processor: &mut CommandProcessor<'_, '_>) -> char {
     }
 }
 
-fn assert_expanded_end(processor: &mut CommandProcessor<'_, '_>) {
+fn assert_expanded_end(processor: &mut CommandProcessor<'_>) {
     let mut destination = None;
     assert_eq!(
         processor
@@ -97,10 +97,10 @@ fn ifx_branch(universe: &mut tex_state::Universe, first: Token, second: Token) -
     let mut capabilities = CommandHostCapabilities::default();
     let mut fuel = crate::CommandFuelLedger::default();
     let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-    let mut context = universe.command_context().expect("command context");
+    let context = &mut *universe;
     let mut processor = crate::test_harness::processor(
         &mut command,
-        &mut context,
+        context,
         &mut capabilities,
         &mut fuel,
         &mut diagnostic_effects,
@@ -136,10 +136,10 @@ fn skipped_nested_conditional_materializes_only_the_selected_command() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -175,10 +175,10 @@ fn skipped_resident_text_batches_frame_admission_with_exact_fuel() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::new(1_157).expect("exact skip fuel");
         let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut effects,
@@ -259,10 +259,10 @@ fn skipped_macro_body_parameter_enters_its_argument() {
                 let mut fuel = crate::CommandFuelLedger::default();
                 let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
                 let mut observer = InsertedRowBalanceObserver::default();
-                let mut context = universe.command_context().expect("command context");
+                let context = &mut *universe;
                 let processor = crate::test_harness::processor(
                     &mut command,
-                    &mut context,
+                    context,
                     &mut capabilities,
                     &mut fuel,
                     &mut effects,
@@ -353,10 +353,10 @@ fn skipped_macro_parameter_preserves_empty_and_forwarded_arguments() {
                 let mut fuel = crate::CommandFuelLedger::default();
                 let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
                 let mut observer = InsertedRowBalanceObserver::default();
-                let mut context = universe.command_context().expect("command context");
+                let context = &mut *universe;
                 let processor = crate::test_harness::processor(
                     &mut command,
-                    &mut context,
+                    context,
                     &mut capabilities,
                     &mut fuel,
                     &mut effects,
@@ -452,8 +452,9 @@ fn evaluating_delimiter_recovery_is_typed_and_frame_specific() {
 fn active_character_operand_stays_in_the_caller_slot_for_conditional_treatment() {
     crate::test_harness::with_universe(|universe| {
         let no_expand = install(universe, "noexpand", ExpandablePrimitive::NoExpand);
+        let active_symbol = universe.intern_active_character('~');
         let active_symbol = universe
-            .intern_active_character('~')
+            .qualify_symbol(active_symbol)
             .expect("active character");
         universe
             .assign_meaning(
@@ -471,10 +472,10 @@ fn active_character_operand_stays_in_the_caller_slot_for_conditional_treatment()
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -509,10 +510,10 @@ fn false_boolean_skips_to_else_and_matching_fi_retires_the_frame() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -569,10 +570,10 @@ fn if_and_ifcat_operands_stay_in_the_shared_delivery_lane() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -629,11 +630,11 @@ fn if_operand_string_compare_completes_its_exact_parent_once() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::new(256).expect("bounded fuel ledger");
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut observer = InsertedRowBalanceObserver::default();
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -677,10 +678,10 @@ fn ifnum_literal_operands_stay_in_the_shared_delivery_lane() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -724,10 +725,10 @@ fn deeply_nested_ifnum_operands_use_the_shared_control_lane() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -783,10 +784,10 @@ fn ifodd_and_ifcase_literal_operands_use_the_numeric_control_lane() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -832,10 +833,10 @@ fn ifdim_literal_operands_use_the_shared_dimension_control_lane() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -883,10 +884,10 @@ fn ifpdfabsnum_literal_operands_use_the_shared_number_control_lane() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -927,10 +928,10 @@ fn ifpdfabsdim_literal_operands_use_the_shared_dimension_control_lane() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -963,10 +964,10 @@ fn ifx_compares_raw_operands_without_expanding_them() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -999,8 +1000,9 @@ fn ifx_compares_primitives_active_characters_undefined_controls_and_character_to
         );
         assert_eq!(ifx_branch(universe, undefined_left, undefined_right), 'y');
 
+        let active_symbol = universe.intern_active_character('~');
         let active_symbol = universe
-            .intern_active_character('~')
+            .qualify_symbol(active_symbol)
             .expect("active character");
         let active_alias = universe.intern("ifx-active-alias").expect("active alias");
         for symbol in [active_symbol, active_alias] {
@@ -1071,10 +1073,10 @@ fn ifx_macro_equality_uses_flags_and_borrowed_token_content() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -1118,7 +1120,7 @@ fn push_unless_boolean_cases(
     );
 }
 
-fn assert_unless_boolean_cases(processor: &mut CommandProcessor<'_, '_>) {
+fn assert_unless_boolean_cases(processor: &mut CommandProcessor<'_>) {
     assert_eq!(next_character(processor), 'T');
     let frame = processor
         .command
@@ -1164,7 +1166,7 @@ fn unless_inverts_boolean_conditions_and_restores_the_scanner_after_fi() {
             let mut capabilities = CommandHostCapabilities::default();
             let mut fuel = crate::CommandFuelLedger::default();
             let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-            let mut context = universe.command_context().expect("command context");
+            let context = &mut *universe;
             context
                 .assign_int_param(
                     tex_state::env::banks::IntParam::ESCAPE_CHAR,
@@ -1176,7 +1178,7 @@ fn unless_inverts_boolean_conditions_and_restores_the_scanner_after_fi() {
                 let mut observer = InsertedRowBalanceObserver::default();
                 let mut processor = crate::test_harness::processor(
                     &mut command,
-                    &mut context,
+                    context,
                     &mut capabilities,
                     &mut fuel,
                     &mut diagnostic_effects,
@@ -1186,7 +1188,7 @@ fn unless_inverts_boolean_conditions_and_restores_the_scanner_after_fi() {
             } else {
                 let mut processor = crate::test_harness::processor(
                     &mut command,
-                    &mut context,
+                    context,
                     &mut capabilities,
                     &mut fuel,
                     &mut diagnostic_effects,
@@ -1198,7 +1200,7 @@ fn unless_inverts_boolean_conditions_and_restores_the_scanner_after_fi() {
 }
 
 fn assert_unless_illegal_operand_recovers_to_relax_and_continues(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     relax: Token,
 ) {
     let mut destination = None;
@@ -1261,7 +1263,7 @@ fn unless_illegal_operand_uses_canonical_help_and_preserves_following_condition(
             let mut capabilities = CommandHostCapabilities::default();
             let mut fuel = crate::CommandFuelLedger::default();
             let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-            let mut context = universe.command_context().expect("command context");
+            let context = &mut *universe;
             context
                 .assign_int_param(
                     tex_state::env::banks::IntParam::ESCAPE_CHAR,
@@ -1273,7 +1275,7 @@ fn unless_illegal_operand_uses_canonical_help_and_preserves_following_condition(
                 let mut observer = InsertedRowBalanceObserver::default();
                 let mut processor = crate::test_harness::processor(
                     &mut command,
-                    &mut context,
+                    context,
                     &mut capabilities,
                     &mut fuel,
                     &mut diagnostic_effects,
@@ -1286,7 +1288,7 @@ fn unless_illegal_operand_uses_canonical_help_and_preserves_following_condition(
             } else {
                 let mut processor = crate::test_harness::processor(
                     &mut command,
-                    &mut context,
+                    context,
                     &mut capabilities,
                     &mut fuel,
                     &mut diagnostic_effects,
@@ -1325,10 +1327,10 @@ fn extra_delimiter_recovery_keeps_following_input_and_owns_its_diagnostic() {
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         {
-            let mut context = universe.command_context().expect("command context");
+            let context = &mut *universe;
             let mut processor = crate::test_harness::processor(
                 &mut command,
-                &mut context,
+                context,
                 &mut capabilities,
                 &mut fuel,
                 &mut diagnostic_effects,

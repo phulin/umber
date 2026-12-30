@@ -73,10 +73,10 @@ fn collect_expanded_meanings(
     let mut capabilities = CommandHostCapabilities::default();
     let mut fuel = crate::CommandFuelLedger::default();
     let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-    let mut context = universe.command_context().expect("command context");
+    let context = &mut *universe;
     let mut processor = crate::test_harness::processor(
         command,
-        &mut context,
+        context,
         &mut capabilities,
         &mut fuel,
         &mut diagnostic_effects,

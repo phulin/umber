@@ -3,7 +3,7 @@
 pub(crate) mod display;
 mod lower;
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::math::MathFontSize;
 
 pub(crate) use lower::finish_math_lists_owned;
@@ -41,7 +41,7 @@ impl MathFontFailure {
     }
 }
 
-pub(super) fn math_font_failure(stores: &mut CommandContext<'_>) -> Option<MathFontFailure> {
+pub(super) fn math_font_failure(stores: &mut Universe) -> Option<MathFontFailure> {
     const SIZES: [MathFontSize; 3] = [
         MathFontSize::Text,
         MathFontSize::Script,
@@ -71,7 +71,7 @@ pub(super) fn math_font_failure(stores: &mut CommandContext<'_>) -> Option<MathF
 }
 
 pub(crate) fn reject_invalid_math_fonts(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     context: String,
 ) -> Result<bool, crate::ExecError> {
@@ -96,8 +96,8 @@ pub(crate) fn reject_invalid_math_fonts_at_outer_barrier(
     context: String,
 ) -> Result<bool, crate::ExecError> {
     let invalid = {
-        let mut admitted = stores.command_context().expect("math-font admission");
-        math_font_failure(&mut admitted).is_some()
+        let admitted = &mut *stores;
+        math_font_failure(admitted).is_some()
     };
     if !invalid {
         return Ok(false);
@@ -106,9 +106,7 @@ pub(crate) fn reject_invalid_math_fonts_at_outer_barrier(
         .world_mut()
         .publish_diagnostic_effects_preserving(diagnostic_effects);
     reject_invalid_math_fonts(
-        &mut stores
-            .command_context()
-            .expect("math-font report admission"),
+        stores,
         diagnostic_effects,
         context,
     )

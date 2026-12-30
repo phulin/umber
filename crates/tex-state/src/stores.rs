@@ -221,6 +221,267 @@ impl StateCore {
         })
     }
 
+    pub(crate) fn generation(&self) -> Ref<'_, Generation> {
+        self.generation.generation()
+    }
+
+    pub(crate) fn generation_mut(&mut self) -> RefMut<'_, Generation> {
+        self.generation.generation_mut()
+    }
+
+    #[inline(always)]
+    pub(crate) fn definition(&self, id: DefinitionRef) -> DefinitionView {
+        self.generation.generation().definitions().get(id)
+    }
+
+    pub(crate) fn definition_contents_equal(
+        &self,
+        left: DefinitionRef,
+        right: DefinitionRef,
+    ) -> bool {
+        self.generation
+            .generation()
+            .definitions()
+            .contents_equal(left, right)
+    }
+
+    pub(crate) fn admit_macro_body(
+        &self,
+        id: DefinitionRef,
+    ) -> Option<(
+        crate::macro_definition::MacroParameterPattern,
+        usize,
+        ResidentMacroBody,
+    )> {
+        self.generation
+            .generation()
+            .definitions()
+            .admit_macro_body(id)
+    }
+
+    pub(crate) fn admit_macro_definition(
+        &self,
+        id: DefinitionRef,
+    ) -> Option<crate::AdmittedMacroDefinition> {
+        self.generation
+            .generation()
+            .definitions()
+            .admit_macro_definition(id)
+    }
+
+    #[inline(always)]
+    pub(crate) fn token_list(&self, id: TokenListId) -> TokenListView {
+        self.generation.generation().token_lists().get(id)
+    }
+
+    #[inline(always)]
+    pub(crate) fn node_token_words(
+        &self,
+        key: crate::node::NodeTokenKey,
+    ) -> Option<crate::durable_arena::NodeTokenWords> {
+        self.generation
+            .generation()
+            .token_lists()
+            .node_words_owned(key)
+    }
+
+    #[inline(always)]
+    pub(crate) fn glue(&self, id: GlueId) -> GlueSpec {
+        self.generation.generation().glue().get(id)
+    }
+
+    #[inline(always)]
+    pub(crate) fn provenance(&self, id: ProvenanceId) -> OriginRecord {
+        self.generation.generation().provenance().get(id)
+    }
+
+    pub(crate) fn provenance_coordinate_at(&self, index: u32) -> Option<ProvenanceId> {
+        self.generation
+            .generation()
+            .provenance()
+            .coordinate_at(index)
+    }
+
+    pub(crate) fn begin_definition_build(
+        &mut self,
+        destination: crate::DefinitionDestination,
+        origin: crate::token::OriginId,
+    ) -> Result<crate::DefinitionBuildKey, DefinitionAllocationError> {
+        self.generation
+            .generation_mut()
+            .definitions_mut()
+            .begin_build(destination, origin)
+    }
+
+    pub(crate) fn admit_definition_build_writer(
+        &mut self,
+        build: crate::DefinitionBuildKey,
+        phase: crate::DefinitionBuildPhase,
+    ) -> Result<crate::DefinitionBuildWriter, crate::DefinitionBuildError> {
+        self.generation
+            .generation_mut()
+            .definitions_mut()
+            .admit_build_writer(build, phase)
+    }
+
+    pub(crate) fn release_definition_build_writer(
+        &mut self,
+        writer: crate::DefinitionBuildWriter,
+    ) -> Result<crate::DefinitionBuildKey, crate::DefinitionBuildError> {
+        self.generation
+            .generation_mut()
+            .definitions_mut()
+            .release_build_writer(writer)
+    }
+
+    pub(crate) fn push_definition_parameter(
+        &mut self,
+        build: crate::DefinitionBuildKey,
+        word: TokenWord,
+    ) -> Result<(), crate::DefinitionBuildError> {
+        self.generation
+            .generation_mut()
+            .definitions_mut()
+            .push_parameter(build, word)
+    }
+
+    pub(crate) fn finish_definition_parameters(
+        &mut self,
+        build: crate::DefinitionBuildKey,
+    ) -> Result<(), crate::DefinitionBuildError> {
+        self.generation
+            .generation_mut()
+            .definitions_mut()
+            .finish_parameters(build)
+    }
+
+    pub(crate) fn set_definition_build_origin(
+        &mut self,
+        build: crate::DefinitionBuildKey,
+        origin: crate::token::OriginId,
+    ) -> Result<(), crate::DefinitionBuildError> {
+        self.generation
+            .generation_mut()
+            .definitions_mut()
+            .set_build_origin(build, origin)
+    }
+
+    pub(crate) fn push_definition_replacement(
+        &mut self,
+        build: crate::DefinitionBuildKey,
+        word: TokenWord,
+    ) -> Result<(), crate::DefinitionBuildError> {
+        self.generation
+            .generation_mut()
+            .definitions_mut()
+            .push_replacement(build, word)
+    }
+
+    pub(crate) fn seal_definition_build(
+        &mut self,
+        build: crate::DefinitionBuildKey,
+    ) -> Result<DefinitionRef, crate::DefinitionBuildError> {
+        self.generation
+            .generation_mut()
+            .definitions_mut()
+            .seal_build(build)
+    }
+
+    pub(crate) fn abort_definition_build(&mut self, build: crate::DefinitionBuildKey) {
+        self.generation
+            .generation_mut()
+            .definitions_mut()
+            .abort_build(build);
+    }
+
+    pub(crate) fn promote_definition_global(
+        &mut self,
+        definition: DefinitionRef,
+    ) -> Result<DefinitionRef, DefinitionAllocationError> {
+        self.generation
+            .generation_mut()
+            .definitions_mut()
+            .promote_global(definition)
+    }
+
+    pub(crate) fn begin_definition_group(&mut self) -> Result<(), DefinitionAllocationError> {
+        self.generation
+            .generation_mut()
+            .definitions_mut()
+            .begin_group()
+    }
+
+    pub(crate) fn end_definition_group(&mut self) {
+        self.generation.generation_mut().definitions_mut().end_group();
+    }
+
+    pub(crate) fn allocate_token_list(
+        &mut self,
+        words: &[TokenWord],
+    ) -> Result<TokenListId, DurableAllocationError> {
+        self.generation
+            .generation_mut()
+            .token_lists_mut()
+            .allocate(words)
+    }
+
+    pub(crate) fn begin_token_list_builder(
+        &mut self,
+    ) -> Result<TokenListBuilder, DurableAllocationError> {
+        self.generation
+            .generation_mut()
+            .token_lists_mut()
+            .begin_builder()
+    }
+
+    pub(crate) fn append_token_list_word(
+        &mut self,
+        builder: &TokenListBuilder,
+        word: TokenWord,
+    ) -> Result<(), DurableAllocationError> {
+        self.generation
+            .generation_mut()
+            .token_lists_mut()
+            .push_builder_word(builder, word)
+    }
+
+    pub(crate) fn seal_token_list_builder(
+        &mut self,
+        builder: TokenListBuilder,
+    ) -> Result<TokenListId, DurableAllocationError> {
+        self.generation
+            .generation_mut()
+            .token_lists_mut()
+            .seal_builder(builder)
+    }
+
+    pub(crate) fn discard_token_list_builder(
+        &mut self,
+        builder: TokenListBuilder,
+    ) -> Result<(), DurableAllocationError> {
+        self.generation
+            .generation_mut()
+            .token_lists_mut()
+            .discard_builder(builder)
+    }
+
+    pub(crate) fn allocate_glue(
+        &mut self,
+        value: GlueSpec,
+    ) -> Result<GlueId, DurableAllocationError> {
+        self.generation.generation_mut().glue_mut().allocate(value)
+    }
+
+    pub(crate) fn allocate_provenance(
+        &mut self,
+        value: OriginRecord,
+    ) -> Result<ProvenanceId, DurableAllocationError> {
+        self.generation
+            .generation_mut()
+            .provenance_mut()
+            .allocate(value)
+    }
+
     pub(crate) const fn state_mut(&mut self) -> &mut DenseState {
         &mut self.state
     }
@@ -295,8 +556,9 @@ impl<'a> AdmittedState<'a> {
         self.state
     }
 
+    #[cfg(test)]
     #[inline(always)]
-    pub(crate) fn definition(&self, id: DefinitionRef) -> DefinitionView<'_> {
+    pub(crate) fn definition(&self, id: DefinitionRef) -> DefinitionView {
         self.generation.definitions().get(id)
     }
 
@@ -332,10 +594,6 @@ pub(crate) struct AdmittedStateMut<'a> {
 }
 
 impl<'a> AdmittedStateMut<'a> {
-    pub(crate) const fn state_ref(&self) -> &DenseState {
-        self.state
-    }
-
     pub(crate) fn state(&mut self) -> &mut DenseState {
         self.state
     }
@@ -347,65 +605,6 @@ impl<'a> AdmittedStateMut<'a> {
         scope: crate::AssignmentScope,
     ) -> Result<(), StateError> {
         self.state.assign_meaning(symbol, value, scope)
-    }
-
-    #[inline(always)]
-    pub(crate) fn definition(&self, id: DefinitionRef) -> DefinitionView<'_> {
-        self.generation.definitions().get(id)
-    }
-
-    pub(crate) fn definition_contents_equal(
-        &self,
-        left: DefinitionRef,
-        right: DefinitionRef,
-    ) -> bool {
-        self.generation.definitions().contents_equal(left, right)
-    }
-
-    pub(crate) fn admit_macro_body(
-        &self,
-        id: DefinitionRef,
-    ) -> Option<(
-        crate::macro_definition::MacroParameterPattern,
-        usize,
-        ResidentMacroBody,
-    )> {
-        self.generation.definitions().admit_macro_body(id)
-    }
-
-    pub(crate) fn admit_macro_definition(
-        &self,
-        id: DefinitionRef,
-    ) -> Option<crate::AdmittedMacroDefinition> {
-        self.generation.definitions().admit_macro_definition(id)
-    }
-
-    #[inline(always)]
-    pub(crate) fn token_list(&self, id: TokenListId) -> TokenListView {
-        self.generation.token_lists().get(id)
-    }
-
-    #[inline(always)]
-    pub(crate) fn node_token_words(&self, key: crate::node::NodeTokenKey) -> Option<&[TokenWord]> {
-        self.generation.token_lists().node_words(key)
-    }
-
-    pub(crate) fn node_token_key(&self, id: &TokenListId) -> Option<crate::node::NodeTokenKey> {
-        self.generation.token_lists().node_key(id)
-    }
-
-    #[inline(always)]
-    pub(crate) fn glue(&self, id: GlueId) -> GlueSpec {
-        self.generation.glue().get(id)
-    }
-
-    #[inline(always)]
-    pub(crate) fn provenance(&self, id: ProvenanceId) -> OriginRecord {
-        self.generation.provenance().get(id)
-    }
-
-    pub(crate) fn provenance_coordinate_at(&self, index: u32) -> Option<ProvenanceId> {
-        self.generation.provenance().coordinate_at(index)
     }
 
     pub(crate) fn allocate_definition(
@@ -439,98 +638,7 @@ impl<'a> AdmittedStateMut<'a> {
         self.generation.definitions_mut().publish(builder)
     }
 
-    pub(crate) fn begin_definition_build(
-        &mut self,
-        destination: crate::DefinitionDestination,
-        origin: crate::token::OriginId,
-    ) -> Result<crate::DefinitionBuildKey, DefinitionAllocationError> {
-        self.generation
-            .definitions_mut()
-            .begin_build(destination, origin)
-    }
-
-    pub(crate) fn admit_definition_build_writer(
-        &mut self,
-        build: crate::DefinitionBuildKey,
-        phase: crate::DefinitionBuildPhase,
-    ) -> Result<crate::DefinitionBuildWriter, crate::DefinitionBuildError> {
-        self.generation
-            .definitions_mut()
-            .admit_build_writer(build, phase)
-    }
-
-    pub(crate) fn release_definition_build_writer(
-        &mut self,
-        writer: crate::DefinitionBuildWriter,
-    ) -> Result<crate::DefinitionBuildKey, crate::DefinitionBuildError> {
-        self.generation
-            .definitions_mut()
-            .release_build_writer(writer)
-    }
-
-    pub(crate) fn push_definition_parameter(
-        &mut self,
-        build: crate::DefinitionBuildKey,
-        word: TokenWord,
-    ) -> Result<(), crate::DefinitionBuildError> {
-        self.generation
-            .definitions_mut()
-            .push_parameter(build, word)
-    }
-
-    pub(crate) fn finish_definition_parameters(
-        &mut self,
-        build: crate::DefinitionBuildKey,
-    ) -> Result<(), crate::DefinitionBuildError> {
-        self.generation.definitions_mut().finish_parameters(build)
-    }
-
-    pub(crate) fn set_definition_build_origin(
-        &mut self,
-        build: crate::DefinitionBuildKey,
-        origin: crate::token::OriginId,
-    ) -> Result<(), crate::DefinitionBuildError> {
-        self.generation
-            .definitions_mut()
-            .set_build_origin(build, origin)
-    }
-
-    pub(crate) fn push_definition_replacement(
-        &mut self,
-        build: crate::DefinitionBuildKey,
-        word: TokenWord,
-    ) -> Result<(), crate::DefinitionBuildError> {
-        self.generation
-            .definitions_mut()
-            .push_replacement(build, word)
-    }
-
-    pub(crate) fn seal_definition_build(
-        &mut self,
-        build: crate::DefinitionBuildKey,
-    ) -> Result<DefinitionRef, crate::DefinitionBuildError> {
-        self.generation.definitions_mut().seal_build(build)
-    }
-
-    pub(crate) fn abort_definition_build(&mut self, build: crate::DefinitionBuildKey) {
-        self.generation.definitions_mut().abort_build(build);
-    }
-
-    pub(crate) fn promote_definition_global(
-        &mut self,
-        definition: DefinitionRef,
-    ) -> Result<DefinitionRef, DefinitionAllocationError> {
-        self.generation.definitions_mut().promote_global(definition)
-    }
-
-    pub(crate) fn begin_definition_group(&mut self) -> Result<(), DefinitionAllocationError> {
-        self.generation.definitions_mut().begin_group()
-    }
-
-    pub(crate) fn end_definition_group(&mut self) {
-        self.generation.definitions_mut().end_group();
-    }
-
+    #[cfg(test)]
     pub(crate) fn allocate_token_list(
         &mut self,
         words: &[TokenWord],
@@ -538,46 +646,7 @@ impl<'a> AdmittedStateMut<'a> {
         self.generation.token_lists_mut().allocate(words)
     }
 
-    pub(crate) fn begin_token_list_builder(
-        &mut self,
-    ) -> Result<TokenListBuilder, DurableAllocationError> {
-        self.generation.token_lists_mut().begin_builder()
-    }
-
-    pub(crate) fn append_token_list_word(
-        &mut self,
-        builder: &TokenListBuilder,
-        word: TokenWord,
-    ) -> Result<(), DurableAllocationError> {
-        self.generation
-            .token_lists_mut()
-            .push_builder_word(builder, word)
-    }
-
-    pub(crate) fn seal_token_list_builder(
-        &mut self,
-        builder: TokenListBuilder,
-    ) -> Result<TokenListId, DurableAllocationError> {
-        self.generation.token_lists_mut().seal_builder(builder)
-    }
-
-    pub(crate) fn discard_token_list_builder(
-        &mut self,
-        builder: TokenListBuilder,
-    ) -> Result<(), DurableAllocationError> {
-        self.generation.token_lists_mut().discard_builder(builder)
-    }
-
-    pub(crate) fn append_node_tokens_to_builder(
-        &mut self,
-        builder: &TokenListBuilder,
-        key: crate::node::NodeTokenKey,
-    ) -> Result<(), DurableAllocationError> {
-        self.generation
-            .token_lists_mut()
-            .append_node_words_to_builder(builder, key)
-    }
-
+    #[cfg(test)]
     pub(crate) fn allocate_glue(
         &mut self,
         value: GlueSpec,

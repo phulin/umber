@@ -5,7 +5,7 @@ use tex_state::env::{AssignmentScope, CodeTableKind};
 use tex_state::interner::InternerBudget;
 use tex_state::token::Catcode;
 use tex_state::{
-    CommandContext, GroupFrame, GroupKind, InteractionMode, StateError, Universe, World,
+    GroupFrame, GroupKind, InteractionMode, StateError, Universe, World,
 };
 
 /// Generation-aware vocabulary shared by executor tests.
@@ -90,10 +90,10 @@ pub(crate) fn with_restored_format_universe<E, R>(
 /// Runs test setup through one admitted command-state episode.
 pub(crate) fn with_admitted<R>(
     universe: &mut Universe,
-    setup: impl FnOnce(&mut CommandContext<'_>) -> R,
+    setup: impl FnOnce(&mut Universe) -> R,
 ) -> R {
-    let mut context = universe.command_context().expect("command admission");
-    setup(&mut context)
+    let context = &mut *universe;
+    setup(context)
 }
 
 /// Publishes a complete immutable page list through the production command
@@ -122,7 +122,7 @@ pub(crate) fn assign_int_param(
 /// Runs related PDF fixture setup under one command admission.
 pub(crate) fn with_pdf_setup<R>(
     universe: &mut Universe,
-    setup: impl FnOnce(&mut CommandContext<'_>) -> R,
+    setup: impl FnOnce(&mut Universe) -> R,
 ) -> R {
     with_admitted(universe, setup)
 }

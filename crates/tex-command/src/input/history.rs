@@ -54,7 +54,7 @@ impl ResidentSourceTop<'_> {
         &mut self,
         profile: crate::CommandProfile,
         force_eof: bool,
-        state: &mut tex_state::CommandContext<'_>,
+        state: &mut tex_state::Universe,
         create_control_sequences: bool,
     ) -> Result<ResidentSourceAdvance, ()> {
         let identity = self.source.identity();
@@ -683,7 +683,7 @@ impl crate::CommandState {
         &mut self,
         writer: &mut impl crate::execution_scratch::PlainRunSink,
         fuel: &mut crate::fuel::CommandFuel,
-        mut admission: crate::execution_scratch::ArgumentRunAdmission<'_, '_>,
+        mut admission: crate::execution_scratch::ArgumentRunAdmission<'_>,
     ) -> Result<ResidentRun, crate::CommandError> {
         let Some(InputLevel::Resident(row)) = self.roots.input.levels.rows.last_mut() else {
             return Ok(ResidentRun::default());

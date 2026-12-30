@@ -27,10 +27,10 @@ fn protected_replay_delivery_writes_the_terminal_macro_into_its_caller_slot() {
             let mut capabilities = CommandHostCapabilities::default();
             let mut fuel = crate::CommandFuelLedger::default();
             let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-            let mut context = universe.command_context().expect("command context");
+            let context = &mut *universe;
             let mut processor = crate::test_harness::processor(
                 &mut command,
-                &mut context,
+                context,
                 &mut capabilities,
                 &mut fuel,
                 &mut diagnostic_effects,
@@ -100,10 +100,10 @@ fn protected_delivery_restarts_terminal_classification_after_macro_expansion() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -149,10 +149,10 @@ fn protected_delivery_does_not_observe_macro_expanded_relax_as_terminal() {
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         let mut observer = RecordingObserver::default();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -215,10 +215,10 @@ fn csname_relaxes_an_already_interned_undefined_name() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -262,8 +262,6 @@ fn pdf_insert_height_queries_live_state_and_distinguishes_missing_from_zero() {
         assert_eq!(collect_expanded_characters(universe, &mut missing), "0pt");
 
         universe
-            .command_context()
-            .expect("command context")
             .upsert_page_insertion(tex_state::page::PageInsertion::new(
                 7,
                 tex_state::scaled::Scaled::from_raw(0),

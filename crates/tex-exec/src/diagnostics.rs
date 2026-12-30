@@ -8,7 +8,7 @@ use tex_state::env::banks::IntParam;
 use tex_state::page::{PageContents, PageDimension, PageInsertion, PageInsertionStatus};
 use tex_state::print::Selector;
 use tex_state::token::{Catcode, Token};
-use tex_state::{CommandContext, PrintSink, Universe};
+use tex_state::{PrintSink, Universe};
 
 use crate::mode::ignored_depth;
 use crate::node_dump::{DumpConfig, dump_node_slice};
@@ -134,7 +134,7 @@ impl<'a> ExecutionDiagnosticContext<'a> {
     }
 
     /// Materializes §311's context text for one report.
-    pub(crate) fn output_text(&self, stores: &CommandContext<'_>) -> String {
+    pub(crate) fn output_text(&self, stores: &Universe) -> String {
         match &self.output_context {
             DiagnosticOutputContext::Rendered(text) => text.clone(),
             DiagnosticOutputContext::Live(command) => command.output_open_context(stores),
@@ -202,7 +202,7 @@ pub(crate) fn report_irrecoverable_error(
 /// Reports a bad interaction mode with the command processor's live input
 /// context carried across the scan/apply boundary.
 pub(crate) fn report_bad_interaction_mode_with_context(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     value: i32,
     context: String,
@@ -223,7 +223,7 @@ pub(crate) fn report_bad_interaction_mode_with_context(
 /// TeX82 §581's missing-character warning, including e-TeX 2.6 change
 /// section 17.516's level-two terminal routing.
 pub(crate) fn report_missing_character_warning(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     font: tex_state::ids::FontId,
     ch: char,
@@ -254,7 +254,7 @@ pub(crate) fn report_missing_character_warning(
 
 /// TeX82 §1049's `you_cant` message followed by §1050's `report_illegal_case`.
 pub(crate) fn report_illegal_case_with_context(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     token: Token,
     mode: Mode,
@@ -268,7 +268,7 @@ pub(crate) fn report_illegal_case_with_context(
 /// standalone `\badness` retain this site because their typed operation no
 /// longer owns the original `CurrentCommand` at application time.
 pub(crate) fn report_illegal_case_with_site(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     token: Token,
     mode: Mode,
@@ -279,7 +279,7 @@ pub(crate) fn report_illegal_case_with_site(
 }
 
 fn report_illegal_case(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     token: Token,
     mode: Mode,
@@ -327,7 +327,7 @@ use crate::{Mode, ModeNest};
 /// empty string, so the report omits the context instead of printing a blank
 /// one.
 pub(crate) fn report_undefined_control_sequence(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     context: Option<String>,
     site: Option<tex_state::diagnostic::DiagnosticSite>,
@@ -349,7 +349,7 @@ pub(crate) fn report_undefined_control_sequence(
 
 /// TeX82 §1128's no-alignment-in-progress branch of `align_error`.
 pub(crate) fn report_misplaced_alignment_delimiter(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     token: Token,
     context: Option<String>,
@@ -400,7 +400,7 @@ pub(crate) fn report_misplaced_alignment_delimiter(
 
 /// TeX82 §1129's misplaced `\noalign` and `\omit` diagnostics.
 pub(crate) fn report_misplaced_alignment_command(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     name: &str,
     help: &[&str],
@@ -457,7 +457,7 @@ pub(crate) fn render_showgroups(diagnostic: &ShowGroupsDiagnostic) -> String {
 /// Emits e-TeX 2.6 [49.1292]'s `show_save_groups` display through the shared
 /// §245 diagnostic selector, followed by §1293's ordinary show completion.
 pub(crate) fn execute_showgroups(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     diagnostic: &ShowGroupsDiagnostic,
 ) {
@@ -488,7 +488,7 @@ pub(crate) fn group_kind_text(kind: tex_state::GroupKind) -> &'static str {
 }
 
 pub(crate) fn execute_showbox(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
     profile: tex_command::CommandProfile,
@@ -526,7 +526,7 @@ pub(crate) fn execute_showbox(
 /// the two `begin_diagnostic` forms (`\showbox`, `\showlists`) fall through
 /// to; `\show` and `\showthe` `goto common_ending` and skip it.
 pub(crate) fn complete_show(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     long: bool,
     context: Option<String>,
@@ -583,7 +583,7 @@ pub(crate) fn complete_show(
 }
 
 pub(crate) fn execute_showlists(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     nest: &ModeNest,
     profile: tex_command::CommandProfile,
@@ -728,7 +728,7 @@ struct PageActivitySnapshot {
 /// Detaches the page-builder evidence before diagnostic formatting can call
 /// back into the live engine. No page-arena borrow crosses the observer seam.
 fn page_activity_snapshot(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     output_routine_active: bool,
 ) -> Result<PageActivitySnapshot, ExecError> {
     let dimension =
@@ -780,7 +780,7 @@ enum ShowlistsNodes<'a> {
 }
 
 fn showlists_level_nodes<'a>(
-    stores: &'a CommandContext<'_>,
+    stores: &'a Universe,
     levels: &'a [crate::mode::ModeLevelSummary],
     index: usize,
 ) -> Option<ShowlistsNodes<'a>> {
@@ -872,7 +872,7 @@ pub(crate) fn report_dimension_diagnostic(stores: &mut Universe, diagnostic: Dim
 /// TeX82 §1004's `<Update the current page measurements with respect to the
 /// glue or kern specified by node p>`.
 pub(crate) fn report_page_infinite_shrinkage(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     context: &ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
@@ -898,7 +898,7 @@ pub(crate) fn report_page_infinite_shrinkage(
 
 /// TeX82 §825's once-per-paragraph infinite-shrink recovery.
 pub(crate) fn report_paragraph_infinite_shrinkage(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     context: &ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
@@ -922,7 +922,7 @@ pub(crate) fn report_paragraph_infinite_shrinkage(
 /// TeX82 §976's `<Update the current height and depth measurements with
 /// respect to a glue or kern node p>`.
 pub(crate) fn report_split_infinite_shrinkage(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     context: &ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
@@ -954,7 +954,7 @@ pub(crate) fn report_split_infinite_shrinkage(
 
 /// TeX82 §1009's `<Subtract the natural width of the insertion ...>`.
 pub(crate) fn report_insertion_skip_infinite_shrinkage(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     class: u16,
     context: &ExecutionDiagnosticContext<'_>,
@@ -976,11 +976,11 @@ pub(crate) fn report_insertion_skip_infinite_shrinkage(
 
 /// Appends TeX82's printable token form, including the separator that
 /// `print_cs` emits after a control word.
-pub(crate) fn append_token_show_text(stores: &CommandContext<'_>, token: Token, text: &mut String) {
+pub(crate) fn append_token_show_text(stores: &Universe, token: Token, text: &mut String) {
     stores.append_token_show_text(token, text);
 }
 
-pub(crate) fn print_text_with_newlinechar(stores: &CommandContext<'_>, text: &str) -> String {
+pub(crate) fn print_text_with_newlinechar(stores: &Universe, text: &str) -> String {
     let newlinechar = stores.int_param(IntParam::NEWLINE_CHAR);
     let Some(newline) = u32::try_from(newlinechar)
         .ok()

@@ -26,10 +26,10 @@ fn external_command_boundary_delivers_registered_source_characters() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = CommandProcessor::new(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             fuel.fuel_mut(),
             None,

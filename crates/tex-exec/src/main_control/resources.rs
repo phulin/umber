@@ -14,10 +14,8 @@ impl MainControl {
             return Ok(None);
         };
         let resolution = {
-            let mut context = stores
-                .command_context()
-                .expect("resource provider admission");
-            resource_provider.resolve(&mut context, need)
+            let context = &mut *stores;
+            resource_provider.resolve(context, need)
         };
         self.capabilities
             .install_resource_resolution(need, resolution, register_texinputs_alias)
@@ -58,8 +56,6 @@ impl MainControl {
                     .font_dependencies(&path)
                     .unwrap_or_default();
                 let actual = stores
-                    .command_context()
-                    .expect("font resource admission")
                     .with_input_read_state(|input| retained.actual_use(input, &dependencies))
                     .map_err(ExecError::World)?;
                 let Some(actual) = actual else {
@@ -133,8 +129,6 @@ impl MainControl {
                 loop {
                     if let Some(retained) = self.capabilities.input_probe_resource(&packed_name) {
                         let actual = stores
-                            .command_context()
-                            .expect("openin probe admission")
                             .with_input_read_state(|input| retained.actual_use(input))
                             .map_err(ExecError::World)?;
                         let Some(actual) = actual else {
@@ -195,12 +189,12 @@ impl MainControl {
         };
         // pdfTeX checks \pdfoutput before it enters `scan_image`; in DVI
         // mode this must be the diagnostic, not a host-resource suspension.
-        let mut context = stores.command_context().expect("live generation");
+        let context = &mut *stores;
         if context.int_param(IntParam::PDF_OUTPUT) <= 0 {
             *resource = PdfImageResource::Unavailable;
             return Ok(());
         }
-        apply_pdf_image_compatibility_policy(&mut context);
+        apply_pdf_image_compatibility_policy(context);
         request.page_box = pdf_image_page_box(&context, request);
         request.resolution = u32::try_from(
             context
@@ -208,7 +202,6 @@ impl MainControl {
                 .clamp(0, 65_535),
         )
         .expect("clamped image resolution is nonnegative");
-        drop(context);
         let host_request = request.clone();
         loop {
             let Some((resolved_resource, dependencies)) =
@@ -349,8 +342,6 @@ impl MainControl {
             return Ok(());
         }
         stores
-            .command_context()
-            .expect("live generation")
             .record_input_dependencies(dependencies)
             .map_err(ExecError::World)
     }

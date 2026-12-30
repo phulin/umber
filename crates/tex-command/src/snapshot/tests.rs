@@ -277,10 +277,10 @@ fn rollback_restores_replay_lane_coordinates_after_candidate_admission() {
         let mut capabilities = crate::CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut effects,
@@ -315,10 +315,10 @@ fn rollback_restores_a_mutated_input_frame_cursor() {
         let mut fuel = crate::CommandFuelLedger::default();
         let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
         {
-            let mut context = universe.command_context().expect("command context");
+            let context = &mut *universe;
             let mut processor = crate::test_harness::processor(
                 &mut command,
-                &mut context,
+                context,
                 &mut capabilities,
                 &mut fuel,
                 &mut effects,
@@ -332,10 +332,10 @@ fn rollback_restores_a_mutated_input_frame_cursor() {
         command
             .rollback(&snapshot, universe)
             .expect("input frame rolls back");
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut effects,
@@ -352,7 +352,7 @@ fn popping_a_checkpoint_descendant_restores_both_levels_on_rollback() {
     crate::test_harness::with_universe(|universe| {
         let mut command = crate::CommandState::default();
         let (parent, child) = {
-            let mut stores = universe.command_context().expect("command context");
+            let stores = &mut *universe;
             let parent = stores
                 .allocate_token_list(&[
                     TokenWord::pack(Token::Char {
@@ -374,7 +374,7 @@ fn popping_a_checkpoint_descendant_restores_both_levels_on_rollback() {
             (parent, child)
         };
         {
-            let stores = universe.command_context().expect("command context");
+            let stores = &*universe;
             command.push_token_level(
                 crate::input::PackedTokenSpanHandle::durable(stores.token_list(parent)),
                 crate::input::TokenBehavior::Ordinary,
@@ -386,10 +386,10 @@ fn popping_a_checkpoint_descendant_restores_both_levels_on_rollback() {
         let mut fuel = crate::CommandFuelLedger::default();
         let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
         {
-            let mut context = universe.command_context().expect("command context");
+            let context = &mut *universe;
             let mut processor = crate::test_harness::processor(
                 &mut command,
-                &mut context,
+                context,
                 &mut capabilities,
                 &mut fuel,
                 &mut effects,
@@ -400,7 +400,7 @@ fn popping_a_checkpoint_descendant_restores_both_levels_on_rollback() {
             );
         }
         {
-            let stores = universe.command_context().expect("command context");
+            let stores = &*universe;
             command.push_token_level(
                 crate::input::PackedTokenSpanHandle::durable(stores.token_list(child)),
                 crate::input::TokenBehavior::Ordinary,
@@ -411,10 +411,10 @@ fn popping_a_checkpoint_descendant_restores_both_levels_on_rollback() {
         let snapshot = command.snapshot(universe).expect("nested input snapshots");
 
         {
-            let mut context = universe.command_context().expect("command context");
+            let context = &mut *universe;
             let mut processor = crate::test_harness::processor(
                 &mut command,
-                &mut context,
+                context,
                 &mut capabilities,
                 &mut fuel,
                 &mut effects,
@@ -432,10 +432,10 @@ fn popping_a_checkpoint_descendant_restores_both_levels_on_rollback() {
         command
             .rollback(&snapshot, universe)
             .expect("nested input rolls back");
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut effects,
@@ -523,10 +523,10 @@ fn nested_source_pop_and_snapshot_restore_keep_authoritative_line_exact() {
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         {
-            let mut context = universe.command_context().expect("command context");
+            let context = &mut *universe;
             let mut processor = crate::test_harness::processor(
                 &mut command,
-                &mut context,
+                context,
                 &mut capabilities,
                 &mut fuel,
                 &mut diagnostic_effects,
@@ -554,10 +554,10 @@ fn nested_source_pop_and_snapshot_restore_keep_authoritative_line_exact() {
             .expect("nested opening");
         assert_eq!(command.current_file_line_number(), 0);
         {
-            let mut context = universe.command_context().expect("command context");
+            let context = &mut *universe;
             let mut processor = crate::test_harness::processor(
                 &mut command,
-                &mut context,
+                context,
                 &mut capabilities,
                 &mut fuel,
                 &mut diagnostic_effects,
@@ -577,10 +577,10 @@ fn nested_source_pop_and_snapshot_restore_keep_authoritative_line_exact() {
             .rollback(&snapshot, universe)
             .expect("line and cursor restore together");
         assert_eq!(command.current_file_line_number(), 1);
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -616,10 +616,10 @@ fn source_owner_candidate_reject_restores_prior_and_accept_promotes_current() {
 
         macro_rules! deliver {
             ($command:expr) => {{
-                let mut context = universe.command_context().expect("command context");
+                let context = &mut *universe;
                 let mut processor = crate::test_harness::processor(
                     $command,
-                    &mut context,
+                    context,
                     &mut capabilities,
                     &mut fuel,
                     &mut diagnostic_effects,
@@ -738,7 +738,7 @@ fn command_fork_reject_and_accept_preserve_prefix_marks() {
             .publish_summary(universe)
             .expect("early summary publishes");
         {
-            let state = universe.command_context().expect("command context");
+            let state = &*universe;
             command
                 .set_afterassignment(&state, word('x'))
                 .expect("accepted suffix mutates");
@@ -751,7 +751,7 @@ fn command_fork_reject_and_accept_preserve_prefix_marks() {
             .fork_summary(&early, universe, universe)
             .expect("early command prefix forks");
         {
-            let state = universe.command_context().expect("command context");
+            let state = &*universe;
             rejected
                 .set_afterassignment(&state, word('y'))
                 .expect("candidate suffix mutates");
@@ -767,7 +767,7 @@ fn command_fork_reject_and_accept_preserve_prefix_marks() {
             .fork_summary(&early, universe, universe)
             .expect("same prefix forks again");
         {
-            let state = universe.command_context().expect("command context");
+            let state = &*universe;
             accepted
                 .set_afterassignment(&state, word('z'))
                 .expect("replacement suffix mutates");
@@ -867,9 +867,9 @@ fn snapshot_restores_group_and_assignment_payload_roots() {
     crate::test_harness::with_universe(|universe| {
         let mut command = crate::CommandState::default();
         {
-            let mut state = universe.command_context().expect("admitted state");
+            let state = &mut *universe;
             command
-                .begin_group(&mut state, tex_state::GroupKind::Simple, 7)
+                .begin_group(state, tex_state::GroupKind::Simple, 7)
                 .expect("group opens");
             command
                 .save_aftergroup(&state, word('a'))
@@ -882,7 +882,7 @@ fn snapshot_restores_group_and_assignment_payload_roots() {
             .snapshot(universe)
             .expect("snapshot captures payloads");
         {
-            let state = universe.command_context().expect("admitted state");
+            let state = &*universe;
             command
                 .save_aftergroup(&state, word('b'))
                 .expect("candidate aftergroup");
@@ -894,14 +894,14 @@ fn snapshot_restores_group_and_assignment_payload_roots() {
             .rollback(&snapshot, universe)
             .expect("snapshot restores payload roots");
         {
-            let mut state = universe.command_context().expect("admitted state");
+            let state = &mut *universe;
             assert_eq!(
                 command.take_afterassignment(&state).expect("take restored"),
                 Some(word('x'))
             );
             assert_eq!(
                 command
-                    .end_group(&mut state, tex_state::GroupKind::Simple)
+                    .end_group(state, tex_state::GroupKind::Simple)
                     .expect("restored group closes")
                     .into_aftergroup(),
                 vec![word('a')]
@@ -915,9 +915,9 @@ fn summary_restores_group_and_assignment_payload_roots() {
     crate::test_harness::with_universe(|universe| {
         let mut command = crate::CommandState::default();
         {
-            let mut state = universe.command_context().expect("admitted state");
+            let state = &mut *universe;
             command
-                .begin_group(&mut state, tex_state::GroupKind::Simple, 7)
+                .begin_group(state, tex_state::GroupKind::Simple, 7)
                 .expect("group opens");
             command
                 .save_aftergroup(&state, word('a'))
@@ -930,7 +930,7 @@ fn summary_restores_group_and_assignment_payload_roots() {
             .publish_summary(universe)
             .expect("summary captures payloads");
         {
-            let state = universe.command_context().expect("admitted state");
+            let state = &*universe;
             command
                 .save_aftergroup(&state, word('b'))
                 .expect("candidate aftergroup");
@@ -942,14 +942,14 @@ fn summary_restores_group_and_assignment_payload_roots() {
         command
             .restore_summary(&summary, universe)
             .expect("summary restores payload roots");
-        let mut state = universe.command_context().expect("admitted state");
+        let state = &mut *universe;
         assert_eq!(
             command.take_afterassignment(&state).expect("take summary"),
             Some(word('x'))
         );
         assert_eq!(
             command
-                .end_group(&mut state, tex_state::GroupKind::Simple)
+                .end_group(state, tex_state::GroupKind::Simple)
                 .expect("summary group closes")
                 .into_aftergroup(),
             vec![word('a')]
@@ -967,7 +967,7 @@ fn mismatched_payload_snapshot_identity_leaves_live_payloads_unchanged() {
         let captured = summary.cursor;
         summary.cursor = CommandSnapshotCursor::new(captured.command_journal() + 1);
         {
-            let state = universe.command_context().expect("admitted state");
+            let state = &*universe;
             command
                 .set_afterassignment(&state, word('z'))
                 .expect("live payload");

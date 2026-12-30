@@ -21,35 +21,23 @@ All production mutation of live TeX state should pass through `Universe` or simi
 - `src/checkpoint.rs` and `src/checkpoint/tests.rs`: Move-only coarse-owner
   checkpoints, bounded cursor tuples, mutation-free restore planning, and the
   owner/state/root/truncation/release ordering barrier.
-- `src/command_context.rs` and `src/command_context/tests.rs`: Already-admitted session/generation borrow and focused terminal prompt printing tests for
-  direct command and execution work. Its small, safe-reference-only run
-  view borrows the session epoch, retained-generation stores, durable box/form
-  owners, operation scratch, admitted dense core, and checked page-region
-  parts directly from `Universe`; no monolithic command-state owner, copied
-  store, heap indirection, or raw alias is involved. This includes name-free compact
-  control-sequence dense-row access and the destination-directed packed-token
-  command write implemented beside the token encoding, typed register mutation,
-  page-list/page-builder access, font metrics and detached artifact recipes,
-  generated-font lookup, grouped box transfer, page marks, hyphenation,
-  detached paragraph-shape and e-TeX penalty-array projections with journaled
-  assignment, and bounded assignment-diagnostic rendering,
-  including e-TeX's assignment-free forced-online diagnostic scope,
-  PDF traversal/form/color operations, output-stream normalization,
-  definitions, token/glue allocation, and dependency-aware mutations without
-  per-read owner admission. It opens, commits, and restores ordinary state and
-  page suffixes directly so adjacent commands retain the same admitted owners.
-  Copy-small host artifact/effect boundaries can be
-  captured from the same episode before semantic application without
-  reconstructing the context. Page-material allocation/copy counters remain
-  observable through this boundary so retained-range zero-copy gates are not
-  inferred from a separate arena owner.
+- `src/command_context.rs` and `src/command_context/tests.rs`: Inherent
+  `Universe` methods for direct command and execution work plus focused
+  terminal prompt printing tests. Includes compact control-sequence dense-row
+  access, destination-directed packed-token command write, typed register
+  mutation, page-list/page-builder access, font metrics and detached artifact
+  recipes, generated-font lookup, grouped box transfer, page marks,
+  hyphenation, detached paragraph-shape and e-TeX penalty-array projections
+  with journaled assignment, bounded assignment-diagnostic rendering, PDF
+  traversal/form/color operations, output-stream normalization, definitions,
+  token/glue allocation, and dependency-aware mutations directly on `Universe`.
 - `src/command_context/pdf_commands.rs`: PDF ledger, form, font-resource,
-  color-stack, and navigation projections of the same admitted command borrow.
-- `src/command_context/page_material.rs`: Borrowed page-material construction,
+  color-stack, and navigation methods on `Universe`.
+- `src/command_context/page_material.rs`: Page-material construction,
   range, traversal, shipout-scratch, and generated mode-source removal
-  projections of that command borrow.
+  methods on `Universe`.
 - `src/command_context/page_builder.rs`: Page-builder dimensions, contributions,
-  discard lists, insertions, and marks of that same borrow.
+  discard lists, insertions, and marks methods on `Universe`.
 - `src/diagnostic.rs`: tex.web §245's shared `begin_diagnostic`/`end_diagnostic` print channel, which every `\tracing*` parameter's text is routed through.
 - `src/diagnostic/tests.rs`: Destination-selection, admitted forced-online
   routing without eqtb assignment, `print_nl` line-break, and scalar-formatting
@@ -219,7 +207,7 @@ All production mutation of live TeX state should pass through `Universe` or simi
   invocation, insertion, synthesis, related-location, and origin-record values;
   live storage and ownership are deliberately absent pending the final arenas.
   It also defines the demand-only physical source-range projection resolved
-  from a compact token origin by `CommandContext`.
+  from a compact token origin by `Universe`.
 - `src/resource.rs`: Narrow input-world admission used by current resource
   hosts to read or register state-owned immutable content.
 - `src/scaled.rs`: Compatibility re-export for shared TeX scaled-point arithmetic.
@@ -291,7 +279,6 @@ All production mutation of live TeX state should pass through `Universe` or simi
 - `tests/it/handle_serialization.rs`: Downstream compile-fail probe proving serde and private constructors cannot mint live handles or handle-bearing nodes.
 - `tests/it/live_boundary.rs`: Downstream compile-fail assertion ensuring private stores and raw environment mutation stay inaccessible.
 - `tests/ui/input_open_context_forbidden.rs`: Compile-fail fixture that attempts forbidden reads, world access, and mutations from `InputOpenContext`.
-- `tests/ui/arena_transaction_exclusive.rs`: Compile-fail fixture proving suffix-owning transactions exclusively borrow the aggregate timeline.
 - `tests/ui/*-boundary-forbidden.rs`: Independent compile-fail fixtures
   attempting to bypass private live-state stores or the `Universe` facade.
 - `tests/ui/handle_serialization_forbidden.rs`: Compile-fail fixture attempting to serialize, deserialize, or construct live handles downstream.

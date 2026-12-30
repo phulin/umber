@@ -1,6 +1,6 @@
 use super::*;
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Scans TeX82's `\\openin`, `\\closein`, `\\read`, and e-TeX's
     /// `\\readline` operands without exposing a raw delivery to replay.
     pub fn scan_input_stream_request(

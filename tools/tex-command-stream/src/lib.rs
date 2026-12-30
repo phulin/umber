@@ -1527,9 +1527,7 @@ mod tests {
             fuel: &mut tex_command::CommandFuelLedger,
             diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
         ) -> Vec<(char, u64)> {
-            let mut context = universe
-                .command_context()
-                .expect("admitted command context");
+            let mut context = universe;
             let mut processor = CommandProcessor::new(
                 command,
                 &mut context,
@@ -1579,12 +1577,9 @@ mod tests {
             );
 
             {
-                let mut context = universe
-                    .command_context()
-                    .expect("admitted command context");
                 let mut processor = CommandProcessor::new(
                     &mut command,
-                    &mut context,
+                    universe,
                     &mut capabilities,
                     fuel.fuel_mut(),
                     None,

@@ -542,8 +542,6 @@ fn recipe_hyphenation_capacity_reaches_the_loaded_usage_report() {
         |universe| {
             assert_eq!(
                 universe
-                    .command_context()
-                    .expect("loaded context")
                     .detach_engine_usage_statistics()
                     .hyphenation_exception_capacity,
                 659

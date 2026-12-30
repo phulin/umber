@@ -9,7 +9,7 @@ fn sp(raw: i32) -> Scaled {
     Scaled::from_raw(raw * Scaled::UNITY)
 }
 
-fn glue(_stores: &mut CommandContext<'_>, width: i32) -> GlueSpec {
+fn glue(_stores: &mut Universe, width: i32) -> GlueSpec {
     GlueSpec {
         width: sp(width),
         stretch: Scaled::from_raw(0),
@@ -34,7 +34,7 @@ fn cell(empty: PageListId, width: i32, span_count: u16) -> Node {
     }))
 }
 
-fn row(stores: &mut CommandContext<'_>, cells: &[Node]) -> Node {
+fn row(stores: &mut Universe, cells: &[Node]) -> Node {
     let children = stores.publish_page_nodes(cells.to_vec());
     Node::Unset(UnsetNode::new(UnsetNodeFields {
         kind: UnsetKind::HBox,
@@ -74,8 +74,8 @@ fn state(columns: usize, tabskips: Vec<GlueSpec>) -> AlignState {
 #[test]
 fn span_width_list_orders_counts_and_keeps_maximum() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        let middle = glue(&mut stores, 1);
+        let stores = &mut *universe;
+        let middle = glue(stores, 1);
         let alignment = state(
             3,
             vec![
@@ -88,16 +88,16 @@ fn span_width_list_orders_counts_and_keeps_maximum() {
         let empty = PageListId::empty();
         let rows = [
             row(
-                &mut stores,
+                stores,
                 &[
                     cell(empty.clone(), 2, 1),
                     cell(empty.clone(), 3, 1),
                     cell(empty.clone(), 4, 1),
                 ],
             ),
-            row(&mut stores, &[cell(empty.clone(), 10, 2)]),
-            row(&mut stores, &[cell(empty.clone(), 8, 2)]),
-            row(&mut stores, &[cell(empty, 20, 3)]),
+            row(stores, &[cell(empty.clone(), 10, 2)]),
+            row(stores, &[cell(empty.clone(), 8, 2)]),
+            row(stores, &[cell(empty, 20, 3)]),
         ];
 
         let rows = tex_state::node_view::NodeCursor::owned(&rows);
@@ -121,8 +121,8 @@ fn span_width_list_orders_counts_and_keeps_maximum() {
 #[test]
 fn resolve_alignment_widths_applies_tex82_recurrence() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        let middle = glue(&mut stores, 1);
+        let stores = &mut *universe;
+        let middle = glue(stores, 1);
         let state = state(
             2,
             vec![
@@ -134,10 +134,10 @@ fn resolve_alignment_widths_applies_tex82_recurrence() {
         let empty = PageListId::empty();
         let rows = [
             row(
-                &mut stores,
+                stores,
                 &[cell(empty.clone(), 4, 1), cell(empty.clone(), 3, 1)],
             ),
-            row(&mut stores, &[cell(empty, 10, 2)]),
+            row(stores, &[cell(empty, 10, 2)]),
         ];
 
         let resolved = resolve_widths(
@@ -166,12 +166,12 @@ fn resolve_alignment_widths_applies_tex82_recurrence() {
 #[test]
 fn resolve_alignment_widths_zeroes_null_column_tabskip() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        let middle = glue(&mut stores, 1);
-        let trailing = glue(&mut stores, 2);
+        let stores = &mut *universe;
+        let middle = glue(stores, 1);
+        let trailing = glue(stores, 2);
         let state = state(2, vec![tex_state::glue::GlueSpec::ZERO, middle, trailing]);
         let empty = PageListId::empty();
-        let rows = [row(&mut stores, &[cell(empty, 4, 1)])];
+        let rows = [row(stores, &[cell(empty, 4, 1)])];
 
         let resolved = resolve_widths(
             &state,
@@ -191,8 +191,8 @@ fn alignment_width_resolution_negative_zero_and_competing_span_matrix() {
     // TeX82 §§800--802 merge equal span counts by maximum width, process
     // shorter counts first, and retain negative residual requirements.
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        let middle = glue(&mut stores, 2);
+        let stores = &mut *universe;
+        let middle = glue(stores, 2);
         let alignment = state(
             3,
             vec![
@@ -204,10 +204,10 @@ fn alignment_width_resolution_negative_zero_and_competing_span_matrix() {
         );
         let empty = PageListId::empty();
         let rows = [
-            row(&mut stores, &[cell(empty.clone(), 10, 1)]),
-            row(&mut stores, &[cell(empty.clone(), 5, 2)]),
-            row(&mut stores, &[cell(empty.clone(), 18, 2)]),
-            row(&mut stores, &[cell(empty.clone(), 25, 3)]),
+            row(stores, &[cell(empty.clone(), 10, 1)]),
+            row(stores, &[cell(empty.clone(), 5, 2)]),
+            row(stores, &[cell(empty.clone(), 18, 2)]),
+            row(stores, &[cell(empty.clone(), 25, 3)]),
         ];
 
         let resolved = resolve_widths(
@@ -226,7 +226,7 @@ fn alignment_width_resolution_negative_zero_and_competing_span_matrix() {
                 tex_state::glue::GlueSpec::ZERO,
             ],
         );
-        let empty_rows = [row(&mut stores, &[cell(empty, -3, 2)])];
+        let empty_rows = [row(stores, &[cell(empty, -3, 2)])];
         let resolved = resolve_widths(
             &empty_state,
             tex_state::node_view::NodeCursor::owned(&empty_rows),

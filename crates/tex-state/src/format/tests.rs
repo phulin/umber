@@ -105,8 +105,6 @@ fn materialized_candidate_can_admit_epoch_only_active_character() {
             .expect("accepted format materialization");
     let epoch_symbol = accepted.with_session_epoch(&epoch, |universe| {
         universe
-            .command_context()
-            .expect("command context")
             .intern_active_character('~')
     });
     let mut candidate =
@@ -114,7 +112,7 @@ fn materialized_candidate_can_admit_epoch_only_active_character() {
             .expect("candidate format materialization");
 
     let (admitted, undefined) = candidate.with_session_epoch(&epoch, |universe| {
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let admitted = context.intern_active_character('~');
         let undefined = matches!(
             context.meaning(admitted),
@@ -137,14 +135,11 @@ fn materialized_empty_format_can_rearm_fresh_initex_patterns() {
         World::memory(),
         validated_copy(&image),
         |universe| {
-            let context = universe.command_context().expect("command context");
+            let context = &*universe;
             assert!(!context.hyphenation_patterns_open());
-            drop(context);
             assert!(universe.reopen_empty_hyphenation_patterns_for_initex_job_start());
             assert!(
                 universe
-                    .command_context()
-                    .expect("rearmed command context")
                     .hyphenation_patterns_open()
             );
         },
@@ -155,7 +150,7 @@ fn materialized_empty_format_can_rearm_fresh_initex_patterns() {
 #[test]
 fn string_pool_format_baseline_preserves_make_and_recycling_semantics() {
     let (image, before_capacity) = with_universe(budget(), |universe| {
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let initial = context.detach_engine_usage_statistics();
         assert_eq!((initial.strings, initial.string_characters), (0, 0));
 
@@ -171,7 +166,6 @@ fn string_pool_format_baseline_preserves_make_and_recycling_semantics() {
         let used = context.detach_engine_usage_statistics();
         assert_eq!((used.strings, used.string_characters), (4, 18));
         assert_eq!(used.control_sequences, 1);
-        drop(context);
         (
             universe.capture_format_image().expect("capture format"),
             (
@@ -187,7 +181,7 @@ fn string_pool_format_baseline_preserves_make_and_recycling_semantics() {
         World::memory(),
         validated_copy(&image),
         |universe| {
-            let mut context = universe.command_context().expect("loaded context");
+            let context = &mut *universe;
             let loaded = context.detach_engine_usage_statistics();
             assert_eq!((loaded.strings, loaded.string_characters), (0, 0));
             assert_eq!(loaded.control_sequences, 1);
@@ -220,23 +214,15 @@ fn string_pool_format_baseline_preserves_make_and_recycling_semantics() {
 fn pdftex_string_pool_capacity_captures_roundtrips_and_becomes_the_loaded_baseline() {
     let (image, expected_loaded_capacity, retained) = with_universe(budget(), |universe| {
         let trip_capacity = universe
-            .command_context()
-            .expect("initial capacity")
             .detach_engine_usage_statistics()
             .string_character_capacity;
         universe.set_engine_capacity_profile(crate::EngineCapacityProfile::Texlive2026);
         let pdftex_capacity = universe
-            .command_context()
-            .expect("pdfTeX capacity")
             .detach_engine_usage_statistics();
         let retained = "x".repeat(trip_capacity + 1);
         universe
-            .command_context()
-            .expect("pool allocation")
             .make_string_pool_string(&retained);
         let used = universe
-            .command_context()
-            .expect("used coordinates")
             .detach_engine_usage_statistics();
         assert_eq!((used.strings, used.string_characters), (1, retained.len()));
         (
@@ -264,7 +250,7 @@ fn pdftex_string_pool_capacity_captures_roundtrips_and_becomes_the_loaded_baseli
         World::memory(),
         validated_copy(&image),
         |universe| {
-            let mut context = universe.command_context().expect("loaded context");
+            let context = &mut *universe;
             let loaded = context.detach_engine_usage_statistics();
             assert_eq!((loaded.strings, loaded.string_characters), (0, 0));
             assert_eq!(
@@ -334,10 +320,8 @@ fn format_roundtrip_preserves_absolute_font_info_usage() {
     // immutable TFM words and fontdimen growth performed before `\dump`.
     let image = with_universe(budget(), |universe| {
         let font = universe
-            .command_context()
-            .expect("font admission")
             .intern_font(test_font().with_font_info_words(100));
-        let mut context = universe.command_context().expect("font growth");
+        let context = &mut *universe;
         context
             .set_font_dimen(font, 10, Scaled::from_raw(10))
             .expect("fontdimen growth");
@@ -345,7 +329,6 @@ fn format_roundtrip_preserves_absolute_font_info_usage() {
             context.detach_engine_usage_statistics().font_info_words,
             110
         );
-        drop(context);
         universe.capture_format_image().expect("capture format")
     })
     .expect("source universe");
@@ -357,8 +340,6 @@ fn format_roundtrip_preserves_absolute_font_info_usage() {
         |universe| {
             assert_eq!(
                 universe
-                    .command_context()
-                    .expect("loaded context")
                     .detach_engine_usage_statistics()
                     .font_info_words,
                 110
@@ -509,8 +490,6 @@ fn loaded_tex_format_can_expand_to_pdftex_capacity_and_recapture_that_profile() 
         validated_copy(&tex_image),
         |universe| {
             let loaded = universe
-                .command_context()
-                .expect("loaded context")
                 .detach_engine_usage_statistics();
             assert_eq!(
                 loaded.capacity_profile,
@@ -518,8 +497,6 @@ fn loaded_tex_format_can_expand_to_pdftex_capacity_and_recapture_that_profile() 
             );
             universe.set_engine_capacity_profile(crate::EngineCapacityProfile::Texlive2026);
             let expanded = universe
-                .command_context()
-                .expect("expanded context")
                 .detach_engine_usage_statistics();
             assert_eq!(
                 (expanded.capacity_profile, expanded.memory_word_capacity),
@@ -565,8 +542,6 @@ fn hash_font_trie_and_pdf_coordinates_use_the_same_recorded_profile() {
     let font_image = with_universe(budget(), |universe| {
         universe.set_engine_capacity_profile(crate::EngineCapacityProfile::Texlive2026);
         universe
-            .command_context()
-            .expect("font context")
             .intern_font(test_font().with_font_info_words(20_001));
         universe.capture_format_image().expect("pdfTeX font format")
     })
@@ -584,8 +559,6 @@ fn hash_font_trie_and_pdf_coordinates_use_the_same_recorded_profile() {
     let trie_image = with_universe(budget(), |universe| {
         universe.set_engine_capacity_profile(crate::EngineCapacityProfile::Texlive2026);
         universe
-            .command_context()
-            .expect("trie context")
             .add_hyphenation_pattern_for_language(
                 0,
                 crate::hyphenation::PatternSpec {
@@ -710,10 +683,9 @@ fn malformed_sections_cross_references_graphs_and_pdf_reject_before_staging() {
 #[test]
 fn canonical_name_lookup_rejects_duplicate_dense_names() {
     let image = with_universe(budget(), |universe| {
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         context.intern_hash_control_sequence("first-name");
         context.intern_hash_control_sequence("second-name");
-        drop(context);
         universe.capture_format_image().expect("capture format")
     })
     .expect("source universe");
@@ -910,7 +882,7 @@ fn logical_rows_roundtrip_aliases_values_codes_and_hyphenation() {
             )
             .expect("catcode");
         {
-            let mut context = universe.command_context().expect("hyphenation admission");
+            let context = &mut *universe;
             context
                 .add_hyphenation_pattern_for_language(
                     3,
@@ -933,8 +905,8 @@ fn logical_rows_roundtrip_aliases_values_codes_and_hyphenation() {
         |universe| {
             let alpha = universe.intern("alpha").expect("restored alpha");
             let alias = universe.intern("alias").expect("restored alias");
-            let alpha_meaning = universe.meaning(alpha.symbol()).expect("alpha meaning");
-            let alias_meaning = universe.meaning(alias.symbol()).expect("alias meaning");
+            let alpha_meaning = universe.meaning(alpha.symbol());
+            let alias_meaning = universe.meaning(alias.symbol());
             assert_eq!(alpha_meaning, alias_meaning);
             let ResolvedMeaning::Macro { flags, definition } = alpha_meaning else {
                 panic!("restored macro meaning");
@@ -974,8 +946,6 @@ fn logical_rows_roundtrip_aliases_values_codes_and_hyphenation() {
             assert_eq!(universe.catcode('@'), Catcode::Letter);
             assert!(
                 universe
-                    .command_context()
-                    .expect("hyphenation admission")
                     .contains_hyphenation_pattern_for_language(3, &['a', 'b'])
             );
             assert_eq!(
@@ -1071,8 +1041,6 @@ fn format_materialization_rebuilds_definition_contents_and_state_identity() {
             )
             .expect("source meaning");
         let definition_identity = universe
-            .command_context()
-            .expect("source context")
             .definition(definition)
             .semantic_identity();
         (
@@ -1086,10 +1054,7 @@ fn format_materialization_rebuilds_definition_contents_and_state_identity() {
         let command = universe
             .intern("identitymacro")
             .expect("loaded command name");
-        let ResolvedMeaning::Macro { definition, .. } = universe
-            .meaning(command.symbol())
-            .expect("loaded macro meaning")
-        else {
+        let ResolvedMeaning::Macro { definition, .. } = universe.meaning(command.symbol()) else {
             panic!("loaded macro meaning");
         };
         let core_identity = universe
@@ -1097,7 +1062,7 @@ fn format_materialization_rebuilds_definition_contents_and_state_identity() {
             .expect("loaded identity checkpoint")
             .reachable_state_identity_roots()
             .core();
-        let context = universe.command_context().expect("loaded context");
+        let context = &*universe;
         let view = context.definition(definition);
         (
             view.parameter_text().to_vec(),
@@ -1223,8 +1188,6 @@ fn configured_hyphenation_exception_capacity_roundtrips_with_format_usage() {
         validated_copy(&image),
         |universe| {
             let usage = universe
-                .command_context()
-                .expect("loaded context")
                 .detach_engine_usage_statistics();
             assert_eq!(usage.hyphenation_exceptions, 0);
             assert_eq!(usage.hyphenation_exception_capacity, 659);
@@ -1241,8 +1204,6 @@ fn texlive_exception_capacity_survives_a_large_format_and_loaded_job_start() {
         universe.set_engine_capacity_profile(crate::EngineCapacityProfile::Texlive2026);
         for index in 0..400 {
             universe
-                .command_context()
-                .expect("exception context")
                 .add_hyphenation_exception_for_language(
                     0,
                     crate::hyphenation::ExceptionSpec {
@@ -1253,8 +1214,6 @@ fn texlive_exception_capacity_survives_a_large_format_and_loaded_job_start() {
         }
         assert_eq!(
             universe
-                .command_context()
-                .expect("usage context")
                 .detach_engine_usage_statistics()
                 .hyphenation_exception_capacity,
             8_191
@@ -1269,7 +1228,7 @@ fn texlive_exception_capacity_survives_a_large_format_and_loaded_job_start() {
         validated_copy(&image),
         |universe| {
             universe.set_engine_capacity_profile(crate::EngineCapacityProfile::Texlive2026);
-            let context = universe.command_context().expect("loaded context");
+            let context = &*universe;
             let usage = context.detach_engine_usage_statistics();
             assert_eq!(usage.hyphenation_exceptions, 400);
             assert_eq!(usage.hyphenation_exception_capacity, 8_191);
@@ -1288,8 +1247,6 @@ fn logical_roundtrip_preserves_font_node_box_and_pdf_roots() {
         universe.set_engine_capacity_profile(crate::EngineCapacityProfile::Texlive2026);
         let selector = universe.intern("formatfont").expect("font selector");
         let font = universe
-            .command_context()
-            .expect("font admission")
             .intern_font(test_font());
         universe
             .assign_meaning(
@@ -1301,7 +1258,7 @@ fn logical_roundtrip_preserves_font_node_box_and_pdf_roots() {
         universe
             .assign_current_font(font, AssignmentScope::Global)
             .expect("current font");
-        let page_root = universe.publish_page_nodes(&[Node::Char {
+        let page_root = universe.publish_page_nodes(vec![Node::Char {
             font,
             ch: 'X',
             origin: crate::token::OriginId::UNKNOWN,
@@ -1316,7 +1273,7 @@ fn logical_roundtrip_preserves_font_node_box_and_pdf_roots() {
             })])
             .expect("PDF token root");
         let (raw_object, form_object) = {
-            let mut context = universe.command_context().expect("PDF admission");
+            let context = &mut *universe;
             let raw = context.reserve_pdf_raw_object().expect("raw object");
             context
                 .initialize_pdf_raw_object(raw, false, None, false, tokens.clone(), false)
@@ -1355,31 +1312,27 @@ fn logical_roundtrip_preserves_font_node_box_and_pdf_roots() {
         |universe| {
             let selector = universe.intern("formatfont").expect("restored selector");
             let ResolvedMeaning::Static(Meaning::Font(font)) =
-                universe.meaning(selector.symbol()).expect("font meaning")
+                universe.meaning(selector.symbol())
             else {
                 panic!("restored font selector")
             };
             assert_eq!(font.raw(), 1);
             assert_eq!(
                 universe
-                    .command_context()
-                    .expect("font admission")
                     .font_name(font),
                 "formatfont"
             );
             let root = universe.copy_box_to_page(12).expect("box root");
-            let context = universe.command_context().expect("node admission");
+            let context = &*universe;
             let nodes = context.page_node_list(&root).expect("node list").nodes();
             assert!(matches!(
                 nodes.get(0),
                 Some(crate::NodeView::Char { font: node_font, ch: 'X', .. })
                     if node_font == font && nodes.len() == 1
             ));
-            drop(context);
-            let context = universe.command_context().expect("PDF admission");
+            let context = &*universe;
             assert!(context.pdf_raw_object(raw_object).is_some());
             assert!(context.pdf_form(form_object).is_some());
-            drop(context);
             assert_eq!(
                 universe.capture_format_image().expect("redump").as_bytes(),
                 image.as_bytes()

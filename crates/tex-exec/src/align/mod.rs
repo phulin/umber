@@ -7,7 +7,7 @@ pub(crate) mod packaging;
 pub(crate) mod widths;
 
 use crate::{Mode, ModeNest};
-use tex_state::CommandContext;
+use tex_state::Universe;
 
 /// TeX82 §787 `init_span`'s aux initialization for a freshly pushed span
 /// level.
@@ -23,7 +23,7 @@ use tex_state::CommandContext;
 /// survive into an entry (`umber2-hq8l`).
 pub(crate) fn init_span_aux(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
 ) {
     if matches!(

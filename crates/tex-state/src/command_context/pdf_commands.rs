@@ -2,13 +2,13 @@
 
 use super::*;
 
-impl<'a> CommandContext<'a> {
+impl crate::Universe {
     pub fn pdf_uniform_deviate(&mut self, bound: i32) -> i32 {
-        self.resident.world.pdf_uniform_deviate(bound)
+        self.command_retained.world.pdf_uniform_deviate(bound)
     }
 
     pub fn pdf_normal_deviate(&mut self) -> i32 {
-        self.resident.world.pdf_normal_deviate()
+        self.command_retained.world.pdf_normal_deviate()
     }
 
     #[must_use]
@@ -16,7 +16,7 @@ impl<'a> CommandContext<'a> {
         &self,
         id: crate::PdfExternalImageId,
     ) -> Option<crate::PdfExternalImageMetadata> {
-        self.resident.pdf.external_image(id)
+        self.command_retained.pdf.external_image(id)
     }
 
     #[must_use]
@@ -24,7 +24,7 @@ impl<'a> CommandContext<'a> {
         &self,
         id: crate::PdfExternalImageId,
     ) -> Option<crate::PdfExternalImageRecord> {
-        self.resident.pdf.external_image_record(id)
+        self.command_retained.pdf.external_image_record(id)
     }
 
     pub fn allocate_pdf_external_image(
@@ -34,7 +34,7 @@ impl<'a> CommandContext<'a> {
         color_space_object: i32,
         attributes: Vec<u8>,
     ) -> Result<crate::PdfExternalImageRecord, crate::PdfObjectCapacityError> {
-        self.resident.pdf.allocate_external_image(
+        self.command_retained.pdf.allocate_external_image(
             source,
             dimensions,
             color_space_object,
@@ -45,7 +45,7 @@ impl<'a> CommandContext<'a> {
     pub fn reserve_pdf_annotation(
         &mut self,
     ) -> Result<crate::PdfAnnotationRecord, crate::PdfObjectCapacityError> {
-        self.resident.pdf.reserve_annotation()
+        self.command_retained.pdf.reserve_annotation()
     }
 
     pub fn initialize_pdf_annotation(
@@ -54,8 +54,7 @@ impl<'a> CommandContext<'a> {
         data: crate::PdfAnnotationData,
     ) -> Result<crate::PdfAnnotationRecord, crate::PdfAnnotationInitializeError> {
         let semantic_id = self.token_semantic_id(data.entries.clone());
-        self.resident
-            .pdf
+        self.command_retained.pdf
             .initialize_annotation(object, data, semantic_id)
     }
 
@@ -63,7 +62,7 @@ impl<'a> CommandContext<'a> {
         &mut self,
         data: crate::PdfAnnotationData,
     ) -> Result<crate::PdfAnnotationRecord, crate::PdfObjectCapacityError> {
-        let object = self.resident.pdf.reserve_annotation()?.object();
+        let object = self.command_retained.pdf.reserve_annotation()?.object();
         self.initialize_pdf_annotation(object, data)
             .map_err(|_| crate::PdfObjectCapacityError)
     }
@@ -77,7 +76,7 @@ impl<'a> CommandContext<'a> {
     ) -> Result<crate::PdfLinkRecord, crate::PdfObjectCapacityError> {
         let attributes_semantic_id = self.token_semantic_id(attributes.clone());
         let action_semantic_id = action.fingerprint(|tokens| self.token_semantic_id(tokens));
-        self.resident.pdf.create_link(
+        self.command_retained.pdf.create_link(
             dimensions,
             attributes,
             action,
@@ -88,7 +87,7 @@ impl<'a> CommandContext<'a> {
     }
 
     pub fn end_pdf_link(&mut self) -> Option<crate::PdfOpenLink> {
-        self.resident.pdf.end_link()
+        self.command_retained.pdf.end_link()
     }
 
     pub fn create_pdf_outline(
@@ -103,8 +102,7 @@ impl<'a> CommandContext<'a> {
             action.fingerprint(|tokens| self.token_semantic_id(tokens)),
             self.token_semantic_id(title.clone()),
         ];
-        self.resident
-            .pdf
+        self.command_retained.pdf
             .create_outline(attributes, action, count, title, semantic_ids)
     }
 
@@ -114,7 +112,7 @@ impl<'a> CommandContext<'a> {
         identity: &crate::PdfDestinationIdentity,
         structure: bool,
     ) -> Option<crate::PdfDestinationRecord> {
-        self.resident.pdf.destination(identity, structure)
+        self.command_retained.pdf.destination(identity, structure)
     }
 
     pub fn reserve_pdf_destination(
@@ -122,27 +120,26 @@ impl<'a> CommandContext<'a> {
         identity: crate::PdfDestinationIdentity,
         structure: bool,
     ) -> Result<crate::PdfDestinationRecord, crate::PdfObjectCapacityError> {
-        self.resident.pdf.reserve_destination(identity, structure)
+        self.command_retained.pdf.reserve_destination(identity, structure)
     }
 
     pub fn reserve_pdf_thread(
         &mut self,
         identity: crate::PdfDestinationIdentity,
     ) -> Result<crate::PdfThreadRecord, crate::PdfObjectCapacityError> {
-        self.resident.pdf.reserve_thread(identity)
+        self.command_retained.pdf.reserve_thread(identity)
     }
 
     #[must_use]
     pub fn pdf_raw_object(&self, object: u32) -> Option<crate::PdfRawObjectRecord> {
-        self.resident
-            .pdf
+        self.command_retained.pdf
             .raw_object(crate::PdfRawObjectId::from_allocated(object))
     }
 
     pub fn reserve_pdf_raw_object(
         &mut self,
     ) -> Result<crate::PdfRawObjectId, crate::PdfObjectCapacityError> {
-        self.resident.pdf.reserve_raw_object()
+        self.command_retained.pdf.reserve_raw_object()
     }
 
     pub fn initialize_pdf_raw_object(
@@ -156,7 +153,7 @@ impl<'a> CommandContext<'a> {
     ) -> Result<(), crate::PdfRawObjectInitializeError> {
         let stream_attr = stream_attr.map(|tokens| self.pdf_token_parameter(tokens));
         let data = self.pdf_token_parameter(data);
-        self.resident.pdf.initialize_raw_object(
+        self.command_retained.pdf.initialize_raw_object(
             id,
             crate::PdfRawObjectData::new(stream, stream_attr, file, data),
             immediate,
@@ -164,51 +161,51 @@ impl<'a> CommandContext<'a> {
     }
 
     pub fn set_pdf_space_font_name(&mut self, name: Vec<u8>) {
-        self.resident.pdf.set_space_font_name(name);
+        self.command_retained.pdf.set_space_font_name(name);
     }
 
     pub fn set_pdf_return_value(&mut self, value: i32) {
-        self.resident.pdf.set_return_value(value);
+        self.command_retained.pdf.set_return_value(value);
     }
 
     pub fn has_pdf_color_stack(&mut self, id: u32) -> bool {
-        self.resident.pdf.has_color_stack(id)
+        self.command_retained.pdf.has_color_stack(id)
     }
 
     pub fn push_pdf_font_map(&mut self, operation: crate::PdfFontMapOperation) {
-        self.resident.pdf.push_font_map(operation);
+        self.command_retained.pdf.push_font_map(operation);
     }
 
     #[must_use]
     pub fn pdf_font_map_duplicate_names(&self) -> Vec<Vec<u8>> {
-        self.resident.pdf.font_map_duplicate_names()
+        self.command_retained.pdf.font_map_duplicate_names()
     }
 
     pub fn set_pdf_font_attribute(&mut self, font: crate::ids::FontId, bytes: Vec<u8>) {
         self.validate_font_root(font)
             .expect("PDF font attribute retains a live admitted font");
-        self.resident.pdf.set_font_attribute(font, bytes);
+        self.command_retained.pdf.set_font_attribute(font, bytes);
     }
 
     pub fn include_pdf_font_chars(&mut self, font: crate::ids::FontId, chars: Vec<u8>) {
         self.validate_font_root(font)
             .expect("PDF character inclusion retains a live admitted font");
-        self.resident.pdf.include_font_chars(font, chars);
+        self.command_retained.pdf.include_font_chars(font, chars);
     }
 
     pub fn disable_pdf_builtin_to_unicode(&mut self, font: crate::ids::FontId) {
         self.validate_font_root(font)
             .expect("PDF font configuration retains a live admitted font");
-        self.resident.pdf.disable_builtin_to_unicode(font);
+        self.command_retained.pdf.disable_builtin_to_unicode(font);
     }
 
     pub fn set_pdf_glyph_to_unicode(&mut self, mapping: crate::PdfGlyphToUnicode) {
-        self.resident.pdf.set_glyph_to_unicode(mapping);
+        self.command_retained.pdf.set_glyph_to_unicode(mapping);
     }
 
     #[must_use]
     pub fn pdf_form_resource(&self, object: u32) -> Option<u32> {
-        self.resident.pdf.form(object).map(|form| form.resource())
+        self.command_retained.pdf.form(object).map(|form| form.resource())
     }
 
     pub fn ensure_pdf_font_resource(
@@ -217,14 +214,13 @@ impl<'a> CommandContext<'a> {
     ) -> Result<crate::PdfFontResourceRecord, crate::PdfObjectCapacityError> {
         self.validate_font_root(font)
             .map_err(|_| crate::PdfObjectCapacityError)?;
-        let recipe = self.resident.fonts.artifact_recipe(font);
+        let recipe = self.command_retained.fonts.artifact_recipe(font);
         let identity = tex_fonts::PdfFontResourceIdentity::new(
             recipe.tfm_content_hash,
             &recipe.name,
             recipe.opentype.map(|opentype| opentype.program_identity),
         );
-        self.resident
-            .pdf
+        self.command_retained.pdf
             .ensure_font_resource(font, recipe.semantic_identity, identity)
     }
 
@@ -232,18 +228,17 @@ impl<'a> CommandContext<'a> {
         &mut self,
         raw: u32,
     ) -> Result<(), crate::PdfRawObjectInitializeError> {
-        self.resident
-            .pdf
+        self.command_retained.pdf
             .reference_raw_object(crate::PdfRawObjectId::from_allocated(raw))
     }
 
     #[must_use]
     pub fn pdf_form(&self, object: u32) -> Option<crate::PdfFormRecord> {
-        self.resident.pdf.form(object)
+        self.command_retained.pdf.form(object)
     }
 
     pub fn reserve_pdf_form(&mut self) -> Result<(u32, u32), crate::PdfObjectCapacityError> {
-        self.resident.pdf.reserve_form()
+        self.command_retained.pdf.reserve_form()
     }
 
     pub fn initialize_pdf_form(
@@ -255,10 +250,10 @@ impl<'a> CommandContext<'a> {
         resources: Option<TokenListId>,
         immediate: bool,
     ) -> Result<crate::PdfFormRecord, crate::PdfObjectCapacityError> {
-        let semantic_id = page_list_semantic_id(&self.resident.fonts, &self.admitted, &box_list);
+        let semantic_id = page_list_semantic_id(&self.command_retained.fonts, &self.core_ref(), &box_list);
         let attr = attr.map(|tokens| self.pdf_token_parameter(tokens));
         let resources = resources.map(|tokens| self.pdf_token_parameter(tokens));
-        let record = self.resident.pdf.initialize_form(
+        let record = self.command_retained.pdf.initialize_form(
             identity,
             semantic_id,
             dimensions,
@@ -279,12 +274,12 @@ impl<'a> CommandContext<'a> {
         tokens: TokenListId,
     ) {
         let parameter = self.pdf_token_parameter(tokens);
-        self.resident.pdf.append_document_fragment(kind, parameter);
+        self.command_retained.pdf.append_document_fragment(kind, parameter);
     }
 
     #[must_use]
     pub fn pdf_catalog_open_action(&self) -> Option<crate::PdfActionRecord> {
-        self.resident.pdf.catalog_open_action()
+        self.command_retained.pdf.catalog_open_action()
     }
 
     pub fn set_pdf_catalog_open_action_with_targets(
@@ -295,7 +290,7 @@ impl<'a> CommandContext<'a> {
         thread: Option<crate::PdfDestinationIdentity>,
     ) -> Result<crate::PdfActionRecord, crate::PdfObjectCapacityError> {
         let fingerprint = action.fingerprint(|tokens| self.token_semantic_id(tokens));
-        self.resident.pdf.set_catalog_open_action(
+        self.command_retained.pdf.set_catalog_open_action(
             action,
             fingerprint,
             destination,
@@ -314,20 +309,12 @@ impl<'a> CommandContext<'a> {
         })
     }
 
-    fn pdf_token_parameter(&self, tokens: TokenListId) -> crate::pdf::PdfTokenParameter {
-        crate::pdf::PdfTokenParameter {
-            semantic_id: self.token_semantic_id(tokens.clone()),
-            tokens,
-        }
-    }
-
     pub fn define_pdf_destination(
         &mut self,
         identity: crate::PdfDestinationIdentity,
         structure_target: Option<u32>,
     ) -> Result<crate::PdfDestinationDefinition, crate::PdfObjectCapacityError> {
-        self.resident
-            .pdf
+        self.command_retained.pdf
             .define_destination(identity, structure_target)
     }
 
@@ -336,19 +323,19 @@ impl<'a> CommandContext<'a> {
         identity: crate::PdfDestinationIdentity,
     ) -> Result<(crate::PdfThreadRecord, crate::PdfThreadBeadRecord), crate::PdfObjectCapacityError>
     {
-        self.resident.pdf.append_thread_bead(identity)
+        self.command_retained.pdf.append_thread_bead(identity)
     }
 
     #[must_use]
     pub fn pdf_page_object(&self, page: u32) -> Option<u32> {
         page.checked_sub(1)
-            .and_then(|index| self.resident.pdf.pages().get(index as usize))
+            .and_then(|index| self.command_retained.pdf.pages().get(index as usize))
             .map(crate::PdfPageRecord::page_object)
     }
 
     #[must_use]
     pub fn pdf_page_count(&self) -> usize {
-        self.resident.pdf.pages().len()
+        self.command_retained.pdf.pages().len()
     }
 
     /// Resolves the complete terminal PDF ledger while this generation is
@@ -378,18 +365,17 @@ impl<'a> CommandContext<'a> {
             form_omit_procset: self.int_param(IntParam::PDF_OMIT_PROCSET),
             suppress_page_group_warning: self.int_param(IntParam::PDF_SUPPRESS_WARNING_PAGE_GROUP)
                 != 0,
-            clock: self.resident.world.job_clock(),
+            clock: self.command_retained.world.job_clock(),
         };
         crate::pdf::completion::detach(
-            &self.resident.pdf,
+            &self.command_retained.pdf,
             scalars,
             |tokens| Ok(self.pdf_completion_token_bytes(tokens)),
-            |font| self.resident.fonts.artifact_recipe(font),
-            |font, code| self.resident.fonts.get(font).metrics().character(code),
+            |font| self.command_retained.fonts.artifact_recipe(font),
+            |font, code| self.command_retained.fonts.get(font).metrics().character(code),
             |font, number| self.font_parameter(font, number),
             |hash| {
-                self.resident
-                    .world
+                self.command_retained.world
                     .read_artifact(hash)
                     .map_err(|error| error.to_string())
             },
@@ -408,7 +394,7 @@ impl<'a> CommandContext<'a> {
     /// admission is released for terminal publication.
     #[must_use]
     pub fn detach_pdf_navigation_warnings(&self) -> Vec<crate::PdfNavigationWarning> {
-        self.resident.pdf.unresolved_navigation_warnings()
+        self.command_retained.pdf.unresolved_navigation_warnings()
     }
 
     pub fn set_pdf_match_state(
@@ -418,14 +404,13 @@ impl<'a> CommandContext<'a> {
         slots: u32,
         matched: bool,
     ) {
-        self.resident
-            .pdf
+        self.command_retained.pdf
             .set_match(haystack, captures, slots, matched);
     }
 
     #[must_use]
     pub fn pdf_match_capture(&self, index: u32) -> Option<(u32, &[u8])> {
-        self.resident.pdf.match_capture(index)
+        self.command_retained.pdf.match_capture(index)
     }
 
     pub fn allocate_pdf_color_stack(
@@ -434,8 +419,7 @@ impl<'a> CommandContext<'a> {
         restore_at_page_start: bool,
         initial: Vec<u8>,
     ) -> Result<u32, crate::PdfColorStackCapacityError> {
-        self.resident
-            .pdf
+        self.command_retained.pdf
             .allocate_color_stack(mode, restore_at_page_start, initial)
     }
 
@@ -445,7 +429,7 @@ impl<'a> CommandContext<'a> {
         target: crate::PdfColorStackTarget,
         action: &crate::PdfColorStackAction,
     ) -> Result<crate::PdfColorStackEmission, crate::PdfColorStackApplyError> {
-        self.resident.pdf.apply_color_stack(id, target, action)
+        self.command_retained.pdf.apply_color_stack(id, target, action)
     }
 
     /// Applies a color-stack whatsit through its typed shipout coordinate.
@@ -478,7 +462,7 @@ impl<'a> CommandContext<'a> {
                         .expect("page shipout color index is live"),
                     id,
                 );
-                self.resident.pdf.apply_color_stack(id, target, &action)
+                self.command_retained.pdf.apply_color_stack(id, target, &action)
             }
             crate::ShipoutListId::Scratch(list) => {
                 let action = action(
@@ -490,18 +474,18 @@ impl<'a> CommandContext<'a> {
                     ),
                     id,
                 );
-                self.resident.pdf.apply_color_stack(id, target, &action)
+                self.command_retained.pdf.apply_color_stack(id, target, &action)
             }
         }
     }
 
     pub fn pdf_page_color_stack_restorations(&mut self) -> Vec<crate::PdfColorStackEmission> {
-        self.resident.pdf.page_color_stack_restorations()
+        self.command_retained.pdf.page_color_stack_restorations()
     }
 
     #[must_use]
     pub fn pdf_snap_reference(&self) -> (Scaled, Scaled) {
-        self.resident.pdf.snap_reference()
+        self.command_retained.pdf.snap_reference()
     }
 
     pub fn publish_pdf_traversal_positions(
@@ -509,8 +493,7 @@ impl<'a> CommandContext<'a> {
         last_position: Option<(Scaled, Scaled)>,
         snap_reference: (Scaled, Scaled),
     ) {
-        self.resident
-            .pdf
+        self.command_retained.pdf
             .publish_traversal_positions(last_position, snap_reference);
     }
 
@@ -519,24 +502,24 @@ impl<'a> CommandContext<'a> {
         &self,
         font: crate::ids::FontId,
     ) -> Option<crate::PdfFontResourceRecord> {
-        self.resident.pdf.font_resource(font)
+        self.command_retained.pdf.font_resource(font)
     }
 
     pub fn set_pdf_form_artifact(&mut self, object: u32, artifact: crate::PdfFormArtifact) {
-        self.resident.pdf.set_form_artifact(object, artifact);
+        self.command_retained.pdf.set_form_artifact(object, artifact);
     }
 
     #[must_use]
     pub fn pdf_form_artifact(&self, object: u32) -> Option<crate::PdfFormArtifact> {
-        self.resident.pdf.form_artifact(object)
+        self.command_retained.pdf.form_artifact(object)
     }
 
     #[must_use]
     pub fn pdf_form_color_rollback(&self) -> crate::PdfFormColorRollback {
-        self.resident.pdf.form_color_rollback()
+        self.command_retained.pdf.form_color_rollback()
     }
 
     pub fn rollback_pdf_form_colors(&mut self, rollback: crate::PdfFormColorRollback) {
-        self.resident.pdf.rollback_form_colors(rollback);
+        self.command_retained.pdf.rollback_form_colors(rollback);
     }
 }

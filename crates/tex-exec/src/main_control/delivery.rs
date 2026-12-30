@@ -196,8 +196,8 @@ impl MainControl {
         let outer_paragraph_was_active =
             self.modes.current_mode() == Mode::Horizontal && self.modes.depth() == 2;
         {
-            let mut admitted_context = stores.command_context().expect("live generation");
-            let context = &mut admitted_context;
+            let admitted_context = &mut *stores;
+            let context = admitted_context;
             'admitted: loop {
                 hot_admission = None;
                 direct_cold_operation = false;
@@ -457,7 +457,7 @@ impl MainControl {
                 )
             );
         if !continues_main_loop && !trace_reported {
-            let mut context = stores.command_context().expect("live generation");
+            let context = &mut *stores;
             let mut host_facts = ExecutorHostFacts {
                 modes: &self.modes,
                 pdf_ignore_depth: self.pdf_ignore_depth,
@@ -470,7 +470,7 @@ impl MainControl {
                 &mut host_facts,
                 &mut self.operation_observations,
                 diagnostic_effects,
-                &mut context,
+                context,
             );
             prepare_command_trace(&mut processor, mode, self.shown_mode);
             report_main_control_command_trace(
@@ -565,7 +565,7 @@ impl ForgottenGroupOpener {
 /// the second replay reaches TeX82's live preamble scanner.
 #[allow(clippy::too_many_arguments)] // owns the replay-only command/input seam
 pub(super) fn scan_replay_step(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     mode: Mode,
     boxes: &ReplayBoxes,
     alignment_preamble: Option<(AlignmentIdentity, AlignmentPreamblePhase)>,
@@ -736,7 +736,7 @@ pub(super) fn alignment_preamble(
 /// ordinary next-cell command is backed up for template installation.
 pub(super) fn scan_alignment_peek(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     alignment: AlignmentIdentity,
     _after_noalign: bool,
 ) -> Result<(), ExecError> {
@@ -804,7 +804,7 @@ pub(super) fn scan_alignment_peek(
 
 #[allow(clippy::too_many_arguments)] // carries command-owned noalign replay facts
 pub(super) fn scan_noalign_body(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     alignment: AlignmentIdentity,
     boxes: &ReplayBoxes,
     innermost_group: Option<GroupKind>,
@@ -870,7 +870,7 @@ pub(super) fn scan_noalign_body(
 /// delimiter ready for the next main-control step.
 #[allow(clippy::too_many_arguments)] // carries command-owned replay facts
 pub(super) fn scan_alignment_delivery_step(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     alignment: AlignmentIdentity,
     boxes: &ReplayBoxes,
     innermost_group: Option<GroupKind>,
@@ -1032,7 +1032,7 @@ pub(super) fn scan_alignment_delivery_step(
 /// instead of dispatching the resulting frozen `\endv` as ordinary content.
 pub(super) fn scan_alignment_delivery_event(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     alignment: AlignmentIdentity,
     event: tex_command::AlignmentDeliveryEvent,
 ) -> Result<(), ExecError> {
@@ -1060,7 +1060,7 @@ pub(super) fn scan_alignment_delivery_event(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn scan_preflight_command(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     command: &mut CommandEpisode,
     cold: &mut ColdOperationSlot,
     mode: Mode,
@@ -1093,7 +1093,7 @@ pub(super) fn scan_preflight_command(
 
 #[allow(clippy::too_many_arguments)] // carries command-owned replay facts
 pub(super) fn scan_step(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     mode: Mode,
     boxes: &ReplayBoxes,
     innermost_group: Option<GroupKind>,
@@ -1185,7 +1185,7 @@ pub(super) fn scan_step(
 
 pub(super) fn scan_count_register_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     index: Option<u16>,
     global: bool,
 ) -> Result<(), ExecError> {
@@ -1209,7 +1209,7 @@ pub(super) fn scan_count_register_assignment(
 
 pub(super) fn scan_dimension_register_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     index: Option<u16>,
     global: bool,
 ) -> Result<(), ExecError> {
@@ -1233,7 +1233,7 @@ pub(super) fn scan_dimension_register_assignment(
 
 pub(super) fn scan_glue_register_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     index: Option<u16>,
     global: bool,
     mu: bool,
@@ -1279,7 +1279,7 @@ pub(super) fn scan_glue_register_assignment(
 
 pub(super) fn scan_box_dimension_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     index: Option<u16>,
     dimension: tex_state::BoxDimension,
     global: bool,
@@ -1305,7 +1305,7 @@ pub(super) fn scan_box_dimension_assignment(
 
 pub(super) fn scan_unary_scalar_operation(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     meaning: Meaning,
     global: bool,
     origin: tex_state::token::OriginId,
@@ -1445,7 +1445,7 @@ pub(super) fn scan_unary_scalar_operation(
 
 pub(super) fn scan_paragraph_shape_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     global: bool,
 ) -> Result<(), ExecError> {
     let _ = processor.scan_optional_equals().map_err(command_error)?;
@@ -1468,7 +1468,7 @@ pub(super) fn scan_paragraph_shape_assignment(
 
 pub(super) fn scan_penalty_array_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     kind: tex_state::PenaltyArrayKind,
     global: bool,
 ) -> Result<(), ExecError> {
@@ -1498,7 +1498,7 @@ pub(super) fn scan_penalty_array_assignment(
 
 pub(super) fn scan_font_dimen_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
 ) -> Result<(), ExecError> {
     let number = processor.scan_integer().map_err(command_error)?.value;
     let font = processor.scan_font_selector().map_err(command_error)?;
@@ -1519,7 +1519,7 @@ pub(super) fn scan_font_dimen_assignment(
 
 pub(super) fn scan_font_integer_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     primitive: UnexpandablePrimitive,
 ) -> Result<(), ExecError> {
     let font = processor.scan_font_selector().map_err(command_error)?;
@@ -1537,7 +1537,7 @@ pub(super) fn scan_font_integer_assignment(
 
 pub(super) fn scan_code_table_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     primitive: UnexpandablePrimitive,
     global: bool,
 ) -> Result<(), ExecError> {
@@ -1557,7 +1557,7 @@ pub(super) fn scan_code_table_assignment(
 /// The hot `\catcode` path and the other cold table paths must consume the
 /// character selector, optional equals, and signed value identically.
 pub(super) fn scan_code_table_operands(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
 ) -> Result<(char, i32), ExecError> {
     let character = processor
         .scan_restricted_integer(RestrictedIntegerClass::CharacterCode)
@@ -1572,7 +1572,7 @@ pub(super) fn scan_code_table_operands(
 
 pub(super) fn scan_pdf_font_code_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     primitive: UnexpandablePrimitive,
 ) -> Result<(), ExecError> {
     let font = processor.scan_font_selector().map_err(command_error)?;
@@ -1596,7 +1596,7 @@ pub(super) fn scan_pdf_font_code_assignment(
 
 pub(super) fn scan_pdf_font_expand_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
 ) -> Result<(), ExecError> {
     let font = processor.scan_font_selector().map_err(command_error)?;
     let _ = processor.scan_optional_equals().map_err(command_error)?;
@@ -1613,7 +1613,7 @@ pub(super) fn scan_pdf_font_expand_assignment(
 
 pub(super) fn scan_font_only_operation(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     meaning: Meaning,
 ) -> Result<(), ExecError> {
     let font = processor.scan_font_selector().map_err(command_error)?;
@@ -1627,7 +1627,7 @@ pub(super) fn scan_font_only_operation(
 
 pub(super) fn scan_open_out_operation(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
 ) -> Result<(), ExecError> {
     let stream = processor
         .scan_restricted_integer(RestrictedIntegerClass::FourBit)
@@ -1646,7 +1646,7 @@ pub(super) fn scan_open_out_operation(
 
 pub(super) fn scan_marks_operation(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
 ) -> Result<(), ExecError> {
     let class = processor
         .scan_extended_register_index()
@@ -1663,7 +1663,7 @@ pub(super) fn scan_marks_operation(
 
 pub(super) fn scan_math_family_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     size: tex_command::MathFamilySize,
     global: bool,
 ) -> Result<(), ExecError> {
@@ -1705,7 +1705,7 @@ pub(super) fn scan_math_family_assignment(
 ///   token>; goto reswitch; end`.
 #[allow(clippy::too_many_arguments)] // carries command-owned replay facts
 pub(super) fn dispatch_main_control_command(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     command: &mut CommandEpisode,
     cold: &mut ColdOperationSlot,
     mode: Mode,
@@ -1768,7 +1768,7 @@ pub(super) fn dispatch_main_control_command(
 
 #[allow(clippy::too_many_arguments)] // carries command-owned replay facts
 pub(super) fn dispatch_main_control_command_inner(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     command: &mut CommandEpisode,
     cold: &mut ColdOperationSlot,
     mode: Mode,
@@ -2064,7 +2064,7 @@ pub(super) fn dispatch_main_control_command_inner(
 /// fetch a replacement command. §1211's prefix loop does not return to that
 /// label, so its internal fetches remain untraced.
 pub(super) fn report_command_trace(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     mode: Mode,
     command: &tex_command::CurrentCommand,
     shown_mode: &mut Option<Mode>,
@@ -2095,7 +2095,7 @@ pub(super) fn report_command_trace(
 /// `\vbox`, or `\vtop` never returns to §1030's `reswitch`. Split replay
 /// retains `pending_shipout` across that internal fetch.
 pub(super) fn report_main_control_command_trace(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     mode: Mode,
     command: &tex_command::CurrentCommand,
     boxes: &ReplayBoxes,
@@ -2129,7 +2129,7 @@ pub(super) fn report_main_control_command_trace(
 }
 
 pub(super) fn prepare_command_trace(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     mode: Mode,
     shown_mode: Option<Mode>,
 ) {
@@ -2147,7 +2147,7 @@ pub(super) fn prepare_command_trace(
 
 pub(super) fn scan_leaders_step(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     primitive: UnexpandablePrimitive,
     mode: Mode,
 ) -> Result<(), ExecError> {
@@ -2207,7 +2207,7 @@ pub(super) fn scan_leaders_step(
 
 pub(super) fn scan_leader_glue_command(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     command: &mut Option<tex_command::CurrentCommand>,
     mode: Mode,
     result: LeaderGlueResult,
@@ -2392,7 +2392,7 @@ pub(super) fn starts_paragraph_in_vertical_mode(meaning: ResolvedMeaning) -> boo
 
 #[allow(clippy::too_many_arguments)] // mirrors TeX main-control dispatch inputs
 pub(super) fn scan_command(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     command: &mut CommandEpisode,
     cold: &mut ColdOperationSlot,
     global: bool,

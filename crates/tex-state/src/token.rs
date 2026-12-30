@@ -356,7 +356,7 @@ impl TokenWord {
     }
 }
 
-impl crate::CommandContext<'_> {
+impl crate::Universe {
     /// Resolves one admitted packed token directly into its final command
     /// fields.
     ///

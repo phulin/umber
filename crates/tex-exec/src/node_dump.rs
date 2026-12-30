@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use tex_command::CommandProfile;
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::env::banks::IntParam;
 use tex_state::glue::{GlueSpec, Order};
 use tex_state::math::{
@@ -35,7 +35,7 @@ impl DumpConfig {
     /// initialization), so every level's item count must fall back to 5
     /// rather than truncating to zero items and printing `etc.` immediately;
     /// `depth_threshold` has no such fallback and is used as read.
-    pub(crate) fn read(stores: &CommandContext<'_>) -> Self {
+    pub(crate) fn read(stores: &Universe) -> Self {
         let breadth = stores.int_param(IntParam::SHOW_BOX_BREADTH);
         Self {
             breadth: if breadth <= 0 { 5 } else { breadth },
@@ -51,7 +51,7 @@ impl DumpConfig {
 }
 
 pub(crate) fn dump_page_list(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     owner: PageListId,
     config: DumpConfig,
 ) -> String {
@@ -73,7 +73,7 @@ pub(crate) fn dump_page_list(
 }
 
 pub(crate) fn dump_node_slice(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     nodes: &[Node],
     config: DumpConfig,
 ) -> String {
@@ -91,7 +91,7 @@ pub(crate) fn dump_node_slice(
 }
 
 pub(crate) fn dump_node_sequence_view(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     nodes: tex_state::node_view::NodeCursor<'_>,
     config: DumpConfig,
 ) -> String {
@@ -109,7 +109,7 @@ pub(crate) fn dump_node_sequence_view(
 }
 
 pub(crate) fn dump_incomplete_fraction(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     fraction: &crate::mode::IncompleteFraction,
     config: DumpConfig,
 ) -> String {
@@ -135,10 +135,10 @@ enum ListContext {
 struct PageDumpStorage;
 
 trait DumpListProjection<Storage> {
-    fn is_empty(&self, stores: &CommandContext<'_>) -> bool;
+    fn is_empty(&self, stores: &Universe) -> bool;
     fn dump(
         &self,
-        stores: &CommandContext<'_>,
+        stores: &Universe,
         config: &DumpConfig,
         depth: i32,
         context: ListContext,
@@ -148,13 +148,13 @@ trait DumpListProjection<Storage> {
 }
 
 impl DumpListProjection<PageDumpStorage> for PageListId {
-    fn is_empty(&self, _stores: &CommandContext<'_>) -> bool {
+    fn is_empty(&self, _stores: &Universe) -> bool {
         PageListId::is_empty(self)
     }
 
     fn dump(
         &self,
-        stores: &CommandContext<'_>,
+        stores: &Universe,
         config: &DumpConfig,
         depth: i32,
         context: ListContext,
@@ -178,27 +178,27 @@ impl DumpListProjection<PageDumpStorage> for PageListId {
 }
 
 trait DumpGlueProjection: Copy {
-    fn resolve(self, stores: &CommandContext<'_>) -> GlueSpec;
+    fn resolve(self, stores: &Universe) -> GlueSpec;
 }
 
 impl DumpGlueProjection for GlueSpec {
-    fn resolve(self, _stores: &CommandContext<'_>) -> GlueSpec {
+    fn resolve(self, _stores: &Universe) -> GlueSpec {
         self
     }
 }
 
 impl DumpGlueProjection for tex_state::GlueId {
-    fn resolve(self, stores: &CommandContext<'_>) -> GlueSpec {
+    fn resolve(self, stores: &Universe) -> GlueSpec {
         stores.glue(self)
     }
 }
 
 trait DumpTokensProjection {
-    fn visit(&self, stores: &CommandContext<'_>, visit: impl FnMut(tex_state::token::TokenWord));
+    fn visit(&self, stores: &Universe, visit: impl FnMut(tex_state::token::TokenWord));
 }
 
 impl DumpTokensProjection for tex_state::node::NodeTokenKey {
-    fn visit(&self, stores: &CommandContext<'_>, visit: impl FnMut(tex_state::token::TokenWord)) {
+    fn visit(&self, stores: &Universe, visit: impl FnMut(tex_state::token::TokenWord)) {
         stores
             .node_token_words(*self)
             .expect("node token key belongs to the admitted generation")
@@ -209,13 +209,13 @@ impl DumpTokensProjection for tex_state::node::NodeTokenKey {
 }
 
 impl DumpTokensProjection for tex_state::TokenListId {
-    fn visit(&self, stores: &CommandContext<'_>, visit: impl FnMut(tex_state::token::TokenWord)) {
+    fn visit(&self, stores: &Universe, visit: impl FnMut(tex_state::token::TokenWord)) {
         stores.token_list(self.clone()).iter().for_each(visit);
     }
 }
 
 fn dump_projected_list<List: DumpListProjection<Storage>, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     list: &List,
     config: &DumpConfig,
     depth: i32,
@@ -255,7 +255,7 @@ impl DumpNodeCollection<PageListId, GlueSpec, tex_state::node::NodeTokenKey>
 }
 
 fn dump_nodes<List, Glue, Tokens, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     nodes: &impl DumpNodeCollection<List, Glue, Tokens>,
     config: &DumpConfig,
     depth: i32,
@@ -334,7 +334,7 @@ fn dump_nodes<List, Glue, Tokens, Storage>(
 }
 
 fn dump_node<List, Glue, Tokens, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     node: NodeView<'_, List, Glue, Tokens>,
     config: &DumpConfig,
     depth: i32,
@@ -538,7 +538,7 @@ fn dump_node<List, Glue, Tokens, Storage>(
 /// extension-owned and retain the generic marker until their own diagnostic
 /// vocabulary is specified.
 fn dump_whatsit<Glue: DumpGlueProjection, Tokens: DumpTokensProjection>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     whatsit: &Whatsit<Glue, Tokens>,
     out: &mut String,
 ) {
@@ -594,7 +594,7 @@ fn dump_whatsit<Glue: DumpGlueProjection, Tokens: DumpTokensProjection>(
 }
 
 /// TeX82 §§63/1356 names each whatsit through the live `print_esc` rule.
-fn append_escaped_name(stores: &CommandContext<'_>, name: &str, out: &mut String) {
+fn append_escaped_name(stores: &Universe, name: &str, out: &mut String) {
     if let Ok(escape) = u8::try_from(stores.int_param(IntParam::ESCAPE_CHAR)) {
         out.push(char::from(escape));
     }
@@ -602,7 +602,7 @@ fn append_escaped_name(stores: &CommandContext<'_>, name: &str, out: &mut String
 }
 
 fn dump_token_projection<Tokens: DumpTokensProjection>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     tokens: &Tokens,
     out: &mut String,
 ) {
@@ -614,7 +614,7 @@ fn dump_token_projection<Tokens: DumpTokensProjection>(
 }
 
 fn dump_math_noad<List: DumpListProjection<Storage>, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     noad: &MathNoad<List>,
     config: &DumpConfig,
     depth: i32,
@@ -667,7 +667,7 @@ fn dump_math_noad<List: DumpListProjection<Storage>, Storage>(
     dump_math_field(stores, &noad.subscript, config, depth + 1, '_', out);
 }
 
-fn dump_math_marker(stores: &CommandContext<'_>, name: &str, width: Scaled, out: &mut String) {
+fn dump_math_marker(stores: &Universe, name: &str, width: Scaled, out: &mut String) {
     // TeX82 §§63/184: both `before` and `after` math-node subtypes name
     // themselves through `print_esc`, so the header observes the live
     // `\escapechar` even when the node is nested in subsidiary math data.
@@ -680,7 +680,7 @@ fn dump_math_marker(stores: &CommandContext<'_>, name: &str, width: Scaled, out:
 }
 
 fn dump_leader_payload<List: DumpListProjection<Storage> + Clone, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     payload: &LeaderPayload<List>,
     config: &DumpConfig,
     depth: i32,
@@ -706,7 +706,7 @@ fn dump_leader_payload<List: DumpListProjection<Storage> + Clone, Storage>(
 /// TeX82 §191's `Display rule` begins with `print_esc("rule(")`, so both
 /// list rules and rules used as leader payloads observe the live escape byte.
 fn dump_rule(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     width: Option<Scaled>,
     height: Option<Scaled>,
     depth: Option<Scaled>,
@@ -744,7 +744,7 @@ fn noad_name(kind: &NoadKind) -> &'static str {
 }
 
 fn dump_math_field<List: DumpListProjection<Storage>, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     field: &MathField<List>,
     config: &DumpConfig,
     depth: i32,
@@ -799,20 +799,20 @@ fn mark_subsidiary_lines(out: &mut String, start: usize, depth: i32, marker: cha
     }
 }
 
-fn dump_math_char(stores: &CommandContext<'_>, ch: MathChar, out: &mut String) {
+fn dump_math_char(stores: &Universe, ch: MathChar, out: &mut String) {
     dump_math_char_inline(stores, ch, out);
     out.push('\n');
 }
 
 /// TeX82 §691's `print_fam_and_char` names `fam` through §63 `print_esc`,
 /// so math-character diagnostics observe the current `\escapechar`.
-fn dump_math_char_inline(stores: &CommandContext<'_>, ch: MathChar, out: &mut String) {
+fn dump_math_char_inline(stores: &Universe, ch: MathChar, out: &mut String) {
     append_escaped_name(stores, "fam", out);
     let _ = write!(out, "{} {}", ch.family, dump_char(ch.character));
 }
 
 fn dump_fraction<List: DumpListProjection<Storage>, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     fraction: &MathFraction<List>,
     config: &DumpConfig,
     depth: i32,
@@ -830,7 +830,7 @@ fn dump_fraction<List: DumpListProjection<Storage>, Storage>(
 }
 
 fn dump_fraction_header(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     thickness: FractionThickness,
     left_delimiter: Option<u32>,
     right_delimiter: Option<u32>,
@@ -888,7 +888,7 @@ fn dump_packed_delimiter(prefix: &str, delimiter: u32, out: &mut String) {
 }
 
 fn dump_fraction_part<List: DumpListProjection<Storage>, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     list: &List,
     config: &DumpConfig,
     depth: i32,
@@ -919,7 +919,7 @@ fn dump_fraction_part<List: DumpListProjection<Storage>, Storage>(
 }
 
 fn dump_math_choice<List: DumpListProjection<Storage>, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     choice: &MathChoice<List>,
     config: &DumpConfig,
     depth: i32,
@@ -935,7 +935,7 @@ fn dump_math_choice<List: DumpListProjection<Storage>, Storage>(
 }
 
 fn dump_choice_arm<List: DumpListProjection<Storage>, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     list: &List,
     config: &DumpConfig,
     depth: i32,
@@ -953,7 +953,7 @@ fn dump_choice_arm<List: DumpListProjection<Storage>, Storage>(
 }
 
 fn dump_math_list<List: DumpListProjection<Storage>, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     list: &MathListNode<List>,
     config: &DumpConfig,
     depth: i32,
@@ -986,7 +986,7 @@ fn math_style_name(style: MathStyle) -> &'static str {
 }
 
 fn dump_disc<List: DumpListProjection<Storage>, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     pre: &List,
     post: &List,
     physical_replace_count: u8,
@@ -1020,7 +1020,7 @@ fn dump_disc<List: DumpListProjection<Storage>, Storage>(
 }
 
 fn dump_mark_projected<Tokens: DumpTokensProjection>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     class: u16,
     tokens: &Tokens,
     out: &mut String,
@@ -1040,14 +1040,14 @@ fn dump_mark_projected<Tokens: DumpTokensProjection>(
 
 /// TeX82 §267's `print_esc(font_id_text(f))`, the control sequence a font is
 /// known by, with pdfTeX's optional expansion and file-name annotations.
-pub(crate) fn font_identifier(stores: &CommandContext<'_>, font: tex_state::ids::FontId) -> String {
+pub(crate) fn font_identifier(stores: &Universe, font: tex_state::ids::FontId) -> String {
     render_print_string(stores, &font_identifier_raw(stores, font))
 }
 
 /// Unrendered §267 font identifier for a caller whose enclosing diagnostic
 /// will still send the completed message through `print`.
 pub(crate) fn font_identifier_raw(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     font: tex_state::ids::FontId,
 ) -> String {
     let recipe = stores.font_artifact_recipe(font);
@@ -1083,7 +1083,7 @@ pub(crate) fn font_identifier_raw(
 
 /// Renders characters that TeX82 §§58--60 would send through `print` before
 /// the surrounding node display becomes a completed `print_rendered` string.
-fn render_print_string(stores: &CommandContext<'_>, raw: &str) -> String {
+fn render_print_string(stores: &Universe, raw: &str) -> String {
     let newline_char = u32::try_from(stores.int_param(IntParam::NEWLINE_CHAR))
         .ok()
         .and_then(char::from_u32);
@@ -1117,7 +1117,7 @@ fn dump_char(ch: char) -> String {
 /// TeX82 §§59/173--174 print node character codes as one-character strings.
 /// The live new-line character is recognized before the string's otherwise
 /// unprintable byte is expanded to its `^^` spelling.
-fn dump_character_string(stores: &CommandContext<'_>, ch: char) -> String {
+fn dump_character_string(stores: &Universe, ch: char) -> String {
     let newline_char = u32::try_from(stores.int_param(IntParam::NEWLINE_CHAR))
         .ok()
         .and_then(char::from_u32);
@@ -1129,7 +1129,7 @@ fn dump_character_string(stores: &CommandContext<'_>, ch: char) -> String {
 }
 
 fn dump_ligature(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     ch: char,
     orig: &[char],
     left_hit: bool,
@@ -1152,7 +1152,7 @@ fn dump_ligature(
 
 fn dump_box<List: DumpListProjection<Storage> + Clone, Storage>(
     name: &str,
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     box_node: &BoxNode<List>,
     config: &DumpConfig,
     depth: i32,
@@ -1216,7 +1216,7 @@ fn dump_box<List: DumpListProjection<Storage> + Clone, Storage>(
 }
 
 fn dump_unset<List: DumpListProjection<Storage>, Storage>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     unset: &UnsetNode<List>,
     config: &DumpConfig,
     depth: i32,
@@ -1382,8 +1382,8 @@ fn order_unit(order: Order) -> &'static str {
 mod tests;
 
 trait GlueKindDump {
-    fn append_glue_dump_prefix(self, stores: &CommandContext<'_>, out: &mut String);
-    fn append_leader_dump_prefix(self, stores: &CommandContext<'_>, out: &mut String);
+    fn append_glue_dump_prefix(self, stores: &Universe, out: &mut String);
+    fn append_leader_dump_prefix(self, stores: &Universe, out: &mut String);
     fn parameter_name(self) -> Option<&'static str>;
     fn glue_unit(self) -> &'static str;
     fn prints_glue_spec(self) -> bool;
@@ -1392,7 +1392,7 @@ trait GlueKindDump {
 impl GlueKindDump for GlueKind {
     /// TeX82 §189 renders both `glue` and every non-normal subtype through
     /// `print_esc`, so each name observes the current `\escapechar`.
-    fn append_glue_dump_prefix(self, stores: &CommandContext<'_>, out: &mut String) {
+    fn append_glue_dump_prefix(self, stores: &Universe, out: &mut String) {
         append_escaped_name(stores, "glue", out);
         if let Some(name) = self.parameter_name() {
             out.push('(');
@@ -1406,7 +1406,7 @@ impl GlueKindDump for GlueKind {
 
     /// TeX82 §189's leader branch calls `print_esc("")` before printing the
     /// optional `c`/`x` and the common `leaders` suffix.
-    fn append_leader_dump_prefix(self, stores: &CommandContext<'_>, out: &mut String) {
+    fn append_leader_dump_prefix(self, stores: &Universe, out: &mut String) {
         match self {
             Self::Leaders => append_escaped_name(stores, "leaders", out),
             Self::Cleaders => append_escaped_name(stores, "cleaders", out),
@@ -1467,7 +1467,7 @@ mod unset_diagnostic_tests {
     use super::*;
     use tex_state::node::UnsetNodeFields;
 
-    fn with_context<R>(test: impl FnOnce(&mut CommandContext<'_>) -> R) -> R {
+    fn with_context<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
         crate::test_harness::with_nonstop_tex82_universe(|universe| {
             crate::test_harness::with_admitted(universe, test)
         })
@@ -1492,7 +1492,7 @@ mod unset_diagnostic_tests {
         });
     }
 
-    fn set_escape(context: &mut CommandContext<'_>, value: i32) {
+    fn set_escape(context: &mut Universe, value: i32) {
         context
             .assign_int_param(
                 IntParam::ESCAPE_CHAR,

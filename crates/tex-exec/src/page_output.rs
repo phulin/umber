@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::env::banks::{DimenParam, IntParam, TokParam};
 use tex_state::glue::{GlueSpec, Order};
@@ -37,7 +37,7 @@ pub(crate) enum SelectedPageOutput {
 /// main control owns the subsequent mode/group transition; command control
 /// owns replay of `\\output` itself.
 pub(crate) fn select_pending_page_output(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fire_up: PageFireUp,
@@ -84,7 +84,7 @@ pub(crate) fn select_pending_page_output(
 /// TeX82 §1026's input-free tail after the command-owned output list has
 /// closed.  `output_nodes` is the internal-vertical list built by the routine.
 pub(crate) fn resume_page_builder_after_output(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     output_nodes: tex_state::page_node_arena::PageListId,
     diagnostic_context: ExecutionDiagnosticContext<'_>,
@@ -107,7 +107,7 @@ pub(crate) fn resume_page_builder_after_output(
 }
 
 pub(crate) fn prepare_box255(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     fire_up: PageFireUp,
@@ -168,7 +168,7 @@ pub(crate) fn prepare_box255(
 }
 
 fn update_page_marks_at_fire_up(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     page_nodes: &tex_state::page_node_arena::PageListId,
 ) {
     let mut classes = stores.page_mark_classes().collect::<BTreeSet<_>>();
@@ -262,7 +262,7 @@ struct SplitInsertionContext {
 }
 
 fn distribute_insertions(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &ExecutionDiagnosticContext<'_>,
@@ -381,7 +381,7 @@ fn distribute_insertions(
 }
 
 fn insertion_box_nodes(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     class: u16,
     diagnostic_context: &ExecutionDiagnosticContext<'_>,
@@ -416,7 +416,7 @@ fn insertion_box_nodes(
 }
 
 fn split_insertion_remainder(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &ExecutionDiagnosticContext<'_>,
@@ -464,7 +464,7 @@ fn split_insertion_remainder(
 }
 
 fn package_insertion_box(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &ExecutionDiagnosticContext<'_>,
@@ -485,7 +485,7 @@ fn package_insertion_box(
 }
 
 pub(crate) fn prepend_output_heldover(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     output_nodes: tex_state::page_node_arena::PageListId,
     discard_rewritten_break: bool,
 ) {
@@ -531,7 +531,7 @@ pub(crate) fn prepend_output_heldover(
 }
 
 fn output_penalty_and_rewrite_break(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     after_break: tex_state::page_node_arena::PageListId,
     fire_up: PageFireUp,
 ) -> (i32, tex_state::page_node_arena::PageListId) {
@@ -578,7 +578,7 @@ fn output_penalty_and_rewrite_break(
 /// stack; only the explicit source-free test seam renders the last published
 /// input summary.
 pub(crate) fn report_output_loop(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     dead_cycles: i32,
     context: String,
@@ -602,7 +602,7 @@ pub(crate) fn report_output_loop(
 
 /// TeX.web §1015's `<Ensure that box 255 is empty before output>`.
 fn report_box255_not_void(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     deleted: PageListId,
     error_context: Option<&str>,
@@ -625,7 +625,7 @@ fn report_box255_not_void(
 
 /// TeX.web §1028's `<Ensure that box 255 is empty after output>`.
 pub(crate) fn report_box255_not_emptied(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     deleted: PageListId,
     context: String,
@@ -648,7 +648,7 @@ pub(crate) fn report_box255_not_emptied(
 
 /// TeX82 §199's `box_error` tail after the caller's recoverable error.
 fn report_deleted_box(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     deleted: PageListId,
 ) {
@@ -671,7 +671,7 @@ fn report_deleted_box(
 }
 
 pub(crate) fn take_box255_node(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
 ) -> Result<crate::main_control::PreparedShipout, ExecError> {
     let Some(owner) = stores.take_box_to_page(255) else {
         return Err(ExecError::MissingToken { context: "box" });
@@ -702,7 +702,7 @@ pub(crate) fn take_box255_node(
 ///
 /// `tail_append` is a plain list append, so none of §679's `append_to_vlist`
 /// baselineskip interposition applies and `prev_depth` is left alone.
-pub(crate) fn append_end_job_contributions(stores: &mut CommandContext<'_>) {
+pub(crate) fn append_end_job_contributions(stores: &mut Universe) {
     let empty = tex_state::page_node_arena::PageListId::empty();
     stores.append_page_contribution(Node::HList(BoxNode::new(BoxNodeFields {
         width: stores.dimen_param(DimenParam::H_SIZE),
@@ -737,7 +737,7 @@ pub(crate) fn append_end_job_contributions(stores: &mut CommandContext<'_>) {
 /// §1051's `privileged` has already restricted this to outer vertical mode,
 /// where `head`/`tail` *is* the contribution list, so `head=tail` is exactly
 /// "no contributions are waiting for `build_page`".
-pub(crate) fn job_is_all_over(stores: &CommandContext<'_>) -> bool {
+pub(crate) fn job_is_all_over(stores: &Universe) -> bool {
     stores.current_page_len() == 0
         && stores.page_contributions().is_empty()
         && stores.page_integer(PageInteger::DeadCycles) == 0

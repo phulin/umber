@@ -144,7 +144,7 @@ fn hot_is_space(command: &HotCommand) -> bool {
     )
 }
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     #[inline(always)]
     fn write_resident_word(
         &mut self,
@@ -1429,7 +1429,7 @@ impl CommandProcessor<'_, '_> {
     }
 }
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Settles the persistent semantic conditions and token-local facts
     /// represented by one delivered command without widening the ordinary hot
     /// loops.
@@ -1464,7 +1464,7 @@ impl CommandProcessor<'_, '_> {
     }
 }
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     #[inline(always)]
     fn finish_expanded_command<const OBSERVED: bool>(
         &mut self,

@@ -23,7 +23,7 @@ pub(crate) enum ReplayWordTransform {
     Lowercase,
 }
 
-impl crate::CommandProcessor<'_, '_> {
+impl crate::CommandProcessor<'_> {
     /// Classifies one compact delivery at the shared collector boundary. The
     /// collector only needs the packed spelling and paragraph fact, so this
     /// path avoids constructing a `CurrentCommand` per token in either raw or

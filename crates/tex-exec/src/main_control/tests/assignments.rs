@@ -826,7 +826,7 @@ fn let_recognizes_only_raw_other_equals() {
 
         let raw_test = stores.intern("rawtest").expect("name").symbol();
         assert_eq!(
-            stores.meaning(raw_test).expect("meaning"),
+            stores.meaning(raw_test),
             tex_state::meaning::ResolvedMeaning::Static(Meaning::CharToken {
                 ch: '=',
                 cat: Catcode::Other,
@@ -2472,7 +2472,7 @@ fn math_group_collapses_only_one_undecorated_ord_nucleus() {
             );
             assert_eq!(
                 collapse_singleton_math_group(
-                    &stores.command_context().expect("live generation"),
+                    &stores,
                     list,
                 ),
                 nucleus
@@ -2511,7 +2511,7 @@ fn math_group_collapses_only_one_undecorated_ord_nucleus() {
         for list in [scripted, non_ord, multiple] {
             assert_eq!(
                 collapse_singleton_math_group(
-                    &stores.command_context().expect("live generation"),
+                    &stores,
                     list.clone(),
                 ),
                 MathField::SubMlist(list)
@@ -2524,13 +2524,7 @@ fn parshape_and_hanging_parameters_reset_after_paragraph() {
     with_etex(
         br"\parshape=1 3pt 40pt\hangindent=5pt\hangafter=2\looseness=2 x\par",
         |stores| {
-            assert_eq!(
-                stores
-                    .dimen_param(DimenParam::HANG_INDENT)
-                    .expect("dimension parameter")
-                    .raw(),
-                0
-            );
+            assert_eq!(stores.dimen_param(DimenParam::HANG_INDENT).raw(), 0);
             assert_eq!(stores.int_param(IntParam::HANG_AFTER), 1);
             assert_eq!(stores.int_param(IntParam::LOOSENESS), 0);
             assert!(admitted!(stores, |context| context.paragraph_shape()).is_empty());

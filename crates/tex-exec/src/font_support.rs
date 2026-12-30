@@ -1,4 +1,4 @@
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::interner::ControlSequenceKind;
 use tex_state::scaled::FontSizeSpec;
 
@@ -16,7 +16,7 @@ pub(crate) enum FontLoadFailure {
     reason = "the report spells one TeX font request plus its operation-local recovery handoff"
 )]
 pub(crate) fn report_font_not_loadable_with_context(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     selector_kind: ControlSequenceKind,
     selector: &str,
@@ -60,7 +60,7 @@ pub(crate) fn report_font_not_loadable_with_context(
 }
 
 pub(crate) fn report_font_capacity(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     selector_kind: ControlSequenceKind,
     selector: &str,
@@ -100,7 +100,7 @@ fn print_size(report: &mut tex_state::print::ErrorReport<'_>, size_spec: FontSiz
 }
 
 pub(crate) fn warn_pdf_destination_duplicate(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     identity: &tex_state::PdfDestinationIdentity,
 ) -> Option<(tex_state::PrintSink, String)> {
     if stores.int_param(tex_state::env::banks::IntParam::PDF_SUPPRESS_WARNING_DUP_DEST) > 0 {

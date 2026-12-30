@@ -12,7 +12,7 @@ use tex_state::token::{OriginId, TokenWord};
 /// TeX82 §345's invalid source-character report.
 const INVALID_SOURCE_CHARACTER_DIAGNOSTIC: u64 = 0x636f_6e64_0000_0345;
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Reads a token from the live source frame; only refill, EOF and recovery
     /// leave through the cold input-transition handler.
     #[inline(always)]
@@ -25,7 +25,8 @@ impl CommandProcessor<'_, '_> {
         let state = &mut *self.state;
         let profile = command_state.roots.profile;
         let force_eof_requested = command_state.roots.input.force_eof;
-        let InputLevel::Source(source) = &mut command_state.roots.input.levels.rows[resident_index]
+        let InputLevel::Source(source) =
+            &mut command_state.roots.input.levels.rows[resident_index]
         else {
             return Err(CommandError::input_invariant());
         };

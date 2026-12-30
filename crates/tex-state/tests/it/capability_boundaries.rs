@@ -17,15 +17,6 @@ fn restricted_capabilities_reject_privileged_apis() {
         ],
     );
     assert_compile_fail(
-        "arena-transaction-exclusive",
-        &manifest_dir.join("tests/ui/arena_transaction_exclusive.rs"),
-        &dependencies,
-        &[
-            "E0499",
-            "cannot borrow `*universe` as mutable more than once at a time",
-        ],
-    );
-    assert_compile_fail(
         "durable-token-constructor-forbidden",
         &manifest_dir.join("tests/ui/durable_token_constructor_forbidden.rs"),
         &dependencies,

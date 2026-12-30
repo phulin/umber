@@ -58,7 +58,7 @@ fn unset(kind: UnsetKind, natural: i32, span_count: u16) -> Node {
 fn pack_alignment_prototype_applies_spec_in_both_modes() {
     for kind in [AlignmentKind::HAlign, AlignmentKind::VAlign] {
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
+            let stores = &mut *universe;
             let mut diagnostic_effects = DiagnosticEffects::new();
             let mut geometry = crate::geometry::IgnorePackGeometry;
             let diagnostic_context =
@@ -88,7 +88,7 @@ fn pack_alignment_prototype_applies_spec_in_both_modes() {
                 ),
                 &resolved,
                 &empty,
-                &mut stores,
+                stores,
                 &mut diagnostic_effects,
                 &mut geometry,
                 &diagnostic_context,
@@ -113,7 +113,7 @@ fn pack_alignment_prototype_applies_spec_in_both_modes() {
                 ),
                 &resolved,
                 &empty,
-                &mut stores,
+                stores,
                 &mut diagnostic_effects,
                 &mut geometry,
                 &diagnostic_context,
@@ -144,7 +144,7 @@ fn alignment_prototype_diagnostic_retains_unset_columns() {
         (AlignmentKind::VAlign, "\\unsetbox(4.0+0.0)x0.0"),
     ] {
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
+            let stores = &mut *universe;
             let mut diagnostic_effects = DiagnosticEffects::new();
             let mut geometry = crate::geometry::IgnorePackGeometry;
             let diagnostic_context =
@@ -161,7 +161,7 @@ fn alignment_prototype_diagnostic_retains_unset_columns() {
                 &state(kind, AlignmentPackSpec::Natural, resolved.tabskips.clone()),
                 &resolved,
                 &empty,
-                &mut stores,
+                stores,
                 &mut diagnostic_effects,
                 &mut geometry,
                 &diagnostic_context,
@@ -191,7 +191,7 @@ fn alignment_prototype_diagnostic_retains_unset_columns() {
 #[test]
 fn fin_align_orders_groups_packing_pop_and_insertion() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let diagnostic_context = crate::pack_report::ExecutionDiagnosticContext::source_free("");
         let first = unset(UnsetKind::HBox, 4, 1);
         let second = unset(UnsetKind::HBox, 6, 1);
@@ -235,7 +235,7 @@ fn fin_align_orders_groups_packing_pop_and_insertion() {
             &state,
             rows,
             Scaled::from_raw(0),
-            &mut stores,
+            stores,
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
             &mut crate::geometry::IgnorePackGeometry,
             &diagnostic_context,

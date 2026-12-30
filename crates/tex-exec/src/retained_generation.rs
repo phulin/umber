@@ -1329,8 +1329,6 @@ mod tests {
             .expect("fork owns typed main control");
         let before = admitted
             .universe()
-            .command_context()
-            .expect("command context")
             .count(0)
             .expect("count");
         admitted
@@ -1354,8 +1352,6 @@ mod tests {
     fn read_count(admitted: AdmittedEngineGeneration<'_>) -> i32 {
         admitted
             .universe
-            .command_context()
-            .expect("command context")
             .count(0)
             .expect("count")
     }
@@ -1743,8 +1739,6 @@ mod tests {
                     .expect("surviving checkpoint restores");
                 admitted
                     .universe
-                    .command_context()
-                    .expect("command context")
                     .count(0)
                     .expect("restored count")
             }),

@@ -10,7 +10,7 @@ fn sp(raw: i32) -> Scaled {
 #[test]
 fn tex82_prune_page_top_prefix_and_split_skip_matrix() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let top = GlueSpec {
             width: sp(10),
             ..GlueSpec::ZERO
@@ -45,7 +45,7 @@ fn tex82_prune_page_top_prefix_and_split_skip_matrix() {
             },
             box_node,
         ]);
-        let (pruned, discarded) = prune_page_top_list_with_discards(&mut stores, source, top);
+        let (pruned, discarded) = prune_page_top_list_with_discards(stores, source, top);
         let discarded = stores.page_nodes(&discarded).expect("discard root");
         assert_eq!(discarded.len(), 3);
         let pruned = stores.page_nodes(&pruned).expect("retained root");
@@ -70,7 +70,7 @@ fn pdftex_prune_page_top_discards_snapy_but_preserves_other_whatsits() {
     // pdftex.web §§1378-1379 adds `pdf_snapy_node` to `prune_page_top`'s
     // discardable prefix without making other whatsit subtypes discardable.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let top = GlueSpec::ZERO;
         let snap_glue = GlueSpec {
             width: sp(7),
@@ -93,7 +93,7 @@ fn pdftex_prune_page_top_discards_snapy_but_preserves_other_whatsits() {
             Node::Whatsit(tex_state::node::Whatsit::PdfSnapRefPoint),
             box_node.clone(),
         ]);
-        let (pruned, discarded) = prune_page_top_list_with_discards(&mut stores, source, top);
+        let (pruned, discarded) = prune_page_top_list_with_discards(stores, source, top);
 
         assert_eq!(
             stores
@@ -130,7 +130,7 @@ fn pdftex_prune_page_top_discards_snapy_but_preserves_other_whatsits() {
 #[test]
 fn split_prune_keeps_interleaved_marks_and_whatsits_in_order() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mark = stores
             .allocate_node_token_list(&[])
             .expect("mark payload belongs to this generation");
@@ -175,7 +175,7 @@ fn split_prune_keeps_interleaved_marks_and_whatsits_in_order() {
             discard_glue.clone(),
         ];
         let source = stores.publish_page_nodes(source_nodes);
-        let (retained, discarded) = prune_page_top_list_with_discards(&mut stores, source, top);
+        let (retained, discarded) = prune_page_top_list_with_discards(stores, source, top);
         let top_skip = Node::Glue {
             origin: tex_state::node::GlueSpecOrigin::Owned,
             spec: GlueSpec {

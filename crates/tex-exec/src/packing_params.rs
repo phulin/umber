@@ -1,6 +1,6 @@
 //! Execution-side snapshots of packing parameters.
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::env::banks::{DimenParam, IntParam};
 use tex_state::node::{Direction, KernKind, Node};
@@ -16,7 +16,7 @@ use crate::pack_report::{
 mod tests;
 
 #[must_use]
-pub(crate) fn hpack_params(stores: &CommandContext<'_>) -> HpackParams {
+pub(crate) fn hpack_params(stores: &Universe) -> HpackParams {
     HpackParams {
         hbadness: stores.int_param(IntParam::HBADNESS),
         hfuzz: stores.dimen_param(DimenParam::HFUZZ),
@@ -25,7 +25,7 @@ pub(crate) fn hpack_params(stores: &CommandContext<'_>) -> HpackParams {
 }
 
 #[must_use]
-pub(crate) fn vpack_params(stores: &CommandContext<'_>) -> VpackParams {
+pub(crate) fn vpack_params(stores: &Universe) -> VpackParams {
     VpackParams {
         vbadness: stores.int_param(IntParam::VBADNESS),
         vfuzz: stores.dimen_param(DimenParam::VFUZZ),
@@ -34,7 +34,7 @@ pub(crate) fn vpack_params(stores: &CommandContext<'_>) -> VpackParams {
 }
 
 pub(crate) fn hpack(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     context: &PackDiagnosticContext,
@@ -53,7 +53,7 @@ pub(crate) fn hpack(
 /// it, so callers that own that branch must finish decoration before calling
 /// [`report_hpack`]. Ordinary callers use [`hpack`], which reports once.
 pub(crate) fn hpack_unreported(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: PageListId,
     spec: PackSpec,
@@ -66,7 +66,7 @@ pub(crate) fn hpack_unreported(
 
 /// Packs a horizontal list whose TeXXeT direction repair has already run.
 pub(crate) fn hpack_prepared_unreported(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: PageListId,
     spec: PackSpec,
@@ -84,7 +84,7 @@ pub(crate) fn hpack_prepared_unreported(
 }
 
 fn recover_frozen_texxet_directions(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     list: PageListId,
 ) -> (PageListId, Option<(usize, usize)>) {
     if stores.int_param(IntParam::TEX_XET_STATE) <= 0 {
@@ -153,7 +153,7 @@ fn recover_frozen_texxet_directions(
 }
 
 pub(crate) fn report_hpack(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     context: &PackDiagnosticContext,
     packed: &PackedBox,
@@ -182,7 +182,7 @@ pub(crate) fn report_hpack(
 }
 
 pub(crate) fn vpack(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     context: &PackDiagnosticContext,
@@ -211,7 +211,7 @@ pub(crate) fn vpack(
 }
 
 pub(crate) fn vtop(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     context: &PackDiagnosticContext,

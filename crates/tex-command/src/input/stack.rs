@@ -110,7 +110,7 @@ impl CommandState {
     /// lower-buffer occupancy or changes TeX's retained `line` scalar.
     pub(crate) fn acquire_input_top_line(
         &mut self,
-        state: &mut tex_state::CommandContext<'_>,
+        state: &mut tex_state::Universe,
         create_control_sequences: bool,
         endlinechar: i32,
         firm: bool,
@@ -207,7 +207,7 @@ impl CommandState {
     /// source is still live.
     pub(crate) fn register_exhausted_source_backings(
         &mut self,
-        state: &mut tex_state::CommandContext<'_>,
+        state: &mut tex_state::Universe,
         identity: InputLevelId,
     ) -> Result<(), ()> {
         self.input
@@ -818,7 +818,7 @@ fn source_level_is_framed(slot: &super::SourceSlot) -> bool {
 /// than the attempt: a failed registration remains retryable, while the warm
 /// path neither clones a descriptor nor allocates.
 fn register_pending_source_backings(
-    state: &mut tex_state::CommandContext<'_>,
+    state: &mut tex_state::Universe,
     cursor: &mut super::SourceCursor,
 ) {
     if !cursor.backing_registered || cursor.backing_capability.is_none() {
@@ -842,12 +842,12 @@ fn register_pending_source_backings(
 }
 
 /// Live engine queries used while the one admitted source row is borrowed.
-pub(super) struct LiveSourceQueries<'a, 'b> {
-    pub(super) state: &'a mut tex_state::CommandContext<'b>,
+pub(super) struct LiveSourceQueries<'a> {
+    pub(super) state: &'a mut tex_state::Universe,
     pub(super) create_control_sequences: bool,
 }
 
-impl crate::SourceStepQueries for LiveSourceQueries<'_, '_> {
+impl crate::SourceStepQueries for LiveSourceQueries<'_> {
     fn catcode(&mut self, code: crate::CharacterCode) -> Catcode {
         self.state.catcode(crate::profile::token_character(code))
     }
@@ -872,7 +872,7 @@ impl crate::SourceStepQueries for LiveSourceQueries<'_, '_> {
     }
 }
 
-impl CompactSourceStepQueries for LiveSourceQueries<'_, '_> {
+impl CompactSourceStepQueries for LiveSourceQueries<'_> {
     fn compact_control_word(&mut self, name: &str) -> TokenWord {
         let token = if self.create_control_sequences {
             Token::Cs(self.state.intern_hash_control_sequence(name))

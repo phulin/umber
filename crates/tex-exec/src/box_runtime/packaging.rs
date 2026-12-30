@@ -1,6 +1,6 @@
 //! Source-free horizontal packing and box-register lookup.
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::node::Node;
 use tex_state::page_node_arena::PageListId;
@@ -13,13 +13,13 @@ use super::hmode::flush_pending_hchars;
 
 pub(crate) fn take_last_box<F>(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
     error_context: F,
 ) -> Result<Option<Node>, ExecError>
 where
-    F: FnOnce(&CommandContext<'_>) -> Result<String, ExecError>,
+    F: FnOnce(&Universe) -> Result<String, ExecError>,
 {
     flush_pending_hchars(nest, stores, diagnostic_effects, fuel)?;
     match nest.current_mode() {
@@ -106,7 +106,7 @@ fn reset_removed_box_shift(node: tex_state::node_view::NodeView<'_>) -> Option<N
 }
 
 fn report_cannot_take_last_box(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     mode: &str,
     help: &[&str],
@@ -124,7 +124,7 @@ fn report_cannot_take_last_box(
 }
 
 pub(crate) fn hpack_with_overfull_rule(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     context: &crate::pack_report::PackDiagnosticContext,
@@ -164,7 +164,7 @@ pub(crate) fn hpack_with_overfull_rule(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn hpack_page_list_with_diagnostics(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     context: &crate::pack_report::PackDiagnosticContext,
@@ -243,7 +243,7 @@ pub(crate) fn hpack_page_list_with_diagnostics(
 }
 
 fn recover_texxet_directions_list(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     source: PageListId,
     expected: &mut Vec<tex_state::node::Direction>,
 ) -> (PageListId, Option<(usize, usize)>) {
@@ -304,7 +304,7 @@ fn recover_texxet_directions_list(
 }
 
 fn project_short_diagnostic_discs_list(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     physical: &PageListId,
     semantic: &PageListId,
 ) -> PageListId {
@@ -370,7 +370,7 @@ fn project_short_diagnostic_discs_list(
 }
 
 fn physical_discretionary_projection(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     children: &tex_state::page_node_arena::PageListId,
 ) -> Option<tex_state::page_node_arena::PageListId> {
     let nodes = stores
@@ -408,7 +408,7 @@ fn physical_discretionary_projection(
 }
 
 pub(crate) fn first_box_node(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     owner: Option<PageListId>,
 ) -> Option<Node> {
     let owner = owner?;

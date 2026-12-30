@@ -1,6 +1,6 @@
 //! Source-free canonical alignment completion and list contribution.
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 
 use crate::{Mode, ModeNest};
 
@@ -12,7 +12,7 @@ pub(crate) struct FinishedAlignment {
 
 pub(crate) fn append_finished_alignment(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     finished: FinishedAlignment,
 ) {
     if matches!(nest.current_mode(), Mode::Vertical | Mode::InternalVertical)

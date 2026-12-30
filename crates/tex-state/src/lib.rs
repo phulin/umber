@@ -143,8 +143,8 @@ pub use session_epoch::{SessionEpochError, SessionInternerEpoch};
 
 pub use capacity::{EngineCapacityConfiguration, EngineCapacityProfile, PdfEngineCapacities};
 pub use command_context::{
-    BoxDimension, CommandBoxKind, CommandContext, CommandLineSource, EngineUsageStatistics,
-    FontIdentifier, ParagraphShapeLine, PenaltyArrayKind, PrepareMagDiagnostic,
+    BoxDimension, CommandBoxKind, CommandLineSource, EngineUsageStatistics, FontIdentifier,
+    ParagraphShapeLine, PenaltyArrayKind, PrepareMagDiagnostic,
 };
 pub use definition_arena::{
     AdmittedMacroDefinition, DefinitionAllocationError, DefinitionBuildError, DefinitionBuildKey,
@@ -152,8 +152,8 @@ pub use definition_arena::{
     DefinitionRef, DefinitionView, DefinitionWords, ResidentMacroBody,
 };
 pub use durable_arena::{
-    DurableAllocationError, GlueId, ProvenanceId, TokenListBuilder, TokenListCursor, TokenListId,
-    TokenListView, TokenListWords,
+    DurableAllocationError, GlueId, NodeTokenWords, ProvenanceId, TokenListBuilder,
+    TokenListCursor, TokenListId, TokenListView, TokenListWords,
 };
 pub use engine_state::{EngineMode, EngineStateSnapshot};
 pub use env::group::{GroupFrame, GroupKind, GroupMismatch};

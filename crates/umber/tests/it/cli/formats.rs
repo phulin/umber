@@ -71,7 +71,7 @@ fn latex_initex_dumps_more_than_tex82s_exception_capacity() {
         |universe| {
             // Loaded startup applies the same process profile again.
             universe.set_engine_capacity_profile(tex_state::EngineCapacityProfile::Texlive2026);
-            let context = universe.command_context().expect("loaded format context");
+            let context = &*universe;
             let usage = context.detach_engine_usage_statistics();
             assert_eq!(usage.hyphenation_exceptions, 400);
             assert_eq!(usage.hyphenation_exception_capacity, 8_191);

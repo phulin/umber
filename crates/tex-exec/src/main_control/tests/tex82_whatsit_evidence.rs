@@ -38,7 +38,7 @@ fn last_artifact(universe: &Universe) -> PageArtifact {
 }
 
 fn state_box(
-    context: &mut tex_state::CommandContext<'_>,
+    context: &mut tex_state::Universe,
     children: &[Node],
     vertical: bool,
 ) -> Node {
@@ -61,7 +61,7 @@ fn state_box(
     }
 }
 
-fn base_whatsits(context: &mut tex_state::CommandContext<'_>) -> Vec<Node> {
+fn base_whatsits(context: &mut tex_state::Universe) -> Vec<Node> {
     let write = context
         .allocate_node_token_list(&[tex_state::token::TokenWord::pack(Token::Char {
             ch: 'w',
@@ -435,9 +435,9 @@ fn base_whatsit_construction_projects_fields_display_size_and_ownership() {
                     && *close == tex_state::StreamSlot::new(0)
                     && class == "dvi"
                     && payload == b"early"
-                    && context.node_token_words(*tokens) == Some(&[
+                    && context.node_token_words(*tokens).as_deref() == Some(&[
                         tex_state::token::TokenWord::pack(Token::Cs(payload_symbol))
-                    ])
+                    ][..])
             )
         });
         assert!(payload_matches, "constructed nodes: {nodes:#?}");

@@ -1,4 +1,4 @@
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::math::{MathField, MathNoad, NoadClass, NoadKind};
 use tex_state::meaning::UnexpandablePrimitive;
@@ -16,13 +16,13 @@ pub(crate) fn execute_scanned_unbox_with_error_context<F>(
     primitive: UnexpandablePrimitive,
     index: u16,
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
     error_context: F,
 ) -> Result<(), ExecError>
 where
-    F: FnOnce(&CommandContext<'_>) -> Result<String, ExecError>,
+    F: FnOnce(&Universe) -> Result<String, ExecError>,
 {
     execute_scanned_unbox_impl(
         primitive,
@@ -39,13 +39,13 @@ fn execute_scanned_unbox_impl<F>(
     primitive: UnexpandablePrimitive,
     index: u16,
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
     error_context: F,
 ) -> Result<(), ExecError>
 where
-    F: FnOnce(&CommandContext<'_>) -> Result<String, ExecError>,
+    F: FnOnce(&Universe) -> Result<String, ExecError>,
 {
     let destructive = matches!(
         primitive,
@@ -98,7 +98,7 @@ where
 pub(crate) fn execute_scanned_saved_vertical_discards(
     primitive: UnexpandablePrimitive,
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
@@ -120,12 +120,12 @@ pub(crate) fn execute_delete_last<F>(
     primitive: UnexpandablePrimitive,
     error_context: F,
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError>
 where
-    F: FnOnce(&CommandContext<'_>) -> Result<String, ExecError>,
+    F: FnOnce(&Universe) -> Result<String, ExecError>,
 {
     flush_pending_hchars(nest, stores, diagnostic_effects, fuel)?;
     if is_outer_vertical(nest) {
@@ -163,11 +163,11 @@ where
 fn execute_delete_last_outer_vertical<F>(
     primitive: UnexpandablePrimitive,
     error_context: F,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
 ) -> Result<(), ExecError>
 where
-    F: FnOnce(&CommandContext<'_>) -> Result<String, ExecError>,
+    F: FnOnce(&Universe) -> Result<String, ExecError>,
 {
     let Some(tail) = crate::effective_tail::EffectiveTail::find(stores.page_contributions().iter())
     else {
@@ -216,7 +216,7 @@ where
 fn report_cannot_delete_from_page(
     primitive: UnexpandablePrimitive,
     error_context: &str,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
 ) -> Result<(), ExecError> {
     let command = match primitive {
@@ -278,7 +278,7 @@ pub(crate) struct PreparedBoxAppend {
 
 pub(crate) fn prepare_box_append(
     mode: Mode,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     mut node: Node,
 ) -> PreparedBoxAppend {
     let (pre_migrated, migrated) = if matches!(mode, Mode::Vertical | Mode::InternalVertical) {
@@ -307,7 +307,7 @@ pub(crate) fn prepare_box_append(
 
 pub(crate) fn append_prepared_box_pre_migrations(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     prepared: &mut PreparedBoxAppend,
 ) {
     append_migration_list(nest, stores, std::mem::take(&mut prepared.pre_migrated));
@@ -315,7 +315,7 @@ pub(crate) fn append_prepared_box_pre_migrations(
 
 pub(crate) fn append_prepared_box_wrapper(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     prepared: &mut PreparedBoxAppend,
     baseline_prepared: bool,
@@ -338,7 +338,7 @@ pub(crate) fn append_prepared_box_wrapper(
 
 pub(crate) fn append_prepared_box_post_migrations(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     prepared: PreparedBoxAppend,
 ) {
     append_migration_list(nest, stores, prepared.migrated);
@@ -352,7 +352,7 @@ pub(crate) fn append_prepared_box_post_migrations(
 
 pub(crate) fn append_box_node_to_current_list(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     node: Node,
     fuel: &mut tex_command::CommandFuel,
@@ -366,7 +366,7 @@ pub(crate) fn append_box_node_to_current_list(
 }
 
 fn extract_box_migrations(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     node: &mut Node,
 ) -> (
     tex_state::page_node_arena::PageListId,
@@ -398,7 +398,7 @@ fn extract_box_migrations(
 
 fn append_migration_list(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     nodes: tex_state::page_node_arena::PageListId,
 ) {
     if nodes.is_empty() {
@@ -421,7 +421,7 @@ fn append_migration_list(
 /// `\hbox` contribution to a vertical list, §796's alignment column -- performs
 /// exactly this split, and differs only in where the migrated material lands.
 pub(crate) fn split_hpack_migrations(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     nodes: tex_state::page_node_arena::PageListId,
 ) -> (
     tex_state::page_node_arena::PageListId,
@@ -453,7 +453,7 @@ pub(crate) fn split_hpack_migrations(
 
 fn append_unboxed(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     children: tex_state::page_node_arena::PageListId,
     fuel: &mut tex_command::CommandFuel,
@@ -476,7 +476,7 @@ fn append_unboxed(
 ///
 /// The completed register scan owns the live §82 context for this command.
 fn report_incompatible_unbox(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     error_context: &str,
 ) -> Result<(), ExecError> {

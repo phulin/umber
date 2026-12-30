@@ -31,7 +31,7 @@ fn packed_meaning_resolution_stays_hot_until_materialization() {
             )
             .expect("meaning");
         let mut hot = HotCommand::empty();
-        let context = universe.command_context().expect("command context");
+        let context = &*universe;
         hot.write_resolved_delivery(
             TokenWord::pack(Token::Cs(symbol.symbol())),
             OriginId::UNKNOWN,
@@ -117,7 +117,7 @@ fn resolved(universe: &mut tex_state::Universe, token: Token) -> CurrentCommand 
         None,
         false,
         None,
-        &universe.command_context().expect("command context"),
+        &universe,
     )
 }
 
@@ -183,7 +183,7 @@ fn packed_input_resolution_materializes_only_at_execution() {
             OriginId::UNKNOWN,
         );
         let slot = core::ptr::from_ref(&command);
-        let context = universe.command_context().expect("command context");
+        let context = &*universe;
         let resolution = command.write_resolved_delivery(
             spelling.token_word(),
             spelling.origin(),
@@ -241,7 +241,7 @@ fn dense_control_sequence_row_writes_the_actual_command_slot_once() {
             .expect("meaning");
         let mut command = HotCommand::empty();
         let slot = core::ptr::from_ref(&command);
-        let context = universe.command_context().expect("command context");
+        let context = &*universe;
 
         let resolution = command.write_resolved_delivery(
             TokenWord::pack(Token::Cs(symbol.symbol())),
@@ -302,8 +302,6 @@ fn macro_delivery_carries_a_generation_typed_definition_coordinate() {
         assert_eq!(*flags, MeaningFlags::LONG);
         assert_eq!(
             universe
-                .command_context()
-                .expect("command context")
                 .definition(*delivered)
                 .replacement_word(0),
             Some(replacement)
@@ -338,7 +336,7 @@ fn packed_input_resolution_copies_only_the_definition_key() {
         let baseline = definition.semantic_owner_count();
         let mut command = HotCommand::empty();
 
-        let context = universe.command_context().expect("command context");
+        let context = &*universe;
         let _ = command.write_resolved_delivery(
             TokenWord::pack(Token::Cs(symbol.symbol())),
             OriginId::UNKNOWN,
@@ -385,8 +383,6 @@ fn frozen_endwrite_delivery_retains_its_outer_macro_command() {
         assert_eq!(flags, MeaningFlags::OUTER);
         assert!(
             universe
-                .command_context()
-                .expect("context")
                 .definition(definition)
                 .replacement_text()
                 .is_empty()
@@ -529,9 +525,8 @@ fn direct_delivery_preserves_table_meaning_families_and_active_namespace() {
                 .assign_meaning(symbol, meaning, AssignmentScope::Global)
                 .expect("meaning assignment");
         }
-        let active = universe
-            .intern_active_character('~')
-            .expect("active character");
+        let active = universe.intern_active_character('~');
+        let active = universe.qualify_symbol(active).expect("active character");
         universe
             .assign_meaning(
                 active,
@@ -596,8 +591,6 @@ fn direct_delivery_preserves_table_meaning_families_and_active_namespace() {
         assert_eq!(undefined_active.meaning_ref(), &Meaning::Undefined);
         assert_eq!(
             universe
-                .command_context()
-                .expect("command context")
                 .definition(definition)
                 .replacement_word(0),
             Some(TokenWord::pack(Token::Char {

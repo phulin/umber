@@ -34,7 +34,7 @@ proptest! {
             universe
                 .restore_state_checkpoint(&checkpoint)
                 .expect("restore typed checkpoint");
-            let context = universe.command_context().expect("admit restored state");
+            let context = &*universe;
             for (index, expected) in expected.into_iter().enumerate() {
                 prop_assert_eq!(context.count(index as u16), Ok(expected));
             }

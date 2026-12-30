@@ -5,7 +5,7 @@ use tex_state::node::{GlueKind, GlueSpecOrigin, KernKind, Node};
 use tex_state::node_view::NodeView;
 use tex_state::scaled::Scaled;
 use tex_state::token::OriginId;
-use tex_state::{AssignmentScope, CommandContext};
+use tex_state::{AssignmentScope, Universe};
 
 use super::preceding_glyph;
 use crate::paragraph_end::hyphenation::hyphenated_hlist_with_fuel;
@@ -70,7 +70,7 @@ fn non_glyph_or_different_font_cannot_seed_reconstitution() {
 }
 
 fn test_font(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     name: &str,
     characters: &[u8],
     tagged: &[(u8, usize)],
@@ -112,7 +112,7 @@ fn test_font(
 }
 
 fn hyphenated_nodes(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     font: FontId,
     first: Node,
     word: &str,
@@ -157,9 +157,9 @@ fn hyphenation_reconstitutes_quote_with_following_letter() {
     // TeX82 §914 starts at the preceding quote ligature and restores the
     // quote–A kern while rebuilding an otherwise hyphenatable word.
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("admitted test state");
+        let stores = &mut *universe;
         let font = test_font(
-            &mut stores,
+            stores,
             "quoted-word",
             b"-`\x10Automated",
             &[(b'`', 0), (0x10, 1)],
@@ -202,7 +202,7 @@ fn hyphenation_reconstitutes_quote_with_following_letter() {
             left_hit: false,
             right_hit: false,
         };
-        let nodes = hyphenated_nodes(&mut stores, font, quote, "Automated");
+        let nodes = hyphenated_nodes(stores, font, quote, "Automated");
         assert!(matches!(nodes.get(1), Some(Node::Lig { ch: '\u{10}', .. })));
         assert!(
             matches!(nodes.get(2), Some(Node::Kern { amount, kind: KernKind::Font }) if amount.raw() == -5_000)
@@ -215,9 +215,9 @@ fn preceding_parenthesis_suppresses_spurious_left_boundary_kern() {
     // TeX82 §914 reconstitutes from `ha` (`(`), so the font's left-boundary
     // program must not insert its J kern at the start of the rebuilt word.
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("admitted test state");
+        let stores = &mut *universe;
         let font = test_font(
-            &mut stores,
+            stores,
             "parenthesized-word",
             b"-(july",
             &[],
@@ -240,7 +240,7 @@ fn preceding_parenthesis_suppresses_spurious_left_boundary_kern() {
             ch: '(',
             origin: OriginId::UNKNOWN,
         };
-        let nodes = hyphenated_nodes(&mut stores, font, parenthesis, "july");
+        let nodes = hyphenated_nodes(stores, font, parenthesis, "july");
         assert!(matches!(nodes.get(1), Some(Node::Char { ch: '(', .. })));
         assert!(matches!(nodes.get(2), Some(Node::Char { ch: 'j', .. })));
         assert!(!nodes.iter().any(|node| matches!(node, Node::Kern { amount, kind: KernKind::Font } if amount.raw() == 5_000)));

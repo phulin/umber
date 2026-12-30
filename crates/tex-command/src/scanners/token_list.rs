@@ -43,7 +43,7 @@ struct ScannedTokenListRightHandSide {
     pointer_present: bool,
 }
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Scans the operand sequence of TeX82's `\toks` assignment.
     ///
     /// This follows TeX82 §§403/470's register scan, optional equals, and

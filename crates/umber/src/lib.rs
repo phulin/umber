@@ -687,11 +687,8 @@ pub fn install_pdftex_format_primitives(
 
 fn install_latex_compatibility_layer(stores: &mut Universe) {
     tex_command::install_latex_expandable_primitives(stores);
-    let mut context = stores
-        .command_context()
-        .expect("fresh LaTeX compatibility admission");
     for character in ['{', '}', '$', '&', '#', '^', '_'] {
-        context
+        stores
             .assign_code(
                 tex_state::CodeTableKind::Catcode,
                 character,
@@ -703,7 +700,7 @@ fn install_latex_compatibility_layer(stores: &mut Universe) {
 }
 
 fn install_plain_catcodes(stores: &mut Universe) {
-    let mut context = stores.command_context().expect("fresh plain admission");
+    let context = &mut *stores;
     for (character, catcode) in [
         ('{', tex_state::token::Catcode::BeginGroup),
         ('}', tex_state::token::Catcode::EndGroup),
@@ -791,8 +788,6 @@ mod primitive_mode_tests {
 
         fn meaning(&mut self, symbol: SymbolId) -> ResolvedMeaning {
             self.0
-                .command_context()
-                .expect("admitted test episode")
                 .meaning(symbol.symbol())
         }
 
@@ -836,8 +831,6 @@ mod primitive_mode_tests {
             with_stores(|stores| {
                 mode.prepare_initex(stores);
                 stores
-                    .command_context()
-                    .expect("profile usage")
                     .detach_engine_usage_statistics()
                     .control_sequences
             })
@@ -853,8 +846,6 @@ mod primitive_mode_tests {
         with_stores(|stores| {
             EngineMode::Tex82.prepare_initex(stores);
             let initialized = stores
-                .command_context()
-                .expect("initialized usage")
                 .detach_engine_usage_statistics()
                 .control_sequences;
             EngineMode::Tex82
@@ -862,8 +853,6 @@ mod primitive_mode_tests {
                 .expect("valid format activation");
             assert_eq!(
                 stores
-                    .command_context()
-                    .expect("registered usage")
                     .detach_engine_usage_statistics()
                     .control_sequences,
                 initialized,
@@ -1000,9 +989,7 @@ mod primitive_mode_tests {
     }
 
     fn token_list_text(stores: &mut Universe, parameter: TokParam) -> String {
-        let context = stores
-            .command_context()
-            .expect("admitted token-list inspection");
+        let context = stores;
         let id: TokenListId = context
             .token_parameter(parameter)
             .expect("token parameter")
@@ -1135,10 +1122,8 @@ mod primitive_mode_tests {
 
                     let symbol = loaded.intern(primitive).expect("test symbol interning");
                     assert_eq!(
-                        loaded
-                            .meaning(symbol.symbol())
-                            .expect("test meaning lookup"),
-                        Meaning::Undefined,
+                        loaded.meaning(symbol.symbol()),
+                        tex_state::meaning::ResolvedMeaning::Static(Meaning::Undefined),
                         "{}",
                         mode.name()
                     );

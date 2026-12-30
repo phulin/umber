@@ -41,8 +41,6 @@ pub fn retry_unavailable_stream_open(
         .print("Please type another output file name");
     drop(report);
     let replacement = stores
-        .command_context()
-        .expect("output retry runs inside an admitted command episode")
         .input_ln(tex_state::CommandLineSource::Terminal { prompt: ": " })
         .ok_or(ExecError::Fatal(tex_command::FatalError::emergency_stop(
             "End of file on the terminal!",
@@ -88,9 +86,9 @@ pub(crate) fn shipout_node(
         // releasing that borrow.
         let context = origin.output_open_context.clone();
         {
-            let mut command = stores.command_context().expect("live generation");
+            let command = &mut *stores;
             crate::error_report::report_error(
-                &mut command,
+                command,
                 diagnostic_effects,
                 "Huge page cannot be shipped out",
                 &[
@@ -168,7 +166,7 @@ fn report_huge_page_deleted_box(
     if tracing_output > 0 {
         return;
     }
-    let command = stores.command_context().expect("live generation");
+    let command = &*stores;
     let config = crate::node_dump::DumpConfig::read(&command);
     let dump = match source {
         direct::ShipoutRoot::Page(node) => {
@@ -235,9 +233,7 @@ fn shipout_geometry(
     stores: &mut Universe,
 ) -> Option<ShipoutGeometry> {
     let (width, height, depth) = shipout_box_dimensions(source)?;
-    let command = stores
-        .command_context()
-        .expect("shipout geometry runs inside an admitted command episode");
+    let command = stores;
     Some(ShipoutGeometry {
         page_width_sp: i64::from(width.raw()),
         page_height_sp: i64::from(height.raw()) + i64::from(depth.raw()),
@@ -379,19 +375,9 @@ fn huge_shipout_box(source: &direct::ShipoutRoot, stores: &Universe) -> bool {
         || depth > tex_state::scaled::Scaled::MAX_DIMEN
         || height
             .checked_add(depth)
-            .and_then(|value| {
-                value.checked_add(
-                    stores
-                        .dimen_param(DimenParam::V_OFFSET)
-                        .expect("shipout reads admitted voffset"),
-                )
-            })
+            .and_then(|value| value.checked_add(stores.dimen_param(DimenParam::V_OFFSET)))
             .is_none_or(|value| value > tex_state::scaled::Scaled::MAX_DIMEN)
         || width
-            .checked_add(
-                stores
-                    .dimen_param(DimenParam::H_OFFSET)
-                    .expect("shipout reads admitted hoffset"),
-            )
+            .checked_add(stores.dimen_param(DimenParam::H_OFFSET))
             .is_none_or(|value| value > tex_state::scaled::Scaled::MAX_DIMEN)
 }

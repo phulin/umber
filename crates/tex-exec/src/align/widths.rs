@@ -5,7 +5,7 @@ mod set;
 #[cfg(test)]
 mod tests;
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::node::{
     BoxNode, BoxNodeFields, GlueKind, Node, Sign, UnsetKind, UnsetNode, UnsetNodeFields,
@@ -29,7 +29,7 @@ pub(crate) fn finish_alignment(
     state: &AlignState,
     rows: PageListId,
     offset: Scaled,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -83,7 +83,7 @@ fn pack_prototype(
     state: &AlignState,
     resolved: &ResolvedWidths,
     empty: &PageListId,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -123,7 +123,7 @@ fn prototype_nodes(
     kind: AlignmentKind,
     resolved: &ResolvedWidths,
     empty: &PageListId,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
 ) -> PageListId {
     let mut builder = PageMaterialActiveListBuilder::vacant();
     stores.open_page_active_list(&mut builder);
@@ -135,7 +135,7 @@ fn prototype_nodes(
     stores.finalize_page_active_list(&mut builder)
 }
 
-fn hpack_params(stores: &CommandContext<'_>) -> HpackParams {
+fn hpack_params(stores: &Universe) -> HpackParams {
     let mut params = read_hpack_params(stores);
     params.overfull_rule = Scaled::from_raw(0);
     params

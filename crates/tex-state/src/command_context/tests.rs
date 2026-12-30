@@ -34,10 +34,7 @@ fn paused_line_prints_an_operation_break_before_character_data() {
                 .world_mut()
                 .push_memory_terminal_line("B")
                 .expect("terminal response");
-            let line = universe
-                .command_context()
-                .expect("command context")
-                .input_ln(CommandLineSource::PausedFileLine { line: "A" });
+            let line = universe.input_ln(CommandLineSource::PausedFileLine { line: "A" });
             assert_eq!(line.as_deref(), Some("B"));
             let (terminal, log) = output(universe);
             assert_eq!(terminal, expected_terminal);
@@ -56,14 +53,8 @@ fn read_target_uses_live_control_sequence_spelling_after_a_print_break() {
             .world_mut()
             .push_memory_terminal_line("")
             .expect("empty terminal response");
-        let target = universe
-            .command_context()
-            .expect("command context")
-            .intern_control_sequence("ordinary");
-        let line = universe
-            .command_context()
-            .expect("command context")
-            .input_ln(CommandLineSource::ReadTarget { target });
+        let target = universe.intern_control_sequence("ordinary");
+        let line = universe.input_ln(CommandLineSource::ReadTarget { target });
         assert_eq!(line.as_deref(), Some(""));
         let (terminal, log) = output(universe);
         assert_eq!(terminal, "\n!ordinary=");

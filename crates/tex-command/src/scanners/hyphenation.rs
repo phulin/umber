@@ -78,7 +78,7 @@ pub(super) struct HyphenationProgress {
     pending_pattern_paths: BTreeMap<Vec<char>, bool>,
 }
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Reports whether TeX82 §960 may still add patterns to the uninitialized
     /// hyphenation trie.
     #[must_use]

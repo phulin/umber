@@ -27,16 +27,16 @@ fn etex_display_prototype_replaces_its_list_without_repacking() {
     // paragraph copies the saved last-line prototype and replaces its list.
     // Only the no-prototype control calls hpack to create a new line box.
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         let mut geometry = crate::geometry::IgnorePackGeometry;
         let diagnostic_context = crate::pack_report::ExecutionDiagnosticContext::source_free("");
         let last_line = box_node(100, 7, 3, 5, BoxLr::Normal);
-        let prototype = display_line_prototype(&mut stores, last_line);
+        let prototype = display_line_prototype(stores, last_line);
         let display = box_node(10, 8, 2, 0, BoxLr::DList);
 
         let reused = package_directed_display_line(
-            &mut stores,
+            stores,
             &mut diagnostic_effects,
             &mut geometry,
             &diagnostic_context,
@@ -73,7 +73,7 @@ fn etex_display_prototype_replaces_its_list_without_repacking() {
 
         let display = box_node(10, 8, 2, 0, BoxLr::DList);
         let packed = package_directed_display_line(
-            &mut stores,
+            stores,
             &mut diagnostic_effects,
             &mut geometry,
             &diagnostic_context,
@@ -91,7 +91,7 @@ fn etex_display_prototype_replaces_its_list_without_repacking() {
 #[test]
 fn directed_display_retains_left_prototype_edge_and_copies_only_right_edge() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         let mut geometry = crate::geometry::IgnorePackGeometry;
         let diagnostic_context = crate::pack_report::ExecutionDiagnosticContext::source_free("");
@@ -128,7 +128,7 @@ fn directed_display_retains_left_prototype_edge_and_copies_only_right_edge() {
             children,
         });
         let reused = package_directed_display_line(
-            &mut stores,
+            stores,
             &mut diagnostic_effects,
             &mut geometry,
             &diagnostic_context,

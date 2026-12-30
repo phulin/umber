@@ -1024,7 +1024,7 @@ fn tracingrestores_reports_loaded_mathchar_meanings_in_unsave_order() {
         for (name, code) in [("minus", 0x232D), ("+", 0x1234)] {
             let symbol = stores.intern(name).expect("mathchar name").symbol();
             assert_eq!(
-                stores.meaning(symbol).expect("mathchar meaning"),
+                stores.meaning(symbol),
                 tex_state::ResolvedMeaning::Static(Meaning::MathCharGiven(code))
             );
         }

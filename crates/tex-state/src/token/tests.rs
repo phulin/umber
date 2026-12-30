@@ -39,31 +39,26 @@ fn control_sequence_tokens_use_admitted_session_coordinates() {
     crate::with_universe(budget, |universe| {
         let ids = [
             (
-                universe.intern("").expect("null"),
+                universe.intern("").expect("null").symbol(),
                 ControlSequenceKind::Null,
             ),
             (
-                universe.intern("x").expect("single"),
+                universe.intern("x").expect("single").symbol(),
                 ControlSequenceKind::SingleCharacter,
             ),
             (
-                universe.intern("named").expect("named"),
+                universe.intern("named").expect("named").symbol(),
                 ControlSequenceKind::Named,
             ),
             (
-                universe
-                    .intern_active_character('~')
-                    .expect("active character"),
+                universe.intern_active_character('~'),
                 ControlSequenceKind::ActiveCharacter,
             ),
         ];
 
-        for (id, expected_kind) in ids {
-            let token = Token::Cs(id.symbol());
-            assert_eq!(
-                universe.control_sequence_kind(id.symbol()),
-                Some(expected_kind)
-            );
+        for (symbol, expected_kind) in ids {
+            let token = Token::Cs(symbol);
+            assert_eq!(universe.control_sequence_kind(symbol), expected_kind);
             assert_eq!(TokenWord::pack(token).semantic_token(), token);
         }
     })

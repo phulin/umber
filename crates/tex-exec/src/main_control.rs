@@ -43,7 +43,7 @@ use tex_state::scaled::Scaled;
 use tex_state::token::{Catcode, Token};
 use tex_state::token::{OriginId, TracedTokenWord};
 use tex_state::{
-    CommandContext, GroupKind, InputReadState, ParagraphShapeLine, PenaltyArrayKind, PrintSink,
+    GroupKind, InputReadState, ParagraphShapeLine, PenaltyArrayKind, PrintSink,
     StreamSlot, Universe,
 };
 use tex_typeset::PackSpec;
@@ -141,7 +141,7 @@ fn static_meaning(meaning: ResolvedMeaning) -> Meaning {
 /// control owns only this reswitch/prefix classification and never returns a
 /// completed command through an intermediate convenience envelope.
 fn next_non_blank_non_relax_x_token_into(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     destination: &mut Option<tex_command::CurrentCommand>,
 ) -> Result<tex_command::DeliveryStatus, CommandError> {
     loop {
@@ -169,7 +169,7 @@ fn next_non_blank_non_relax_x_token_into(
 /// Writes TeX82 §406's next nonblank expanded command into the reswitch
 /// destination while preserving `\relax`.
 fn next_non_blank_x_token_into(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     destination: &mut Option<tex_command::CurrentCommand>,
 ) -> Result<tex_command::DeliveryStatus, CommandError> {
     loop {
@@ -782,14 +782,14 @@ fn new_command_state(profile: CommandProfile) -> CommandState {
     CommandState::new(profile)
 }
 
-fn open_command_processor<'episode, 'admission>(
+fn open_command_processor<'episode>(
     command: &'episode mut CommandState,
-    state: &'episode mut CommandContext<'admission>,
+    state: &'episode mut Universe,
     capabilities: &'episode mut CommandHostCapabilities,
     fuel: &'episode mut tex_command::CommandFuel,
     observer: Option<&'episode mut dyn CommandObserver>,
     diagnostic_effects: &'episode mut DiagnosticEffects,
-) -> CommandProcessor<'episode, 'admission> {
+) -> CommandProcessor<'episode> {
     CommandProcessor::new(
         command,
         state,
@@ -803,9 +803,9 @@ fn open_command_processor<'episode, 'admission>(
 impl CommandMachine<'_, '_> {
     fn with_processor_for_modes<R>(
         &mut self,
-        context: &mut tex_state::CommandContext<'_>,
+        context: &mut tex_state::Universe,
         modes: &ModeNest,
-        use_processor: impl FnOnce(&mut CommandProcessor<'_, '_>) -> R,
+        use_processor: impl FnOnce(&mut CommandProcessor<'_>) -> R,
     ) -> R {
         with_modes_processor(
             self.state,
@@ -826,10 +826,10 @@ impl CommandMachine<'_, '_> {
 
     fn with_processor_for_modes_and_diagnostics<R>(
         &mut self,
-        context: &mut tex_state::CommandContext<'_>,
+        context: &mut tex_state::Universe,
         modes: &ModeNest,
         diagnostic_effects: &mut DiagnosticEffects,
-        use_processor: impl FnOnce(&mut CommandProcessor<'_, '_>) -> R,
+        use_processor: impl FnOnce(&mut CommandProcessor<'_>) -> R,
     ) -> R {
         with_modes_processor(
             self.state,
@@ -848,7 +848,7 @@ impl CommandMachine<'_, '_> {
         )
     }
 
-    fn publish_named_token_list_pushes(&mut self, context: &mut tex_state::CommandContext<'_>) {
+    fn publish_named_token_list_pushes(&mut self, context: &mut tex_state::Universe) {
         let observer = self
             .observations
             .as_mut()
@@ -865,10 +865,10 @@ impl CommandMachine<'_, '_> {
         self.pending_show_completion = Some(PendingShowCompletion { long, context });
     }
 
-    fn processor<'episode, 'admission>(
+    fn processor<'episode>(
         &'episode mut self,
-        context: &'episode mut tex_state::CommandContext<'admission>,
-    ) -> CommandProcessor<'episode, 'admission> {
+        context: &'episode mut tex_state::Universe,
+    ) -> CommandProcessor<'episode> {
         let observer = self
             .observations
             .as_mut()
@@ -945,9 +945,9 @@ fn with_modes_processor<R>(
     observations: &mut ObservationSlot,
     diagnostic_effects: &mut DiagnosticEffects,
     output_routine_active: bool,
-    context: &mut tex_state::CommandContext<'_>,
+    context: &mut tex_state::Universe,
     modes: &ModeNest,
-    use_processor: impl FnOnce(&mut CommandProcessor<'_, '_>) -> R,
+    use_processor: impl FnOnce(&mut CommandProcessor<'_>) -> R,
 ) -> R {
     let observer = observations
         .as_mut()
@@ -973,15 +973,15 @@ fn with_modes_processor<R>(
     use_processor(&mut processor)
 }
 
-fn command_processor<'episode, 'admission>(
+fn command_processor<'episode>(
     command: &'episode mut CommandState,
     fuel: &'episode mut tex_command::CommandFuel,
     capabilities: &'episode mut CommandHostCapabilities,
     host_facts: &'episode mut dyn tex_command::CommandHostFacts,
     observations: &'episode mut ObservationSlot,
     diagnostic_effects: &'episode mut DiagnosticEffects,
-    stores: &'episode mut CommandContext<'admission>,
-) -> CommandProcessor<'episode, 'admission> {
+    stores: &'episode mut Universe,
+) -> CommandProcessor<'episode> {
     let observer = observations
         .as_mut()
         .map(|buffer| buffer as &mut dyn CommandObserver);
@@ -997,7 +997,7 @@ fn command_processor<'episode, 'admission>(
 }
 
 #[allow(clippy::too_many_arguments)] // each argument is a distinct replay owner
-fn open_processor_with_provider<'episode, 'admission, 'provider>(
+fn open_processor_with_provider<'episode, 'provider>(
     command: &'episode mut CommandState,
     fuel: &'episode mut tex_command::CommandFuel,
     capabilities: &'episode mut CommandHostCapabilities,
@@ -1006,8 +1006,8 @@ fn open_processor_with_provider<'episode, 'admission, 'provider>(
     declined_resource_attempt: &'episode mut Option<ResourceNeed>,
     observations: &'episode mut ObservationSlot,
     diagnostic_effects: &'episode mut DiagnosticEffects,
-    stores: &'episode mut CommandContext<'admission>,
-) -> CommandProcessor<'episode, 'admission> {
+    stores: &'episode mut Universe,
+) -> CommandProcessor<'episode> {
     let observer = observations
         .as_mut()
         .map(|buffer| buffer as &mut dyn CommandObserver);
@@ -1028,7 +1028,7 @@ fn open_processor_with_provider<'episode, 'admission, 'provider>(
 
 fn publish_named_token_list_pushes(
     command: &mut CommandState,
-    context: &mut CommandContext<'_>,
+    context: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     observations: &mut ObservationSlot,
 ) {
@@ -1133,7 +1133,7 @@ impl MainControl {
             && self.pending_first_recoverable_diagnostic.is_none()
             && !self.boxes.output_routine_active
             && !PendingPageOutputFacts::capture(
-                &stores.command_context().expect("terminal owner admission"),
+                &stores,
             )
             .is_pending()
     }
@@ -1198,10 +1198,10 @@ impl MainControl {
 
     fn with_processor<R>(
         &mut self,
-        context: &mut CommandContext<'_>,
+        context: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
-        use_processor: impl FnOnce(&mut CommandProcessor<'_, '_>) -> R,
+        use_processor: impl FnOnce(&mut CommandProcessor<'_>) -> R,
     ) -> R {
         with_modes_processor(
             &mut self.command,
@@ -1227,15 +1227,15 @@ impl MainControl {
         stores.set_interaction_mode(tex_state::InteractionMode::ErrorStop);
         self.ensure_primitive_handles(stores);
         let mut diagnostic_effects = DiagnosticEffects::new();
-        let mut command_context = stores.command_context().expect("live generation");
+        let command_context = &mut *stores;
         let context = self.with_processor(
-            &mut command_context,
+            command_context,
             &mut diagnostic_effects,
             &mut None,
             |processor| processor.error_context(),
         );
         let result = crate::error_report::report_error(
-            &mut command_context,
+            command_context,
             &mut diagnostic_effects,
             "Interruption",
             &[
@@ -1245,7 +1245,6 @@ impl MainControl {
             ],
             context,
         );
-        drop(command_context);
         self.promote_first_recoverable(stores, &mut diagnostic_effects);
         stores
             .world_mut()
@@ -1254,7 +1253,7 @@ impl MainControl {
     }
 
     fn local_glue_pointer_reassigned(
-        context: &CommandContext<'_>,
+        context: &Universe,
         scanned: &ColdOperation,
         skip_pointer_sources: &[GluePointerSource],
         muskip_pointer_sources: &[GluePointerSource],
@@ -1319,7 +1318,7 @@ impl MainControl {
     }
 
     fn etex_redundant_local_glue_assignment(
-        context: &CommandContext<'_>,
+        context: &Universe,
         scanned: &ColdOperation,
         skip_pointer_sources: &[GluePointerSource],
         muskip_pointer_sources: &[GluePointerSource],
@@ -1874,8 +1873,6 @@ impl MainControl {
         pdf: Option<&mut crate::PdfJobFinalizationReport>,
     ) {
         let mut usage = stores
-            .command_context()
-            .expect("job usage admission")
             .detach_engine_usage_statistics();
         let command_usage = self.command.stack_usage();
         usage.input_stack = command_usage.input_stack;
@@ -1936,8 +1933,6 @@ impl MainControl {
             .world_mut()
             .begin_terminal_publication(tex_state::TerminalPublicationPhase::Notices);
         let group_depth = stores
-            .command_context()
-            .expect("final group-depth admission")
             .execution_group_depth();
         crate::job::report_unclosed_groups(stores, group_depth);
         report_incomplete_conditions(stores, incomplete_conditions);
@@ -1963,7 +1958,7 @@ impl MainControl {
             return;
         }
         let missing = {
-            let context = stores.command_context().expect("live generation");
+            let context = &*stores;
             if !self.command_profile().capabilities().supports_pdftex()
                 || context.int_param(IntParam::PDF_OUTPUT) <= 0
                 || context.int_param(IntParam::PDF_DRAFT_MODE) != 0
@@ -2002,10 +1997,10 @@ impl MainControl {
     /// bundle from those fields directly instead.
     fn with_live_processor<R>(
         &mut self,
-        context: &mut CommandContext<'_>,
+        context: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
-        use_processor: impl FnOnce(&mut CommandProcessor<'_, '_>) -> R,
+        use_processor: impl FnOnce(&mut CommandProcessor<'_>) -> R,
     ) -> R {
         with_modes_processor(
             &mut self.command,
@@ -2026,7 +2021,7 @@ impl MainControl {
 
     pub(super) fn schedule_aftergroup_tokens(
         &mut self,
-        context: &mut CommandContext<'_>,
+        context: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         tokens: Vec<tex_state::token::TracedTokenWord>,
     ) -> Result<(), ExecError> {
@@ -2220,7 +2215,7 @@ impl MainControl {
             | AlignmentRequest::Finish(identity) => identity,
         };
         self.command
-            .apply_alignment_request(&stores.command_context().expect("live generation"), request)
+            .apply_alignment_request(&stores, request)
             .map(|_| ())
             .map_err(|_| ExecError::MissingToken {
                 context: "alignment lifecycle",
@@ -2232,7 +2227,7 @@ impl MainControl {
             if let Some(outer) = self.boxes.suspended_alignments.pop() {
                 self.command
                     .apply_alignment_request(
-                        &stores.command_context().expect("live generation"),
+                        &stores,
                         AlignmentRequest::Resume(outer.identity),
                     )
                     .map_err(|_| ExecError::MissingToken {
@@ -2261,7 +2256,7 @@ impl MainControl {
     ///
     /// Returns whether this call was the entry, so an observed step publishes
     /// the prologue's push only on the step that produced it.
-    fn enter_main_control(&mut self, stores: &mut CommandContext<'_>) -> bool {
+    fn enter_main_control(&mut self, stores: &mut Universe) -> bool {
         // Seeds `line` before the first command is delivered; every step
         // republishes it after delivery (see `apply_operation`).
         if std::mem::replace(&mut self.main_control_entered, true) {
@@ -2389,7 +2384,7 @@ impl MainControl {
         // while observed drivers have a later publication-only tail.
         let applied = applied.and_then(|step| {
             let pending = PendingPageOutputFacts::capture(
-                &stores.command_context().expect("live generation"),
+                &stores,
             );
             self.fire_pending_page_output(stores, diagnostic_effects, pending)?;
             Ok(step)
@@ -2414,7 +2409,7 @@ impl MainControl {
     /// `page_fire_up` pending until some later ordinary command's step, and
     /// `\output` was entered that many deliveries late.
     /// Updates TeX's checked save-stack high-water mark from the admitted context.
-    pub(super) fn record_save_stack_usage(&mut self, stores: &CommandContext<'_>) {
+    pub(super) fn record_save_stack_usage(&mut self, stores: &Universe) {
         let checked =
             Self::save_stack_words(stores, &self.boxes, &self.command, self.command_profile());
         self.max_save_stack = self.max_save_stack.max(checked);
@@ -2423,7 +2418,7 @@ impl MainControl {
     /// The checked save-stack words §273 would count for the live group,
     /// `\aftergroup`, and active-box state.
     fn save_stack_words(
-        stores: &CommandContext<'_>,
+        stores: &Universe,
         boxes: &ReplayBoxes,
         command: &tex_command::CommandState,
         profile: CommandProfile,
@@ -2454,8 +2449,6 @@ impl MainControl {
             .filter(|command| command_uses_pdf_output(command.meaning()))
             .map(|_| {
                 stores
-                    .command_context()
-                    .expect("PDF transaction classification admission")
                     .int_param(IntParam::PDF_OUTPUT)
             });
         let end_group_can_package_box = frame.current_option().is_some_and(|command| {
@@ -2470,8 +2463,6 @@ impl MainControl {
         let innermost_group = end_group_can_package_box
             .then(|| {
                 stores
-                    .command_context()
-                    .expect("group classification admission")
                     .innermost_group_kind()
             })
             .flatten();
@@ -2517,9 +2508,9 @@ impl MainControl {
                     return Err(error);
                 }
                 let error = if freeze_origin {
-                    let mut context = stores.command_context().expect("diagnostic admission");
+                    let context = &mut *stores;
                     error.freeze_diagnostic_origin(
-                        &mut context,
+                        context,
                         self.command.diagnostic_input_context(8),
                     )
                 } else {
@@ -2609,7 +2600,7 @@ impl MainControl {
             let mut diagnostic_effects = DiagnosticEffects::new();
             self.restore_first_recoverable_after_retry(&mut diagnostic_effects);
             let pending_page_output = if !self.boxes.output_routine_active {
-                PendingPageOutputFacts::capture(&stores.command_context().expect("live generation"))
+                PendingPageOutputFacts::capture(&stores)
             } else {
                 PendingPageOutputFacts::default()
             };
@@ -2772,14 +2763,10 @@ impl MainControl {
                         {
                             self.discard_direct_operation(stores, operation_mark);
                             self.advance_telemetry.commits += 1;
-                            let error = {
-                                let mut context =
-                                    stores.command_context().expect("diagnostic admission");
-                                error.freeze_diagnostic_origin(
-                                    &mut context,
-                                    self.command.diagnostic_input_context(8),
-                                )
-                            };
+                            let error = error.freeze_diagnostic_origin(
+                                stores,
+                                self.command.diagnostic_input_context(8),
+                            );
                             Self::publish_pdf_fatal_error(stores, &error)?;
                             return Err(error);
                         }
@@ -3015,9 +3002,9 @@ impl MainControl {
         self.restore_first_recoverable_after_retry(&mut diagnostic_effects);
         self.ensure_primitive_handles(stores);
         let (status, destination, cursor, source_provenance) = {
-            let mut context = stores.command_context().expect("live generation");
+            let context = &mut *stores;
             self.with_processor(
-                &mut context,
+                context,
                 &mut diagnostic_effects,
                 &mut resource_provider,
                 |processor| {
@@ -3124,9 +3111,8 @@ impl MainControl {
                     .rollback_journal(mode_mark)
                     .expect("diagnostic assignment owns the mode mark");
                 self.discard_direct_operation(stores, operation_mark);
-                let mut stores = stores.command_context().expect("live generation");
                 Err(error.freeze_diagnostic_origin(
-                    &mut stores,
+                    stores,
                     self.command.diagnostic_input_context(8),
                 ))
             }
@@ -3182,19 +3168,19 @@ impl MainControl {
             self.modes.current_mode(),
             Mode::Vertical | Mode::InternalVertical
         ) {
-            let mut context = stores.command_context().expect("live generation");
+            let context = &mut *stores;
             start_paragraph(
                 &mut self.command,
                 &mut self.modes,
-                &mut context,
+                context,
                 diagnostic_effects,
                 true,
             )?;
         }
-        let mut context = stores.command_context().expect("live generation");
+        let context = &mut *stores;
         crate::box_runtime::flush_pending_hchars_with_fuel(
             &mut self.modes,
-            &mut context,
+            context,
             diagnostic_effects,
             self.fuel.fuel_mut(),
         )?;
@@ -3208,7 +3194,7 @@ impl MainControl {
         // entirely, so nothing after this point runs.
         let Some(accent_metrics) = context.font_char_metrics(accent_font, accent) else {
             crate::diagnostics::report_missing_character_warning(
-                &mut context,
+                context,
                 diagnostic_effects,
                 accent_font,
                 char::from(accent),
@@ -3216,16 +3202,15 @@ impl MainControl {
             );
             return Ok(ReplayStep::Continue);
         };
-        drop(context);
         let base =
             self.do_assignments_then_accent_base(stores, diagnostic_effects, resource_provider)?;
         let accent_origin = scanned.accent_provenance.primary;
         let etex_extended = self.command_profile() == CommandProfile::ETEX26;
-        let mut context = stores.command_context().expect("live generation");
+        let context = &mut *stores;
         let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
         apply_accent_nodes(
             &mut self.modes,
-            &mut context,
+            context,
             diagnostic_effects,
             &mut geometry,
             etex_extended,
@@ -3257,9 +3242,9 @@ impl MainControl {
         self.main_loop_active = false;
         loop {
             let outcome = {
-                let mut context = stores.command_context().expect("live generation");
+                let context = &mut *stores;
                 self.with_processor(
-                    &mut context,
+                    context,
                     diagnostic_effects,
                     resource_provider,
                     |processor| processor.scan_accent_base().map_err(command_error),
@@ -3319,13 +3304,13 @@ impl MainControl {
             // operation's mode journal commits, so the page builder owns an
             // exact rollback-coupled continuation instead of borrowing the
             // backed-up command as a scheduler.
-            let mut context = stores.command_context().expect("live generation");
+            let context = &mut *stores;
             if pending.resume_after_output {
                 assert!(
                     context.take_page_builder_resume_after_output(),
                     "captured page-builder continuation remains authoritative until selection"
                 );
-                crate::page_builder::build_page(&mut context, diagnostic_effects, &self.command)?;
+                crate::page_builder::build_page(context, diagnostic_effects, &self.command)?;
                 pending.fire_up = context.page_fire_up();
                 pending.resume_after_output = false;
             }
@@ -3339,7 +3324,7 @@ impl MainControl {
                 let mut geometry =
                     pack_geometry_sink(&self.command, &mut self.operation_observations);
                 crate::page_output::select_pending_page_output(
-                    &mut context,
+                    context,
                     diagnostic_effects,
                     &mut geometry,
                     fire_up,
@@ -3356,7 +3341,6 @@ impl MainControl {
                     // host-visible. Deferred whatsit diagnostics are added by
                     // the nested shipout transaction at its own pre-commit
                     // boundary.
-                    drop(context);
                     stores
                         .world_mut()
                         .publish_diagnostic_effects_preserving(diagnostic_effects);
@@ -3375,7 +3359,7 @@ impl MainControl {
                         self.operation_observations = Some(ObservationBuffer::default());
                         publish_named_token_list_pushes(
                             &mut self.command,
-                            &mut context,
+                            context,
                             diagnostic_effects,
                             &mut self.operation_observations,
                         );
@@ -3392,7 +3376,7 @@ impl MainControl {
                         &mut host_facts,
                         &mut self.operation_observations,
                         diagnostic_effects,
-                        &mut context,
+                        context,
                     );
                     processor
                         .retire_completed_right_brace_backup()
@@ -3412,12 +3396,11 @@ impl MainControl {
                     }
                     opened?;
                     enter_group(
-                        &mut context,
+                        context,
                         &mut self.command,
                         diagnostic_effects,
                         GroupKind::Output,
                     );
-                    drop(context);
                     self.modes.push_at_line(
                         Mode::InternalVertical,
                         -i32::try_from(self.command.current_file_line_number()).unwrap_or(i32::MAX),
@@ -3451,12 +3434,10 @@ impl MainControl {
         // subformula opens another `math_group`, and any brace group inside
         // the body opens a `simple_group`.
         let enclosing_depth = stores
-            .command_context()
-            .expect("live generation")
             .group_frames()
             .len();
         enter_group(
-            &mut stores.command_context().expect("math-group admission"),
+            stores,
             &mut self.command,
             diagnostic_effects,
             GroupKind::MathChoice,
@@ -3479,8 +3460,6 @@ impl MainControl {
             .publish_diagnostic_effects_preserving(diagnostic_effects);
         self.main_loop_active = false;
         while stores
-            .command_context()
-            .expect("live generation")
             .group_frames()
             .len()
             > enclosing_depth
@@ -3519,10 +3498,10 @@ impl MainControl {
         while left_group_open(&self.modes, stores) {
             // The `\right.` applied below is exactly the closer §1065 selects
             // for `math_left_group`, so the report is §1064's `off_save`.
-            let mut command_context = stores.command_context().expect("live generation");
+            let command_context = &mut *stores;
             let context = self.command.output_open_context(&command_context);
             report_escaped_error(
-                &mut command_context,
+                command_context,
                 diagnostic_effects,
                 "Missing ",
                 "right.",
@@ -3530,7 +3509,6 @@ impl MainControl {
                 &OFF_SAVE_HELP,
                 context,
             )?;
-            drop(command_context);
             self.apply_math_delimiter(
                 MathDelimiterBoundary {
                     kind: MathDelimiterBoundaryKind::Right,
@@ -3547,10 +3525,10 @@ impl MainControl {
                 diagnostic_effects,
             )?;
         }
-        let mut context = stores.command_context().expect("math-list admission");
+        let context = &mut *stores;
         let mut level = crate::box_runtime::commit_current_list(
             &mut self.modes,
-            &mut context,
+            context,
             diagnostic_effects,
             self.fuel.fuel_mut(),
         )?;
@@ -3558,7 +3536,7 @@ impl MainControl {
             let mut list = level.list_mutation();
             (list.take_nodes(), list.take_incomplete_fraction())
         };
-        finish_math_list(nodes, incomplete, &mut context)
+        finish_math_list(nodes, incomplete, context)
     }
 
     /// Opens and runs one `\mathchoice` branch: TeX82 §1172/§1174's
@@ -3593,7 +3571,7 @@ impl MainControl {
             MathFieldBody::Missing => MathField::Empty,
             MathFieldBody::Character(code) => MathField::MathChar(
                 math_char(
-                    &stores.command_context().expect("live generation"),
+                    &stores,
                     u32::from(code),
                     field.provenance.primary,
                 )?
@@ -3606,7 +3584,7 @@ impl MainControl {
                 // the normal typed delivery/scanner/resource continuation.
                 // `EndMathGroup` consumes this exact destination at §1186.
                 enter_group(
-                    &mut stores.command_context().expect("math-group admission"),
+                    stores,
                     &mut self.command,
                     diagnostic_effects,
                     GroupKind::Math,
@@ -3625,7 +3603,7 @@ impl MainControl {
         };
         fill_math_field_target(
             &mut self.modes,
-            &mut stores.command_context().expect("math-field admission"),
+            stores,
             target,
             field,
         );
@@ -3643,7 +3621,7 @@ impl MainControl {
             MathRequest::Character(value) => {
                 append_math_char(
                     self.modes.current_list_mutation(),
-                    &mut stores.command_context().expect("live generation"),
+                    stores,
                     u32::from(value.code),
                     value.provenance.primary,
                 )?;
@@ -3651,7 +3629,7 @@ impl MainControl {
             MathRequest::Delimiter(value) => {
                 append_math_char(
                     self.modes.current_list_mutation(),
-                    &mut stores.command_context().expect("live generation"),
+                    stores,
                     value.code >> 12,
                     value.provenance.primary,
                 )?;
@@ -3664,13 +3642,12 @@ impl MainControl {
                 // its parent level, with an empty subsidiary field.  Reserve
                 // that exact parent-list position before entering the live
                 // group, then fill it after the scan completes.
-                let mut context = stores.command_context().expect("math text-field admission");
+                let context = &mut *stores;
                 let node_index = self.modes.current_list().nodes(&context).len();
                 self.modes.current_list_mutation().push(
-                    &mut context,
+                    context,
                     Node::MathNoad(MathNoad::new(noad_kind_for_text(kind), MathField::Empty)),
                 );
-                drop(context);
                 let episode =
                     self.command_scan_math_field(stores, diagnostic_effects, resource_provider)?;
                 self.accept_math_field(
@@ -3702,7 +3679,7 @@ impl MainControl {
             MathRequest::Limits(kind) => {
                 if !apply_limits(
                     self.modes.current_list_mutation(),
-                    &mut stores.command_context().expect("math limits admission"),
+                    stores,
                     kind,
                 ) {
                     // §1159 falls through to the error only when the tail is
@@ -3710,7 +3687,7 @@ impl MainControl {
                     // continues.
                     let context = self
                         .command
-                        .output_open_context(&stores.command_context().expect("live generation"));
+                        .output_open_context(&stores);
                     let mut report = stores.print_err("Limit controls must follow a math operator");
                     report.help(&["I'm ignoring this misplaced \\limits or \\nolimits command."]);
                     report.context(context);
@@ -3721,7 +3698,7 @@ impl MainControl {
                 if !start_fraction(self.modes.current_list_mutation(), stores, fraction) {
                     let context = self
                         .command
-                        .output_open_context(&stores.command_context().expect("live generation"));
+                        .output_open_context(&stores);
                     let mut report = stores.print_err("Ambiguous; you need another { and }");
                     report.help(&[
                         "I'm ignoring this fraction specification, since I don't",
@@ -3733,7 +3710,7 @@ impl MainControl {
                 }
             }
             MathRequest::Style(style) => self.modes.current_list_mutation().push(
-                &mut stores.command_context().expect("math style admission"),
+                stores,
                 Node::MathStyle(match style {
                     MathStyleKind::Display => MathStyle::Display,
                     MathStyleKind::Text => MathStyle::Text,
@@ -3790,7 +3767,7 @@ impl MainControl {
                 self.active_math_choices.pop();
                 let (display, text, script, script_script) = branches?;
                 self.modes.current_list_mutation().push(
-                    &mut stores.command_context().expect("math choice admission"),
+                    stores,
                     Node::MathChoice(MathChoice {
                         display,
                         text,
@@ -3800,10 +3777,10 @@ impl MainControl {
                 );
             }
             MathRequest::Radical(delimiter) => {
-                let mut context = stores.command_context().expect("math radical admission");
+                let context = &mut *stores;
                 let node_index = self.modes.current_list().nodes(&context).len();
                 self.modes.current_list_mutation().push(
-                    &mut context,
+                    context,
                     Node::MathNoad(MathNoad::new(
                         NoadKind::Radical {
                             delimiter: delimiter.code,
@@ -3811,7 +3788,6 @@ impl MainControl {
                         MathField::Empty,
                     )),
                 );
-                drop(context);
                 let episode =
                     self.command_scan_math_field(stores, diagnostic_effects, resource_provider)?;
                 self.accept_math_field(
@@ -3834,7 +3810,7 @@ impl MainControl {
                     // whose last command was the text `\accent`.
                     let context = self
                         .command
-                        .output_open_context(&stores.command_context().expect("live generation"));
+                        .output_open_context(&stores);
                     let mut report =
                         stores.print_err("Please use \\mathaccent for accents in math mode");
                     report.help(&[
@@ -3847,18 +3823,17 @@ impl MainControl {
                     self.command_scan_math_character(stores, diagnostic_effects, resource_provider)?
                 };
                 let accent = math_char(
-                    &stores.command_context().expect("live generation"),
+                    &stores,
                     u32::from(accent.code),
                     accent.provenance.primary,
                 )?
                 .1;
-                let mut context = stores.command_context().expect("math accent admission");
+                let context = &mut *stores;
                 let node_index = self.modes.current_list().nodes(&context).len();
                 self.modes.current_list_mutation().push(
-                    &mut context,
+                    context,
                     Node::MathNoad(MathNoad::new(NoadKind::Accent { accent }, MathField::Empty)),
                 );
-                drop(context);
                 let episode =
                     self.command_scan_math_field(stores, diagnostic_effects, resource_provider)?;
                 self.accept_math_field(
@@ -3873,7 +3848,7 @@ impl MainControl {
             }
             MathRequest::MuMaterial(ScannedMathMuMaterial::Glue { spec, shared_zero }) => {
                 self.modes.current_list_mutation().push(
-                    &mut stores.command_context().expect("math glue admission"),
+                    stores,
                     Node::Glue {
                         origin: if shared_zero {
                             tex_state::node::GlueSpecOrigin::SharedZero
@@ -3888,7 +3863,7 @@ impl MainControl {
             }
             MathRequest::MuMaterial(ScannedMathMuMaterial::Kern(amount)) => {
                 self.modes.current_list_mutation().push(
-                    &mut stores.command_context().expect("math kern admission"),
+                    stores,
                     Node::Kern {
                         amount,
                         kind: KernKind::Mu,
@@ -3906,7 +3881,7 @@ impl MainControl {
                         tex_command::EquationNumberSide::Right => "eqno",
                     };
                     let mode = self.modes.current_mode();
-                    let mut command_context = stores.command_context().expect("live generation");
+                    let command_context = &mut *stores;
                     let token = Token::Cs(
                         command_context
                             .known_control_sequence(primitive)
@@ -3914,7 +3889,7 @@ impl MainControl {
                     );
                     let context = self.command.output_open_context(&command_context);
                     crate::diagnostics::report_illegal_case_with_context(
-                        &mut command_context,
+                        command_context,
                         diagnostic_effects,
                         token,
                         mode,
@@ -3922,9 +3897,9 @@ impl MainControl {
                     )?;
                 } else {
                     let display = take_finished_math_list(&mut self.modes, stores)?;
-                    let mut context = stores.command_context().expect("live generation");
+                    let context = &mut *stores;
                     enter_group(
-                        &mut context,
+                        context,
                         &mut self.command,
                         diagnostic_effects,
                         GroupKind::MathShift,
@@ -3976,11 +3951,9 @@ impl MainControl {
         // main control must retry the command in the resumed paragraph.
         let context = self
             .command
-            .output_open_context(&stores.command_context().expect("live generation"));
+            .output_open_context(&stores);
         crate::error_report::report_error(
-            &mut stores
-                .command_context()
-                .expect("display diagnostic admission"),
+            stores,
             diagnostic_effects,
             "Missing $$ inserted",
             &[
@@ -4014,7 +3987,7 @@ impl MainControl {
                 debug_assert_ne!(pairing, MathShiftPairing::ProbeDisplayEnd);
                 crate::box_runtime::flush_pending_hchars_with_fuel(
                     &mut self.modes,
-                    &mut stores.command_context().expect("math-shift admission"),
+                    stores,
                     diagnostic_effects,
                     self.fuel.fuel_mut(),
                 )?;
@@ -4028,7 +4001,7 @@ impl MainControl {
                     self.enter_math_level(false, stores, diagnostic_effects)?;
                     schedule_everymath(
                         &mut self.command,
-                        &mut stores.command_context().expect("everymath admission"),
+                        stores,
                         false,
                     );
                 }
@@ -4113,7 +4086,7 @@ impl MainControl {
     ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
         let math_font_context = self
             .command
-            .output_open_context(&stores.command_context().expect("math-font admission"));
+            .output_open_context(&stores);
         let rejected = crate::math::reject_invalid_math_fonts_at_outer_barrier(
             stores,
             diagnostic_effects,
@@ -4143,7 +4116,7 @@ impl MainControl {
         let content = self.prepare_math_list(stores, diagnostic_effects)?;
         let level = crate::box_runtime::commit_current_list(
             &mut self.modes,
-            &mut stores.command_context().expect("math-list admission"),
+            stores,
             diagnostic_effects,
             self.fuel.fuel_mut(),
         )?;
@@ -4163,11 +4136,9 @@ impl MainControl {
         self.ensure_primitive_handles(stores);
         let mode = self.modes.current_mode();
         let shown_mode = self.shown_mode;
-        let mut context = stores
-            .command_context()
-            .expect("display-end scan requires a live generation");
+        let context = &mut *stores;
         let (paired, command_trace_printed) = self.with_live_processor(
-            &mut context,
+            context,
             diagnostic_effects,
             resource_provider,
             |processor| {
@@ -4183,7 +4154,6 @@ impl MainControl {
         if command_trace_printed {
             self.shown_mode = Some(mode);
         }
-        drop(context);
         Ok(paired)
     }
 
@@ -4193,9 +4163,9 @@ impl MainControl {
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<(), ExecError> {
-        let mut context = stores.command_context().expect("live generation");
+        let context = &mut *stores;
         enter_group(
-            &mut context,
+            context,
             &mut self.command,
             diagnostic_effects,
             GroupKind::MathShift,
@@ -4203,7 +4173,6 @@ impl MainControl {
         context
             .assign_int_param(IntParam::FAM, -1, tex_state::AssignmentScope::Local)
             .expect("family parameter is admitted");
-        drop(context);
         self.modes.push_at_line(
             if display {
                 Mode::DisplayMath
@@ -4230,7 +4199,7 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<(), ExecError> {
         let (paragraph, dimensions, pre_display_size, prototype, extended) = {
-            let mut context = stores.command_context().expect("live generation");
+            let context = &mut *stores;
             // TeX82 §1138 interrupts the paragraph while the opening display
             // shift is still the current command. Section 661 therefore uses
             // this live input `line` as the paragraph's ending line; a
@@ -4247,7 +4216,7 @@ impl MainControl {
             let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             let paragraph = crate::paragraph_end::interrupt_paragraph_for_display(
                 &mut self.modes,
-                &mut context,
+                context,
                 diagnostic_effects,
                 &mut geometry,
                 self.fuel.fuel_mut(),
@@ -4263,7 +4232,7 @@ impl MainControl {
             let extended = context.int_param(IntParam::ETEX_EXTENDED_MODE) > 0;
             let prototype = if extended {
                 paragraph.last_line.as_ref().map(|line| {
-                    crate::math::display::display_line_prototype(&mut context, line.clone())
+                    crate::math::display::display_line_prototype(context, line.clone())
                 })
             } else {
                 None
@@ -4274,7 +4243,7 @@ impl MainControl {
         // definitions, so §283 restores all of them when the display ends.
         // `\everydisplay` is scheduled only after the definitions are live.
         self.enter_math_level(true, stores, diagnostic_effects)?;
-        let mut context = stores.command_context().expect("live generation");
+        let context = &mut *stores;
         for (parameter, value) in [
             (DimenParam::PRE_DISPLAY_SIZE, pre_display_size),
             (DimenParam::DISPLAY_WIDTH, dimensions.width),
@@ -4299,7 +4268,7 @@ impl MainControl {
                 )
                 .expect("display direction parameter is admitted");
         }
-        schedule_everymath(&mut self.command, &mut context, true);
+        schedule_everymath(&mut self.command, context, true);
         self.modes.current_list_mutation().set_display_interrupt(
             &context,
             crate::mode::DisplayInterrupt::new(&context, paragraph.active_directions, prototype),
@@ -4315,7 +4284,7 @@ impl MainControl {
         let mut content = take_finished_math_list(&mut self.modes, stores)?;
         let diagnostic_text = self
             .command
-            .output_open_context(&stores.command_context().expect("inline-math admission"));
+            .output_open_context(&stores);
         let conversion_error_context =
             crate::math::MathConversionErrorContext::new(diagnostic_text.clone());
         if crate::math::reject_invalid_math_fonts_at_outer_barrier(
@@ -4325,17 +4294,17 @@ impl MainControl {
         )? {
             content = tex_state::page_node_arena::PageListId::empty();
         }
-        let mut context = stores.command_context().expect("inline-math admission");
+        let context = &mut *stores;
         let _ = crate::box_runtime::commit_current_list(
             &mut self.modes,
-            &mut context,
+            context,
             diagnostic_effects,
             self.fuel.fuel_mut(),
         )?;
         let insert_penalties = self.modes.current_mode() == Mode::Horizontal;
         let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
         let (nodes, _) = crate::math::finish_inline_math_list_node(
-            &mut context,
+            context,
             diagnostic_effects,
             &mut geometry,
             tex_state::math::MathListNode {
@@ -4347,10 +4316,10 @@ impl MainControl {
         );
         self.modes
             .current_list_mutation()
-            .append_list(&mut context, nodes);
+            .append_list(context, nodes);
         self.modes.current_list_mutation().set_space_factor(1000);
         let aftergroup = leave_group_payloads(
-            &mut context,
+            context,
             &mut self.command,
             diagnostic_effects,
             GroupKind::MathShift,
@@ -4359,7 +4328,7 @@ impl MainControl {
             context: "math shift group",
         })?;
         self.active_math_shifts.pop();
-        self.schedule_aftergroup_tokens(&mut context, diagnostic_effects, aftergroup)?;
+        self.schedule_aftergroup_tokens(context, diagnostic_effects, aftergroup)?;
         Ok(())
     }
 
@@ -4370,7 +4339,7 @@ impl MainControl {
     ) -> Result<crate::mode::DisplayEqNo, ExecError> {
         let mut level = crate::box_runtime::commit_current_list(
             &mut self.modes,
-            &mut stores.command_context().expect("equation-number admission"),
+            stores,
             diagnostic_effects,
             self.fuel.fuel_mut(),
         )?;
@@ -4397,7 +4366,7 @@ impl MainControl {
         ),
         ExecError,
     > {
-        let mut context = stores.command_context().expect("equation-number admission");
+        let context = &mut *stores;
         let diagnostic_text = self.command.output_open_context(&context);
         let conversion_error_context =
             crate::math::MathConversionErrorContext::new(diagnostic_text.clone());
@@ -4412,7 +4381,7 @@ impl MainControl {
         );
         let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
         let finished = crate::math::display::finish_eq_no(
-            &mut context,
+            context,
             diagnostic_effects,
             &mut geometry,
             &diagnostic_context,
@@ -4421,7 +4390,7 @@ impl MainControl {
             Some(&conversion_error_context),
         );
         let aftergroup = leave_group_payloads(
-            &mut context,
+            context,
             &mut self.command,
             diagnostic_effects,
             GroupKind::MathShift,
@@ -4430,7 +4399,7 @@ impl MainControl {
             context: "equation number group",
         })?;
         self.active_math_shifts.pop();
-        self.schedule_aftergroup_tokens(&mut context, diagnostic_effects, aftergroup)?;
+        self.schedule_aftergroup_tokens(context, diagnostic_effects, aftergroup)?;
         Ok((eq.display.list(), finished))
     }
 
@@ -4458,12 +4427,10 @@ impl MainControl {
         scan_optional_space: bool,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<(), ExecError> {
-        let mut context = stores
-            .command_context()
-            .expect("display-alignment admission");
+        let context = &mut *stores;
         let mut level = crate::box_runtime::commit_current_list(
             &mut self.modes,
-            &mut context,
+            context,
             diagnostic_effects,
             self.fuel.fuel_mut(),
         )?;
@@ -4474,9 +4441,9 @@ impl MainControl {
                 .ok_or(ExecError::MissingToken {
                     context: "display alignment interrupt",
                 })?;
-        crate::math::display::finish_display_alignment(&mut self.modes, &mut context, finished)?;
+        crate::math::display::finish_display_alignment(&mut self.modes, context, finished)?;
         let aftergroup = leave_group_payloads(
-            &mut context,
+            context,
             &mut self.command,
             diagnostic_effects,
             GroupKind::MathShift,
@@ -4485,8 +4452,7 @@ impl MainControl {
             context: "display alignment group",
         })?;
         self.active_math_shifts.pop();
-        self.schedule_aftergroup_tokens(&mut context, diagnostic_effects, aftergroup)?;
-        drop(context);
+        self.schedule_aftergroup_tokens(context, diagnostic_effects, aftergroup)?;
         self.resume_display_inner(
             stores,
             diagnostic_effects,
@@ -4509,7 +4475,7 @@ impl MainControl {
     ) -> Result<(), ExecError> {
         let diagnostic_text = self
             .command
-            .output_open_context(&stores.command_context().expect("display-math admission"));
+            .output_open_context(&stores);
         let conversion_error_context =
             crate::math::MathConversionErrorContext::new(diagnostic_text.clone());
         // TeX82 §§1195--1196 converts and packs the display while the
@@ -4535,12 +4501,12 @@ impl MainControl {
         {
             content = tex_state::page_node_arena::PageListId::empty();
         }
-        let mut context = stores.command_context().expect("display-math admission");
+        let context = &mut *stores;
         let mut level = match display_level {
             Some(level) => level,
             None => crate::box_runtime::commit_current_list(
                 &mut self.modes,
-                &mut context,
+                context,
                 diagnostic_effects,
                 self.fuel.fuel_mut(),
             )?,
@@ -4556,7 +4522,7 @@ impl MainControl {
         let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
         crate::math::display::finish_display_math(
             &mut self.modes,
-            &mut context,
+            context,
             diagnostic_effects,
             &mut geometry,
             &diagnostic_context,
@@ -4566,7 +4532,7 @@ impl MainControl {
             Some(&conversion_error_context),
         )?;
         let aftergroup = leave_group_payloads(
-            &mut context,
+            context,
             &mut self.command,
             diagnostic_effects,
             GroupKind::MathShift,
@@ -4575,8 +4541,7 @@ impl MainControl {
             context: "display math group",
         })?;
         self.active_math_shifts.pop();
-        self.schedule_aftergroup_tokens(&mut context, diagnostic_effects, aftergroup)?;
-        drop(context);
+        self.schedule_aftergroup_tokens(context, diagnostic_effects, aftergroup)?;
         self.resume_display(
             stores,
             diagnostic_effects,
@@ -4628,7 +4593,7 @@ impl MainControl {
         // than falling back to "detected at line B" for want of a
         // `pack_begin_line`.
         let (language, left, right) = {
-            let context = stores.command_context().expect("live generation");
+            let context = &*stores;
             crate::box_runtime::hmode::current_hyphen_context(&context)
         };
         self.modes
@@ -4636,19 +4601,17 @@ impl MainControl {
             .begin_paragraph_hyphen_context(language, left, right);
         self.modes.current_list_mutation().set_space_factor(1000);
         self.modes.current_list_mutation().append(
-            &mut stores
-                .command_context()
-                .expect("display direction admission"),
+            stores,
             directions.into_iter().map(Node::Direction),
         );
         if scan_optional_space {
             self.scan_optional_space(stores, diagnostic_effects, resource_provider)?;
         }
-        let mut context = stores.command_context().expect("display-resume admission");
+        let context = &mut *stores;
         let error_context = self.command.output_open_context(&context);
         crate::math::display::build_page_after_display_resume(
             &self.modes,
-            &mut context,
+            context,
             diagnostic_effects,
             &error_context,
         )
@@ -4673,11 +4636,9 @@ impl MainControl {
     ) -> Result<(), ExecError> {
         let mode = self.modes.current_mode();
         let shown_mode = self.shown_mode;
-        let mut context = stores
-            .command_context()
-            .expect("optional-space scan requires a live generation");
+        let context = &mut *stores;
         let (fetched, command_trace_printed, diagnostics) = self.with_live_processor(
-            &mut context,
+            context,
             diagnostic_effects,
             resource_provider,
             |processor| {
@@ -4725,7 +4686,6 @@ impl MainControl {
         if command_trace_printed {
             self.shown_mode = Some(mode);
         }
-        drop(context);
         // §1200 performs this expanded fetch synchronously before §1125's
         // page builder. Diagnostics produced by expansion therefore belong
         // to this nested scanner boundary; leaving them on CommandState lets
@@ -4748,7 +4708,7 @@ impl MainControl {
                 // paired lets §1193 route a premature `$` through §1027's
                 // `off_save`, which inserts `\right.` before retrying it.
                 enter_group(
-                    &mut stores.command_context().expect("math-left admission"),
+                    stores,
                     &mut self.command,
                     diagnostic_effects,
                     GroupKind::MathLeft,
@@ -4762,7 +4722,7 @@ impl MainControl {
                 )?;
                 self.active_math_left_boundaries.push(false);
                 self.modes.current_list_mutation().push(
-                    &mut stores.command_context().expect("math-left admission"),
+                    stores,
                     Node::MathNoad(MathNoad::new(
                         NoadKind::LeftDelimiter {
                             delimiter: boundary.delimiter.code,
@@ -4780,15 +4740,15 @@ impl MainControl {
                     // `\left` or `\middle` are restored before the next
                     // segment starts.
                     let content = take_finished_math_list(&mut self.modes, stores)?;
-                    let mut context = stores.command_context().expect("math-middle admission");
+                    let context = &mut *stores;
                     let _ = crate::box_runtime::commit_current_list(
                         &mut self.modes,
-                        &mut context,
+                        context,
                         diagnostic_effects,
                         self.fuel.fuel_mut(),
                     )?;
                     let aftergroup = leave_group_payloads(
-                        &mut context,
+                        context,
                         &mut self.command,
                         diagnostic_effects,
                         GroupKind::MathLeft,
@@ -4797,10 +4757,10 @@ impl MainControl {
                         context: "math left group",
                     })?;
                     self.active_math_left_boundaries.pop();
-                    self.schedule_aftergroup_tokens(&mut context, diagnostic_effects, aftergroup)?;
+                    self.schedule_aftergroup_tokens(context, diagnostic_effects, aftergroup)?;
 
                     enter_group(
-                        &mut context,
+                        context,
                         &mut self.command,
                         diagnostic_effects,
                         GroupKind::MathLeft,
@@ -4814,9 +4774,9 @@ impl MainControl {
                     )?;
                     self.active_math_left_boundaries.push(true);
                     let mut list = self.modes.current_list_mutation();
-                    list.append_list(&mut context, content);
+                    list.append_list(context, content);
                     list.push(
-                        &mut context,
+                        context,
                         Node::MathNoad(MathNoad::new(
                             NoadKind::MiddleDelimiter {
                                 delimiter: boundary.delimiter.code,
@@ -4826,10 +4786,10 @@ impl MainControl {
                     );
                 } else {
                     // etex.ch [48.1192] splits §1192's report by noad type.
-                    let mut command_context = stores.command_context().expect("live generation");
+                    let command_context = &mut *stores;
                     let context = self.command.output_open_context(&command_context);
                     report_escaped_error(
-                        &mut command_context,
+                        command_context,
                         diagnostic_effects,
                         "Extra ",
                         "middle",
@@ -4843,10 +4803,10 @@ impl MainControl {
                 if !left_group_open(&self.modes, stores) {
                     // TeX82 §1192's `<Try to recover from mismatched \right>`
                     // in its `math_shift_group` arm.
-                    let mut command_context = stores.command_context().expect("live generation");
+                    let command_context = &mut *stores;
                     let context = self.command.output_open_context(&command_context);
                     report_escaped_error(
-                        &mut command_context,
+                        command_context,
                         diagnostic_effects,
                         "Extra ",
                         "right",
@@ -4857,15 +4817,15 @@ impl MainControl {
                     return Ok(ReplayStep::Continue);
                 }
                 let content = take_finished_math_list(&mut self.modes, stores)?;
-                let mut context = stores.command_context().expect("math-right admission");
+                let context = &mut *stores;
                 let _ = crate::box_runtime::commit_current_list(
                     &mut self.modes,
-                    &mut context,
+                    context,
                     diagnostic_effects,
                     self.fuel.fuel_mut(),
                 )?;
                 let aftergroup = leave_group_payloads(
-                    &mut context,
+                    context,
                     &mut self.command,
                     diagnostic_effects,
                     GroupKind::MathLeft,
@@ -4874,7 +4834,7 @@ impl MainControl {
                     context: "math left group",
                 })?;
                 self.active_math_left_boundaries.pop();
-                self.schedule_aftergroup_tokens(&mut context, diagnostic_effects, aftergroup)?;
+                self.schedule_aftergroup_tokens(context, diagnostic_effects, aftergroup)?;
                 let boundary = context.publish_page_nodes(vec![Node::MathNoad(MathNoad::new(
                     NoadKind::RightDelimiter {
                         delimiter: boundary.delimiter.code,
@@ -4883,7 +4843,7 @@ impl MainControl {
                 ))]);
                 let content = context.compose_page_node_sequences(&[content, boundary]);
                 self.modes.current_list_mutation().push(
-                    &mut context,
+                    context,
                     Node::MathNoad(MathNoad::new(
                         NoadKind::Normal(NoadClass::Inner),
                         MathField::SubMlist(content),
@@ -4900,9 +4860,9 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<tex_command::MathFieldEpisode, ExecError> {
-        let mut context = stores.command_context().expect("live generation");
+        let context = &mut *stores;
         self.with_processor(
-            &mut context,
+            context,
             diagnostic_effects,
             resource_provider,
             |processor| processor.scan_math_field_episode().map_err(command_error),
@@ -4917,9 +4877,9 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<tex_command::ScannedMathCharacter, ExecError> {
-        let mut context = stores.command_context().expect("live generation");
+        let context = &mut *stores;
         self.with_processor(
-            &mut context,
+            context,
             diagnostic_effects,
             resource_provider,
             |processor| processor.scan_math_character().map_err(command_error),
@@ -4935,9 +4895,9 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<bool, ExecError> {
-        let mut context = stores.command_context().expect("live generation");
+        let context = &mut *stores;
         self.with_processor(
-            &mut context,
+            context,
             diagnostic_effects,
             resource_provider,
             |processor| processor.scan_math_choice_group().map_err(command_error),
@@ -5146,10 +5106,8 @@ impl MainControl {
         let Some(request) = diagnostic_effects.take_error_stop_recovery() else {
             return Ok(());
         };
-        let mut context = stores
-            .command_context()
-            .expect("error-stop transition has a live generation");
-        self.with_processor(&mut context, diagnostic_effects, &mut None, |processor| {
+        let context = &mut *stores;
+        self.with_processor(context, diagnostic_effects, &mut None, |processor| {
             processor
                 .apply_error_stop_recovery(request)
                 .map_err(command_error)
@@ -5242,10 +5200,8 @@ impl MainControl {
         let alignment_preamble = alignment_preamble(self.active_alignment.as_mut());
         let mut diagnostics = Vec::new();
         {
-            let mut admitted_context = stores
-                .command_context()
-                .expect("cold scanning keeps its generation admitted");
-            let context = &mut admitted_context;
+            let admitted_context = &mut *stores;
+            let context = admitted_context;
             if matches!(&delivery, OperationDelivery::Replay) && self.enter_main_control(context) {
                 publish_named_token_list_pushes(
                     &mut self.command,
@@ -5507,7 +5463,7 @@ impl MainControl {
     /// result slot and no retained command or execution frame is created.
     fn apply_direct_cold_operation(
         &mut self,
-        context: &mut CommandContext<'_>,
+        context: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         operation: &mut ColdOperation,
     ) -> HotApplyAdmission {
@@ -5599,14 +5555,13 @@ impl MainControl {
             self.fire_pending_page_output(stores, diagnostic_effects, pending_page_output)?;
         }
         if result.is_ok() && !settled_in_admission {
-            let mut context = stores.command_context().expect("live generation");
+            let context = &mut *stores;
             publish_named_token_list_pushes(
                 &mut self.command,
-                &mut context,
+                context,
                 diagnostic_effects,
                 &mut self.operation_observations,
             );
-            drop(context);
             let mut records = Vec::new();
             records.extend(
                 committed_stream_effect_observations(
@@ -5625,11 +5580,7 @@ impl MainControl {
             self.observe_committed(records);
         }
         if result.is_ok() && fires_afterassignment && !settled_in_admission {
-            let mut context = stores
-                .command_context()
-                .map_err(|_| ExecError::MissingToken {
-                    context: "afterassignment admission",
-                })?;
+            let context = &mut *stores;
             let mut host_facts = ExecutorHostFacts {
                 modes: &self.modes,
                 pdf_ignore_depth: self.pdf_ignore_depth,
@@ -5642,7 +5593,7 @@ impl MainControl {
                 &mut host_facts,
                 &mut self.operation_observations,
                 diagnostic_effects,
-                &mut context,
+                context,
             )?;
         }
         debug_assert!(
@@ -5906,13 +5857,7 @@ impl MainControl {
             let provenance_budget_bytes =
                 stores.provenance_budgets().detached_artifact_recipe_bytes;
             let (form, source_resolver, post_apply_facts, effect) = {
-                let mut admitted_context =
-                    stores
-                        .command_context()
-                        .map_err(|_| ExecError::MissingToken {
-                            context: "immediate form admission",
-                        })?;
-                let context = &mut admitted_context;
+                let context = &mut *stores;
                 let effect = applied_effect_observation(&*operation, context);
                 let request = match &*operation {
                     ColdOperation::ImmediateExtension(
@@ -5962,13 +5907,7 @@ impl MainControl {
             (Ok(ReplayStep::Continue), post_apply_facts, false, effect)
         } else {
             {
-                let mut admitted_context =
-                    stores
-                        .command_context()
-                        .map_err(|_| ExecError::MissingToken {
-                            context: "cold operation admission",
-                        })?;
-                let context = &mut admitted_context;
+                let context = &mut *stores;
                 if let ColdOperation::ShowGroups { diagnostic } = &mut *operation
                     && diagnostic.is_none()
                 {
@@ -6056,11 +5995,9 @@ impl MainControl {
                 .world_mut()
                 .publish_diagnostic_effects_preserving(command.diagnostic_effects);
             let completion_result = {
-                let mut context = stores
-                    .command_context()
-                    .expect("show completion has a live generation");
+                let context = &mut *stores;
                 crate::diagnostics::complete_show(
-                    &mut context,
+                    context,
                     command.diagnostic_effects,
                     completion.long,
                     Some(completion.context),
@@ -6081,10 +6018,9 @@ impl MainControl {
             stores
                 .world_mut()
                 .publish_diagnostic_effects_preserving(command.diagnostic_effects);
-            let mut stores = stores.command_context().expect("live generation");
             crate::vertical::build_page_if_outer_vertical_with_error_context(
                 &self.modes,
-                &mut stores,
+                stores,
                 command.diagnostic_effects,
                 &context,
             )?;
@@ -6161,7 +6097,7 @@ impl MainControl {
             && !redundant_glue
             && let Some((muskip, index, source_identity)) = glue_assignment
             && let Some((index, physical, source_identity, pointer_sources)) = {
-                let context = stores.command_context().expect("live generation");
+                let context = &*stores;
                 if muskip {
                     context.muskip(index).map(|physical| {
                         (
@@ -6189,20 +6125,17 @@ impl MainControl {
             pointer_sources[usize::from(index)] = Some((physical, source_identity));
         }
         if result.is_ok() && self.initex && end.as_ref().is_some_and(|(dump, _)| *dump) {
-            let context = stores.command_context().expect("live generation");
+            let context = &*stores;
             let receipt = crate::job::FormatDumpReceipt::new(
                 self.capabilities.job_name().to_owned(),
                 context.int_param(IntParam::YEAR),
                 context.int_param(IntParam::MONTH),
                 context.int_param(IntParam::DAY),
             );
-            drop(context);
             // TeX82 §1328 builds and retains `format_ident` before §1309
             // serializes the string pool. The host publication filename is
             // made only for display and immediately flushed.
             stores
-                .command_context()
-                .expect("format accounting requires a live generation")
                 .make_string_pool_string(&receipt.pool_string());
             self.dumped_format = Some(receipt);
         }
@@ -6326,11 +6259,7 @@ impl MainControl {
         // reaches §1269's `done:` and `back_input`. Publish the mutation
         // before the replay-level push for that saved token.
         if result.is_ok() && fires_afterassignment {
-            let mut context = stores
-                .command_context()
-                .map_err(|_| ExecError::MissingToken {
-                    context: "afterassignment admission",
-                })?;
+            let context = &mut *stores;
             let mut host_facts = ExecutorHostFacts {
                 modes: &self.modes,
                 pdf_ignore_depth: self.pdf_ignore_depth,
@@ -6343,7 +6272,7 @@ impl MainControl {
                 &mut host_facts,
                 &mut self.operation_observations,
                 diagnostic_effects,
-                &mut context,
+                context,
             )?;
         }
         self.page_output_observations.clear();
@@ -6384,7 +6313,7 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<String, ExecError> {
         let filename = {
-            let mut context = stores.command_context().expect("live generation");
+            let context = &mut *stores;
             let mut host_facts = ExecutorHostFacts {
                 modes: &self.modes,
                 pdf_ignore_depth: self.pdf_ignore_depth,
@@ -6397,7 +6326,7 @@ impl MainControl {
                 &mut host_facts,
                 &mut self.operation_observations,
                 diagnostic_effects,
-                &mut context,
+                context,
             );
             let mut destination = None;
             if processor
@@ -6449,7 +6378,7 @@ impl MainControl {
         // this one episode silent, and it is deliberate rather than an
         // omitted observer at the construction site.
         let silenced = self.operation_observations.take();
-        let mut context = stores.command_context().expect("live generation");
+        let context = &mut *stores;
         let mut host_facts = ExecutorHostFacts {
             modes: &self.modes,
             pdf_ignore_depth: self.pdf_ignore_depth,
@@ -6462,7 +6391,7 @@ impl MainControl {
             &mut host_facts,
             &mut self.operation_observations,
             diagnostic_effects,
-            &mut context,
+            context,
         );
         let mut destination = None;
         let exhausted = processor.get_x_token_into(&mut destination);
@@ -6485,7 +6414,7 @@ impl MainControl {
 /// frozen before validation so its detached node list remains available to
 /// `show_box` even though recovery rejects the enclosing discretionary.
 fn report_improper_discretionary(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     deleted: tex_state::page_node_arena::PageListId,
     context: String,
@@ -6542,7 +6471,7 @@ pub enum RootCompletionPolicy {
 type ReplayStep = MainControlStep;
 
 fn math_char(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     code: u32,
     origin: tex_state::token::OriginId,
 ) -> Result<(NoadClass, MathChar), ExecError> {
@@ -6581,7 +6510,7 @@ fn math_char(
 
 fn append_math_char(
     mut list: crate::mode::ModeListMutation<'_>,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     code: u32,
     origin: tex_state::token::OriginId,
 ) -> Result<(), ExecError> {
@@ -6622,7 +6551,7 @@ fn append_math_char(
 fn set_math_char(
     ch: char,
     origin: tex_state::token::OriginId,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     modes: &mut ModeNest,
     command: &mut CommandMachine<'_, '_>,
 ) -> Result<(), ExecError> {
@@ -6694,7 +6623,7 @@ pub(crate) fn reserve_script_target(
     diagnostic_effects: &mut DiagnosticEffects,
     kind: MathScriptKind,
 ) -> Result<ScriptTarget, ExecError> {
-    let mut context = stores.command_context().expect("math script admission");
+    let context = &mut *stores;
     // `t<>empty`: the tail was eligible but already carries this script.
     let tail_index = list.nodes(&context).len().checked_sub(1);
     let (eligible, occupied) = match tail_index.and_then(|index| list.nodes(&context).get(index)) {
@@ -6720,7 +6649,7 @@ pub(crate) fn reserve_script_target(
     } else {
         let index = list.nodes(&context).len();
         list.push(
-            &mut context,
+            context,
             Node::MathNoad(MathNoad::new(
                 NoadKind::Normal(NoadClass::Ord),
                 MathField::Empty,
@@ -6728,7 +6657,6 @@ pub(crate) fn reserve_script_target(
         );
         index
     };
-    drop(context);
 
     if occupied {
         let (message, help) = match kind {
@@ -6751,7 +6679,7 @@ pub(crate) fn reserve_script_target(
 
 pub(crate) fn fill_script_target(
     mut list: crate::mode::ModeListMutation<'_>,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     target: ScriptTarget,
     field: MathField,
 ) {
@@ -6770,7 +6698,7 @@ pub(crate) fn fill_script_target(
 /// the opener. The mode level containing the field has already been popped.
 fn fill_math_field_target(
     modes: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     target: ActiveMathFieldTarget,
     field: MathField,
 ) {
@@ -6821,7 +6749,7 @@ fn fill_math_field_target(
 
 fn apply_limits(
     mut list: crate::mode::ModeListMutation<'_>,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     kind: MathLimitKind,
 ) -> bool {
     // TeX82 §1159's `math_limit_switch`: the subtype is set only when
@@ -6856,7 +6784,7 @@ fn start_fraction(
         return false;
     }
     let numerator = list.take_nodes();
-    let context = stores.command_context().expect("live generation");
+    let context = &*stores;
     list.set_incomplete_fraction(
         &context,
         crate::mode::IncompleteFraction {
@@ -6875,7 +6803,7 @@ fn start_fraction(
 fn finish_math_list(
     output: tex_state::page_node_arena::PageListId,
     incomplete: Option<crate::mode::IncompleteFraction>,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
 ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
     if let Some(fraction) = incomplete {
         let denominator = output;
@@ -6929,7 +6857,7 @@ fn finish_math_list(
 /// noad by copying its nucleus field into the destination. This preserves an
 /// author box as `sub_box` instead of wrapping it in a second natural hpack.
 fn collapse_singleton_math_group(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     list: tex_state::page_node_arena::PageListId,
 ) -> MathField {
     let nodes = stores
@@ -6958,7 +6886,7 @@ fn take_finished_math_list(
     finish_math_list(
         nodes,
         incomplete,
-        &mut stores.command_context().expect("math-list admission"),
+        stores,
     )
 }
 
@@ -6977,7 +6905,7 @@ const OFF_SAVE_HELP: [&str; 5] = [
 /// Spelling the control sequence with `print_esc` rather than a literal
 /// backslash is what keeps the report honest under a changed `\escapechar`.
 fn report_escaped_error(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     prefix: &str,
     escaped: &str,
@@ -7000,7 +6928,7 @@ fn report_escaped_error(
 fn report_missing_box(
     command: &CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
 ) -> Result<(), ExecError> {
     let context = command.output_open_context(stores);
     crate::error_report::report_error(
@@ -7020,7 +6948,7 @@ fn report_missing_box(
 /// TeX82 §1084's `box_context < box_flag` recovery for `\setbox`.
 fn report_improper_setbox(
     context: String,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
 ) -> Result<(), ExecError> {
     // TeX82 §1084 reaches `box_error` only after `scan_box` has finished
@@ -7045,7 +6973,7 @@ fn report_improper_setbox(
 fn report_missing_vsplit_to(
     context: &str,
     diagnostic_effects: &mut DiagnosticEffects,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
 ) -> Result<(), ExecError> {
     crate::error_report::report_error(
         stores,
@@ -7070,12 +6998,9 @@ fn report_unpaired_display_end(
     diagnostic_effects: &mut DiagnosticEffects,
     stores: &mut Universe,
 ) -> Result<(), ExecError> {
-    let mut stores = stores
-        .command_context()
-        .expect("display diagnostic admission");
     let context = command.output_open_context(&stores);
     crate::error_report::report_error(
-        &mut stores,
+        stores,
         diagnostic_effects,
         "Display math should end with $$",
         &[
@@ -7093,8 +7018,6 @@ fn left_group_open(modes: &ModeNest, stores: &mut Universe) -> bool {
     // sufficient: a simple group nested inside that left/right group is an
     // invalid context and must take the `Extra \middle` recovery arm.
     if stores
-        .command_context()
-        .expect("live generation")
         .innermost_group_kind()
         != Some(GroupKind::MathLeft)
     {
@@ -7109,7 +7032,7 @@ fn left_group_open(modes: &ModeNest, stores: &mut Universe) -> bool {
             }))
         )
     };
-    let context = stores.command_context().expect("math-left query admission");
+    let context = &*stores;
     starts_left_node(modes.current_list().nodes(&context).first())
         || modes
             .current_list()
@@ -7152,7 +7075,7 @@ impl MainControlParking {
     /// §1036's `main_loop_move+2` issues `char_warning`, frees the would-be
     /// node, and jumps to `big_switch`. With `\nullfont` selected -- §552
     /// gives it `font_bc=1`, `font_ec=0` -- that is every character.
-    fn post_apply(self, mode: Mode, context: &CommandContext<'_>) -> Option<bool> {
+    fn post_apply(self, mode: Mode, context: &Universe) -> Option<bool> {
         if self.resumes_interrupted_fetch {
             return None;
         }
@@ -7187,7 +7110,7 @@ struct HotApplyAdmission {
 }
 
 impl PendingPageOutputFacts {
-    fn capture(context: &CommandContext<'_>) -> Self {
+    fn capture(context: &Universe) -> Self {
         Self {
             fire_up: context.page_fire_up(),
             resume_after_output: context.page_builder_resume_after_output_pending(),
@@ -7207,7 +7130,7 @@ struct PostApplyFacts {
 }
 
 impl PostApplyFacts {
-    fn capture(parking: MainControlParking, mode: Mode, context: &CommandContext<'_>) -> Self {
+    fn capture(parking: MainControlParking, mode: Mode, context: &Universe) -> Self {
         Self {
             main_loop_active: parking.post_apply(mode, context),
             page_output: PendingPageOutputFacts::capture(context),

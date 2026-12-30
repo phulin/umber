@@ -97,7 +97,7 @@ fn ligature_work_clear_preserves_capacity_without_stale_links() {
 #[test]
 fn direct_tfm_failure_rolls_back_output_and_clears_reusable_work() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut nest = crate::mode::ModeNest::new();
         nest.push(crate::mode::Mode::Horizontal)
             .expect("horizontal mode");
@@ -111,7 +111,7 @@ fn direct_tfm_failure_rolls_back_output_and_clears_reusable_work() {
         let mut fuel = tex_command::CommandFuelLedger::new(1).expect("bounded fuel");
         let error = flush_pending_hchar_run_with_fuel(
             &mut nest,
-            &mut stores,
+            stores,
             &mut effects,
             false,
             false,
@@ -125,7 +125,7 @@ fn direct_tfm_failure_rolls_back_output_and_clears_reusable_work() {
         let mut retry_fuel = tex_command::CommandFuelLedger::default();
         flush_pending_hchar_run_with_fuel(
             &mut nest,
-            &mut stores,
+            stores,
             &mut effects,
             false,
             false,
@@ -140,7 +140,7 @@ fn direct_tfm_failure_rolls_back_output_and_clears_reusable_work() {
 #[test]
 fn physical_replacement_span_stops_before_next_glyph_but_keeps_boundary_kern() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let stores = universe.command_context().expect("test state");
+        let stores = &*universe;
         let mut work = LigatureWorkList::default();
         for ch in ['a', 'b', 'c'] {
             let provenance = work.append_source(ch, tex_state::token::OriginId::UNKNOWN);

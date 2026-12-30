@@ -15,20 +15,20 @@ fn kern(value: i32) -> Node {
     }
 }
 
-fn with_context<R>(test: impl FnOnce(&mut tex_state::CommandContext<'_>) -> R) -> R {
+fn with_context<R>(test: impl FnOnce(&mut tex_state::Universe) -> R) -> R {
     crate::test_harness::with_nonstop_universe(|universe| {
         crate::test_harness::with_admitted(universe, test)
     })
 }
 
-fn list_nodes(list: &super::ModeList, context: &tex_state::CommandContext<'_>) -> Vec<Node> {
+fn list_nodes(list: &super::ModeList, context: &tex_state::Universe) -> Vec<Node> {
     list.nodes(context)
         .iter()
         .map(|node| node.to_owned())
         .collect()
 }
 
-fn nest_nodes(nest: &ModeNest, context: &tex_state::CommandContext<'_>) -> Vec<Node> {
+fn nest_nodes(nest: &ModeNest, context: &tex_state::Universe) -> Vec<Node> {
     let list = nest.current_list();
     list_nodes(list, context)
 }
@@ -832,7 +832,7 @@ fn accepted_candidate_keeps_its_published_mark_seedable() {
 
 fn populate_nested_candidate(
     candidate: &mut ModeNest,
-    context: &mut tex_state::CommandContext<'_>,
+    context: &mut tex_state::Universe,
 ) {
     candidate
         .push_at_line(Mode::Horizontal, 17)

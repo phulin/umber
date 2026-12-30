@@ -3906,8 +3906,6 @@ fn virtual_initex_installs_the_canonical_profile_registry() {
 
             let iftrue = stores.intern("iftrue").expect("iftrue symbol");
             let iftrue_meaning = stores
-                .command_context()
-                .expect("admit INITEX registry")
                 .meaning(iftrue.symbol());
             assert_eq!(
                 iftrue_meaning,
@@ -3995,8 +3993,6 @@ fn virtual_format_registry_preserves_live_meanings_and_profile_distinctions() {
             for name in names {
                 let symbol = stores.intern(name).expect("restored symbol");
                 let meaning = stores
-                    .command_context()
-                    .expect("admit restored registry")
                     .meaning(symbol.symbol());
                 assert_eq!(
                     meaning,
@@ -4114,8 +4110,6 @@ fn modern_policy_rejects_classic_preloaded_format_fonts_before_execution() {
     let format = crate::with_engine_world(World::memory(), |stores| {
         EngineMode::Tex82.prepare_initex(stores);
         let font = stores
-            .command_context()
-            .expect("admit classic format font")
             .intern_font(tex_fonts::LoadedFont::new(
                 "classic-format-font",
                 "classic-format-font.tfm",

@@ -9,7 +9,7 @@ use super::finish_math_lists_owned;
 #[test]
 fn math_lowering_preserves_native_nodes_and_nested_boxes() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let leaf_children = stores.publish_page_nodes(vec![Node::Penalty(17)]);
         let nested_box = Node::HList(box_node(leaf_children.clone(), 13));
         let box_children = stores.publish_page_nodes(vec![nested_box]);
@@ -50,7 +50,7 @@ fn math_lowering_preserves_native_nodes_and_nested_boxes() {
         ]);
 
         let lowered = finish_math_lists_owned(
-            &mut stores,
+            stores,
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
             &mut crate::geometry::IgnorePackGeometry,
             source,
@@ -100,7 +100,7 @@ fn math_lowering_preserves_native_nodes_and_nested_boxes() {
 #[test]
 fn math_lowering_appends_exactly_the_mu_rewrites() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let math_content = stores.publish_page_nodes(vec![
             Node::Kern {
                 amount: Scaled::from_raw(2 * Scaled::UNITY),
@@ -122,7 +122,7 @@ fn math_lowering_appends_exactly_the_mu_rewrites() {
         })]);
 
         let lowered = finish_math_lists_owned(
-            &mut stores,
+            stores,
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
             &mut crate::geometry::IgnorePackGeometry,
             wrapper,

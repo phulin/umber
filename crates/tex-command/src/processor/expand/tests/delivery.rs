@@ -10,10 +10,10 @@ fn sequential_resident_reads_advance_once_in_optimized_delivery() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::new(2).expect("resident delivery fuel");
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -48,8 +48,6 @@ fn sequential_macro_body_reads_advance_once_in_optimized_delivery() {
             .expect("macro name")
             .symbol();
         let body = universe
-            .command_context()
-            .expect("macro body context")
             .admit_macro_body(definition)
             .expect("resident macro body")
             .2;
@@ -58,10 +56,10 @@ fn sequential_macro_body_reads_advance_once_in_optimized_delivery() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::new(2).expect("macro body delivery fuel");
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,

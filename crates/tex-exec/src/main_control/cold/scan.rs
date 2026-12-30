@@ -10,7 +10,7 @@ use super::operation::*;
 use super::support::*;
 
 fn material_origin(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     command: &tex_command::CurrentCommand,
 ) -> tex_state::token::OriginId {
     processor
@@ -21,7 +21,7 @@ fn material_origin(
 #[allow(clippy::too_many_arguments)] // mirrors the typed main-control context
 #[inline(always)]
 pub(in crate::main_control) fn scan(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     command: &mut CommandEpisode,
     cold: &mut ColdOperationSlot,
     global: bool,
@@ -1837,7 +1837,7 @@ pub(in crate::main_control) fn scan(
 /// current. Context one covers vertical boxes; context two adds insertion,
 /// output, alignment-item, and no-align boundaries.
 pub(in crate::main_control) fn partoken_context_replays(
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     mode: Mode,
     threshold: i32,
 ) -> bool {
@@ -1887,7 +1887,7 @@ pub(in crate::main_control) fn report_incomplete_conditions(
 /// the returned `ColdOperation` is applied.
 pub(in crate::main_control) fn scan_off_save(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     command: tex_command::CurrentCommand,
     innermost_group: Option<GroupKind>,
 ) -> Result<(), ExecError> {
@@ -1997,7 +1997,7 @@ pub(in crate::main_control) fn scan_off_save(
 ///   below (umber2-johp.88).
 fn scan_unclassified_primitive(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     command: tex_command::CurrentCommand,
     primitive: UnexpandablePrimitive,
     mode: Mode,
@@ -2401,7 +2401,7 @@ fn scan_unclassified_primitive(
 ///   umber2-johp.111.
 fn scan_unclassified_meaning(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     command: tex_command::CurrentCommand,
     meaning: Meaning,
     mode: Mode,
@@ -2529,7 +2529,7 @@ fn scan_unclassified_meaning(
 /// See [`scan_unclassified_meaning`] for the bucket definitions.
 fn scan_unclassified_char_token(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     command: tex_command::CurrentCommand,
     ch: char,
     cat: Catcode,
@@ -2600,7 +2600,7 @@ fn scan_unclassified_char_token(
 /// inserted brace opens a recovery simple group for §1131's `off_save`.
 fn scan_align_error(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     command: tex_command::CurrentCommand,
 ) -> Result<(), ExecError> {
     let token = command.spelling().semantic_token();
@@ -2647,7 +2647,7 @@ fn unimplemented_meaning(
 /// borrow ends.
 pub(in crate::main_control) fn scan_arithmetic_assignment(
     cold: &mut ColdOperationSlot,
-    processor: &mut CommandProcessor<'_, '_>,
+    processor: &mut CommandProcessor<'_>,
     primitive: UnexpandablePrimitive,
     global: bool,
 ) -> Result<(), ExecError> {

@@ -8,7 +8,7 @@ use tex_state::glue::{GlueSpec, Order};
 use tex_state::node::Node;
 use tex_state::page::PageMark;
 use tex_state::scaled::Scaled;
-use tex_state::{CommandBoxKind, CommandContext};
+use tex_state::{CommandBoxKind, Universe};
 use tex_typeset::{PackSpec, VerticalBreakError, vert_break};
 
 use crate::ExecError;
@@ -17,7 +17,7 @@ use crate::packing_params::{vpack, vpack_params};
 use crate::splitting::{prune_page_top_list_with_discards, vpack_natural};
 
 pub(crate) fn split_vbox_register(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -121,7 +121,7 @@ pub(crate) fn split_vbox_register(
 }
 
 fn normalize_split_infinite_shrink(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     nodes: tex_state::page_node_arena::PageListId,
     indices: &[usize],
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -186,7 +186,7 @@ fn normalize_split_infinite_shrink(
 }
 
 fn replace_split_source(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -217,7 +217,7 @@ fn replace_split_source(
 }
 
 fn update_split_marks(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     nodes: &tex_state::page_node_arena::PageListId,
 ) {
     clear_split_marks(stores);
@@ -241,7 +241,7 @@ fn update_split_marks(
     }
 }
 
-fn clear_split_marks(stores: &mut CommandContext<'_>) {
+fn clear_split_marks(stores: &mut Universe) {
     stores.clear_page_mark(PageMark::SplitFirst);
     stores.clear_page_mark(PageMark::SplitBot);
     let classes = stores.page_mark_classes().collect::<Vec<_>>();

@@ -20,7 +20,7 @@ use tex_state::page_node_arena::PageListId;
 use tex_state::token::OriginId;
 use tex_state::token::{Catcode, Token, TokenWord};
 use tex_state::{
-    CommandContext, EffectRecord, FontArtifactConstructionRecipe, PrintSink, Universe,
+    EffectRecord, FontArtifactConstructionRecipe, PrintSink, Universe,
     VerifiedArtifact,
 };
 
@@ -88,8 +88,6 @@ pub(crate) fn stage_form(
     replay_expander: &mut ReplayTextExpander<'_>,
 ) -> Result<tex_state::PdfFormArtifact, ExecError> {
     let color_rollback = stores
-        .command_context()
-        .expect("form shipout runs inside an admitted command episode")
         .pdf_form_color_rollback();
     let result = stage_form_inner(
         form,
@@ -100,8 +98,6 @@ pub(crate) fn stage_form(
     );
     if result.is_err() {
         stores
-            .command_context()
-            .expect("form shipout runs inside an admitted command episode")
             .rollback_pdf_form_colors(color_rollback);
     }
     result
@@ -150,8 +146,6 @@ fn stage_form_inner(
         tex_state::PdfColorStackTarget::Form,
     )?;
     let mag = stores
-        .command_context()
-        .expect("form shipout runs inside an admitted command episode")
         .prepare_mag()
         .0;
     let job = JobInfo {
@@ -178,12 +172,9 @@ fn stage_form_inner(
         anchor: 0,
     };
     let mut dvi_emitter = DviPagePlanCoEmitter::disabled();
-    let command = stores
-        .command_context()
-        .expect("form shipout runs inside an admitted command episode");
     encoder.stream_root_nodes(|output| {
         emit_node_list(
-            &command,
+            stores,
             &overlay,
             &ShipoutListId::Page(children),
             output,
@@ -193,7 +184,6 @@ fn stage_form_inner(
             1,
         )
     })?;
-    drop(command);
     ensure_pdf_font_resources(stores, &emission.live_fonts)?;
     let bytes = encoder
         .finish(&emission.fonts, &overlay.effects)
@@ -247,10 +237,8 @@ pub(crate) fn stage_shipout(
     } = origin;
     let pending_effects = pending_page_effects(stores.world(), pending_effect_end);
     let (counts, diagnostic, job) = {
-        let mut command = stores
-            .command_context()
-            .expect("page shipout runs inside an admitted command episode");
-        let counts = page_counts(&command);
+        let command = &mut *stores;
+        let counts = page_counts(command);
         let (mag, diagnostic) = command.prepare_mag();
         const DVI_ONE_INCH: i32 = 4_736_286;
         let has_configured_page = command.dimen_param(DimenParam::PDF_PAGE_WIDTH).raw() > 0
@@ -339,12 +327,9 @@ pub(crate) fn stage_shipout(
         source_resolver,
         u32::try_from(overlay.pending_effect_count).map_err(|_| ExecError::ArithmeticOverflow)?,
     );
-    let command = stores
-        .command_context()
-        .expect("page shipout runs inside an admitted command episode");
     encoder.stream_root_nodes(|output| {
         emit_node_list(
-            &command,
+            stores,
             &overlay,
             &children,
             output,
@@ -354,7 +339,6 @@ pub(crate) fn stage_shipout(
             1,
         )
     })?;
-    drop(command);
     debug_assert_eq!(
         usize::try_from(emission.anchor).ok(),
         Some(overlay.effects.len()),
@@ -379,8 +363,6 @@ pub(crate) fn stage_shipout(
             .map(|position| saved_position(stores, &root, position))
             .transpose()?;
         stores
-            .command_context()
-            .expect("page shipout runs inside an admitted command episode")
             .publish_pdf_traversal_positions(last_position, positioned.snap_reference);
     }
 
@@ -445,16 +427,11 @@ fn needs_positioned_shipout(effects: &[PageEffect]) -> bool {
 
 fn ensure_pdf_font_resources(stores: &mut Universe, fonts: &[FontId]) -> Result<(), ExecError> {
     for &font in fonts {
-        let (first_use, move_chars) = {
-            let mut command = stores
-                .command_context()
-                .expect("PDF font publication runs inside an admitted command episode");
-            let first_use = command.pdf_font_resource(font).is_none();
-            command
-                .ensure_pdf_font_resource(font)
-                .map_err(|_| ExecError::ArithmeticOverflow)?;
-            (first_use, command.int_param(IntParam::PDF_MOVE_CHARS))
-        };
+        let first_use = stores.pdf_font_resource(font).is_none();
+        stores
+            .ensure_pdf_font_resource(font)
+            .map_err(|_| ExecError::ArithmeticOverflow)?;
+        let move_chars = stores.int_param(IntParam::PDF_MOVE_CHARS);
         if first_use && move_chars > 0 {
             stores.world_mut().write_text(
                 PrintSink::TerminalAndLog,
@@ -464,8 +441,6 @@ fn ensure_pdf_font_resources(stores: &mut Universe, fonts: &[FontId]) -> Result<
             // assignment therefore restores its saved outer value at group
             // exit, while an ordinary/global value remains zero thereafter.
             stores
-                .command_context()
-                .expect("PDF font publication runs inside an admitted command episode")
                 .assign_int_param(
                     IntParam::PDF_MOVE_CHARS,
                     0,
@@ -484,15 +459,9 @@ fn saved_position(
 ) -> Result<(tex_state::scaled::Scaled, tex_state::scaled::Scaled), ExecError> {
     const DVI_ONE_INCH: i32 = 4_736_286;
     if stores.int_param(IntParam::PDF_OUTPUT) > 0 {
-        let h_origin = stores
-            .dimen_param(DimenParam::PDF_H_ORIGIN)
-            .expect("shipout reads admitted pdfhorigin");
-        let v_origin = stores
-            .dimen_param(DimenParam::PDF_V_ORIGIN)
-            .expect("shipout reads admitted pdfvorigin");
-        let configured_height = stores
-            .dimen_param(DimenParam::PDF_PAGE_HEIGHT)
-            .expect("shipout reads admitted pdfpageheight");
+        let h_origin = stores.dimen_param(DimenParam::PDF_H_ORIGIN);
+        let v_origin = stores.dimen_param(DimenParam::PDF_V_ORIGIN);
+        let configured_height = stores.dimen_param(DimenParam::PDF_PAGE_HEIGHT);
         let page_height = if configured_height.raw() == 0 {
             root.height
                 .checked_add(root.depth)
@@ -517,13 +486,7 @@ fn saved_position(
         let page_height = root
             .height
             .checked_add(root.depth)
-            .and_then(|height| {
-                height.checked_add(
-                    stores
-                        .dimen_param(DimenParam::V_OFFSET)
-                        .expect("shipout reads admitted voffset"),
-                )
-            })
+            .and_then(|height| height.checked_add(stores.dimen_param(DimenParam::V_OFFSET)))
             .ok_or(ExecError::ArithmeticOverflow)?;
         Ok((
             position
@@ -575,9 +538,9 @@ trait ShipoutPayload {
     type Tokens;
 
     fn child(list: Self::List) -> ShipoutListId;
-    fn glue(stores: &CommandContext<'_>, glue: Self::Glue) -> tex_state::glue::GlueSpec;
+    fn glue(stores: &Universe, glue: Self::Glue) -> tex_state::glue::GlueSpec;
     fn visit_tokens<E>(
-        stores: &CommandContext<'_>,
+        stores: &Universe,
         tokens: &Self::Tokens,
         visit: impl FnMut(TokenWord) -> Result<(), E>,
     ) -> Result<(), E>;
@@ -594,11 +557,11 @@ impl ShipoutPayload for PagePayload {
     fn child(list: Self::List) -> ShipoutListId {
         ShipoutListId::Page(list)
     }
-    fn glue(_stores: &CommandContext<'_>, glue: Self::Glue) -> tex_state::glue::GlueSpec {
+    fn glue(_stores: &Universe, glue: Self::Glue) -> tex_state::glue::GlueSpec {
         glue
     }
     fn visit_tokens<E>(
-        stores: &CommandContext<'_>,
+        stores: &Universe,
         tokens: &Self::Tokens,
         mut visit: impl FnMut(TokenWord) -> Result<(), E>,
     ) -> Result<(), E> {
@@ -619,11 +582,11 @@ impl ShipoutPayload for ScratchPayload {
     fn child(list: Self::List) -> ShipoutListId {
         ShipoutListId::Scratch(list)
     }
-    fn glue(_stores: &CommandContext<'_>, glue: Self::Glue) -> tex_state::glue::GlueSpec {
+    fn glue(_stores: &Universe, glue: Self::Glue) -> tex_state::glue::GlueSpec {
         glue
     }
     fn visit_tokens<E>(
-        stores: &CommandContext<'_>,
+        stores: &Universe,
         tokens: &Self::Tokens,
         mut visit: impl FnMut(TokenWord) -> Result<(), E>,
     ) -> Result<(), E> {
@@ -636,7 +599,7 @@ impl ShipoutPayload for ScratchPayload {
     }
 }
 
-fn shipout_list_len(stores: &CommandContext<'_>, list: &ShipoutListId) -> usize {
+fn shipout_list_len(stores: &Universe, list: &ShipoutListId) -> usize {
     match list {
         ShipoutListId::Page(list) => stores
             .page_node_list(list)
@@ -724,7 +687,7 @@ impl<'a> EmissionState<'a> {
 
 #[allow(clippy::too_many_arguments)]
 fn emit_node_list(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     overlay: &PageOverlay,
     list: &ShipoutListId,
     output: &mut ArtifactNodeListEmitter<'_>,
@@ -821,7 +784,7 @@ fn emit_node_list(
 }
 
 fn shipout_kern(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     list: &ShipoutListId,
     index: usize,
 ) -> Option<(tex_state::scaled::Scaled, StateKernKind)> {
@@ -840,7 +803,7 @@ fn shipout_kern(
 }
 
 fn emit_char_run(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     run: tex_state::node_view::CharRun<'_>,
     output: &mut ArtifactNodeListEmitter<'_>,
     dvi: &mut DviPagePlanCoEmitter,
@@ -855,7 +818,7 @@ fn emit_char_run(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_direct_character(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     font: FontId,
     code: u8,
     origin: OriginId,
@@ -914,7 +877,7 @@ fn emit_direct_character(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_index(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     overlay: &PageOverlay,
     list: &ShipoutListId,
     index: usize,
@@ -964,7 +927,7 @@ fn emit_index(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_resolved_page_index(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     overlay: &PageOverlay,
     list: &ShipoutListId,
     index: usize,
@@ -1009,7 +972,7 @@ fn emit_resolved_page_index(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_resolved_index<P: ShipoutPayload>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     overlay: &PageOverlay,
     list: &ShipoutListId,
     index: usize,
@@ -1049,7 +1012,7 @@ fn emit_resolved_index<P: ShipoutPayload>(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_node_ref<P: ShipoutPayload>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     overlay: &PageOverlay,
     node: NodeView<'_, P::List, P::Glue, P::Tokens>,
     output: &mut ArtifactNodeListEmitter<'_>,
@@ -1296,7 +1259,7 @@ fn emit_node_ref<P: ShipoutPayload>(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_box<P: ShipoutPayload>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     overlay: &PageOverlay,
     output: &mut ArtifactNodeListEmitter<'_>,
     dvi: &mut DviPagePlanCoEmitter,
@@ -1333,7 +1296,7 @@ fn emit_box<P: ShipoutPayload>(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_glue<P: ShipoutPayload>(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     overlay: &PageOverlay,
     output: &mut ArtifactNodeListEmitter<'_>,
     dvi: &mut DviPagePlanCoEmitter,
@@ -1456,7 +1419,7 @@ fn omitted_whatsit(overlay: &PageOverlay, list: &ShipoutListId, index: usize) ->
 }
 
 fn font_resource_id(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     font: FontId,
     emission: &mut EmissionState<'_>,
 ) -> u32 {
@@ -1485,7 +1448,7 @@ struct GlyphProjection {
 }
 
 fn glyph_projection(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     font: FontId,
     ch: u32,
     logical_width: tex_state::scaled::Scaled,
@@ -1533,7 +1496,7 @@ fn glyph_projection(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_glyph(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     font: FontId,
     ch: u32,
     logical_width: tex_state::scaled::Scaled,
@@ -1554,7 +1517,7 @@ fn emit_glyph(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_ligature(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     font: FontId,
     ch: u32,
     source: &[char],
@@ -1612,7 +1575,7 @@ fn round_scaled_ratio(
 }
 
 fn register_font_resource(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     font: FontId,
     emission: &mut EmissionState<'_>,
 ) -> u32 {
@@ -1698,7 +1661,7 @@ fn register_font_resource(
 }
 
 fn glyph(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     font: FontId,
     ch: char,
 ) -> Result<(u32, tex_state::scaled::Scaled), ExecError> {

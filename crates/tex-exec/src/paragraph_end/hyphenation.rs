@@ -79,7 +79,7 @@ impl HyphenationWalk<'_, '_> {
     #[inline(never)]
     fn visit_source(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         source: &tex_state::page_node_arena::PageListId,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     ) -> Result<(), ExecError> {
@@ -147,7 +147,7 @@ impl HyphenationWalk<'_, '_> {
 /// Installs patterns whose §963 duplicate diagnostics were already reported
 /// by the canonical live scanner.
 pub(crate) fn apply_scanned_patterns(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     patterns: Vec<PatternSpec>,
 ) -> Result<(), ExecError> {
     let language = current_language(stores);
@@ -181,7 +181,7 @@ pub(crate) fn pattern_capacity_error(
 /// §935's `Not a letter` was reported where §82 could still show the offending
 /// character (`tex_command::ScannedHyphenationData`).
 pub(crate) fn apply_scanned_hyphenation_exceptions(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     words: Vec<Vec<char>>,
 ) {
     let language = current_language(stores);
@@ -195,7 +195,7 @@ pub(crate) fn apply_scanned_hyphenation_exceptions(
 }
 
 fn hyphenated_hlist_with_projections(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: tex_state::page_node_arena::PageListId,
     initial_context: HyphenationContext,
@@ -250,7 +250,7 @@ fn hyphenated_hlist_with_projections(
 /// representation exposes the preceding reconstituted character span in the
 /// discretionary's diagnostic pre-break branch.
 pub(crate) fn hyphenated_hlist_with_initial_context(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: tex_state::page_node_arena::PageListId,
     initial_context: (u8, u8, u8),
@@ -296,7 +296,7 @@ pub(crate) fn hyphenated_hlist_with_initial_context(
 
 #[cfg(test)]
 fn hyphenated_hlist_with_fuel(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: tex_state::page_node_arena::PageListId,
     scratch: &mut crate::mode::HorizontalModeScratch,
@@ -314,7 +314,7 @@ fn hyphenated_hlist_with_fuel(
 }
 
 fn project_physical_hlist(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     semantic: &tex_state::page_node_arena::PageListId,
     post_overrides: &[(usize, tex_state::page_node_arena::PageListId)],
@@ -392,7 +392,7 @@ fn project_physical_hlist(
 }
 
 fn physical_pre_break_pending(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     semantic: &tex_state::page_node_arena::PageListId,
     index: usize,
 ) -> Option<SmallVec<[PendingHChar; 64]>> {
@@ -498,7 +498,7 @@ fn update_hyphenation_context(
 
 #[allow(clippy::too_many_arguments)] // Hyphenation traversal keeps cursor, fuel, and projection state independent.
 fn hyphenate_candidate_after_glue(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: &tex_state::page_node_arena::PageListId,
     start: usize,
@@ -616,7 +616,7 @@ enum HyphenationRightBoundary {
 /// Implements TeX82 §§891--895's bounded scan from the glue after which a
 /// potentially hyphenatable part begins through the same-font letter span.
 fn find_hyphenation_candidate(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     source: &tex_state::page_node_arena::PageListId,
     start: usize,
     context: (u8, usize, usize),
@@ -792,7 +792,7 @@ fn find_hyphenation_candidate(
 }
 
 fn first_word_char(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     language: u8,
     node: tex_state::NodeView<'_>,
 ) -> Option<(tex_state::ids::FontId, char, char)> {
@@ -827,7 +827,7 @@ fn is_pre_word_skip(node: tex_state::NodeView<'_>) -> bool {
 }
 
 fn parse_exception_word(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     language: u8,
     word: &[char],
     normalize: bool,
@@ -872,17 +872,17 @@ fn parse_exception_word(
     )
 }
 
-fn normalized_lccode(stores: &CommandContext<'_>, ch: char) -> Option<char> {
+fn normalized_lccode(stores: &Universe, ch: char) -> Option<char> {
     char::from_u32(stores.lccode(ch)).filter(|&mapped| mapped != '\0')
 }
 
-fn normalized_hyphen_code(stores: &CommandContext<'_>, language: u8, ch: char) -> Option<char> {
+fn normalized_hyphen_code(stores: &Universe, language: u8, ch: char) -> Option<char> {
     stores
         .saved_hyphenation_code(language, ch)
         .unwrap_or_else(|| normalized_lccode(stores, ch))
 }
 
-fn current_language(stores: &CommandContext<'_>) -> u8 {
+fn current_language(stores: &Universe) -> u8 {
     u8::try_from(stores.int_param(IntParam::LANGUAGE)).unwrap_or(0)
 }
 
@@ -898,7 +898,7 @@ fn right_boundary_cell(boundary: HyphenationRightBoundary) -> LigatureRightBound
 /// borrow the parent cursor's tape window, so neither a node list nor an event
 /// list is needed between TFM and the page arena.
 fn reconstitute_branch(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: &[PendingHChar],
     no_left_boundary: bool,
@@ -953,7 +953,7 @@ struct PreBreakSink<'a> {
 }
 
 impl PreBreakSink<'_> {
-    fn emit_fallback(&mut self, stores: &mut CommandContext<'_>) {
+    fn emit_fallback(&mut self, stores: &mut Universe) {
         let glyph = self
             .fallback
             .take()
@@ -966,7 +966,7 @@ impl PreBreakSink<'_> {
 }
 
 impl FinalHNodeSink for PreBreakSink<'_> {
-    fn glyph(&mut self, stores: &mut CommandContext<'_>, glyph: PendingHRunChar) {
+    fn glyph(&mut self, stores: &mut Universe, glyph: PendingHRunChar) {
         if !self.saw_output {
             self.saw_output = true;
             if !glyph.ligature_present
@@ -997,7 +997,7 @@ impl FinalHNodeSink for PreBreakSink<'_> {
 
     fn glyph_cell(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
         source: &[crate::box_runtime::hmode::LigatureSourceEntry],
     ) {
@@ -1027,7 +1027,7 @@ impl FinalHNodeSink for PreBreakSink<'_> {
         sink.glyph_cell(stores, glyph, source);
     }
 
-    fn kern(&mut self, stores: &mut CommandContext<'_>, amount: Scaled, kind: KernKind) {
+    fn kern(&mut self, stores: &mut Universe, amount: Scaled, kind: KernKind) {
         if !self.saw_output {
             self.saw_output = true;
             self.emit_fallback(stores);
@@ -1043,7 +1043,7 @@ impl FinalHNodeSink for PreBreakSink<'_> {
         sink.kern(stores, amount, kind);
     }
 
-    fn explicit_hyphen_disc(&mut self, stores: &mut CommandContext<'_>) {
+    fn explicit_hyphen_disc(&mut self, stores: &mut Universe) {
         if !self.saw_output {
             self.saw_output = true;
             self.emit_fallback(stores);
@@ -1061,7 +1061,7 @@ impl FinalHNodeSink for PreBreakSink<'_> {
 
     fn discretionary(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         kind: DiscKind,
         pre: tex_state::page_node_arena::PageListId,
         post: tex_state::page_node_arena::PageListId,
@@ -1095,7 +1095,7 @@ fn pending_word_range(
 }
 
 fn pre_break_branch(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     previous: Option<PreviousOutput>,
     fallback: PendingHRunChar,
@@ -1138,7 +1138,7 @@ fn pre_break_branch(
 }
 
 fn singleton_glyph_branch(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     glyph: crate::box_runtime::hmode::LigatureGlyphCell,
     tfm_work: &crate::box_runtime::hmode::LigatureWorkList,
 ) -> tex_state::page_node_arena::PageListId {
@@ -1153,7 +1153,7 @@ fn singleton_glyph_branch(
 }
 
 fn singleton_kern_branch(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     amount: Scaled,
     kind: KernKind,
 ) -> tex_state::page_node_arena::PageListId {
@@ -1167,7 +1167,7 @@ fn singleton_kern_branch(
 }
 
 fn glyph_kern_branch(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     glyph: crate::box_runtime::hmode::LigatureGlyphCell,
     amount: Scaled,
     kind: KernKind,
@@ -1218,14 +1218,14 @@ impl PhysicalMeasureSink {
 }
 
 impl FinalHNodeSink for PhysicalMeasureSink {
-    fn glyph(&mut self, _stores: &mut CommandContext<'_>, glyph: PendingHRunChar) {
+    fn glyph(&mut self, _stores: &mut Universe, glyph: PendingHRunChar) {
         self.nodes += 1;
         self.position = self.position.saturating_add(glyph.orig.len());
     }
 
     fn glyph_cell(
         &mut self,
-        _stores: &mut CommandContext<'_>,
+        _stores: &mut Universe,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
         source: &[crate::box_runtime::hmode::LigatureSourceEntry],
     ) {
@@ -1236,7 +1236,7 @@ impl FinalHNodeSink for PhysicalMeasureSink {
 
     fn glyph_cell_with_work(
         &mut self,
-        _stores: &mut CommandContext<'_>,
+        _stores: &mut Universe,
         _current: usize,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
         work: &mut crate::box_runtime::hmode::LigatureWorkList,
@@ -1249,13 +1249,13 @@ impl FinalHNodeSink for PhysicalMeasureSink {
         Ok(())
     }
 
-    fn kern(&mut self, _stores: &mut CommandContext<'_>, _amount: Scaled, _kind: KernKind) {
+    fn kern(&mut self, _stores: &mut Universe, _amount: Scaled, _kind: KernKind) {
         self.nodes += 1;
     }
 
     fn kern_with_work(
         &mut self,
-        _stores: &mut CommandContext<'_>,
+        _stores: &mut Universe,
         _current: usize,
         _amount: Scaled,
         _kind: KernKind,
@@ -1268,13 +1268,13 @@ impl FinalHNodeSink for PhysicalMeasureSink {
         Ok(())
     }
 
-    fn explicit_hyphen_disc(&mut self, _stores: &mut CommandContext<'_>) {
+    fn explicit_hyphen_disc(&mut self, _stores: &mut Universe) {
         self.nodes += 1;
     }
 
     fn discretionary(
         &mut self,
-        _stores: &mut CommandContext<'_>,
+        _stores: &mut Universe,
         _kind: DiscKind,
         _pre: tex_state::page_node_arena::PageListId,
         _post: tex_state::page_node_arena::PageListId,
@@ -1291,7 +1291,7 @@ struct PhysicalPrefixSink<'a> {
 }
 
 impl FinalHNodeSink for PhysicalPrefixSink<'_> {
-    fn glyph(&mut self, stores: &mut CommandContext<'_>, glyph: PendingHRunChar) {
+    fn glyph(&mut self, stores: &mut Universe, glyph: PendingHRunChar) {
         if self.remaining == 0 {
             return;
         }
@@ -1304,7 +1304,7 @@ impl FinalHNodeSink for PhysicalPrefixSink<'_> {
 
     fn glyph_cell(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
         source: &[crate::box_runtime::hmode::LigatureSourceEntry],
     ) {
@@ -1318,7 +1318,7 @@ impl FinalHNodeSink for PhysicalPrefixSink<'_> {
         sink.glyph_cell(stores, glyph, source);
     }
 
-    fn kern(&mut self, stores: &mut CommandContext<'_>, amount: Scaled, kind: KernKind) {
+    fn kern(&mut self, stores: &mut Universe, amount: Scaled, kind: KernKind) {
         if self.remaining == 0 {
             return;
         }
@@ -1329,7 +1329,7 @@ impl FinalHNodeSink for PhysicalPrefixSink<'_> {
         sink.kern(stores, amount, kind);
     }
 
-    fn explicit_hyphen_disc(&mut self, stores: &mut CommandContext<'_>) {
+    fn explicit_hyphen_disc(&mut self, stores: &mut Universe) {
         if self.remaining == 0 {
             return;
         }
@@ -1342,7 +1342,7 @@ impl FinalHNodeSink for PhysicalPrefixSink<'_> {
 
     fn discretionary(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         kind: DiscKind,
         pre: tex_state::page_node_arena::PageListId,
         post: tex_state::page_node_arena::PageListId,
@@ -1361,7 +1361,7 @@ impl FinalHNodeSink for PhysicalPrefixSink<'_> {
 }
 
 fn physical_post_branch(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: &[PendingHChar],
     right_boundary: LigatureRightBoundary,
@@ -1402,7 +1402,7 @@ fn physical_post_branch(
 
 #[allow(clippy::too_many_arguments)] // TeX's projection keeps source coordinates, branches, tape, diagnostics, and fuel explicit.
 fn physical_projection_for_glyph(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     word: &[WordChar],
     position: usize,
@@ -1493,7 +1493,7 @@ impl<'output, 'word, 'projection, 'vectors>
 {
     fn automatic_pre(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
         position: usize,
         full_branch_start: Option<usize>,
@@ -1561,7 +1561,7 @@ impl<'output, 'word, 'projection, 'vectors>
 
     fn append_boundary_disc(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
         replacement: Option<(
             Option<crate::box_runtime::hmode::LigatureGlyphCell>,
@@ -1621,7 +1621,7 @@ impl<'output, 'word, 'projection, 'vectors>
 
     fn append_through_disc(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
         current: usize,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
@@ -1676,7 +1676,7 @@ impl<'output, 'word, 'projection, 'vectors>
 }
 
 impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
-    fn glyph(&mut self, stores: &mut CommandContext<'_>, glyph: PendingHRunChar) {
+    fn glyph(&mut self, stores: &mut Universe, glyph: PendingHRunChar) {
         let mut sink = crate::box_runtime::hmode::PageNodeSink {
             output: self.output,
         };
@@ -1686,7 +1686,7 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
 
     fn glyph_cell_with_work(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         current: usize,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
         work: &mut crate::box_runtime::hmode::LigatureWorkList,
@@ -1745,7 +1745,7 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
         Ok(())
     }
 
-    fn kern(&mut self, stores: &mut CommandContext<'_>, amount: Scaled, kind: KernKind) {
+    fn kern(&mut self, stores: &mut Universe, amount: Scaled, kind: KernKind) {
         let mut sink = crate::box_runtime::hmode::PageNodeSink {
             output: self.output,
         };
@@ -1756,7 +1756,7 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
 
     fn kern_with_work(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         _current: usize,
         amount: Scaled,
         kind: KernKind,
@@ -1789,7 +1789,7 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
         Ok(())
     }
 
-    fn explicit_hyphen_disc(&mut self, stores: &mut CommandContext<'_>) {
+    fn explicit_hyphen_disc(&mut self, stores: &mut Universe) {
         let mut sink = crate::box_runtime::hmode::PageNodeSink {
             output: self.output,
         };
@@ -1800,7 +1800,7 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
 
     fn discretionary(
         &mut self,
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         kind: DiscKind,
         pre: tex_state::page_node_arena::PageListId,
         post: tex_state::page_node_arena::PageListId,
@@ -1818,7 +1818,7 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
 
 #[allow(clippy::too_many_arguments)]
 fn append_hyphenated_word(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     word: &[WordChar],
     positions: &[usize],
@@ -1862,7 +1862,7 @@ fn append_hyphenated_word(
     Ok(())
 }
 
-fn usable_hyphen_char(stores: &CommandContext<'_>, font: tex_state::ids::FontId) -> Option<char> {
+fn usable_hyphen_char(stores: &Universe, font: tex_state::ids::FontId) -> Option<char> {
     let code = u8::try_from(stores.font_hyphen_char(font)).ok()?;
     stores
         .font_character_exists(font, char::from(code))
@@ -1873,7 +1873,7 @@ fn usable_hyphen_char(stores: &CommandContext<'_>, font: tex_state::ids::FontId)
 /// construction. An out-of-range hyphen character disables the attempt in
 /// §923, while an in-range missing glyph warns under §581 and yields no node.
 fn automatic_hyphen_char(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     font: tex_state::ids::FontId,
     node_index: usize,
     missing_hyphens: &mut Vec<MissingHyphenDiagnostic>,
@@ -1907,7 +1907,7 @@ impl WordChar {
         }
     }
 }
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::env::banks::IntParam;
 use tex_state::hyphenation::{ExceptionSpec, PatternSpec};
 use tex_state::node::{DiscKind, KernKind};
@@ -1931,12 +1931,12 @@ mod tests {
         }
     }
 
-    fn candidate(stores: &mut CommandContext<'_>, nodes: &[Node]) -> Option<HyphenationCandidate> {
+    fn candidate(stores: &mut Universe, nodes: &[Node]) -> Option<HyphenationCandidate> {
         let source = stores.publish_page_nodes(nodes.to_vec());
         find_hyphenation_candidate(stores, &source, 0, (0, 1, 1))
     }
 
-    fn second_font(stores: &mut CommandContext<'_>) -> tex_state::ids::FontId {
+    fn second_font(stores: &mut Universe) -> tex_state::ids::FontId {
         stores.intern_font(tex_state::font::LoadedFont::new(
             "second",
             "second.tfm",
@@ -1949,7 +1949,7 @@ mod tests {
         ))
     }
 
-    fn hyphenation_font(stores: &mut CommandContext<'_>) -> tex_state::ids::FontId {
+    fn hyphenation_font(stores: &mut Universe) -> tex_state::ids::FontId {
         let mut characters = vec![None; 256];
         for code in *b"-.abcd" {
             characters[usize::from(code)] = Some(tex_state::font::CharMetrics {
@@ -2004,7 +2004,7 @@ mod tests {
     }
 
     fn hyphenation_source(
-        stores: &mut CommandContext<'_>,
+        stores: &mut Universe,
         font: tex_state::ids::FontId,
     ) -> tex_state::page_node_arena::PageListId {
         let mut nodes = vec![Node::Glue {
@@ -2023,7 +2023,7 @@ mod tests {
         // TeX82 §§914--918 place the whole reconstituted b-c pair in the
         // replacement at a hyphen after b. The physical pre branch is b-.
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
+            let stores = &mut *universe;
             let mut characters = vec![None; 256];
             for code in *b"-abcd" {
                 characters[usize::from(code)] = Some(tex_state::font::CharMetrics {
@@ -2070,12 +2070,12 @@ mod tests {
                     .assign_int_param(parameter, 1, tex_state::AssignmentScope::Global)
                     .expect("hyphen minimum");
             }
-            let source = hyphenation_source(&mut stores, font);
+            let source = hyphenation_source(stores, font);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
             let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
             let result = hyphenated_hlist_with_fuel(
-                &mut stores,
+                stores,
                 &mut effects,
                 source,
                 &mut scratch,
@@ -2146,7 +2146,7 @@ mod tests {
     #[test]
     fn automatic_missing_hyphen_warns_but_disabled_hyphen_does_not() {
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
+            let stores = &mut *universe;
             let font = stores.current_font();
             stores
                 .assign_int_param(
@@ -2167,13 +2167,12 @@ mod tests {
             assert_eq!((missing[0].font, missing[0].ch), (font, '?'));
             let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
             crate::diagnostics::report_missing_character_warning(
-                &mut stores,
+                stores,
                 &mut diagnostic_effects,
                 font,
                 '?',
                 false,
             );
-            drop(stores);
             universe
                 .world_mut()
                 .publish_diagnostic_effects(diagnostic_effects);
@@ -2189,8 +2188,8 @@ mod tests {
         // TeX82 §§914--918 constructs pre-break, post-break, and replacement
         // lists before linking the discretionary into the main list.
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
-            let font = hyphenation_font(&mut stores);
+            let stores = &mut *universe;
+            let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
             stores.add_hyphenation_exception_for_language(
                 0,
@@ -2213,13 +2212,13 @@ mod tests {
                     tex_state::AssignmentScope::Global,
                 )
                 .expect("right minimum");
-            let source = hyphenation_source(&mut stores, font);
+            let source = hyphenation_source(stores, font);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
             let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
 
             let hyphenated = hyphenated_hlist_with_fuel(
-                &mut stores,
+                stores,
                 &mut effects,
                 source,
                 &mut scratch,
@@ -2260,8 +2259,8 @@ mod tests {
         // ligature or kern. The compact semantic list already retains the
         // preceding character, so its pre-break branch retains the suffix.
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
-            let font = hyphenation_font(&mut stores);
+            let stores = &mut *universe;
+            let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
             stores.add_hyphenation_exception_for_language(
                 0,
@@ -2284,13 +2283,13 @@ mod tests {
                     tex_state::AssignmentScope::Global,
                 )
                 .expect("right minimum");
-            let source = hyphenation_source(&mut stores, font);
+            let source = hyphenation_source(stores, font);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
             let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
 
             let hyphenated = hyphenated_hlist_with_fuel(
-                &mut stores,
+                stores,
                 &mut effects,
                 source,
                 &mut scratch,
@@ -2331,7 +2330,7 @@ mod tests {
         // TeX82 §§913--915: the parked bb ligature belongs to the
         // replacement, so pre_break starts at its first source character.
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
+            let stores = &mut *universe;
             let mut characters = vec![None; 256];
             for code in *b"-bx" {
                 characters[usize::from(code)] = Some(tex_state::font::CharMetrics {
@@ -2407,7 +2406,7 @@ mod tests {
             let mut scratch = crate::mode::HorizontalModeScratch::default();
             let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
             let result = hyphenated_hlist_with_fuel(
-                &mut stores,
+                stores,
                 &mut effects,
                 source,
                 &mut scratch,
@@ -2445,7 +2444,7 @@ mod tests {
         // must not be repeated inside the discretionary's b- branch.
         for (hyphen, expected_pre) in [(b'-', "b-"), (b'?', "b")] {
             crate::test_harness::with_nonstop_plain_universe(|universe| {
-                let mut stores = universe.command_context().expect("test state is admitted");
+                let stores = &mut *universe;
                 let mut characters = vec![None; 256];
                 for code in *b"-abcdx" {
                     characters[usize::from(code)] = Some(tex_state::font::CharMetrics {
@@ -2499,12 +2498,12 @@ mod tests {
                         .assign_int_param(parameter, 1, tex_state::AssignmentScope::Global)
                         .expect("hyphen minimum");
                 }
-                let source = hyphenation_source(&mut stores, font);
+                let source = hyphenation_source(stores, font);
                 let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
                 let mut scratch = crate::mode::HorizontalModeScratch::default();
                 let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
                 let result = hyphenated_hlist_with_fuel(
-                    &mut stores,
+                    stores,
                     &mut effects,
                     source,
                     &mut scratch,
@@ -2542,7 +2541,7 @@ mod tests {
         // hyphenation point through the next synchronized source boundary.
         // `ff` is a ligature, while the following `f`/`e` pair has a kern.
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
+            let stores = &mut *universe;
             let mut characters = vec![None; 256];
             for code in *b"-ceftx" {
                 characters[usize::from(code)] = Some(tex_state::font::CharMetrics {
@@ -2616,7 +2615,7 @@ mod tests {
             let mut scratch = crate::mode::HorizontalModeScratch::default();
             let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
             let result = hyphenated_hlist_with_fuel(
-                &mut stores,
+                stores,
                 &mut effects,
                 source,
                 &mut scratch,
@@ -2651,8 +2650,8 @@ mod tests {
     #[test]
     fn streaming_reconstitution_links_multiple_discretionaries_in_order() {
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
-            let font = hyphenation_font(&mut stores);
+            let stores = &mut *universe;
+            let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
             stores.add_hyphenation_exception_for_language(
                 0,
@@ -2675,12 +2674,12 @@ mod tests {
                     tex_state::AssignmentScope::Global,
                 )
                 .expect("right minimum");
-            let source = hyphenation_source(&mut stores, font);
+            let source = hyphenation_source(stores, font);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
             let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
             let hyphenated = hyphenated_hlist_with_fuel(
-                &mut stores,
+                stores,
                 &mut effects,
                 source,
                 &mut scratch,
@@ -2700,8 +2699,8 @@ mod tests {
     #[test]
     fn streaming_reconstitution_rolls_back_and_retries_after_fuel_abort() {
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
-            let font = hyphenation_font(&mut stores);
+            let stores = &mut *universe;
+            let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
             stores.add_hyphenation_exception_for_language(
                 0,
@@ -2724,13 +2723,13 @@ mod tests {
                     tex_state::AssignmentScope::Global,
                 )
                 .expect("right minimum");
-            let source = hyphenation_source(&mut stores, font);
+            let source = hyphenation_source(stores, font);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
             let mut exhausted = tex_command::CommandFuelLedger::new(1).expect("bounded fuel");
             assert!(
                 hyphenated_hlist_with_fuel(
-                    &mut stores,
+                    stores,
                     &mut effects,
                     source.clone(),
                     &mut scratch,
@@ -2748,7 +2747,7 @@ mod tests {
             );
             let mut retry = tex_command::CommandFuelLedger::default();
             let retried = hyphenated_hlist_with_fuel(
-                &mut stores,
+                stores,
                 &mut effects,
                 source,
                 &mut scratch,
@@ -2768,16 +2767,16 @@ mod tests {
     #[test]
     fn unhyphenated_word_keeps_the_single_main_list_owner() {
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
-            let font = hyphenation_font(&mut stores);
+            let stores = &mut *universe;
+            let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
-            let source = hyphenation_source(&mut stores, font);
+            let source = hyphenation_source(stores, font);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
             let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
 
             let unchanged = hyphenated_hlist_with_fuel(
-                &mut stores,
+                stores,
                 &mut effects,
                 source,
                 &mut scratch,
@@ -2798,7 +2797,7 @@ mod tests {
     #[test]
     fn pre_hyphenation_candidate_uses_language_minima_and_canonical_delimiters() {
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
+            let stores = &mut *universe;
             let font = stores.current_font();
             stores
                 .assign_int_param(
@@ -2826,7 +2825,7 @@ mod tests {
                 Node::Penalty(0),
             ];
 
-            let found = candidate(&mut stores, &nodes).expect("four letters meet the 2+2 minima");
+            let found = candidate(stores, &nodes).expect("four letters meet the 2+2 minima");
             assert_eq!((found.language, found.left, found.right), (7, 2, 2));
             assert_eq!((found.word_start, found.end), (3, 7));
             assert_eq!(
@@ -2849,7 +2848,7 @@ mod tests {
                 left_hyphen_min: 3,
                 right_hyphen_min: 2,
             });
-            assert!(candidate(&mut stores, &too_short).is_none());
+            assert!(candidate(stores, &too_short).is_none());
         });
     }
 
@@ -2859,8 +2858,8 @@ mod tests {
         // language/minima before pop_nest and restores all three at the
         // hyphenating pass. A language node changes only the following words.
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
-            let font = hyphenation_font(&mut stores);
+            let stores = &mut *universe;
+            let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
             for language in [0, 7] {
                 stores.add_hyphenation_exception_for_language(
@@ -2905,7 +2904,7 @@ mod tests {
             let mut scratch = crate::mode::HorizontalModeScratch::default();
             let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
             let result = hyphenated_hlist_with_initial_context(
-                &mut stores,
+                stores,
                 &mut effects,
                 source,
                 (2, 1, 1),
@@ -2937,8 +2936,8 @@ mod tests {
         // consume a language node after glue. Its language and minima remain
         // current when the outer scan resumes after the looked-ahead word.
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
-            let font = hyphenation_font(&mut stores);
+            let stores = &mut *universe;
+            let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
             stores.add_hyphenation_exception_for_language(
                 0,
@@ -2983,7 +2982,7 @@ mod tests {
                 let mut scratch = crate::mode::HorizontalModeScratch::default();
                 let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
                 let output = hyphenated_hlist_with_initial_context(
-                    &mut stores,
+                    stores,
                     &mut effects,
                     source,
                     (0, 2, 2),
@@ -3013,8 +3012,8 @@ mod tests {
         fn run(with_position: bool) -> Vec<Node> {
             let mut result = Vec::new();
             crate::test_harness::with_nonstop_plain_universe(|universe| {
-                let mut stores = universe.command_context().expect("test state is admitted");
-                let font = hyphenation_font(&mut stores);
+                let stores = &mut *universe;
+                let font = hyphenation_font(stores);
                 stores.set_font_hyphen_char(font, i32::from(b'-'));
                 if with_position {
                     stores.add_hyphenation_exception_for_language(
@@ -3052,7 +3051,7 @@ mod tests {
                 let mut scratch = crate::mode::HorizontalModeScratch::default();
                 let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
                 let hyphenated = hyphenated_hlist_with_fuel(
-                    &mut stores,
+                    stores,
                     &mut effects,
                     source,
                     &mut scratch,
@@ -3095,7 +3094,7 @@ mod tests {
         // subtype as state; every base subtype remains in exact list order
         // with its immutable token payload and stream fields still owned.
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
+            let stores = &mut *universe;
             let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
             let tokens = stores
                 .allocate_node_token_list(&[tex_state::token::TokenWord::pack(
@@ -3133,7 +3132,7 @@ mod tests {
             let source = stores.publish_page_nodes(nodes.clone());
             let mut scratch = crate::mode::HorizontalModeScratch::default();
             let visited = hyphenated_hlist_with_fuel(
-                &mut stores,
+                stores,
                 &mut diagnostic_effects,
                 source.clone(),
                 &mut scratch,
@@ -3163,7 +3162,7 @@ mod tests {
                 missing_hyphens: &mut missing_hyphens,
             };
             let (_, final_context) = hyphenated_hlist_with_projections(
-                &mut stores,
+                stores,
                 &mut diagnostic_effects,
                 source,
                 HyphenationContext {
@@ -3196,7 +3195,6 @@ mod tests {
                     }
                 )]
             );
-            drop(stores);
             assert!(universe.world().effect_records().is_empty());
         });
     }
@@ -3204,9 +3202,9 @@ mod tests {
     #[test]
     fn pre_hyphenation_candidate_applies_uppercase_and_same_font_eligibility() {
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
+            let stores = &mut *universe;
             let font = stores.current_font();
-            let other_font = second_font(&mut stores);
+            let other_font = second_font(stores);
             stores
                 .assign_int_param(
                     IntParam::DEFAULT_HYPHEN_CHAR,
@@ -3223,13 +3221,13 @@ mod tests {
             ];
 
             assert!(
-                candidate(&mut stores, &nodes).is_none(),
+                candidate(stores, &nodes).is_none(),
                 "uppercase starts need uchyph"
             );
             stores
                 .assign_int_param(IntParam::UC_HYPH, 1, tex_state::AssignmentScope::Global)
                 .expect("parameter");
-            let found = candidate(&mut stores, &nodes).expect("enabled uppercase candidate");
+            let found = candidate(stores, &nodes).expect("enabled uppercase candidate");
             assert_eq!((found.word_start, found.end), (0, 3));
             assert!(found.word.iter().all(|letter| letter.font == font));
             assert_eq!(
@@ -3247,7 +3245,7 @@ mod tests {
     #[test]
     fn pre_hyphenation_candidate_retains_the_63_letter_prefix_at_the_64_boundary() {
         crate::test_harness::with_nonstop_plain_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
+            let stores = &mut *universe;
             let font = stores.current_font();
             stores
                 .assign_int_param(
@@ -3258,11 +3256,11 @@ mod tests {
                 .expect("parameter");
 
             let sixty_three = vec![character(font, 'a'); 63];
-            let found = candidate(&mut stores, &sixty_three).expect("63-letter candidate");
+            let found = candidate(stores, &sixty_three).expect("63-letter candidate");
             assert_eq!((found.word.len(), found.word_start, found.end), (63, 0, 63));
 
             let sixty_four = vec![character(font, 'a'); 64];
-            let found = candidate(&mut stores, &sixty_four).expect("63-letter prefix at c64");
+            let found = candidate(stores, &sixty_four).expect("63-letter prefix at c64");
             assert_eq!((found.word.len(), found.word_start, found.end), (63, 0, 63));
         });
     }

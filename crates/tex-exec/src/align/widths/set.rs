@@ -1,4 +1,4 @@
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 #[cfg(test)]
 mod tests;
@@ -35,7 +35,7 @@ pub(super) fn set_alignment_nodes(
     prototype: &Prototype,
     empty: PageListId,
     offset: Scaled,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -89,7 +89,7 @@ pub(super) fn set_alignment_nodes(
     Ok(stores.publish_page_nodes(out))
 }
 
-fn single_node_list(stores: &mut CommandContext<'_>, node: Node) -> PageListId {
+fn single_node_list(stores: &mut Universe, node: Node) -> PageListId {
     let mut builder = PageMaterialActiveListBuilder::vacant();
     stores.open_page_active_list(&mut builder);
     stores.push_page_active_list(&mut builder, node);
@@ -112,7 +112,7 @@ fn set_running_rule(
     width: Option<Scaled>,
     height: Option<Scaled>,
     depth: Option<Scaled>,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -147,7 +147,7 @@ fn set_running_rule(
 fn set_row(
     config: &SetConfig<'_>,
     row: &UnsetNode,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
 ) -> Result<Node, ExecError> {
     let children = set_row_children(config, row, stores)?;
     let fields = match config.kind {
@@ -183,7 +183,7 @@ fn set_row(
 fn set_row_children(
     config: &SetConfig<'_>,
     row: &UnsetNode,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
 ) -> Result<PageListId, ExecError> {
     let source = row.children.as_slice();
     let mut result = Vec::new();
@@ -229,7 +229,7 @@ fn set_cell(
     cell: &UnsetNode<PageListId>,
     column: usize,
     span: usize,
-    stores: &CommandContext<'_>,
+    stores: &Universe,
 ) -> Result<Node, ExecError> {
     let width = config.resolved.columns[column];
     let target = spanned_target(column, span, config.resolved, config.prototype, stores)?;
@@ -269,7 +269,7 @@ fn spanned_target(
     span: usize,
     resolved: &ResolvedWidths,
     prototype: &Prototype,
-    _stores: &CommandContext<'_>,
+    _stores: &Universe,
 ) -> Result<Scaled, ExecError> {
     let mut target = resolved.columns[column];
     for offset in 1..span {

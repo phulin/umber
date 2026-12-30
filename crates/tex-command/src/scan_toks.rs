@@ -170,8 +170,8 @@ enum ScannedToksStorage {
 
 enum ScannedWords<'a> {
     Traced(&'a [TracedTokenWord]),
-    DefinitionParameter(tex_state::DefinitionView<'a>),
-    DefinitionReplacement(tex_state::DefinitionView<'a>),
+    DefinitionParameter(tex_state::DefinitionView),
+    DefinitionReplacement(tex_state::DefinitionView),
     ReplayBuilder {
         lane: &'a crate::input::ReplayLane,
         builder: crate::input::ReplayInputBuilderId,
@@ -456,7 +456,7 @@ enum MacroParameterDiagnostic {
 
 const FILE_ENDED_WITHIN_READ_DIAGNOSTIC: u64 = 0x7265_6164_0000_0486;
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Admits only the destination-specific storage needed by one collector.
     ///
     /// The collector itself is initialized by its caller before this fallible
@@ -1788,7 +1788,7 @@ impl CommandProcessor<'_, '_> {
 }
 
 fn append_runaway_words(
-    state: &tex_state::CommandContext<'_>,
+    state: &tex_state::Universe,
     tokens: &ScannedWords<'_>,
     match_marker: &mut char,
     partial: &mut String,
@@ -1820,7 +1820,7 @@ fn append_runaway_words(
     }
 }
 
-fn append_runaway_character(state: &tex_state::CommandContext<'_>, ch: char, partial: &mut String) {
+fn append_runaway_character(state: &tex_state::Universe, ch: char, partial: &mut String) {
     state.append_token_selector_text(
         Token::Char {
             ch,
@@ -1903,7 +1903,7 @@ fn token_char(token: Token) -> Option<char> {
 /// _lines_ rather than a brace-balanced group, disables alignment delimiters
 /// for its whole duration, and continues across a brace imbalance instead of
 /// ending at a closing brace. It shares only the frozen-list result.
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Collects TeX82 §482's `read_toks` list.
     ///
     /// `begin scanner_status:=defining; warning_index:=r; def_ref:=get_avail;

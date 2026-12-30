@@ -7,21 +7,16 @@ use crate::durable_arena::{
 };
 use crate::env::banks::IntParam;
 use crate::env::{AssignmentScope, CodeTableKind, DurableNodeMetadata, StateError};
-use crate::env::{DurableBoxState, DurableFormState};
 use crate::font::FontStore;
 use crate::glue::GlueSpec;
 use crate::hyphenation::{ExceptionSpec, PatternSpec};
 use crate::interner::{ControlSequenceKind, InternerAccessError, Symbol, SymbolId};
 use crate::meaning::{Meaning, MeaningWord, ResolvedMeaning};
-use crate::page::PageBuilderState;
 use crate::page_node_arena::PageListId;
 use crate::provenance::OriginRecord;
 use crate::scaled::Scaled;
-use crate::shipout_scratch::ShipoutScratchArena;
 use crate::shipout_scratch::ShipoutScratchListId;
-use crate::stores::AdmittedStateMut;
 use crate::token::TokenWord;
-use crate::universe::{CommandSessionState, RetainedCommandState};
 use crate::world::{InputDependency, JobClock, WorldError};
 
 mod page_builder;
@@ -606,54 +601,9 @@ impl EngineUsageRuntime {
     }
 }
 
-/// One command episode's borrowed session and generation.
-///
-/// Admission validates coarse owners once. Meaning reads and definition
-/// resolution then index the dense bank and definition arena directly.
-pub(super) struct CommandLifetimeOwners<'a> {
-    pub(super) session: &'a mut CommandSessionState,
-    pub(super) retained: &'a mut RetainedCommandState,
-    pub(super) durable_boxes: &'a mut DurableBoxState,
-    pub(super) durable_forms: &'a mut DurableFormState,
-    pub(super) shipout_scratch: &'a mut ShipoutScratchArena,
-}
-
-pub struct CommandContext<'a> {
-    session: &'a mut CommandSessionState,
-    resident: &'a mut RetainedCommandState,
-    durable_boxes: &'a mut DurableBoxState,
-    durable_forms: &'a mut DurableFormState,
-    shipout_scratch: &'a mut ShipoutScratchArena,
-    admitted: AdmittedStateMut<'a>,
-    page: &'a mut PageBuilderState,
-}
-
-impl<'a> CommandContext<'a> {
-    pub(super) fn new(
-        owners: CommandLifetimeOwners<'a>,
-        admitted: AdmittedStateMut<'a>,
-        page: &'a mut PageBuilderState,
-    ) -> Self {
-        let CommandLifetimeOwners {
-            session,
-            retained: resident,
-            durable_boxes,
-            durable_forms,
-            shipout_scratch,
-        } = owners;
-        Self {
-            session,
-            resident,
-            durable_boxes,
-            durable_forms,
-            shipout_scratch,
-            admitted,
-            page,
-        }
-    }
-
+impl crate::Universe {
     pub fn begin_state_operation(&mut self) -> crate::StateOperation {
-        let mut operation = self.admitted.state().begin_state_transaction();
+        let mut operation = self.core_mut().state_mut().begin_state_transaction();
         operation.attach_durable_box(self.durable_boxes.begin_operation());
         operation
     }
@@ -662,21 +612,20 @@ impl<'a> CommandContext<'a> {
         &mut self,
         operation: impl FnOnce(&mut dyn crate::InputReadState) -> T,
     ) -> T {
-        operation(&mut self.resident.world.input_open_context())
+        operation(&mut self.command_retained.world.input_open_context())
     }
 
     pub fn commit_state_operation(&mut self, mut operation: crate::StateOperation) {
         let durable = operation.take_durable_box();
         self.durable_boxes.commit_operation(durable);
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .commit_state_transaction(operation.transaction_position());
     }
 
     pub fn roll_state_operation(&mut self, operation: &mut crate::StateOperation) {
         self.durable_boxes
             .roll_operation(operation.durable_box_mut());
-        self.admitted.state().roll_state_transaction(operation);
+        self.core_mut().state_mut().roll_state_transaction(operation);
     }
 
     pub fn restore_state_operation(
@@ -685,13 +634,12 @@ impl<'a> CommandContext<'a> {
     ) -> Result<(), StateError> {
         let durable = operation.take_durable_box();
         self.durable_boxes.rollback_operation(durable);
-        self.admitted.state().rollback_state_transaction(&operation)
+        self.core_mut().state_mut().rollback_state_transaction(&operation)
     }
 
     /// Records scanner-owned one-word nodes while their owners coexist.
     pub fn observe_transient_token_words(&mut self, words: usize) {
-        self.resident
-            .engine_usage
+        self.command_retained.engine_usage
             .observe_transient_memory(0, words);
     }
 
@@ -699,48 +647,44 @@ impl<'a> CommandContext<'a> {
     /// admitted command episode.
     #[must_use]
     pub fn artifact_commit_count(&self) -> usize {
-        self.resident.world.committed_artifacts().len()
+        self.command_retained.world.committed_artifacts().len()
     }
 
     /// Captures the current host-effect boundary without ending the admitted
     /// command episode.
     #[must_use]
     pub fn effect_record_count(&self) -> usize {
-        self.resident.world.effect_records().len()
+        self.command_retained.world.effect_records().len()
     }
 
     /// Detaches the state-owned portion of TeX82's terminal usage report.
     #[must_use]
     pub fn detach_engine_usage_statistics(&self) -> EngineUsageStatistics {
-        let fonts = self.resident.fonts.len();
-        let font_parameter_words = self.admitted.state_ref().font_parameter_words();
-        let font_info_words = self.resident.fonts.font_info_words(font_parameter_words);
-        let hyphenation = self.resident.hyphenation.exception_usage();
+        let fonts = self.command_retained.fonts.len();
+        let font_parameter_words = self.core_ref().state().font_parameter_words();
+        let font_info_words = self.command_retained.fonts.font_info_words(font_parameter_words);
+        let hyphenation = self.command_retained.hyphenation.exception_usage();
         EngineUsageStatistics {
-            capacity_profile: self.resident.engine_usage.capacity_profile(),
+            capacity_profile: self.command_retained.engine_usage.capacity_profile(),
             strings: self
-                .resident
-                .engine_usage
+                .command_retained.engine_usage
                 .strings
-                .saturating_sub(self.resident.engine_usage.init_str_ptr),
+                .saturating_sub(self.command_retained.engine_usage.init_str_ptr),
             string_capacity: self
-                .resident
-                .engine_usage
+                .command_retained.engine_usage
                 .max_strings
-                .saturating_sub(self.resident.engine_usage.init_str_ptr),
+                .saturating_sub(self.command_retained.engine_usage.init_str_ptr),
             string_characters: self
-                .resident
-                .engine_usage
+                .command_retained.engine_usage
                 .characters
-                .saturating_sub(self.resident.engine_usage.init_pool_ptr),
+                .saturating_sub(self.command_retained.engine_usage.init_pool_ptr),
             string_character_capacity: self
-                .resident
-                .engine_usage
+                .command_retained.engine_usage
                 .pool_size
-                .saturating_sub(self.resident.engine_usage.init_pool_ptr),
-            memory_words: self.resident.engine_usage.memory.reported_words(),
-            memory_word_capacity: self.resident.engine_usage.memory.capacity,
-            control_sequences: self.session.interner().multiletter_len(),
+                .saturating_sub(self.command_retained.engine_usage.init_pool_ptr),
+            memory_words: self.command_retained.engine_usage.memory.reported_words(),
+            memory_word_capacity: self.command_retained.engine_usage.memory.capacity,
+            control_sequences: self.command_session.interner().multiletter_len(),
             font_info_words,
             fonts: fonts.saturating_sub(1),
             hyphenation_exceptions: hyphenation.occupied,
@@ -754,7 +698,7 @@ impl<'a> CommandContext<'a> {
     }
 
     pub fn resolve_symbol(&self, symbol: SymbolId) -> Result<&str, InternerAccessError> {
-        self.session.interner().resolve_id(symbol)
+        self.command_session.interner().resolve_id(symbol)
     }
 
     #[inline(always)]
@@ -769,8 +713,7 @@ impl<'a> CommandContext<'a> {
     /// acquire an owner only when constructing the final owned command.
     #[inline(always)]
     pub fn compact_control_sequence_meaning_word(&self, symbol: Symbol) -> &MeaningWord {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .meaning_word(symbol)
             .expect("command symbols are admitted")
     }
@@ -792,12 +735,11 @@ impl<'a> CommandContext<'a> {
                 MeaningWord::macro_definition(flags, definition)
             }
         };
-        self.admitted.assign_meaning(symbol, word, scope)
+        self.core_mut().state_mut().assign_meaning(symbol, word, scope)
     }
 
     fn validate_font_root(&self, font: crate::ids::FontId) -> Result<(), StateError> {
-        self.resident
-            .fonts
+        self.command_retained.fonts
             .contains(font)
             .then_some(())
             .ok_or(StateError::ForeignSession)
@@ -806,7 +748,7 @@ impl<'a> CommandContext<'a> {
     fn assert_live_node_font_roots(&self, node: &crate::node::Node) {
         node.visit_fonts(|font| {
             assert!(
-                self.resident.fonts.contains(font),
+                self.command_retained.fonts.contains(font),
                 "durable node contains a font outside the admitted timeline"
             );
         });
@@ -816,31 +758,28 @@ impl<'a> CommandContext<'a> {
     pub fn meaning_id(&self, symbol: SymbolId) -> Result<ResolvedMeaning, StateError> {
         // `resolve_id` is the admission check. The compact slot is then a
         // direct index for the lifetime of this context.
-        self.session
-            .interner()
+        self.command_session.interner()
             .resolve_id(symbol)
             .map_err(|_| StateError::ForeignSession)?;
-        self.admitted.state_ref().meaning(symbol.symbol())
+        self.core_ref().state().meaning(symbol.symbol())
     }
 
     pub fn resolve(&self, symbol: Symbol) -> &str {
-        self.session
-            .interner()
+        self.command_session.interner()
             .resolve_local(symbol)
             .expect("command symbols belong to the admitted session")
     }
 
     pub fn control_sequence_kind(&self, symbol: Symbol) -> ControlSequenceKind {
-        self.session
-            .interner()
+        self.command_session.interner()
             .qualify_local(symbol)
-            .and_then(|id| self.session.interner().kind_id(id).ok())
+            .and_then(|id| self.command_session.interner().kind_id(id).ok())
             .expect("command symbols belong to the admitted session")
     }
 
     #[must_use]
     pub fn active_character_symbol(&self, ch: char) -> Option<Symbol> {
-        self.session.interner().active(ch).map(SymbolId::symbol)
+        self.command_session.interner().active(ch).map(SymbolId::symbol)
     }
 
     /// Interns TeX82's `active_base + c` definition cell on first use.
@@ -850,7 +789,7 @@ impl<'a> CommandContext<'a> {
     /// the cell addressable even when the active character has never had a
     /// meaning before.
     pub fn intern_active_character(&mut self, ch: char) -> Symbol {
-        let id = self.session.interner_mut().intern_active(ch);
+        let id = self.command_session.interner_mut().intern_active(ch);
         self.intern_symbol(id)
     }
 
@@ -867,8 +806,7 @@ impl<'a> CommandContext<'a> {
         let crate::token::Token::Frozen(frozen) = token else {
             return None;
         };
-        self.session
-            .primitive_registry
+        self.command_session.primitive_registry
             .meanings
             .get(usize::from(frozen.primitive_index()?))
             .map(MeaningWord::resolve)
@@ -882,55 +820,52 @@ impl<'a> CommandContext<'a> {
         let crate::token::Token::Frozen(frozen) = token else {
             return None;
         };
-        self.session
-            .primitive_registry
+        self.command_session.primitive_registry
             .meanings
             .get(usize::from(frozen.primitive_index()?))
     }
 
     #[must_use]
     pub fn primitive_name(&self, meaning: Meaning) -> Option<&str> {
-        self.session.primitive_registry.meanings
+        self.command_session.primitive_registry.meanings
             .iter()
             .position(|candidate| {
                 matches!(candidate.resolve(), ResolvedMeaning::Static(value) if value == meaning)
             })
-            .map(|index| self.session.primitive_registry.names[index].as_str())
+            .map(|index| self.command_session.primitive_registry.names[index].as_str())
     }
 
     #[must_use]
     pub fn primitive_resolved(&self, name: &str) -> Option<ResolvedMeaning> {
-        self.session
-            .primitive_registry
+        self.command_session.primitive_registry
             .names
             .iter()
             .position(|candidate| candidate == name)
-            .map(|index| self.session.primitive_registry.meanings[index].resolve())
+            .map(|index| self.command_session.primitive_registry.meanings[index].resolve())
     }
 
     /// Resolves a previously bound immutable primitive by direct indexing.
     #[must_use]
     pub fn resolve_primitive_handle(&self, handle: crate::PrimitiveHandle) -> Option<Meaning> {
-        if handle.session_epoch() != self.session.interner().epoch_identity()
-            || handle.registry_len() != self.session.primitive_registry.meanings.len()
+        if handle.session_epoch() != self.command_session.interner().epoch_identity()
+            || handle.registry_len() != self.command_session.primitive_registry.meanings.len()
         {
             return None;
         }
-        self.session
-            .primitive_registry
+        self.command_session.primitive_registry
             .meanings
             .get(handle.index())?
             .static_meaning()
     }
 
     #[inline(always)]
-    pub fn definition(&self, id: DefinitionRef) -> DefinitionView<'_> {
-        self.admitted.definition(id)
+    pub fn definition(&self, id: DefinitionRef) -> DefinitionView {
+        self.core_ref().definition(id)
     }
 
     #[must_use]
     pub fn definition_contents_equal(&self, left: DefinitionRef, right: DefinitionRef) -> bool {
-        self.admitted.definition_contents_equal(left, right)
+        self.core_ref().definition_contents_equal(left, right)
     }
 
     /// Resolves one opaque definition reference into the exact resident macro
@@ -944,7 +879,7 @@ impl<'a> CommandContext<'a> {
         usize,
         ResidentMacroBody,
     )> {
-        self.admitted.admit_macro_body(id)
+        self.core_ref().admit_macro_body(id)
     }
 
     /// Classifies one immutable definition while admitting only the owner an
@@ -954,7 +889,7 @@ impl<'a> CommandContext<'a> {
         &self,
         id: DefinitionRef,
     ) -> Option<crate::AdmittedMacroDefinition> {
-        self.admitted.admit_macro_definition(id)
+        self.core_ref().admit_macro_definition(id)
     }
 
     pub fn begin_definition_build(
@@ -962,12 +897,12 @@ impl<'a> CommandContext<'a> {
         global: bool,
         origin: crate::token::OriginId,
     ) -> Result<crate::DefinitionBuildKey, crate::DefinitionAllocationError> {
-        let destination = if global || self.admitted.state_ref().current_level() == 1 {
+        let destination = if global || self.core_ref().state().current_level() == 1 {
             crate::DefinitionDestination::Global
         } else {
             crate::DefinitionDestination::Local
         };
-        self.admitted.begin_definition_build(destination, origin)
+        self.core_mut().begin_definition_build(destination, origin)
     }
 
     /// Admits one direct definition writer for the current synchronous scan
@@ -978,7 +913,7 @@ impl<'a> CommandContext<'a> {
         build: crate::DefinitionBuildKey,
         phase: crate::DefinitionBuildPhase,
     ) -> Result<crate::DefinitionBuildWriter, crate::DefinitionBuildError> {
-        self.admitted.admit_definition_build_writer(build, phase)
+        self.core_mut().admit_definition_build_writer(build, phase)
     }
 
     /// Returns an episode writer to the semantic definition owner, retaining
@@ -987,7 +922,7 @@ impl<'a> CommandContext<'a> {
         &mut self,
         writer: crate::DefinitionBuildWriter,
     ) -> Result<crate::DefinitionBuildKey, crate::DefinitionBuildError> {
-        self.admitted.release_definition_build_writer(writer)
+        self.core_mut().release_definition_build_writer(writer)
     }
 
     pub fn push_definition_parameter(
@@ -995,14 +930,14 @@ impl<'a> CommandContext<'a> {
         build: crate::DefinitionBuildKey,
         word: TokenWord,
     ) -> Result<(), crate::DefinitionBuildError> {
-        self.admitted.push_definition_parameter(build, word)
+        self.core_mut().push_definition_parameter(build, word)
     }
 
     pub fn finish_definition_parameters(
         &mut self,
         build: crate::DefinitionBuildKey,
     ) -> Result<(), crate::DefinitionBuildError> {
-        self.admitted.finish_definition_parameters(build)
+        self.core_mut().finish_definition_parameters(build)
     }
 
     pub fn set_definition_build_origin(
@@ -1010,7 +945,7 @@ impl<'a> CommandContext<'a> {
         build: crate::DefinitionBuildKey,
         origin: crate::token::OriginId,
     ) -> Result<(), crate::DefinitionBuildError> {
-        self.admitted.set_definition_build_origin(build, origin)
+        self.core_mut().set_definition_build_origin(build, origin)
     }
 
     pub fn push_definition_replacement(
@@ -1018,53 +953,52 @@ impl<'a> CommandContext<'a> {
         build: crate::DefinitionBuildKey,
         word: TokenWord,
     ) -> Result<(), crate::DefinitionBuildError> {
-        self.admitted.push_definition_replacement(build, word)
+        self.core_mut().push_definition_replacement(build, word)
     }
 
     pub fn seal_definition_build(
         &mut self,
         build: crate::DefinitionBuildKey,
     ) -> Result<DefinitionRef, crate::DefinitionBuildError> {
-        self.admitted.seal_definition_build(build)
+        self.core_mut().seal_definition_build(build)
     }
 
     pub fn abort_definition_build(&mut self, build: crate::DefinitionBuildKey) {
-        self.admitted.abort_definition_build(build);
+        self.core_mut().abort_definition_build(build);
     }
 
     pub fn promote_definition_global(
         &mut self,
         definition: DefinitionRef,
     ) -> Result<DefinitionRef, crate::DefinitionAllocationError> {
-        self.admitted.promote_definition_global(definition)
+        self.core_mut().promote_definition_global(definition)
     }
 
     #[inline(always)]
     pub fn token_list(&self, id: TokenListId) -> TokenListView {
-        self.admitted.token_list(id)
+        self.core_ref().token_list(id)
     }
 
     /// Publishes a copy-only coordinate for a final generation-owned node.
     pub fn node_token_list(&self, id: &TokenListId) -> crate::node::NodeTokenKey {
-        self.admitted
-            .node_token_key(id)
+        self.core_ref().generation().token_lists().node_key(id)
             .expect("stored token list belongs to the admitted generation")
     }
 
     /// Resolves a node coordinate through this already-admitted generation.
     #[must_use]
-    pub fn node_token_words(&self, key: crate::node::NodeTokenKey) -> Option<&[TokenWord]> {
-        self.admitted.node_token_words(key)
+    pub fn node_token_words(&self, key: crate::node::NodeTokenKey) -> Option<crate::durable_arena::NodeTokenWords> {
+        self.core_ref().node_token_words(key)
     }
 
     #[inline(always)]
     pub fn glue(&self, id: GlueId) -> GlueSpec {
-        self.admitted.glue(id)
+        self.core_ref().glue(id)
     }
 
     pub fn allocate_glue(&mut self, value: GlueSpec) -> Result<GlueId, DurableAllocationError> {
-        let id = self.admitted.allocate_glue(value)?;
-        self.resident.engine_usage.observe_transient_memory(4, 0);
+        let id = self.core_mut().allocate_glue(value)?;
+        self.command_retained.engine_usage.observe_transient_memory(4, 0);
         Ok(id)
     }
 
@@ -1072,9 +1006,8 @@ impl<'a> CommandContext<'a> {
         &mut self,
         words: &[TokenWord],
     ) -> Result<TokenListId, DurableAllocationError> {
-        let id = self.admitted.allocate_token_list(words)?;
-        self.resident
-            .engine_usage
+        let id = self.core_mut().allocate_token_list(words)?;
+        self.command_retained.engine_usage
             .observe_transient_memory(0, words.len().saturating_add(1));
         Ok(id)
     }
@@ -1092,7 +1025,7 @@ impl<'a> CommandContext<'a> {
     /// Begins destination-directed construction in this generation's final
     /// durable token-list pool. Nested builders have independent chunk chains.
     pub fn begin_token_list_builder(&mut self) -> Result<TokenListBuilder, DurableAllocationError> {
-        self.admitted.begin_token_list_builder()
+        self.core_mut().begin_token_list_builder()
     }
 
     /// Appends one final semantic token word without temporary ownership.
@@ -1101,7 +1034,7 @@ impl<'a> CommandContext<'a> {
         builder: &TokenListBuilder,
         word: TokenWord,
     ) -> Result<(), DurableAllocationError> {
-        self.admitted.append_token_list_word(builder, word)
+        self.core_mut().append_token_list_word(builder, word)
     }
 
     /// Appends a scanner's already-packed word directly to the final semantic
@@ -1112,8 +1045,7 @@ impl<'a> CommandContext<'a> {
         builder: &TokenListBuilder,
         word: crate::token::TracedTokenWord,
     ) -> Result<(), DurableAllocationError> {
-        self.admitted
-            .append_token_list_word(builder, word.token_word())
+        self.core_mut().append_token_list_word(builder, word.token_word())
     }
 
     /// Publishes only a dense row coordinate; the word chunks stay in place.
@@ -1121,10 +1053,9 @@ impl<'a> CommandContext<'a> {
         &mut self,
         builder: TokenListBuilder,
     ) -> Result<TokenListId, DurableAllocationError> {
-        let id = self.admitted.seal_token_list_builder(builder)?;
-        let words = self.admitted.token_list(id.clone()).len();
-        self.resident
-            .engine_usage
+        let id = self.core_mut().seal_token_list_builder(builder)?;
+        let words = self.core_ref().token_list(id.clone()).len();
+        self.command_retained.engine_usage
             .observe_transient_memory(0, words.saturating_add(1));
         Ok(id)
     }
@@ -1134,12 +1065,12 @@ impl<'a> CommandContext<'a> {
         &mut self,
         builder: TokenListBuilder,
     ) -> Result<(), DurableAllocationError> {
-        self.admitted.discard_token_list_builder(builder)
+        self.core_mut().discard_token_list_builder(builder)
     }
 
     #[inline(always)]
     pub fn provenance(&self, id: ProvenanceId) -> OriginRecord {
-        self.admitted.provenance(id)
+        self.core_ref().provenance(id)
     }
 
     /// Admits one compact command origin into the generation-typed
@@ -1153,32 +1084,30 @@ impl<'a> CommandContext<'a> {
     ) -> Result<crate::DetachedOriginDiagnostic, DurableAllocationError> {
         let coordinate = match origin.decode() {
             crate::token::OriginEncoding::Arena(index) => {
-                match self.admitted.provenance_coordinate_at(index) {
+                match self.core_ref().provenance_coordinate_at(index) {
                     Some(coordinate) => coordinate,
                     None => self
-                        .admitted
-                        .allocate_provenance(OriginRecord::UnknownBootstrap)?,
+                        .core_mut().allocate_provenance(OriginRecord::UnknownBootstrap)?,
                 }
             }
             crate::token::OriginEncoding::DirectSource(position) => {
-                let region = self.resident.sources.region_for_backed_position(position);
+                let region = self.command_retained.sources.region_for_backed_position(position);
                 let span = region
                     .and_then(|region| {
                         let next = position.raw().checked_add(1)?;
                         (next <= region.anchor().raw())
                             .then(|| crate::source_map::SourcePos::from_raw_for_store(next))
                     })
-                    .and_then(|hi| self.resident.sources.span(position, hi).ok());
-                self.admitted.allocate_provenance(
+                    .and_then(|hi| self.command_retained.sources.span(position, hi).ok());
+                self.core_mut().allocate_provenance(
                     span.map_or(OriginRecord::UnknownBootstrap, OriginRecord::SourceSpan),
                 )?
             }
             crate::token::OriginEncoding::Unknown
             | crate::token::OriginEncoding::NoExpandFallback => self
-                .admitted
-                .allocate_provenance(OriginRecord::UnknownBootstrap)?,
+                .core_mut().allocate_provenance(OriginRecord::UnknownBootstrap)?,
         };
-        let record = self.admitted.provenance(coordinate);
+        let record = self.core_ref().provenance(coordinate);
         let (resolved, generated_origin) = self.detach_origin_source(record, request.demand);
         Ok(
             crate::provenance_resolver::ProvenanceResolver::admitted(request.demand)
@@ -1195,15 +1124,13 @@ impl<'a> CommandContext<'a> {
     ) -> Option<crate::world::ArtifactSourceRecipe> {
         let record = match origin.decode() {
             crate::token::OriginEncoding::Arena(index) => self
-                .admitted
-                .provenance_coordinate_at(index)
-                .map(|coordinate| self.admitted.provenance(coordinate))?,
+                .core_ref().provenance_coordinate_at(index)
+                .map(|coordinate| self.core_ref().provenance(coordinate))?,
             crate::token::OriginEncoding::DirectSource(position) => {
-                let region = self.resident.sources.region_for_backed_position(position)?;
+                let region = self.command_retained.sources.region_for_backed_position(position)?;
                 let end = position.raw().checked_add(1)?.min(region.anchor().raw());
                 OriginRecord::SourceSpan(
-                    self.resident
-                        .sources
+                    self.command_retained.sources
                         .span(
                             position,
                             crate::source_map::SourcePos::from_raw_for_store(end),
@@ -1217,14 +1144,13 @@ impl<'a> CommandContext<'a> {
         let (registration, start, end) = match record {
             OriginRecord::Source(source) => {
                 let registration = self
-                    .resident
-                    .sources
+                    .command_retained.sources
                     .registration_for_source(source.source())?;
                 let start = source.byte_offset();
                 (registration, start, start.saturating_add(1))
             }
             OriginRecord::SourceSpan(span) => {
-                let registration = self.resident.sources.registration_for_span(span)?;
+                let registration = self.command_retained.sources.registration_for_span(span)?;
                 let region = registration.region();
                 (
                     registration,
@@ -1236,7 +1162,7 @@ impl<'a> CommandContext<'a> {
         };
         let (content, logical_path) = match registration.descriptor() {
             crate::source_map::SourceDescriptor::World { input_record, .. } => {
-                let input = self.resident.world.input_record(*input_record)?;
+                let input = self.command_retained.world.input_record(*input_record)?;
                 (input.hash(), input.path().to_string_lossy().into_owned())
             }
             crate::source_map::SourceDescriptor::Generated(source) => (
@@ -1264,15 +1190,13 @@ impl<'a> CommandContext<'a> {
     ) -> Option<crate::provenance::OriginSourceRange> {
         let record = match origin.decode() {
             crate::token::OriginEncoding::Arena(index) => self
-                .admitted
-                .provenance_coordinate_at(index)
-                .map(|coordinate| self.admitted.provenance(coordinate))?,
+                .core_ref().provenance_coordinate_at(index)
+                .map(|coordinate| self.core_ref().provenance(coordinate))?,
             crate::token::OriginEncoding::DirectSource(position) => {
-                let region = self.resident.sources.region_for_backed_position(position)?;
+                let region = self.command_retained.sources.region_for_backed_position(position)?;
                 let end = position.raw().checked_add(1)?.min(region.anchor().raw());
                 OriginRecord::SourceSpan(
-                    self.resident
-                        .sources
+                    self.command_retained.sources
                         .span(
                             position,
                             crate::source_map::SourcePos::from_raw_for_store(end),
@@ -1290,7 +1214,7 @@ impl<'a> CommandContext<'a> {
                 source.byte_offset().saturating_add(1),
             )),
             OriginRecord::SourceSpan(span) => {
-                let registration = self.resident.sources.registration_for_span(span)?;
+                let registration = self.command_retained.sources.registration_for_span(span)?;
                 let region = registration.region();
                 Some(crate::provenance::OriginSourceRange::new(
                     region.source,
@@ -1312,7 +1236,7 @@ impl<'a> CommandContext<'a> {
     ) {
         let (registration, start, end) = match record {
             OriginRecord::SourceSpan(span) => {
-                let Some(registration) = self.resident.sources.registration_for_span(span) else {
+                let Some(registration) = self.command_retained.sources.registration_for_span(span) else {
                     return (None, None);
                 };
                 let region = registration.region();
@@ -1326,8 +1250,7 @@ impl<'a> CommandContext<'a> {
             }
             OriginRecord::Source(source) => {
                 let Some(registration) = self
-                    .resident
-                    .sources
+                    .command_retained.sources
                     .registration_for_source(source.source())
                 else {
                     return (None, None);
@@ -1339,10 +1262,10 @@ impl<'a> CommandContext<'a> {
         };
         let (logical_path, bytes, generated) = match registration.descriptor() {
             crate::source_map::SourceDescriptor::World { input_record, .. } => {
-                let Some(record) = self.resident.world.input_record(*input_record) else {
+                let Some(record) = self.command_retained.world.input_record(*input_record) else {
                     return (None, None);
                 };
-                let Some(bytes) = self.resident.world.input_content(record.hash()) else {
+                let Some(bytes) = self.command_retained.world.input_content(record.hash()) else {
                     return (None, None);
                 };
                 (
@@ -1370,7 +1293,7 @@ impl<'a> CommandContext<'a> {
 
     #[inline(always)]
     pub fn count(&self, index: u16) -> Result<i32, StateError> {
-        self.admitted.state_ref().count(index)
+        self.core_ref().state().count(index)
     }
 
     pub fn assign_count(
@@ -1379,12 +1302,12 @@ impl<'a> CommandContext<'a> {
         value: i32,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.admitted.state().assign_count(index, value, scope)
+        self.core_mut().state_mut().assign_count(index, value, scope)
     }
 
     #[inline(always)]
     pub fn dimension(&self, index: u16) -> Result<Scaled, StateError> {
-        self.admitted.state_ref().dimension(index)
+        self.core_ref().state().dimension(index)
     }
 
     pub fn assign_dimension(
@@ -1393,13 +1316,12 @@ impl<'a> CommandContext<'a> {
         value: Scaled,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.admitted.state().assign_dimension(index, value, scope)
+        self.core_mut().state_mut().assign_dimension(index, value, scope)
     }
 
     #[inline(always)]
     pub fn int_param(&self, parameter: IntParam) -> i32 {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .integer_parameter(parameter)
             .expect("command parameters are admitted")
     }
@@ -1410,14 +1332,13 @@ impl<'a> CommandContext<'a> {
         value: i32,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_integer_parameter(parameter, value, scope)
     }
 
     #[inline(always)]
     pub fn token_register(&self, index: u16) -> Result<Option<TokenListId>, StateError> {
-        self.admitted.state_ref().token_register(index)
+        self.core_ref().state().token_register(index)
     }
 
     pub fn assign_token_register(
@@ -1426,8 +1347,7 @@ impl<'a> CommandContext<'a> {
         value: Option<TokenListId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_token_register(index, value, scope)
     }
 
@@ -1436,7 +1356,7 @@ impl<'a> CommandContext<'a> {
         &self,
         parameter: crate::env::banks::TokParam,
     ) -> Result<Option<TokenListId>, StateError> {
-        self.admitted.state_ref().token_parameter(parameter)
+        self.core_ref().state().token_parameter(parameter)
     }
 
     pub fn assign_token_parameter(
@@ -1445,14 +1365,13 @@ impl<'a> CommandContext<'a> {
         value: Option<TokenListId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_token_parameter(parameter, value, scope)
     }
 
     #[inline(always)]
     pub fn glue_register(&self, index: u16) -> Result<Option<GlueId>, StateError> {
-        self.admitted.state_ref().glue_register(index)
+        self.core_ref().state().glue_register(index)
     }
 
     pub fn assign_glue_register(
@@ -1461,8 +1380,7 @@ impl<'a> CommandContext<'a> {
         value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_glue_register(index, value, scope)
     }
 
@@ -1472,8 +1390,7 @@ impl<'a> CommandContext<'a> {
         value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_mu_glue_register(index, value, scope)
     }
 
@@ -1483,8 +1400,7 @@ impl<'a> CommandContext<'a> {
         value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_glue_parameter(parameter, value, scope)
     }
 
@@ -1499,8 +1415,8 @@ impl<'a> CommandContext<'a> {
         value: Option<PageListId>,
         scope: AssignmentScope,
     ) -> Result<(), crate::NodePromotionError> {
-        let current_level = self.admitted.state_ref().current_level();
-        let group_save_position = self.admitted.state_ref().save_stack_order_position();
+        let current_level = self.core_ref().state().current_level();
+        let group_save_position = self.core_ref().state().save_stack_order_position();
         self.durable_boxes.assign(
             index,
             value,
@@ -1551,7 +1467,7 @@ impl<'a> CommandContext<'a> {
 
     #[inline(always)]
     pub fn code(&self, kind: CodeTableKind, scalar: char) -> Result<i64, StateError> {
-        self.admitted.state_ref().code(kind, scalar)
+        self.core_ref().state().code(kind, scalar)
     }
 
     pub fn assign_code(
@@ -1561,8 +1477,7 @@ impl<'a> CommandContext<'a> {
         value: i64,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_code(kind, scalar, value, scope)
     }
 
@@ -1599,8 +1514,7 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn dimen_param(&self, parameter: crate::env::banks::DimenParam) -> Scaled {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .dimension_parameter(parameter)
             .unwrap_or_else(|_| Scaled::from_raw(0))
     }
@@ -1611,8 +1525,7 @@ impl<'a> CommandContext<'a> {
         value: Scaled,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_dimension_parameter(parameter, value, scope)
     }
 
@@ -1622,7 +1535,7 @@ impl<'a> CommandContext<'a> {
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         self.validate_font_root(value)?;
-        self.admitted.state().assign_current_font(value, scope)
+        self.core_mut().state_mut().assign_current_font(value, scope)
     }
 
     pub fn assign_math_family_font(
@@ -1637,14 +1550,13 @@ impl<'a> CommandContext<'a> {
             .expect("math font size is bounded")
             .saturating_mul(16)
             .saturating_add(family);
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_math_family_font(index, value, scope)
     }
 
     #[must_use]
     pub fn current_font(&self) -> crate::ids::FontId {
-        self.admitted.state_ref().current_font()
+        self.core_ref().state().current_font()
     }
 
     #[must_use]
@@ -1659,16 +1571,14 @@ impl<'a> CommandContext<'a> {
             crate::math::MathFontSize::ScriptScript => 2,
         };
         let index = size * 16 + family;
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .math_family_font(index)
             .unwrap_or(crate::font::NULL_FONT)
     }
 
     #[must_use]
     pub fn group_lineages(&self) -> Vec<u64> {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .group_frames()
             .iter()
             .map(|frame| frame.lineage())
@@ -1682,13 +1592,12 @@ impl<'a> CommandContext<'a> {
     /// reference into the mutable state bank.
     #[must_use]
     pub fn group_frames(&self) -> &[crate::GroupFrame] {
-        self.admitted.state_ref().group_frames()
+        self.core_ref().state().group_frames()
     }
 
     #[must_use]
     pub fn group_frames_from(&self, start: usize) -> Vec<(usize, &'static str, u32)> {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .group_frames()
             .iter()
             .copied()
@@ -1700,7 +1609,7 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn current_group_values(&self) -> (i32, i32) {
-        let frames = self.admitted.state_ref().group_frames();
+        let frames = self.core_ref().state().group_frames();
         let level = i32::try_from(frames.len()).unwrap_or(i32::MAX);
         let kind = frames.last().map_or(0, |frame| frame.kind().etex_code());
         (level, kind)
@@ -1708,7 +1617,7 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn execution_group_depth(&self) -> usize {
-        self.admitted.state_ref().group_frames().len()
+        self.core_ref().state().group_frames().len()
     }
 
     /// Journal-relative ordering coordinate for a command-owned
@@ -1716,7 +1625,7 @@ impl<'a> CommandContext<'a> {
     /// meaningful only while this admitted generation remains live.
     #[must_use]
     pub fn save_stack_order_position(&self) -> u32 {
-        self.admitted.state_ref().save_stack_order_position()
+        self.core_ref().state().save_stack_order_position()
     }
 
     /// Returns TeX's checked state/aftergroup save depth for §1334.
@@ -1727,7 +1636,7 @@ impl<'a> CommandContext<'a> {
         latest_aftergroup_position: Option<u32>,
         save_group_source_lines: bool,
     ) -> usize {
-        self.admitted.state_ref().checked_save_stack_words(
+        self.core_ref().state().checked_save_stack_words(
             aftergroup_words,
             latest_aftergroup_position,
             save_group_source_lines,
@@ -1736,8 +1645,7 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn innermost_group_kind(&self) -> Option<crate::GroupKind> {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .group_frames()
             .last()
             .map(|frame| frame.kind())
@@ -1748,13 +1656,12 @@ impl<'a> CommandContext<'a> {
         kind: crate::GroupKind,
         entered_line: u32,
     ) -> Result<crate::GroupFrame, StateError> {
-        self.admitted
-            .begin_definition_group()
+        self.core_mut().begin_definition_group()
             .map_err(|_| StateError::GroupDepthExhausted)?;
-        let frame = match self.admitted.state().begin_group(kind, entered_line) {
+        let frame = match self.core_mut().state_mut().begin_group(kind, entered_line) {
             Ok(frame) => frame,
             Err(error) => {
-                self.admitted.end_definition_group();
+                self.core_mut().end_definition_group();
                 return Err(error);
             }
         };
@@ -1766,11 +1673,14 @@ impl<'a> CommandContext<'a> {
         &mut self,
         kind: crate::GroupKind,
     ) -> Result<crate::GroupRestorations, StateError> {
-        let restored = self
-            .admitted
-            .state()
-            .end_group_with_boxes(kind, self.durable_boxes)?;
-        self.admitted.end_definition_group();
+        let core = self
+            .core
+            .as_mut()
+            .expect("live Universe has not been retired");
+        let restored = core
+            .state_mut()
+            .end_group_with_boxes(kind, &mut self.durable_boxes)?;
+        core.end_definition_group();
         Ok(restored)
     }
 
@@ -1787,8 +1697,8 @@ impl<'a> CommandContext<'a> {
     ) -> crate::diagnostic::Diagnostic<'effects> {
         crate::diagnostic::Diagnostic::from_parts(
             effects,
-            self.resident.interaction_mode,
-            self.session.error_context_widths.max_print_line(),
+            self.command_retained.interaction_mode,
+            self.command_session.error_context_widths.max_print_line(),
             trace.tracing_online(),
             trace.newline_char(),
             trace.escape_char(),
@@ -1935,44 +1845,42 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn font_name(&self, id: crate::ids::FontId) -> String {
-        self.resident.fonts.get(id).name().to_owned()
+        self.command_retained.fonts.get(id).name().to_owned()
     }
 
     /// Detaches the complete artifact-facing metadata for one live font.
     #[must_use]
     pub fn font_artifact_recipe(&self, id: crate::ids::FontId) -> crate::FontArtifactRecipe {
-        self.resident.fonts.artifact_recipe(id)
+        self.command_retained.fonts.artifact_recipe(id)
     }
 
     /// Detaches the complete immutable font recipe prefix for one admitted
     /// episode. Callers retain no font ID or generation handle.
     pub fn font_artifact_recipes(&self) -> Vec<crate::FontArtifactRecipe> {
-        (0..self.resident.fonts.len())
+        (0..self.command_retained.fonts.len())
             .map(|slot| {
                 let id = self
-                    .resident
-                    .fonts
+                    .command_retained.fonts
                     .id_at(u32::try_from(slot).expect("font store is bounded by u32"))
                     .expect("immutable font prefix is dense");
-                self.resident.fonts.artifact_recipe(id)
+                self.command_retained.fonts.artifact_recipe(id)
             })
             .collect()
     }
 
     #[must_use]
     pub fn font_construction(&self, id: crate::ids::FontId) -> tex_fonts::FontConstruction {
-        self.resident.fonts.get(id).construction().clone()
+        self.command_retained.fonts.get(id).construction().clone()
     }
 
     #[must_use]
     pub fn font_supports_math(&self, id: crate::ids::FontId) -> bool {
-        self.resident.fonts.get(id).supports_math()
+        self.command_retained.fonts.get(id).supports_math()
     }
 
     #[must_use]
     pub fn font_parameter_count(&self, id: crate::ids::FontId) -> usize {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .font_parameter_count(id)
             .expect("live font has runtime parameter state") as usize
     }
@@ -1984,12 +1892,12 @@ impl<'a> CommandContext<'a> {
         &self,
         identity: tex_fonts::RealizedFontIdentity,
     ) -> Option<crate::ids::FontId> {
-        self.resident.fonts.by_realized_identity(identity)
+        self.command_retained.fonts.by_realized_identity(identity)
     }
 
     #[must_use]
     pub fn font_false_boundary_char(&self, id: crate::ids::FontId) -> Option<u8> {
-        self.resident.fonts.get(id).metrics().false_boundary_char()
+        self.command_retained.fonts.get(id).metrics().false_boundary_char()
     }
 
     /// Interns one already-validated in-memory font for an admitted executor
@@ -1998,14 +1906,13 @@ impl<'a> CommandContext<'a> {
     pub fn intern_font(&mut self, font: tex_fonts::LoadedFont) -> crate::ids::FontId {
         let mut font = Some(font);
         let view = font.as_ref().expect("font publication slot is occupied");
-        let allocates = self.resident.fonts.would_allocate(view);
+        let allocates = self.command_retained.fonts.would_allocate(view);
         assert!(
             !allocates
                 || (self.has_font_slot_capacity()
                     && view.font_info_words()
                         <= self
-                            .resident
-                            .engine_usage
+                            .command_retained.engine_usage
                             .capacities()
                             .font_info_words
                             .saturating_sub(self.current_font_info_words())),
@@ -2014,19 +1921,16 @@ impl<'a> CommandContext<'a> {
         let default_hyphen_char = self.int_param(IntParam::DEFAULT_HYPHEN_CHAR);
         let default_skew_char = self.int_param(IntParam::DEFAULT_SKEW_CHAR);
         let prepared = allocates.then(|| {
-            self.admitted
-                .state()
+            self.core_mut().state_mut()
                 .prepare_font_runtime(view.parameters(), default_hyphen_char, default_skew_char)
                 .expect("validated font runtime state exceeds memory")
         });
         let id = self
-            .resident
-            .fonts
+            .command_retained.fonts
             .intern_staged(&mut font)
             .expect("validated font exceeds the live font store capacity");
         if let Some(prepared) = prepared {
-            self.admitted
-                .state()
+            self.core_mut().state_mut()
                 .install_font_runtime(id, prepared)
                 .expect("fresh font runtime row follows the font store");
         }
@@ -2040,28 +1944,25 @@ impl<'a> CommandContext<'a> {
     ) {
         let symbol = match identifier.into() {
             FontIdentifier::Symbol(symbol) => self
-                .session
-                .interner()
+                .command_session.interner()
                 .qualify_local(symbol)
                 .expect("font identifier belongs to the admitted session"),
             FontIdentifier::Qualified(symbol) => symbol,
         };
         let kind = self
-            .session
-            .interner()
+            .command_session.interner()
             .kind_id(symbol)
             .expect("font identifier belongs to the admitted session");
         let name = self
-            .session
-            .interner()
+            .command_session.interner()
             .resolve_id(symbol)
             .expect("font identifier belongs to the admitted session")
             .to_owned();
         let complete = crate::font::complete_font_hash_fragment(
-            *self.resident.fonts.hash_fragment(font),
+            *self.command_retained.fonts.hash_fragment(font),
             Some((kind, &name)),
         );
-        self.resident.fonts.set_identifier(font, symbol, complete);
+        self.command_retained.fonts.set_identifier(font, symbol, complete);
     }
 
     pub fn try_intern_font_with_identifier(
@@ -2070,13 +1971,12 @@ impl<'a> CommandContext<'a> {
         identifier: impl Into<FontIdentifier>,
     ) -> Result<crate::ids::FontId, crate::font::FontStoreCapacityError> {
         let view = font.as_ref().expect("font publication slot is occupied");
-        let allocates = self.resident.fonts.would_allocate(view);
+        let allocates = self.command_retained.fonts.would_allocate(view);
         if allocates
             && (!self.has_font_slot_capacity()
                 || view.font_info_words()
                     > self
-                        .resident
-                        .engine_usage
+                        .command_retained.engine_usage
                         .capacities()
                         .font_info_words
                         .saturating_sub(self.current_font_info_words()))
@@ -2087,7 +1987,7 @@ impl<'a> CommandContext<'a> {
         let default_skew_char = self.int_param(IntParam::DEFAULT_SKEW_CHAR);
         let prepared = allocates
             .then(|| {
-                self.admitted.state().prepare_font_runtime(
+                self.core_mut().state_mut().prepare_font_runtime(
                     view.parameters(),
                     default_hyphen_char,
                     default_skew_char,
@@ -2095,10 +1995,9 @@ impl<'a> CommandContext<'a> {
             })
             .transpose()
             .map_err(|_| crate::font::FontStoreCapacityError)?;
-        let id = self.resident.fonts.intern_staged(font)?;
+        let id = self.command_retained.fonts.intern_staged(font)?;
         if let Some(prepared) = prepared {
-            self.admitted
-                .state()
+            self.core_mut().state_mut()
                 .install_font_runtime(id, prepared)
                 .map_err(|_| crate::font::FontStoreCapacityError)?;
         }
@@ -2114,7 +2013,7 @@ impl<'a> CommandContext<'a> {
         let parameters = (1..=self.font_parameter_count(source))
             .map(|number| self.font_dimen(source, number as u32))
             .collect();
-        let font = self.resident.fonts.get(source).copied(parameters);
+        let font = self.command_retained.fonts.get(source).copied(parameters);
         let id = self.try_intern_derived_font(font, source, true, false, false)?;
         self.set_font_identifier_symbol(id, identifier);
         Ok(id)
@@ -2129,8 +2028,7 @@ impl<'a> CommandContext<'a> {
     ) -> Result<crate::ids::FontId, crate::font::FontStoreCapacityError> {
         let current_quad = self.font_dimen(source, 6);
         let font = self
-            .resident
-            .fonts
+            .command_retained.fonts
             .get(source)
             .letterspaced(current_quad, amount, no_ligatures)
             .expect("bounded live TeX font widths support letterspacing");
@@ -2144,7 +2042,7 @@ impl<'a> CommandContext<'a> {
         font: crate::ids::FontId,
         expansion: crate::font::FontExpansion,
     ) -> Result<bool, crate::font::FontExpansionConfigError> {
-        self.resident.fonts.set_expansion(font, expansion)
+        self.command_retained.fonts.set_expansion(font, expansion)
     }
 
     pub fn try_expanded_font(
@@ -2156,14 +2054,13 @@ impl<'a> CommandContext<'a> {
             return Ok(source);
         }
         let identity = self
-            .resident
-            .fonts
+            .command_retained.fonts
             .get(source)
             .expanded_realized_identity(ratio);
-        if let Some(existing) = self.resident.fonts.by_realized_identity(identity) {
+        if let Some(existing) = self.command_retained.fonts.by_realized_identity(identity) {
             return Ok(existing);
         }
-        let generated = self.resident.fonts.get(source).expanded(ratio);
+        let generated = self.command_retained.fonts.get(source).expanded(ratio);
         self.try_intern_derived_font(generated, source, true, true, false)
     }
 
@@ -2179,13 +2076,12 @@ impl<'a> CommandContext<'a> {
         let view = font
             .as_ref()
             .expect("derived font publication slot is occupied");
-        let allocates = self.resident.fonts.would_allocate(view);
+        let allocates = self.command_retained.fonts.would_allocate(view);
         if allocates
             && (!self.has_font_slot_capacity()
                 || view.font_info_words()
                     > self
-                        .resident
-                        .engine_usage
+                        .command_retained.engine_usage
                         .capacities()
                         .font_info_words
                         .saturating_sub(self.current_font_info_words()))
@@ -2196,7 +2092,7 @@ impl<'a> CommandContext<'a> {
         let default_skew_char = self.int_param(IntParam::DEFAULT_SKEW_CHAR);
         let prepared = allocates
             .then(|| {
-                self.admitted.state().prepare_derived_font_runtime(
+                self.core_mut().state_mut().prepare_derived_font_runtime(
                     crate::env::DerivedFontRuntimeRequest {
                         source,
                         parameters: view.parameters(),
@@ -2210,10 +2106,9 @@ impl<'a> CommandContext<'a> {
             })
             .transpose()
             .map_err(|_| crate::font::FontStoreCapacityError)?;
-        let id = self.resident.fonts.intern_staged(&mut font)?;
+        let id = self.command_retained.fonts.intern_staged(&mut font)?;
         if let Some(prepared) = prepared {
-            self.admitted
-                .state()
+            self.core_mut().state_mut()
                 .install_font_runtime(id, prepared)
                 .map_err(|_| crate::font::FontStoreCapacityError)?;
         }
@@ -2222,12 +2117,12 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn font_external_name(&self, id: crate::ids::FontId) -> &str {
-        self.resident.fonts.get(id).name()
+        self.command_retained.fonts.get(id).name()
     }
 
     #[must_use]
     pub fn font_size(&self, id: crate::ids::FontId) -> Scaled {
-        self.resident.fonts.get(id).size()
+        self.command_retained.fonts.get(id).size()
     }
 
     #[must_use]
@@ -2237,12 +2132,12 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn font_design_size(&self, id: crate::ids::FontId) -> Scaled {
-        self.resident.fonts.get(id).design_size()
+        self.command_retained.fonts.get(id).design_size()
     }
 
     #[must_use]
     pub fn font_identifier_symbol(&self, id: crate::ids::FontId) -> Option<Symbol> {
-        self.resident.fonts.identifier(id).map(SymbolId::symbol)
+        self.command_retained.fonts.identifier(id).map(SymbolId::symbol)
     }
 
     #[must_use]
@@ -2251,7 +2146,7 @@ impl<'a> CommandContext<'a> {
         id: crate::ids::FontId,
         code: u8,
     ) -> Option<crate::font::CharMetrics> {
-        self.resident.fonts.get(id).metrics().character(code)
+        self.command_retained.fonts.get(id).metrics().character(code)
     }
 
     #[must_use]
@@ -2260,18 +2155,17 @@ impl<'a> CommandContext<'a> {
         id: crate::ids::FontId,
         character: char,
     ) -> Option<crate::font::CharMetrics> {
-        self.resident.fonts.get(id).character_metrics(character)
+        self.command_retained.fonts.get(id).character_metrics(character)
     }
 
     #[must_use]
     pub fn font_character_exists(&self, id: crate::ids::FontId, character: char) -> bool {
-        self.resident.fonts.get(id).character_exists(character)
+        self.command_retained.fonts.get(id).character_exists(character)
     }
 
     #[must_use]
     pub fn font_is_left_to_right_shaping(&self, id: crate::ids::FontId) -> bool {
-        self.resident
-            .fonts
+        self.command_retained.fonts
             .get(id)
             .opentype()
             .is_some_and(|font| font.direction == tex_fonts::WritingDirection::LeftToRight)
@@ -2279,7 +2173,7 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn font_mapped_text(&self, id: crate::ids::FontId, character: char) -> Option<&str> {
-        self.resident.fonts.get(id).mapped_text(character)
+        self.command_retained.fonts.get(id).mapped_text(character)
     }
 
     #[must_use]
@@ -2288,7 +2182,7 @@ impl<'a> CommandContext<'a> {
         id: crate::ids::FontId,
         request: tex_fonts::ShapingRequest<'_>,
     ) -> Option<tex_fonts::ShapedRun> {
-        self.resident.fonts.get(id).shape_run(request)
+        self.command_retained.fonts.get(id).shape_run(request)
     }
 
     /// Shapes an OpenType run through caller-owned reusable storage. Glyphs
@@ -2304,25 +2198,24 @@ impl<'a> CommandContext<'a> {
     where
         F: FnMut(tex_fonts::ShapedGlyph),
     {
-        self.resident
-            .fonts
+        self.command_retained.fonts
             .get(id)
             .shape_run_with_scratch(request, scratch, visit)
     }
 
     #[must_use]
     pub fn font_uses_tfm_metrics(&self, id: crate::ids::FontId) -> bool {
-        self.resident.fonts.get(id).uses_tfm_metrics()
+        self.command_retained.fonts.get(id).uses_tfm_metrics()
     }
 
     #[must_use]
     pub fn font_widths(&self, id: crate::ids::FontId) -> &[Scaled; 256] {
-        self.resident.fonts.get(id).metrics().widths()
+        self.command_retained.fonts.get(id).metrics().widths()
     }
 
     #[must_use]
     pub fn font_characters(&self, id: crate::ids::FontId) -> &[Option<crate::font::CharMetrics>] {
-        self.resident.fonts.get(id).metrics().characters()
+        self.command_retained.fonts.get(id).metrics().characters()
     }
 
     #[must_use]
@@ -2332,8 +2225,7 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn classic_math_parameter(&self, id: crate::ids::FontId, number: u16) -> Scaled {
-        self.resident
-            .fonts
+        self.command_retained.fonts
             .get(id)
             .classic_math_parameter_override(number)
             .unwrap_or_else(|| self.font_dimen(id, u32::from(number)))
@@ -2341,8 +2233,7 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn classic_math_parameter_count(&self, id: crate::ids::FontId) -> usize {
-        self.resident
-            .fonts
+        self.command_retained.fonts
             .get(id)
             .classic_math_parameter_count_override()
             .unwrap_or_else(|| self.font_parameter_count(id))
@@ -2350,7 +2241,7 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn font_next_larger(&self, id: crate::ids::FontId, code: u8) -> Option<u8> {
-        self.resident.fonts.get(id).metrics().next_larger(code)
+        self.command_retained.fonts.get(id).metrics().next_larger(code)
     }
 
     #[must_use]
@@ -2361,8 +2252,7 @@ impl<'a> CommandContext<'a> {
     ) -> Option<crate::font::ExtensibleRecipe> {
         (self.pdf_font_code(crate::PdfFontCode::Tag, id, code) & 4 != 0)
             .then(|| {
-                self.resident
-                    .fonts
+                self.command_retained.fonts
                     .get(id)
                     .metrics()
                     .extensible_recipe(code)
@@ -2383,8 +2273,7 @@ impl<'a> CommandContext<'a> {
             return None;
         }
         let command = self
-            .resident
-            .fonts
+            .command_retained.fonts
             .get(id)
             .metrics()
             .lig_kern_command(left, right);
@@ -2409,7 +2298,7 @@ impl<'a> CommandContext<'a> {
         {
             return None;
         }
-        self.resident.fonts.get(id).metrics().lig_kern_start(left)
+        self.command_retained.fonts.get(id).metrics().lig_kern_start(left)
     }
 
     /// Looks up a pair against a previously resolved ligature/kern start.
@@ -2424,8 +2313,7 @@ impl<'a> CommandContext<'a> {
         right: crate::font::LigKernChar,
     ) -> Option<crate::font::LigKernCommand> {
         let command = self
-            .resident
-            .fonts
+            .command_retained.fonts
             .get(id)
             .metrics()
             .lig_kern_command_from_start(start, right);
@@ -2441,18 +2329,17 @@ impl<'a> CommandContext<'a> {
         &self,
         id: crate::ids::FontId,
     ) -> tex_fonts::MathMetricsSource<'_> {
-        self.resident.fonts.get(id).math_metrics_source()
+        self.command_retained.fonts.get(id).math_metrics_source()
     }
 
     #[must_use]
     pub fn font_expansion(&self, id: crate::ids::FontId) -> Option<crate::font::FontExpansion> {
-        self.resident.fonts.expansion(id)
+        self.command_retained.fonts.expansion(id)
     }
 
     #[must_use]
     pub fn font_dimen(&self, id: crate::ids::FontId, number: u32) -> Scaled {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .font_dimen(id, number)
             .unwrap_or_else(|_| Scaled::from_raw(0))
     }
@@ -2469,14 +2356,13 @@ impl<'a> CommandContext<'a> {
                 && usize::try_from(id.raw())
                     .ok()
                     .and_then(|raw| raw.checked_add(1))
-                    == Some(self.resident.fonts.len())
+                    == Some(self.command_retained.fonts.len())
                 && usize::try_from(number).ok().is_some_and(|number| {
                     let current = self.font_parameter_count(id);
                     let growth = number.saturating_sub(current);
                     growth
                         <= self
-                            .resident
-                            .engine_usage
+                            .command_retained.engine_usage
                             .capacities()
                             .font_info_words
                             .saturating_sub(self.current_font_info_words())
@@ -2484,27 +2370,24 @@ impl<'a> CommandContext<'a> {
     }
 
     fn current_font_info_words(&self) -> usize {
-        self.resident
-            .fonts
-            .font_info_words(self.admitted.state_ref().font_parameter_words())
+        self.command_retained.fonts
+            .font_info_words(self.core_ref().state().font_parameter_words())
     }
 
     fn has_font_slot_capacity(&self) -> bool {
-        self.resident.fonts.len().saturating_sub(1) < self.resident.engine_usage.capacities().fonts
+        self.command_retained.fonts.len().saturating_sub(1) < self.command_retained.engine_usage.capacities().fonts
     }
 
     #[must_use]
     pub fn font_hyphen_char(&self, id: crate::ids::FontId) -> i32 {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .font_hyphen_char(id)
             .expect("live font has runtime hyphen state")
     }
 
     #[must_use]
     pub fn font_skew_char(&self, id: crate::ids::FontId) -> i32 {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .font_skew_char(id)
             .expect("live font has runtime skew state")
     }
@@ -2516,24 +2399,21 @@ impl<'a> CommandContext<'a> {
         value: Scaled,
     ) -> Result<(), usize> {
         if !self.font_dimen_writable(id, number) {
-            return Err(self.resident.engine_usage.capacities().font_info_words);
+            return Err(self.command_retained.engine_usage.capacities().font_info_words);
         }
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_font_dimen(id, number, value, AssignmentScope::Global)
-            .map_err(|_| self.resident.engine_usage.capacities().font_info_words)
+            .map_err(|_| self.command_retained.engine_usage.capacities().font_info_words)
     }
 
     pub fn set_font_hyphen_char(&mut self, id: crate::ids::FontId, value: i32) {
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_font_hyphen_char(id, value, AssignmentScope::Global)
             .expect("live font has runtime hyphen state");
     }
 
     pub fn set_font_skew_char(&mut self, id: crate::ids::FontId, value: i32) {
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_font_skew_char(id, value, AssignmentScope::Global)
             .expect("live font has runtime skew state");
     }
@@ -2545,8 +2425,7 @@ impl<'a> CommandContext<'a> {
         font: crate::ids::FontId,
         code: u8,
     ) -> i32 {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .pdf_font_code(font, table, code)
             .unwrap_or_else(|_| self.default_pdf_font_code(table, font, code))
     }
@@ -2560,8 +2439,7 @@ impl<'a> CommandContext<'a> {
     ) {
         let defaults =
             core::array::from_fn(|code| self.default_pdf_font_code(table, font, code as u8));
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .prepare_pdf_font_code_table(font, table, defaults)
             .expect("live font admits its PDF code table");
         let value = match table {
@@ -2582,23 +2460,20 @@ impl<'a> CommandContext<'a> {
                 }
             }
         };
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_pdf_font_code(font, table, code, value, AssignmentScope::Global)
             .expect("prepared PDF font code cell is admitted");
     }
 
     pub fn disable_pdf_font_ligatures(&mut self, font: crate::ids::FontId) {
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_pdf_font_ligatures_disabled(font, true, AssignmentScope::Global)
             .expect("live font has runtime ligature state");
     }
 
     #[must_use]
     pub fn pdf_font_ligatures_disabled(&self, font: crate::ids::FontId) -> bool {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .pdf_font_ligatures_disabled(font)
             .expect("live font has runtime ligature state")
     }
@@ -2612,8 +2487,7 @@ impl<'a> CommandContext<'a> {
         match table {
             crate::PdfFontCode::Ef => 1000,
             crate::PdfFontCode::Tag => self
-                .resident
-                .fonts
+                .command_retained.fonts
                 .get(font)
                 .character_metrics(char::from(code))
                 .map_or(0, |metrics| match metrics.tag {
@@ -2633,8 +2507,7 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn muskip(&self, index: u16) -> Option<GlueId> {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .mu_glue_register(index)
             .ok()
             .flatten()
@@ -2642,8 +2515,7 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn glue_param(&self, parameter: crate::env::banks::GlueParam) -> Option<GlueId> {
-        self.admitted
-            .state_ref()
+        self.core_ref().state()
             .glue_parameter(parameter)
             .ok()
             .flatten()
@@ -2653,13 +2525,11 @@ impl<'a> CommandContext<'a> {
         let id = match value.origin {
             crate::node::GlueSpecOrigin::SharedZero => None,
             crate::node::GlueSpecOrigin::Owned => Some(
-                self.admitted
-                    .allocate_glue(value.spec)
+                self.core_mut().allocate_glue(value.spec)
                     .expect("preamble tabskip fits durable glue storage"),
             ),
         };
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_glue_parameter(
                 crate::env::banks::GlueParam::TAB_SKIP,
                 id,
@@ -2675,7 +2545,7 @@ impl<'a> CommandContext<'a> {
     /// Validates and freezes TeX82 §288's job-level magnification.
     pub fn prepare_mag(&mut self) -> (i32, Option<PrepareMagDiagnostic>) {
         let attempted = self.int_param(IntParam::MAG);
-        let (effective, diagnostic) = if let Some(retained) = self.resident.prepared_mag
+        let (effective, diagnostic) = if let Some(retained) = self.command_retained.prepared_mag
             && attempted != retained
         {
             (
@@ -2697,7 +2567,7 @@ impl<'a> CommandContext<'a> {
             self.assign_int_param(IntParam::MAG, effective, AssignmentScope::Global)
                 .expect("the magnification parameter is admitted");
         }
-        self.resident.prepared_mag = Some(effective);
+        self.command_retained.prepared_mag = Some(effective);
         (effective, diagnostic)
     }
 
@@ -2712,33 +2582,30 @@ impl<'a> CommandContext<'a> {
             InternalInteger::InputLineNumber => return None,
             InternalInteger::ETeXVersion => 2,
             InternalInteger::PdfTeXVersion => 140,
-            InternalInteger::PdfElapsedTime => self.resident.world.pdf_elapsed_time(),
-            InternalInteger::PdfRandomSeed => self.resident.world.pdf_random_seed(),
-            InternalInteger::PdfShellEscape => match self.resident.world.shell_escape_policy() {
+            InternalInteger::PdfElapsedTime => self.command_retained.world.pdf_elapsed_time(),
+            InternalInteger::PdfRandomSeed => self.command_retained.world.pdf_random_seed(),
+            InternalInteger::PdfShellEscape => match self.command_retained.world.shell_escape_policy() {
                 crate::world::ShellEscapePolicy::Disabled => 0,
                 crate::world::ShellEscapePolicy::Enabled => 1,
                 crate::world::ShellEscapePolicy::Restricted => 2,
             },
-            InternalInteger::PdfLastObject => self.resident.pdf.last_raw_object() as i32,
-            InternalInteger::PdfLastAnnot => self.resident.pdf.last_annotation() as i32,
-            InternalInteger::PdfLastLink => self.resident.pdf.last_link() as i32,
-            InternalInteger::PdfLastXPos => self.resident.pdf.last_position().0.raw(),
-            InternalInteger::PdfLastYPos => self.resident.pdf.last_position().1.raw(),
-            InternalInteger::PdfLastXForm => self.resident.pdf.last_form() as i32,
+            InternalInteger::PdfLastObject => self.command_retained.pdf.last_raw_object() as i32,
+            InternalInteger::PdfLastAnnot => self.command_retained.pdf.last_annotation() as i32,
+            InternalInteger::PdfLastLink => self.command_retained.pdf.last_link() as i32,
+            InternalInteger::PdfLastXPos => self.command_retained.pdf.last_position().0.raw(),
+            InternalInteger::PdfLastYPos => self.command_retained.pdf.last_position().1.raw(),
+            InternalInteger::PdfLastXForm => self.command_retained.pdf.last_form() as i32,
             InternalInteger::PdfLastXImage => self
-                .resident
-                .pdf
+                .command_retained.pdf
                 .last_external_image()
                 .map_or(0, |record| record.id().raw() as i32),
-            InternalInteger::PdfReturnValue => self.resident.pdf.return_value(),
+            InternalInteger::PdfReturnValue => self.command_retained.pdf.return_value(),
             InternalInteger::PdfLastXImagePages => self
-                .resident
-                .pdf
+                .command_retained.pdf
                 .last_external_image()
                 .map_or(0, |record| record.metadata().page_count() as i32),
             InternalInteger::PdfLastXImageColorDepth => self
-                .resident
-                .pdf
+                .command_retained.pdf
                 .last_external_image()
                 .map_or(0, |record| i32::from(record.metadata().color_depth())),
             InternalInteger::CurrentGroupLevel
@@ -2789,7 +2656,7 @@ impl<'a> CommandContext<'a> {
         dependencies: &[InputDependency],
     ) -> Result<(), WorldError> {
         for dependency in dependencies {
-            self.resident.world.record_input_dependency(
+            self.command_retained.world.record_input_dependency(
                 dependency.path().to_owned(),
                 dependency.outcome(),
                 dependency.access(),
@@ -2800,20 +2667,20 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn job_clock(&mut self) -> JobClock {
-        self.resident.world.job_clock()
+        self.command_retained.world.job_clock()
     }
 
     #[must_use]
     pub fn interaction_permits_terminal_input(&self) -> bool {
         matches!(
-            self.resident.interaction_mode,
+            self.command_retained.interaction_mode,
             InteractionMode::Scroll | InteractionMode::ErrorStop
         )
     }
 
     #[must_use]
     pub fn interaction_mode_value(&self) -> i32 {
-        match self.resident.interaction_mode {
+        match self.command_retained.interaction_mode {
             InteractionMode::Batch => 0,
             InteractionMode::Nonstop => 1,
             InteractionMode::Scroll => 2,
@@ -2821,24 +2688,19 @@ impl<'a> CommandContext<'a> {
         }
     }
 
-    pub fn set_interaction_mode(&mut self, mode: InteractionMode) {
-        self.resident.interaction_mode = mode;
-    }
-
     pub fn clear_error_count(&mut self) {
-        self.resident.world.error_channel_mut().clear_error_count();
+        self.command_retained.world.error_channel_mut().clear_error_count();
     }
 
     pub fn take_long_help_seen(&mut self, mark: bool) -> bool {
-        self.resident
-            .world
+        self.command_retained.world
             .error_channel_mut()
             .take_long_help_seen(mark)
     }
 
     #[must_use]
     pub fn read_stream_at_eof(&self, slot: crate::world::StreamSlot) -> bool {
-        self.resident.world.input_stream_eof(slot)
+        self.command_retained.world.input_stream_eof(slot)
     }
 
     pub fn input_ln(&mut self, source: CommandLineSource<'_>) -> Option<String> {
@@ -2857,17 +2719,16 @@ impl<'a> CommandContext<'a> {
                 self.printer().print_ln().sprint_cs(kind, &name).print("=");
             }
             CommandLineSource::Stream(slot) => {
-                return self.resident.world.read_stream_line(slot).ok().flatten();
+                return self.command_retained.world.read_stream_line(slot).ok().flatten();
             }
         }
-        let line = self.resident.world.read_terminal_line().ok().flatten()?;
-        self.resident.world.echo_terminal_input(&line);
+        let line = self.command_retained.world.read_terminal_line().ok().flatten()?;
+        self.command_retained.world.echo_terminal_input(&line);
         Some(line)
     }
 
     pub fn record_warning_history(&mut self) {
-        self.resident
-            .world
+        self.command_retained.world
             .error_channel_mut()
             .record_warning_history();
     }
@@ -2881,20 +2742,20 @@ impl<'a> CommandContext<'a> {
             printer.print_char(' ');
         }
         printer.print_char('(').print(name);
-        self.resident.world.file_framing_mut().open();
+        self.command_retained.world.file_framing_mut().open();
     }
 
     pub fn print_file_close(&mut self) {
         self.printer().print_char(')');
-        self.resident.world.file_framing_mut().close();
+        self.command_retained.world.file_framing_mut().close();
     }
 
     pub fn make_string_pool_string(&mut self, value: &str) {
-        self.resident.engine_usage.make_string(value);
+        self.command_retained.engine_usage.make_string(value);
     }
 
     pub fn slow_make_string_pool_string(&mut self, value: &str) {
-        self.resident.engine_usage.slow_make_string(value);
+        self.command_retained.engine_usage.slow_make_string(value);
     }
 
     pub fn register_source(
@@ -2902,8 +2763,7 @@ impl<'a> CommandContext<'a> {
         source: crate::input::SourceId,
         descriptor: crate::source_map::SourceDescriptor,
     ) -> Result<crate::source_map::SourcePos, crate::source_map::SourceMapError> {
-        self.resident
-            .sources
+        self.command_retained.sources
             .register_without_line_starts(source, descriptor)
     }
 
@@ -2918,8 +2778,7 @@ impl<'a> CommandContext<'a> {
     ) -> Result<crate::source_map::RegisteredSource, crate::source_map::SourceMapError> {
         let byte_len = descriptor.byte_len();
         let start = self
-            .resident
-            .sources
+            .command_retained.sources
             .register_without_line_starts(source, descriptor)?;
         Ok(crate::source_map::RegisteredSource::new(start, byte_len))
     }
@@ -2946,8 +2805,7 @@ impl<'a> CommandContext<'a> {
         start: u64,
         end: u64,
     ) -> crate::token::OriginId {
-        self.resident
-            .sources
+        self.command_retained.sources
             .registered_source(source)
             .and_then(|registered| registered.direct_origin(start, end))
             .unwrap_or(crate::token::OriginId::UNKNOWN)
@@ -2960,16 +2818,14 @@ impl<'a> CommandContext<'a> {
         end: u64,
     ) -> crate::token::OriginId {
         let Some(span) = self
-            .resident
-            .sources
+            .command_retained.sources
             .registered_source(source)
             .and_then(|registered| registered.span(start, end).ok())
         else {
             return crate::token::OriginId::UNKNOWN;
         };
         let Ok(coordinate) = self
-            .admitted
-            .allocate_provenance(OriginRecord::SourceSpan(span))
+            .core_mut().allocate_provenance(OriginRecord::SourceSpan(span))
         else {
             // Provenance is diagnostic-only: an exhausted sidecar must not
             // change TeX semantics or make an otherwise valid token fail.
@@ -2981,12 +2837,12 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn hyphenation_patterns_open(&self) -> bool {
-        self.resident.hyphenation.patterns_open()
+        self.command_retained.hyphenation.patterns_open()
     }
 
     #[must_use]
     pub fn saved_hyphenation_code(&self, language: u8, ch: char) -> Option<Option<char>> {
-        self.resident.hyphenation.saved_hyphen_code(language, ch)
+        self.command_retained.hyphenation.saved_hyphen_code(language, ch)
     }
 
     #[must_use]
@@ -2995,13 +2851,12 @@ impl<'a> CommandContext<'a> {
         language: u8,
         letters: &[char],
     ) -> bool {
-        self.resident
-            .hyphenation
+        self.command_retained.hyphenation
             .contains_pattern_for_language(language, letters)
     }
 
     pub fn close_hyphenation_patterns(&mut self) {
-        self.resident.hyphenation.close_patterns();
+        self.command_retained.hyphenation.close_patterns();
     }
 
     pub fn add_hyphenation_pattern_for_language(
@@ -3009,8 +2864,7 @@ impl<'a> CommandContext<'a> {
         language: u8,
         pattern: PatternSpec,
     ) -> Result<bool, crate::hyphenation::HyphenationCapacityError> {
-        self.resident
-            .hyphenation
+        self.command_retained.hyphenation
             .add_pattern_for_language(language, pattern)
     }
 
@@ -3019,8 +2873,7 @@ impl<'a> CommandContext<'a> {
         language: u8,
         exception: ExceptionSpec,
     ) {
-        self.resident
-            .hyphenation
+        self.command_retained.hyphenation
             .add_exception_for_language(language, exception);
     }
 
@@ -3029,7 +2882,7 @@ impl<'a> CommandContext<'a> {
         language: u8,
         codes: impl IntoIterator<Item = (char, char)>,
     ) {
-        self.resident.hyphenation.save_hyphen_codes(language, codes);
+        self.command_retained.hyphenation.save_hyphen_codes(language, codes);
     }
 
     #[must_use]
@@ -3040,8 +2893,7 @@ impl<'a> CommandContext<'a> {
         left_min: usize,
         right_min: usize,
     ) -> Vec<usize> {
-        self.resident
-            .hyphenation
+        self.command_retained.hyphenation
             .hyphen_positions_for_language(language, word, left_min, right_min)
     }
 
@@ -3057,28 +2909,27 @@ impl<'a> CommandContext<'a> {
         positions: &mut Vec<usize>,
         scratch: &mut crate::hyphenation::HyphenationScratch,
     ) {
-        self.resident
-            .hyphenation
+        self.command_retained.hyphenation
             .hyphen_positions_for_language_into(
                 language, word, left_min, right_min, positions, scratch,
             );
     }
 
     pub fn open_output_stream(&mut self, slot: crate::world::StreamSlot, path: std::path::PathBuf) {
-        self.resident.world.open_out(slot, path);
+        self.command_retained.world.open_out(slot, path);
     }
 
     pub fn close_output_stream(&mut self, slot: crate::world::StreamSlot) -> bool {
-        self.resident.world.close_out(slot)
+        self.command_retained.world.close_out(slot)
     }
 
     #[must_use]
     pub fn output_stream_is_open(&self, slot: crate::world::StreamSlot) -> bool {
-        self.resident.world.write_stream_is_open(slot)
+        self.command_retained.world.write_stream_is_open(slot)
     }
 
     pub fn set_last_stream_open_context(&mut self, context: impl Into<String>) {
-        self.resident.world.set_last_stream_open_context(context);
+        self.command_retained.world.set_last_stream_open_context(context);
     }
 
     #[must_use]
@@ -3314,24 +3165,7 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub const fn error_context_widths(&self) -> crate::print::ErrorContextWidths {
-        self.session.error_context_widths
-    }
-
-    pub fn begin_diagnostic<'effects>(
-        &self,
-        effects: &'effects mut crate::diagnostic::DiagnosticEffects,
-    ) -> crate::diagnostic::Diagnostic<'effects> {
-        let tracing_online = self.int_param(IntParam::TRACING_ONLINE);
-        let newline = self.int_param(IntParam::NEWLINE_CHAR);
-        let escape = self.int_param(IntParam::ESCAPE_CHAR);
-        crate::diagnostic::Diagnostic::from_parts(
-            effects,
-            self.resident.interaction_mode,
-            self.session.error_context_widths.max_print_line(),
-            tracing_online,
-            newline,
-            escape,
-        )
+        self.command_session.error_context_widths
     }
 
     /// Appends one ordinary selector-routed print as an operation-local,
@@ -3343,58 +3177,10 @@ impl<'a> CommandContext<'a> {
         text: String,
     ) {
         effects.push_ordinary_rendered(
-            self.resident.interaction_mode,
-            self.session.error_context_widths.max_print_line(),
+            self.command_retained.interaction_mode,
+            self.command_session.error_context_widths.max_print_line(),
             text,
         );
-    }
-
-    /// Opens §245's diagnostic channel with terminal-and-log routing.
-    ///
-    /// e-TeX 2.6 change 17.516 temporarily forces `tracing_online` while
-    /// reporting level-two missing characters. This is a print-channel
-    /// override, not an eqtb assignment.
-    pub fn begin_online_diagnostic<'effects>(
-        &self,
-        effects: &'effects mut crate::diagnostic::DiagnosticEffects,
-    ) -> crate::diagnostic::Diagnostic<'effects> {
-        let newline = self.int_param(IntParam::NEWLINE_CHAR);
-        let escape = self.int_param(IntParam::ESCAPE_CHAR);
-        crate::diagnostic::Diagnostic::from_parts(
-            effects,
-            self.resident.interaction_mode,
-            self.session.error_context_widths.max_print_line(),
-            1,
-            newline,
-            escape,
-        )
-    }
-
-    pub fn printer(&mut self) -> crate::print::Printer<'_> {
-        let newline = self.int_param(IntParam::NEWLINE_CHAR);
-        let escape = self.int_param(IntParam::ESCAPE_CHAR);
-        let selector = crate::print::Selector::for_interaction(self.resident.interaction_mode);
-        crate::print::Printer::from_parts(
-            &mut self.resident.world,
-            &mut self.resident.interaction_mode,
-            newline,
-            escape,
-            self.session.error_context_widths.max_print_line(),
-            selector,
-        )
-    }
-
-    pub fn print_err(&mut self, text: &str) -> crate::print::ErrorReport<'_> {
-        let newline = self.int_param(IntParam::NEWLINE_CHAR);
-        let escape = self.int_param(IntParam::ESCAPE_CHAR);
-        crate::print::ErrorReport::begin_from_parts(
-            &mut self.resident.world,
-            &mut self.resident.interaction_mode,
-            self.session.error_context_widths,
-            newline,
-            escape,
-            text,
-        )
     }
 
     /// Publishes detached diagnostics that canonically precede a synchronous
@@ -3411,50 +3197,8 @@ impl<'a> CommandContext<'a> {
         &mut self,
         effects: &mut crate::diagnostic::DiagnosticEffects,
     ) {
-        self.resident
-            .world
+        self.command_retained.world
             .publish_diagnostic_effects_preserving(effects);
-    }
-
-    pub fn error_report(&mut self) -> crate::print::ErrorReport<'_> {
-        let newline = self.int_param(IntParam::NEWLINE_CHAR);
-        let escape = self.int_param(IntParam::ESCAPE_CHAR);
-        crate::print::ErrorReport::bare_from_parts(
-            &mut self.resident.world,
-            &mut self.resident.interaction_mode,
-            self.session.error_context_widths,
-            newline,
-            escape,
-        )
-    }
-
-    pub fn resume_error_report(
-        &mut self,
-        deferred: crate::print::DeferredErrorReport,
-    ) -> crate::print::ErrorReport<'_> {
-        let newline = self.int_param(IntParam::NEWLINE_CHAR);
-        let escape = self.int_param(IntParam::ESCAPE_CHAR);
-        crate::print::ErrorReport::resume_from_parts(
-            &mut self.resident.world,
-            &mut self.resident.interaction_mode,
-            self.session.error_context_widths,
-            newline,
-            escape,
-            deferred,
-        )
-    }
-
-    pub fn continue_error_stop_dialog(&mut self, context: &str) -> crate::print::ErrorOutcome {
-        let newline = self.int_param(IntParam::NEWLINE_CHAR);
-        let escape = self.int_param(IntParam::ESCAPE_CHAR);
-        crate::print::ErrorReport::continue_from_parts(
-            &mut self.resident.world,
-            &mut self.resident.interaction_mode,
-            self.session.error_context_widths,
-            newline,
-            escape,
-            context,
-        )
     }
 
     #[must_use]
@@ -3489,8 +3233,7 @@ impl<'a> CommandContext<'a> {
         let crate::token::Token::Frozen(frozen) = token else {
             return None;
         };
-        self.session
-            .primitive_registry
+        self.command_session.primitive_registry
             .names
             .get(usize::from(frozen.primitive_index()?))
             .map(String::as_str)
@@ -3499,8 +3242,7 @@ impl<'a> CommandContext<'a> {
     #[must_use]
     pub fn primitive_token(&self, name: &str) -> Option<crate::token::Token> {
         let index = self
-            .session
-            .primitive_registry
+            .command_session.primitive_registry
             .names
             .iter()
             .position(|candidate| candidate == name)?;
@@ -3511,7 +3253,7 @@ impl<'a> CommandContext<'a> {
 
     #[must_use]
     pub fn symbol(&self, name: &str) -> Option<Symbol> {
-        self.session.interner().known(name).map(SymbolId::symbol)
+        self.command_session.interner().known(name).map(SymbolId::symbol)
     }
 
     pub fn known_control_sequence(&mut self, name: &str) -> Option<Symbol> {
@@ -3525,8 +3267,7 @@ impl<'a> CommandContext<'a> {
         // boundary. The state bank is physically reserved from the same
         // session capacity, so this direct append/no-op path cannot need a
         // post-intern hot lookup or capacity probe.
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .admit_symbol(symbol)
             .expect("session-known symbol fits the current meaning bank");
     }
@@ -3539,21 +3280,23 @@ impl<'a> CommandContext<'a> {
 
     pub fn intern_control_sequence(&mut self, name: &str) -> Symbol {
         let (id, created) = self
-            .session
-            .interner_mut()
+            .command_session.interner_mut()
             .intern_with_status(name)
             .expect("command control-sequence interning stays within session budget");
         if created && name.chars().nth(1).is_some() {
-            self.resident.engine_usage.make_string(name);
+            self.command_retained.engine_usage.make_string(name);
         }
         self.ensure_symbol_admitted(id.symbol());
         id.symbol()
     }
 
-    pub fn intern(&mut self, name: &str) -> Result<SymbolId, crate::interner::InternerError> {
-        let (id, created) = self.session.interner_mut().intern_with_status(name)?;
+    pub fn intern_control_sequence_id(
+        &mut self,
+        name: &str,
+    ) -> Result<SymbolId, crate::interner::InternerError> {
+        let (id, created) = self.command_session.interner_mut().intern_with_status(name)?;
         if created && name.chars().nth(1).is_some() {
-            self.resident.engine_usage.make_string(name);
+            self.command_retained.engine_usage.make_string(name);
         }
         self.ensure_symbol_admitted(id.symbol());
         Ok(id)
@@ -3567,30 +3310,28 @@ impl<'a> CommandContext<'a> {
         // strings, not §259 control-sequence hash entries. The interner holds
         // their typed identity only; that representation must not allocate a
         // second canonical pool string.
-        let id = self.session.interner_mut().intern(value)?;
-        self.admitted
-            .state()
+        let id = self.command_session.interner_mut().intern(value)?;
+        self.core_mut().state_mut()
             .admit_symbol(id.symbol())
             .expect("font identifier fits the current meaning bank");
-        self.resident.engine_usage.make_string(value);
+        self.command_retained.engine_usage.make_string(value);
         Ok(id)
     }
 
     pub fn intern_hash_control_sequence(&mut self, name: &str) -> Symbol {
         let (id, created) = self
-            .session
-            .interner_mut()
+            .command_session.interner_mut()
             .intern_hash_with_status(name)
             .expect("command control-sequence interning stays within session budget");
         if created && name.chars().nth(1).is_some() {
-            self.resident.engine_usage.make_string(name);
+            self.command_retained.engine_usage.make_string(name);
         }
         self.ensure_symbol_admitted(id.symbol());
         id.symbol()
     }
 
     pub fn intern_internal_control_sequence(&mut self, name: &str) -> Symbol {
-        let id = self.session.interner_mut().intern_internal(name);
+        let id = self.command_session.interner_mut().intern_internal(name);
         self.intern_symbol(id)
     }
 
@@ -3600,8 +3341,7 @@ impl<'a> CommandContext<'a> {
             self.meaning(symbol),
             ResolvedMeaning::Static(Meaning::Undefined)
         ) {
-            self.admitted
-                .state()
+            self.core_mut().state_mut()
                 .assign_meaning(
                     symbol,
                     MeaningWord::from_static(Meaning::Relax),
@@ -3617,8 +3357,7 @@ impl<'a> CommandContext<'a> {
             self.validate_font_root(font)
                 .expect("provisional font meaning retains a live admitted font");
         }
-        self.admitted
-            .state()
+        self.core_mut().state_mut()
             .assign_meaning(
                 symbol,
                 MeaningWord::from_static(meaning),
@@ -3661,12 +3400,12 @@ fn box_glue_setting_text<List>(node: &crate::node::BoxNode<List>) -> String {
 
 fn page_list_semantic_id(
     fonts: &FontStore,
-    admitted: &crate::stores::AdmittedStateMut<'_>,
+    core: &crate::stores::StateCore,
     root: &PageListId,
 ) -> crate::state_hash::StateHashFragment {
     struct PageSemanticHasher<'a> {
         fonts: &'a FontStore,
-        admitted: &'a crate::stores::AdmittedStateMut<'a>,
+        core: &'a crate::stores::StateCore,
         hasher: crate::state_hash::StateHasher,
     }
 
@@ -3680,8 +3419,8 @@ fn page_list_semantic_id(
         fn font(&mut self, font: crate::ids::FontId) {
             let recipe = self.fonts.artifact_recipe(font);
             self.hasher.str(&format!("{recipe:?}"));
-            self.admitted
-                .state_ref()
+            self.core
+                .state()
                 .hash_font_runtime(font, self.fonts.get(font), &mut self.hasher)
                 .expect("live PDF form font has runtime state");
         }
@@ -3709,8 +3448,9 @@ fn page_list_semantic_id(
                 _ => {}
             }
             value.erase_diagnostic_sidecars();
+            let generation = self.core.generation();
             let value = value
-                .resolve_token_payloads(|key| self.admitted.node_token_words(key))
+                .resolve_token_payloads(|key| generation.token_lists().node_words(key))
                 .expect("PDF form node token key belongs to the admitted generation");
             self.hasher.str(&format!("{value:?}"));
         }
@@ -3718,31 +3458,9 @@ fn page_list_semantic_id(
 
     let mut projection = PageSemanticHasher {
         fonts,
-        admitted,
+        core,
         hasher: crate::state_hash::StateHasher::new_exact(0x7064_665f_666f_726d),
     };
     projection.list(root);
     projection.hasher.finish_fragment()
-}
-
-impl crate::token_show::TokenDisplayState for CommandContext<'_> {
-    fn display_resolve(&self, symbol: Symbol) -> Option<&str> {
-        Some(self.resolve(symbol))
-    }
-
-    fn display_control_sequence_kind(&self, symbol: Symbol) -> Option<ControlSequenceKind> {
-        Some(self.control_sequence_kind(symbol))
-    }
-
-    fn display_catcode(&self, ch: char) -> crate::token::Catcode {
-        self.catcode(ch)
-    }
-
-    fn display_frozen_primitive_name(&self, token: crate::token::Token) -> Option<&str> {
-        self.frozen_primitive_name(token)
-    }
-
-    fn display_escape_char(&self) -> i32 {
-        self.int_param(IntParam::ESCAPE_CHAR)
-    }
 }

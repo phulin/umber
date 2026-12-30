@@ -1324,10 +1324,10 @@ pub trait CommandHostFacts {
     fn diagnostic_mode_name(&mut self) -> &'static str {
         "vertical mode"
     }
-    fn prev_depth(&mut self, state: &tex_state::CommandContext<'_>) -> Option<Scaled>;
+    fn prev_depth(&mut self, state: &tex_state::Universe) -> Option<Scaled>;
     fn prev_graf(&mut self) -> Option<i32>;
-    fn last_node(&mut self, state: &tex_state::CommandContext<'_>) -> Option<LastNodeItem>;
-    fn last_node_type(&mut self, state: &tex_state::CommandContext<'_>) -> i32;
+    fn last_node(&mut self, state: &tex_state::Universe) -> Option<LastNodeItem>;
+    fn last_node_type(&mut self, state: &tex_state::Universe) -> i32;
 }
 
 /// Cold-only provider for resources that are absent from command capabilities.
@@ -1340,7 +1340,7 @@ pub trait CommandHostFacts {
 pub trait ResourceProvider {
     fn resolve(
         &mut self,
-        state: &mut tex_state::CommandContext<'_>,
+        state: &mut tex_state::Universe,
         need: &ResourceNeed,
     ) -> ResourceResolution;
 }
@@ -1366,7 +1366,7 @@ impl CommandHostFacts for InitialCommandHostFacts {
         "vertical mode"
     }
 
-    fn prev_depth(&mut self, _state: &tex_state::CommandContext<'_>) -> Option<Scaled> {
+    fn prev_depth(&mut self, _state: &tex_state::Universe) -> Option<Scaled> {
         None
     }
 
@@ -1374,11 +1374,11 @@ impl CommandHostFacts for InitialCommandHostFacts {
         Some(0)
     }
 
-    fn last_node(&mut self, _state: &tex_state::CommandContext<'_>) -> Option<LastNodeItem> {
+    fn last_node(&mut self, _state: &tex_state::Universe) -> Option<LastNodeItem> {
         None
     }
 
-    fn last_node_type(&mut self, _state: &tex_state::CommandContext<'_>) -> i32 {
+    fn last_node_type(&mut self, _state: &tex_state::Universe) -> i32 {
         -1
     }
 }

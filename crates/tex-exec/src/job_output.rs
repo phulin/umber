@@ -34,8 +34,6 @@ impl JobOutput {
             let opened = open_with_retry(stores, initial, ".dvi", false)?;
             // TeX82 §§525/532 retain `b_make_name_string(dvi_file)`.
             stores
-                .command_context()
-                .expect("job output belongs to a live generation")
                 .make_string_pool_string(&opened);
             self.dvi_name = Some(opened);
         }
@@ -100,8 +98,6 @@ fn open_with_retry(
                 .print("'.");
         }
         if !stores
-            .command_context()
-            .expect("job output belongs to a live generation")
             .interaction_permits_terminal_input()
         {
             return Err(JobOutputOpenError::NonInteractive);

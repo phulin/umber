@@ -473,7 +473,7 @@ impl InputLevel {
     pub(crate) fn stored_indexed_token_at_cold(
         &self,
         sources: PackedTokenSources<'_>,
-        _state: &tex_state::CommandContext<'_>,
+        _state: &tex_state::Universe,
     ) -> Option<PackedTokenAt> {
         let span = self.stored_span_cold()?;
         sources.indexed_token_at_cold(&span, self.stored_position()?)

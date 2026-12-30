@@ -25,7 +25,7 @@ pub(crate) mod status;
 #[cfg(test)]
 mod tests;
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 
 use crate::host::{CommandHostFactAccess, InitialCommandHostFacts};
 use crate::{
@@ -114,9 +114,9 @@ enum DeliveryAuthority {
 /// scanners, conditionals, and primitives operate through this single
 /// aggregate facade.
 #[allow(dead_code)] // later canonical command operations consume every capability
-pub struct CommandProcessor<'episode, 'admission> {
+pub struct CommandProcessor<'episode> {
     pub(crate) command: &'episode mut CommandState,
-    pub(crate) state: &'episode mut CommandContext<'admission>,
+    pub(crate) state: &'episode mut Universe,
     pub(crate) capabilities: &'episode mut CommandHostCapabilities,
     pub(crate) facts: CommandHostFactAccess<'episode>,
     resource_provider: Option<&'episode mut dyn ResourceProvider>,
@@ -188,7 +188,7 @@ pub struct CommandProcessor<'episode, 'admission> {
     create_source_control_sequences: bool,
 }
 
-impl Drop for CommandProcessor<'_, '_> {
+impl Drop for CommandProcessor<'_> {
     fn drop(&mut self) {
         // Resource misses unwind through the host checkpoint.  The processor
         // owns only call-local expansion/scanner scratch, so dropping the
@@ -209,7 +209,7 @@ impl Drop for CommandProcessor<'_, '_> {
 #[derive(Clone, Copy, Debug)]
 pub struct CommandDeliveryCursor(u64);
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Captures the next observation delivery sequence for the next episode.
     #[must_use]
     pub const fn delivery_cursor(&self) -> CommandDeliveryCursor {
@@ -458,7 +458,7 @@ impl CommandProcessor<'_, '_> {
     }
 }
 
-impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
+impl<'episode> CommandProcessor<'episode> {
     pub(crate) fn begin_diagnostic(&mut self) -> tex_state::diagnostic::Diagnostic<'_> {
         self.state.begin_diagnostic(self.diagnostic_effects)
     }
@@ -468,7 +468,7 @@ impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
     }
 }
 
-impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
+impl<'episode> CommandProcessor<'episode> {
     /// Prints TeX82 §§299/1030's command trace at the fetch boundary.
     ///
     /// This must run before operand scanning because restricted scanners can
@@ -593,7 +593,7 @@ impl<'episode, 'admission> CommandProcessor<'episode, 'admission> {
     #[must_use]
     pub fn new(
         command: &'episode mut CommandState,
-        state: &'episode mut CommandContext<'admission>,
+        state: &'episode mut Universe,
         capabilities: &'episode mut CommandHostCapabilities,
         fuel: &'episode mut CommandFuel,
         observer: Option<&'episode mut dyn CommandObserver>,

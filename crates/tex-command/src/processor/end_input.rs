@@ -14,7 +14,7 @@ use crate::observation::{CommandObservation, InputReason, InputRecord, InputTran
 
 use super::CommandProcessor;
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Runs TeX82 §1335's `final_cleanup` input unwinding.
     ///
     /// `main_control` returns as soon as §1054's `its_all_over` is true, so

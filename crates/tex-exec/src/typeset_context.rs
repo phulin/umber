@@ -2,7 +2,7 @@
 
 use tex_fonts::metrics::ExtensibleRecipe;
 use tex_fonts::{CharMetrics, LigKernChar, LigKernCommand, MathMetricsSource};
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::env::banks::{DimenParam, GlueParam, IntParam};
 use tex_state::font::{FontExpansion, PdfFontCode};
 use tex_state::glue::GlueSpec;
@@ -14,17 +14,17 @@ use tex_typeset::expansion::FontExpansionSpec;
 use tex_typeset::math::{MathParamState, MathTypesetState};
 
 /// Immutable pure-typesetting view over the episode's admitted state.
-pub(crate) struct TypesetContext<'a, 'state> {
-    state: &'a CommandContext<'state>,
+pub(crate) struct TypesetContext<'a> {
+    state: &'a Universe,
 }
 
-impl<'a, 'state> TypesetContext<'a, 'state> {
-    pub(crate) const fn new(state: &'a CommandContext<'state>) -> Self {
+impl<'a> TypesetContext<'a> {
+    pub(crate) const fn new(state: &'a Universe) -> Self {
         Self { state }
     }
 }
 
-impl TypesetState for TypesetContext<'_, '_> {
+impl TypesetState for TypesetContext<'_> {
     fn font_char_metrics(&self, font: FontId, code: u8) -> Option<CharMetrics> {
         self.state.font_char_metrics(font, code)
     }
@@ -83,7 +83,7 @@ impl TypesetState for TypesetContext<'_, '_> {
     }
 }
 
-impl MathTypesetState for TypesetContext<'_, '_> {
+impl MathTypesetState for TypesetContext<'_> {
     fn math_family_font(&self, size: MathFontSize, family: u8) -> FontId {
         self.state.math_family_font(size, family)
     }
@@ -122,7 +122,7 @@ impl MathTypesetState for TypesetContext<'_, '_> {
     }
 }
 
-impl MathParamState for TypesetContext<'_, '_> {
+impl MathParamState for TypesetContext<'_> {
     fn int_param(&self, parameter: IntParam) -> i32 {
         self.state.int_param(parameter)
     }

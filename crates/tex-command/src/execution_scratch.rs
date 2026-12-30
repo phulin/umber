@@ -417,7 +417,7 @@ impl ExecutionScratch {
         _origin_run: &mut u32,
         writer: &mut MacroArgumentWriter,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_>,
+        admission: &mut ArgumentRunAdmission<'_>,
     ) -> Result<u32, ScratchError> {
         if writer.holdback_len != 0 {
             return Err(ScratchError::InvalidCoordinate);
@@ -457,7 +457,7 @@ impl ExecutionScratch {
         position: u32,
         _origin_run: &mut u32,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_>,
+        admission: &mut ArgumentRunAdmission<'_>,
         mut visit: impl FnMut(TokenWord) -> Result<(), E>,
     ) -> Result<u32, ScratchError> {
         let start = source
@@ -994,7 +994,7 @@ pub(crate) trait PlainRunSink {
         position: u32,
         origin_run: &mut u32,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_>,
+        admission: &mut ArgumentRunAdmission<'_>,
     ) -> Result<u32, ScratchError>;
 }
 
@@ -1014,7 +1014,7 @@ impl PlainRunSink for MacroArgumentWriter {
         position: u32,
         origin_run: &mut u32,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_>,
+        admission: &mut ArgumentRunAdmission<'_>,
     ) -> Result<u32, ScratchError> {
         scratch
             .append_plain_from_argument_span(source, position, origin_run, self, limit, admission)
@@ -1059,7 +1059,7 @@ impl PlainRunSink for DefinitionReplacementSink<'_> {
         position: u32,
         origin_run: &mut u32,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_>,
+        admission: &mut ArgumentRunAdmission<'_>,
     ) -> Result<u32, ScratchError> {
         scratch.visit_plain_from_argument_span(
             source,
@@ -1102,7 +1102,7 @@ impl PlainRunSink for CsnameNameSink<'_> {
         position: u32,
         origin_run: &mut u32,
         limit: usize,
-        admission: &mut ArgumentRunAdmission<'_, '_>,
+        admission: &mut ArgumentRunAdmission<'_>,
     ) -> Result<u32, ScratchError> {
         scratch.visit_plain_from_argument_span(
             source,
@@ -1116,8 +1116,8 @@ impl PlainRunSink for CsnameNameSink<'_> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ArgumentRunAdmission<'a, 'admission> {
-    state: Option<&'a tex_state::CommandContext<'admission>>,
+pub(crate) struct ArgumentRunAdmission<'a> {
+    state: Option<&'a tex_state::Universe>,
     paragraph_token: Option<TokenWord>,
     stop_word: Option<TokenWord>,
     depth: u32,
@@ -1136,9 +1136,9 @@ pub(crate) struct ArgumentRunAdmission<'a, 'admission> {
     closed: bool,
 }
 
-impl<'a, 'admission> ArgumentRunAdmission<'a, 'admission> {
+impl<'a> ArgumentRunAdmission<'a> {
     pub(crate) const fn with_commands(
-        state: &'a tex_state::CommandContext<'admission>,
+        state: &'a tex_state::Universe,
         paragraph_token: Option<TokenWord>,
         stop_word: Option<TokenWord>,
         depth: u32,
@@ -1657,7 +1657,7 @@ mod tests {
     #[test]
     fn undelimited_admission_completes_on_its_sole_token_or_closing_brace() {
         crate::test_harness::with_universe(|universe| {
-            let context = universe.command_context().expect("command context");
+            let context = &*universe;
             let char_word = |ch, cat| TokenWord::pack(Token::Char { ch, cat });
             let letter = |ch| char_word(ch, Catcode::Letter);
             let open = char_word('{', Catcode::BeginGroup);

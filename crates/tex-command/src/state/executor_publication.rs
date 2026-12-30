@@ -32,7 +32,7 @@ impl CommandState {
     /// `new_graf`/`box_end`/`init_math` transition that installed the level.
     pub fn publish_named_token_list_pushes(
         &mut self,
-        state: &mut tex_state::CommandContext<'_>,
+        state: &mut tex_state::Universe,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
         observer: Option<&mut dyn crate::CommandObserver>,
     ) {

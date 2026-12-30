@@ -2,7 +2,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::token::TracedTokenWord;
 use tex_state::{GroupFrame, GroupKind, StateError};
 
@@ -404,7 +404,7 @@ pub(crate) struct ReplayCompletionFence {
 }
 
 impl CommandState {
-    fn validate_group_payloads(&self, state: &CommandContext<'_>) -> Result<(), CommandGroupError> {
+    fn validate_group_payloads(&self, state: &Universe) -> Result<(), CommandGroupError> {
         let state_frames = state.group_frames();
         // Both stacks open and close in lockstep, and every frame carries a
         // fresh group lineage, so equal depths with equal innermost frames
@@ -429,7 +429,7 @@ impl CommandState {
     /// frame as a single validated transition.
     pub fn begin_group(
         &mut self,
-        state: &mut CommandContext<'_>,
+        state: &mut Universe,
         kind: GroupKind,
         entered_line: u32,
     ) -> Result<GroupFrame, CommandGroupError> {
@@ -447,7 +447,7 @@ impl CommandState {
     /// level. The state and command stacks are checked before the append.
     pub fn save_aftergroup(
         &mut self,
-        state: &CommandContext<'_>,
+        state: &Universe,
         spelling: TracedTokenWord,
     ) -> Result<(), CommandGroupError> {
         self.validate_group_payloads(state)?;
@@ -502,7 +502,7 @@ impl CommandState {
     /// succeeds, removing the already-proven command frame is infallible.
     pub fn end_group(
         &mut self,
-        state: &mut CommandContext<'_>,
+        state: &mut Universe,
         expected: GroupKind,
     ) -> Result<CommandGroupExit, CommandGroupError> {
         self.validate_group_payloads(state)?;
@@ -532,7 +532,7 @@ impl CommandState {
     /// checkpointed command root.
     pub fn set_afterassignment(
         &mut self,
-        state: &CommandContext<'_>,
+        state: &Universe,
         spelling: TracedTokenWord,
     ) -> Result<(), CommandGroupError> {
         self.validate_group_payloads(state)?;
@@ -544,7 +544,7 @@ impl CommandState {
     /// command root still accompanies the admitted state group stack.
     pub fn take_afterassignment(
         &mut self,
-        state: &CommandContext<'_>,
+        state: &Universe,
     ) -> Result<Option<TracedTokenWord>, CommandGroupError> {
         if self.afterassignment.is_none() {
             return Ok(None);
@@ -703,7 +703,7 @@ impl CommandState {
     /// Captures TeX82 §530's current input display before deferred shipout
     /// releases the command processor borrow.
     #[must_use]
-    pub fn output_open_context(&self, stores: &tex_state::CommandContext<'_>) -> String {
+    pub fn output_open_context(&self, stores: &tex_state::Universe) -> String {
         self.input.output_open_context(stores, &self.scratch)
     }
 
@@ -723,7 +723,7 @@ impl CommandState {
     pub fn render_diagnostic_context(
         &self,
         coordinate: DiagnosticContextCoordinate,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
     ) -> Result<String, StaleDiagnosticContext> {
         if coordinate.owner != self.timeline.owner_id()
             || !self
@@ -758,7 +758,7 @@ impl CommandState {
 
     pub(crate) fn open_context_starts_with_print_ln(
         &self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
     ) -> bool {
         self.input
             .open_context_starts_with_print_ln(stores, &self.scratch)
@@ -767,7 +767,7 @@ impl CommandState {
     pub(crate) fn output_retiring_source_context(
         &self,
         source: &crate::input::SourceLevel,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
     ) -> String {
         self.input
             .output_retiring_source_context(source, stores, &self.scratch)
@@ -780,7 +780,7 @@ impl CommandState {
     /// synchronous post-output error nevertheless sees the levels below it,
     /// exactly as it would after §1026's `end_token_list`.
     #[must_use]
-    pub fn output_close_context(&self, stores: &tex_state::CommandContext<'_>) -> String {
+    pub fn output_close_context(&self, stores: &tex_state::Universe) -> String {
         self.input.output_close_context(stores, &self.scratch)
     }
 
@@ -805,7 +805,7 @@ impl CommandState {
     /// lifecycle.
     pub fn push_discretionary_episode(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         tokens: tex_state::TokenListId,
     ) -> CommandReplayEpisode {
         self.push_stored_episode(
@@ -822,7 +822,7 @@ impl CommandState {
     /// page or PDF form it is staging.
     pub fn push_output_replay_episode(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         tokens: tex_state::TokenListId,
     ) -> CommandReplayEpisode {
         self.push_stored_episode(stores, tokens, crate::input::StoredReplayReason::Write)
@@ -830,7 +830,7 @@ impl CommandState {
 
     fn push_stored_episode(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         tokens: tex_state::TokenListId,
         reason: StoredReplayReason,
     ) -> CommandReplayEpisode {
@@ -903,7 +903,7 @@ impl CommandState {
     /// input stack for token-list replay.
     pub fn push_everypar(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         tokens: tex_state::TokenListId,
     ) {
         self.push_named_token_list(stores, tokens, StoredReplayReason::EveryPar);
@@ -914,7 +914,7 @@ impl CommandState {
     /// so macro expansion, origins, and retirement stay canonical.
     pub fn push_everymath(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         tokens: tex_state::TokenListId,
         display: bool,
     ) {
@@ -933,7 +933,7 @@ impl CommandState {
     /// canonical replay has entered the corresponding box group and mode.
     pub fn push_everybox(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         tokens: tex_state::TokenListId,
         horizontal: bool,
     ) {
@@ -954,7 +954,7 @@ impl CommandState {
     /// which both run immediately before `align_peek`.
     pub fn push_everycr(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         tokens: tex_state::TokenListId,
     ) {
         self.push_named_token_list(stores, tokens, StoredReplayReason::EveryCr);
@@ -966,7 +966,7 @@ impl CommandState {
     /// which runs once before the first `big_switch` fetch.
     pub fn push_everyjob(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         tokens: tex_state::TokenListId,
     ) {
         self.push_named_token_list(stores, tokens, StoredReplayReason::EveryJob);
@@ -980,7 +980,7 @@ impl CommandState {
     /// token-list class every stored level used to share.
     fn push_named_token_list(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         tokens: tex_state::TokenListId,
         reason: StoredReplayReason,
     ) {
@@ -1016,7 +1016,7 @@ impl CommandState {
     /// by [`crate::CommandProcessor`].
     pub fn apply_alignment_request(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         request: AlignmentRequest,
     ) -> Result<AlignmentRequestResult, AlignmentLifecycleError> {
         match request {
@@ -1098,7 +1098,7 @@ impl CommandState {
     /// typed opener phase has completed command-owned brace replay.
     pub fn install_alignment_cell_template(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         alignment: AlignmentIdentity,
     ) -> Result<(), AlignmentLifecycleError> {
         let template = self.alignment.active_cell_template(alignment)?;
@@ -1167,7 +1167,7 @@ impl CommandState {
     /// the canonical raw-delivery loop.
     pub fn begin_alignment_v_template(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         alignment: AlignmentIdentity,
         delimiter: AlignmentCellDelimiter,
         delimiter_line: u32,
@@ -1625,7 +1625,7 @@ impl CommandState {
     /// Pushes e-TeX §24.362's `\everyeof` above its exhausted pseudo-file.
     pub(crate) fn begin_pending_every_eof(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         source: InputLevelId,
     ) -> Option<InputLevelId> {
         let InputLevel::Source(level) = self.input.levels.last()? else {
@@ -1764,7 +1764,7 @@ impl CommandState {
 
     fn push_alignment_template(
         &mut self,
-        stores: &tex_state::CommandContext<'_>,
+        stores: &tex_state::Universe,
         template: tex_state::TokenListId,
         behavior: TokenBehavior,
         retirement: RetirementBehavior,

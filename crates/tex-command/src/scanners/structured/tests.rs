@@ -25,10 +25,10 @@ fn scan_math_delimiter(tokens: impl IntoIterator<Item = Token>) -> (u32, u32, Op
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -65,10 +65,10 @@ fn scan_write_stream(tokens: impl IntoIterator<Item = Token>) -> WriteStreamSele
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -142,10 +142,10 @@ fn math_delimiter_consumes_one_expanded_command_before_adjacent_source() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -180,10 +180,10 @@ fn math_delimiter_recovery_backs_up_only_the_rejected_operand() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -254,10 +254,10 @@ fn fresh_active_character_is_a_definition_target_without_recovery() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -269,8 +269,7 @@ fn fresh_active_character_is_a_definition_target_without_recovery() {
         assert!(processor.take_semantic_diagnostics().is_empty());
         let target = scanned.target;
         drop(processor);
-        drop(context);
-        assert_eq!(universe.resolve(target), Some("~"));
+        assert_eq!(universe.resolve(target), "~");
     });
 }
 
@@ -281,19 +280,15 @@ fn definition_target_projection_uses_spelling_and_active_map() {
             .intern("spelling_target")
             .expect("ordinary target")
             .symbol();
-        let active_existing = universe
-            .intern_active_character('~')
-            .expect("active target")
-            .symbol();
-        let mut resolve = |token| {
-            let context = universe.command_context().expect("command context");
+        let active_existing = universe.intern_active_character('~');
+        let resolve = |token| {
             crate::CurrentCommand::resolve(
                 TracedTokenWord::pack(token, OriginId::UNKNOWN),
                 crate::DeliveryStamp::new(1, 0),
                 None,
                 false,
                 None,
-                &context,
+                universe,
             )
         };
 
@@ -326,10 +321,10 @@ fn definition_target_projection_uses_spelling_and_active_map() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -384,10 +379,10 @@ fn malformed_definition_target_follows_get_r_token_backup_and_diagnostic() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -420,7 +415,6 @@ fn malformed_definition_target_follows_get_r_token_backup_and_diagnostic() {
             Token::Cs(source)
         );
         drop(processor);
-        drop(context);
         let rendered: String = universe
             .world()
             .effect_records()
@@ -475,10 +469,10 @@ fn preamble_span_expansion_retires_its_command_before_raw_refill() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
@@ -488,7 +482,6 @@ fn preamble_span_expansion_retires_its_command_before_raw_refill() {
             .begin_alignment_preamble_scan(None)
             .expect("span expansion continues through raw preamble delivery");
         drop(processor);
-        drop(context);
 
         let preamble = command
             .take_completed_alignment_preamble(alignment)

@@ -1,6 +1,6 @@
 use super::*;
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// Scans the unexpandable pdfTeX graphics whatsit family.
     ///
     /// This follows pdftex.web's `pdfliteral` through `pdfsnapycomp` scanners:

@@ -1,13 +1,11 @@
 //! Session epoch plus one admitted revision-generation state core.
 
 use crate::checkpoint::{BoundedStateMark, GenerationCheckpoint, RestoreTarget, prepare_restore};
-use crate::command_context::{CommandContext, CommandLifetimeOwners};
 use crate::definition_arena::{DefinitionAllocationError, DefinitionRef};
 use crate::durable_arena::{DurableAllocationError, GlueId, ProvenanceId, TokenListId};
-use crate::env::group::{GroupFrame, GroupKind};
 use crate::env::{
-    AssignmentScope, CodeTableKind, DenseStateCheckpoint, DurableBoxCheckpoint, DurableBoxState,
-    DurableFormState, StateError,
+    AssignmentScope, DenseStateCheckpoint, DurableBoxCheckpoint, DurableBoxState, DurableFormState,
+    StateError,
 };
 use crate::font::{FontStore, FontStoreMark};
 use crate::generation::{
@@ -17,7 +15,7 @@ use crate::glue::GlueSpec;
 use crate::hyphenation::HyphenationCheckpoint;
 use crate::hyphenation::HyphenationTable;
 use crate::interner::{
-    ControlSequenceKind, Interner, InternerAccessError, InternerBudget, InternerError,
+    Interner, InternerAccessError, InternerBudget, InternerError,
     InternerRetirement, InternerUsage, Symbol, SymbolId,
 };
 use crate::journal::{JournalCursor, StateOperation};
@@ -28,11 +26,8 @@ use crate::page_node_arena::{PageListError, PageListId};
 use crate::pdf::PdfState;
 use crate::print::ErrorContextWidths;
 use crate::provenance::OriginRecord;
-use crate::scaled::Scaled;
 use crate::session_epoch::{InternerLease, SessionEpochError, SessionInternerEpoch};
-use crate::shipout_scratch::{
-    ShipoutScratchArena, ShipoutScratchListId, ShipoutScratchMark, ShipoutScratchNode,
-};
+use crate::shipout_scratch::{ShipoutScratchArena, ShipoutScratchMark};
 use crate::source_map::{SourceMap, SourceMapMark};
 use crate::stores::{StateCore, StateCoreRetirement};
 use crate::token::TokenWord;
@@ -44,16 +39,6 @@ enum CheckpointValidation {
     Restore,
     ReplayRestore,
     Release,
-}
-
-fn tex_memory_words(nodes: &[Node], etex_node_sizes: bool) -> (usize, usize) {
-    nodes.iter().fold((0_usize, 0_usize), |words, node| {
-        let node_words = node.tex_memory_words(etex_node_sizes);
-        (
-            words.0.saturating_add(node_words.0),
-            words.1.saturating_add(node_words.1),
-        )
-    })
 }
 
 /// Canonical projection builder for executor-owned roots at memo/checkpoint
@@ -708,6 +693,20 @@ pub struct Universe {
 }
 
 impl Universe {
+    #[inline(always)]
+    pub(crate) fn core_ref(&self) -> &StateCore {
+        self.core
+            .as_ref()
+            .expect("live Universe has not been retired")
+    }
+
+    #[inline(always)]
+    pub(crate) fn core_mut(&mut self) -> &mut StateCore {
+        self.core
+            .as_mut()
+            .expect("live Universe has not been retired")
+    }
+
     /// Compares only macro-definition-bearing eqtb meanings against one
     /// retained accepted checkpoint. All other reachable-state components are
     /// covered by the aggregate identity before this cold path is entered.
@@ -1128,40 +1127,9 @@ impl Universe {
         Ok(symbol)
     }
 
-    pub fn resolve_symbol(&self, symbol: SymbolId) -> Result<&str, UniverseError> {
-        Ok(self.command_session.interner().resolve_id(symbol)?)
-    }
-
-    #[must_use]
-    pub fn resolve(&self, symbol: Symbol) -> Option<&str> {
-        self.command_session.interner().resolve_local(symbol)
-    }
-
     #[must_use]
     pub fn qualify_symbol(&self, symbol: Symbol) -> Option<SymbolId> {
         self.command_session.interner().qualify_local(symbol)
-    }
-
-    #[must_use]
-    pub fn control_sequence_kind(&self, symbol: Symbol) -> Option<ControlSequenceKind> {
-        self.qualify_symbol(symbol)
-            .and_then(|id| self.command_session.interner().kind_id(id).ok())
-    }
-
-    #[must_use]
-    pub fn active_character_symbol(&self, ch: char) -> Option<SymbolId> {
-        self.command_session.interner().active(ch)
-    }
-
-    pub fn intern_active_character(&mut self, ch: char) -> Result<SymbolId, UniverseError> {
-        let symbol = self.command_session.interner_mut().intern_active(ch)?;
-        self.core
-            .as_mut()
-            .ok_or(UniverseError::Retired)?
-            .admit_mut()?
-            .state()
-            .admit_symbol(symbol.symbol())?;
-        Ok(symbol)
     }
 
     /// Records one immutable primitive-table row without changing eqtb.
@@ -1251,126 +1219,11 @@ impl Universe {
         ))
     }
 
-    /// Resolves a packed immutable primitive handle by direct indexing.
-    #[must_use]
-    pub fn resolve_primitive_handle(&self, handle: crate::PrimitiveHandle) -> Option<Meaning> {
-        if handle.session_epoch() != self.command_session.interner().epoch_identity()
-            || handle.registry_len() != self.command_session.primitive_registry.meanings.len()
-        {
-            return None;
-        }
-        self.command_session
-            .primitive_registry
-            .meanings
-            .get(handle.index())?
-            .static_meaning()
-    }
-
     /// Returns the current append-only primitive-registry extent.
     #[doc(hidden)]
     #[must_use]
     pub fn primitive_registry_len(&self) -> usize {
         self.command_session.primitive_registry.meanings.len()
-    }
-
-    #[must_use]
-    pub fn primitive_name(&self, meaning: Meaning) -> Option<&str> {
-        self.command_session.primitive_registry
-            .meanings
-            .iter()
-            .position(|candidate| {
-                matches!(candidate.resolve(), crate::ResolvedMeaning::Static(value) if value == meaning)
-            })
-            .map(|index| self.command_session.primitive_registry.names[index].as_str())
-    }
-
-    #[must_use]
-    pub fn primitive_token(&self, name: &str) -> Option<crate::token::Token> {
-        let index = self
-            .command_session
-            .primitive_registry
-            .names
-            .iter()
-            .position(|candidate| candidate == name)?;
-        Some(crate::token::Token::frozen_primitive(
-            u16::try_from(index).ok()?,
-        ))
-    }
-
-    #[must_use]
-    pub fn frozen_primitive_name(&self, token: crate::token::Token) -> Option<&str> {
-        let crate::token::Token::Frozen(frozen) = token else {
-            return None;
-        };
-        if token.is_frozen_end_template() || token.is_frozen_endv() {
-            return Some("endtemplate");
-        }
-        if token.is_frozen_relax() {
-            return Some("relax");
-        }
-        self.command_session
-            .primitive_registry
-            .names
-            .get(usize::from(frozen.primitive_index()?))
-            .map(String::as_str)
-    }
-
-    #[must_use]
-    pub fn frozen_primitive_meaning(&self, token: crate::token::Token) -> Option<Meaning> {
-        match self.frozen_primitive_resolved(token)? {
-            crate::ResolvedMeaning::Static(meaning) => Some(meaning),
-            crate::ResolvedMeaning::Macro { .. } => None,
-        }
-    }
-
-    #[must_use]
-    pub fn frozen_primitive_resolved(
-        &self,
-        token: crate::token::Token,
-    ) -> Option<crate::ResolvedMeaning> {
-        let crate::token::Token::Frozen(frozen) = token else {
-            return None;
-        };
-        self.command_session
-            .primitive_registry
-            .meanings
-            .get(usize::from(frozen.primitive_index()?))
-            .cloned()
-            .map(|meaning| meaning.resolve())
-    }
-
-    #[must_use]
-    pub fn catcode(&self, ch: char) -> crate::token::Catcode {
-        let raw = self
-            .live_state()
-            .ok()
-            .and_then(|state| state.code(CodeTableKind::Catcode, ch).ok())
-            .unwrap_or(crate::token::Catcode::Other as i64);
-        u8::try_from(raw)
-            .ok()
-            .and_then(crate::token::Catcode::from_raw)
-            .unwrap_or(crate::token::Catcode::Other)
-    }
-
-    #[must_use]
-    pub fn font_name(&self, id: crate::ids::FontId) -> String {
-        format!("font{}", id.raw())
-    }
-
-    pub fn meaning(
-        &self,
-        symbol: Symbol,
-    ) -> Result<crate::meaning::ResolvedMeaning, UniverseError> {
-        self.command_session
-            .interner()
-            .resolve_local(symbol)
-            .ok_or(UniverseError::State(StateError::ForeignSession))?;
-        Ok(self
-            .core
-            .as_ref()
-            .ok_or(UniverseError::Retired)?
-            .state()
-            .meaning(symbol)?)
     }
 
     #[must_use]
@@ -1494,7 +1347,7 @@ impl Universe {
         .normalized()
     }
 
-    fn pdf_token_parameter(&self, tokens: TokenListId) -> crate::pdf::PdfTokenParameter {
+    pub(crate) fn pdf_token_parameter(&self, tokens: TokenListId) -> crate::pdf::PdfTokenParameter {
         let admitted = self.admitted().expect("live shipout generation");
         let words = admitted.token_list(tokens.clone());
         let semantic_id = crate::state_hash::StateHashFragment::from_exact_builder(
@@ -1525,21 +1378,11 @@ impl Universe {
             )
         };
         crate::pdf::PdfPageParameters {
-            h_origin: self
-                .dimen_param(DimenParam::PDF_H_ORIGIN)
-                .expect("PDF dimension parameter is admitted"),
-            v_origin: self
-                .dimen_param(DimenParam::PDF_V_ORIGIN)
-                .expect("PDF dimension parameter is admitted"),
-            width: self
-                .dimen_param(DimenParam::PDF_PAGE_WIDTH)
-                .expect("PDF dimension parameter is admitted"),
-            height: self
-                .dimen_param(DimenParam::PDF_PAGE_HEIGHT)
-                .expect("PDF dimension parameter is admitted"),
-            link_margin: self
-                .dimen_param(DimenParam::PDF_LINK_MARGIN)
-                .expect("PDF dimension parameter is admitted"),
+            h_origin: self.dimen_param(DimenParam::PDF_H_ORIGIN),
+            v_origin: self.dimen_param(DimenParam::PDF_V_ORIGIN),
+            width: self.dimen_param(DimenParam::PDF_PAGE_WIDTH),
+            height: self.dimen_param(DimenParam::PDF_PAGE_HEIGHT),
+            link_margin: self.dimen_param(DimenParam::PDF_LINK_MARGIN),
             page_attr: token_parameter(TokParam::PDF_PAGE_ATTR),
             resources: token_parameter(TokParam::PDF_PAGE_RESOURCES),
             omit_procset: self.int_param(IntParam::PDF_OMIT_PROCSET),
@@ -1547,59 +1390,9 @@ impl Universe {
         }
     }
 
-    /// Returns the process-selected tex.web §3 display widths.
-    #[must_use]
-    pub const fn error_context_widths(&self) -> ErrorContextWidths {
-        self.command_session.error_context_widths
-    }
-
     /// Replaces operational error-display widths outside semantic state.
     pub const fn set_error_context_widths(&mut self, widths: ErrorContextWidths) {
         self.command_session.error_context_widths = widths;
-    }
-
-    #[must_use]
-    pub fn int_param(&self, parameter: crate::env::banks::IntParam) -> i32 {
-        self.core
-            .as_ref()
-            .and_then(|core| core.admit().state().integer_parameter(parameter).ok())
-            .unwrap_or(0)
-    }
-
-    /// Reads one admitted count-register value.
-    pub fn count(&self, index: u16) -> Result<i32, UniverseError> {
-        Ok(self.live_state()?.count(index)?)
-    }
-
-    /// Reads one admitted dimension-register value.
-    pub fn dimension(&self, index: u16) -> Result<Scaled, UniverseError> {
-        Ok(self.live_state()?.dimension(index)?)
-    }
-
-    /// Reads one admitted dimension parameter.
-    pub fn dimen_param(
-        &self,
-        parameter: crate::env::banks::DimenParam,
-    ) -> Result<Scaled, UniverseError> {
-        Ok(self.live_state()?.dimension_parameter(parameter)?)
-    }
-
-    /// Reads one admitted token-register root.
-    pub fn token_register(&self, index: u16) -> Result<Option<TokenListId>, UniverseError> {
-        Ok(self.live_state()?.token_register(index)?)
-    }
-
-    /// Reads one admitted token-parameter root.
-    pub fn token_parameter(
-        &self,
-        parameter: crate::env::banks::TokParam,
-    ) -> Result<Option<TokenListId>, UniverseError> {
-        Ok(self.live_state()?.token_parameter(parameter)?)
-    }
-
-    /// Reads one admitted ordinary glue-register root.
-    pub fn glue_register(&self, index: u16) -> Result<Option<GlueId>, UniverseError> {
-        Ok(self.live_state()?.glue_register(index)?)
     }
 
     /// Reads one admitted math-glue-register root.
@@ -1613,115 +1406,6 @@ impl Universe {
         parameter: crate::env::banks::GlueParam,
     ) -> Result<Option<GlueId>, UniverseError> {
         Ok(self.live_state()?.glue_parameter(parameter)?)
-    }
-
-    /// Resolves a durable glue coordinate under this generation.
-    pub fn glue(&self, id: GlueId) -> Result<GlueSpec, UniverseError> {
-        Ok(self
-            .core
-            .as_ref()
-            .ok_or(UniverseError::Retired)?
-            .admit()
-            .glue(id))
-    }
-
-    /// Returns the current text font from admitted dense state.
-    pub fn current_font(&self) -> Result<crate::ids::FontId, UniverseError> {
-        Ok(self.live_state()?.current_font())
-    }
-
-    /// Returns one current math-family font from admitted dense state.
-    pub fn math_family_font(
-        &self,
-        size: crate::math::MathFontSize,
-        family: u8,
-    ) -> Result<crate::ids::FontId, UniverseError> {
-        let index = u8::try_from(size.index())
-            .expect("math font size is bounded")
-            .saturating_mul(16)
-            .saturating_add(family);
-        Ok(self.live_state()?.math_family_font(index)?)
-    }
-
-    /// Assigns one dimension parameter through the exact save journal.
-    pub fn assign_dimen_param(
-        &mut self,
-        parameter: crate::env::banks::DimenParam,
-        value: Scaled,
-        scope: AssignmentScope,
-    ) -> Result<(), UniverseError> {
-        self.live_state_mut()?
-            .assign_dimension_parameter(parameter, value, scope)?;
-        Ok(())
-    }
-
-    /// Assigns one token parameter through the exact save journal.
-    pub fn assign_token_parameter(
-        &mut self,
-        parameter: crate::env::banks::TokParam,
-        value: Option<TokenListId>,
-        scope: AssignmentScope,
-    ) -> Result<(), UniverseError> {
-        self.live_state_mut()?
-            .assign_token_parameter(parameter, value, scope)?;
-        Ok(())
-    }
-
-    /// Assigns one glue parameter through the exact save journal.
-    pub fn assign_glue_parameter(
-        &mut self,
-        parameter: crate::env::banks::GlueParam,
-        value: Option<GlueId>,
-        scope: AssignmentScope,
-    ) -> Result<(), UniverseError> {
-        self.live_state_mut()?
-            .assign_glue_parameter(parameter, value, scope)?;
-        Ok(())
-    }
-
-    /// Assigns one math-glue register through the exact save journal.
-    pub fn assign_mu_glue_register(
-        &mut self,
-        index: u16,
-        value: Option<GlueId>,
-        scope: AssignmentScope,
-    ) -> Result<(), UniverseError> {
-        self.live_state_mut()?
-            .assign_mu_glue_register(index, value, scope)?;
-        Ok(())
-    }
-
-    /// Assigns the current text font through the exact save journal.
-    pub fn assign_current_font(
-        &mut self,
-        value: crate::ids::FontId,
-        scope: AssignmentScope,
-    ) -> Result<(), UniverseError> {
-        if !self.command_retained.fonts.contains(value) {
-            return Err(UniverseError::State(StateError::ForeignSession));
-        }
-        self.live_state_mut()?.assign_current_font(value, scope)?;
-        Ok(())
-    }
-
-    /// Assigns one math-family font through the exact save journal.
-    pub fn assign_math_family_font(
-        &mut self,
-        size: crate::math::MathFontSize,
-        family: u8,
-        value: crate::ids::FontId,
-        scope: AssignmentScope,
-    ) -> Result<(), UniverseError> {
-        if !self.command_retained.fonts.contains(value) {
-            return Err(UniverseError::State(StateError::ForeignSession));
-        }
-        let index = u8::try_from(size.index())
-            .expect("math font size is bounded")
-            .saturating_mul(16)
-            .saturating_add(family);
-        self.live_state_mut()?
-            .assign_math_family_font(index, value, scope)?;
-        Ok(())
     }
 
     pub fn allocate_definition(
@@ -1824,35 +1508,6 @@ impl Universe {
         Ok(self.core.as_ref().ok_or(UniverseError::Retired)?.admit())
     }
 
-    pub fn allocate_token_list(
-        &mut self,
-        words: &[TokenWord],
-    ) -> Result<TokenListId, UniverseError> {
-        let id = self
-            .core
-            .as_mut()
-            .ok_or(UniverseError::Retired)?
-            .admit_mut()?
-            .allocate_token_list(words)?;
-        self.command_retained
-            .engine_usage
-            .observe_transient_memory(0, words.len().saturating_add(1));
-        Ok(id)
-    }
-
-    pub fn allocate_glue(&mut self, value: GlueSpec) -> Result<GlueId, UniverseError> {
-        let id = self
-            .core
-            .as_mut()
-            .ok_or(UniverseError::Retired)?
-            .admit_mut()?
-            .allocate_glue(value)?;
-        self.command_retained
-            .engine_usage
-            .observe_transient_memory(4, 0);
-        Ok(id)
-    }
-
     pub fn allocate_provenance(
         &mut self,
         value: OriginRecord,
@@ -1909,55 +1564,7 @@ impl Universe {
 
     /// Publishes a ref-counted node list by moving the caller's buffer.
     pub fn publish_page_nodes_owned(&mut self, nodes: Vec<Node>) -> PageListId {
-        let words = tex_memory_words(
-            &nodes,
-            self.command_retained.engine_usage.uses_etex_node_sizes(),
-        );
-        for node in &nodes {
-            node.visit_fonts(|font| {
-                assert!(
-                    self.command_retained.fonts.contains(font),
-                    "published page node retains a live Universe font"
-                );
-            });
-        }
-        let list = PageListId::from_vec(nodes, self.page.identity_enabled());
-        self.command_retained
-            .engine_usage
-            .observe_transient_memory(words.0, words.1);
-        list
-    }
-
-    #[cfg(test)]
-    pub(crate) fn publish_page_nodes(&mut self, nodes: &[Node]) -> PageListId {
-        self.publish_page_nodes_owned(nodes.to_vec())
-    }
-
-    /// Resolves one ref-counted node list.
-    pub fn page_node_list<'a>(
-        &self,
-        id: &'a PageListId,
-    ) -> Result<crate::node_view::NodeCursor<'a>, PageListError> {
-        Ok(id.cursor())
-    }
-
-    /// Opens one final shipout-scratch row for direct construction.
-    pub fn begin_shipout_scratch_list(&mut self) -> ShipoutScratchListId {
-        self.shipout_scratch.begin_list()
-    }
-
-    /// Appends directly into a final shipout-scratch row.
-    pub fn push_shipout_scratch_node(
-        &mut self,
-        list: ShipoutScratchListId,
-        node: ShipoutScratchNode,
-    ) {
-        self.shipout_scratch.push(list, node);
-    }
-
-    /// Resolves one live shipout-only scratch row.
-    pub fn shipout_scratch_nodes(&self, id: ShipoutScratchListId) -> Option<&[ShipoutScratchNode]> {
-        self.shipout_scratch.get(id)
+        self.publish_page_nodes(nodes)
     }
 
     #[cfg(test)]
@@ -1986,91 +1593,8 @@ impl Universe {
         Ok(())
     }
 
-    pub fn assign_count(
-        &mut self,
-        index: u16,
-        value: i32,
-        scope: AssignmentScope,
-    ) -> Result<(), UniverseError> {
-        self.live_state_mut()?.assign_count(index, value, scope)?;
-        Ok(())
-    }
-
-    pub fn assign_int_param(
-        &mut self,
-        parameter: crate::env::banks::IntParam,
-        value: i32,
-        scope: AssignmentScope,
-    ) -> Result<(), UniverseError> {
-        self.live_state_mut()?
-            .assign_integer_parameter(parameter, value, scope)?;
-        Ok(())
-    }
-
-    pub fn assign_dimension(
-        &mut self,
-        index: u16,
-        value: Scaled,
-        scope: AssignmentScope,
-    ) -> Result<(), UniverseError> {
-        self.live_state_mut()?
-            .assign_dimension(index, value, scope)?;
-        Ok(())
-    }
-
-    pub fn assign_token_register(
-        &mut self,
-        index: u16,
-        value: Option<TokenListId>,
-        scope: AssignmentScope,
-    ) -> Result<(), UniverseError> {
-        self.live_state_mut()?
-            .assign_token_register(index, value, scope)?;
-        Ok(())
-    }
-
-    pub fn assign_glue_register(
-        &mut self,
-        index: u16,
-        value: Option<GlueId>,
-        scope: AssignmentScope,
-    ) -> Result<(), UniverseError> {
-        self.live_state_mut()?
-            .assign_glue_register(index, value, scope)?;
-        Ok(())
-    }
-
-    /// Assigns a ref-counted box closure into a box register at the TeX state boundary.
-    pub fn assign_page_box(
-        &mut self,
-        index: u16,
-        value: Option<PageListId>,
-        scope: AssignmentScope,
-    ) -> Result<(), NodePromotionError> {
-        let state = self
-            .core
-            .as_ref()
-            .ok_or(NodePromotionError::Values(PromotionError::Retired))?
-            .state();
-        let current_level = state.current_level();
-        let group_save_position = state.save_stack_order_position();
-        self.durable_boxes.assign(
-            index,
-            value,
-            scope == AssignmentScope::Global,
-            current_level,
-            group_save_position,
-        );
-        Ok(())
-    }
-
     pub fn assign_page_box_local(&mut self, index: u16, value: PageListId) {
         self.assign_page_box(index, Some(value), AssignmentScope::Local)
-            .expect("live page box promotion must succeed")
-    }
-
-    pub fn assign_page_box_global(&mut self, index: u16, value: PageListId) {
-        self.assign_page_box(index, Some(value), AssignmentScope::Global)
             .expect("live page box promotion must succeed")
     }
 
@@ -2082,34 +1606,6 @@ impl Universe {
     pub fn clear_box_global(&mut self, index: u16) {
         self.assign_page_box(index, None, AssignmentScope::Global)
             .expect("void box assignment cannot allocate")
-    }
-
-    /// Replaces a box while retaining its current eq level.
-    pub fn replace_page_box(&mut self, index: u16, value: PageListId) {
-        self.durable_boxes.replace(index, Some(value));
-    }
-
-    /// Obtains TeX's logical box copy as a ref-counted list handle.
-    pub fn copy_box_to_page(&mut self, index: u16) -> Option<PageListId> {
-        self.durable_boxes.copy_to_page(index)
-    }
-
-    /// Moves a box-register closure out while preserving the register's TeX eq level.
-    pub fn take_box_to_page(&mut self, index: u16) -> Option<PageListId> {
-        self.durable_boxes.take_to_page(index)
-    }
-
-    /// Voids one register without changing its TeX eq level.
-    pub fn clear_box_preserving_level(&mut self, index: u16) {
-        self.durable_boxes.replace(index, None);
-    }
-
-    pub fn box_register(&self, index: u16) -> Option<crate::env::DurableNodeMetadata> {
-        self.durable_boxes.metadata(index)
-    }
-
-    pub fn copy_pdf_form_to_page(&mut self, object: u32) -> Option<PageListId> {
-        self.durable_forms.copy_to_page(object)
     }
 
     /// Resolves a child coordinate borrowed from a box or page root.
@@ -2131,40 +1627,11 @@ impl Universe {
         Ok(read(admitted.token_list(id)))
     }
 
-    pub fn assign_code(
-        &mut self,
-        kind: CodeTableKind,
-        scalar: char,
-        value: i64,
-        scope: AssignmentScope,
-    ) -> Result<(), UniverseError> {
-        self.live_state_mut()?
-            .assign_code(kind, scalar, value, scope)?;
-        Ok(())
-    }
-
     pub fn journal_cursor(&mut self) -> Result<JournalCursor, UniverseError> {
         if !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
         Ok(self.live_state_mut()?.journal_cursor()?)
-    }
-
-    pub fn begin_state_operation(&mut self) -> Result<StateOperation, UniverseError> {
-        let mut operation = self.live_state_mut()?.begin_state_transaction();
-        operation.attach_durable_box(self.durable_boxes.begin_operation());
-        Ok(operation)
-    }
-
-    pub fn commit_state_operation(
-        &mut self,
-        mut operation: StateOperation,
-    ) -> Result<(), UniverseError> {
-        let durable = operation.take_durable_box();
-        self.durable_boxes.commit_operation(durable);
-        self.live_state_mut()?
-            .commit_state_transaction(operation.transaction_position());
-        Ok(())
     }
 
     /// Current bytes retained by split group, checkpoint, and operation undo.
@@ -2587,9 +2054,7 @@ impl Universe {
     pub fn begin_shipout(&mut self) -> ShipoutTransaction<'_> {
         let engine_usage = self.command_retained.engine_usage.begin_operation();
         let rollback = ShipoutRollback {
-            state: self
-                .begin_state_operation()
-                .expect("live shipout generation has an operation journal"),
+            state: self.begin_state_operation(),
             page: self.page.capture_checkpoint(),
             pdf: self.command_retained.pdf.snapshot(),
             world: self.command_retained.world.snapshot(),
@@ -2633,56 +2098,6 @@ impl Universe {
         let plan = prepare_restore(self, checkpoint.clone())?;
         plan.apply(self);
         Ok(())
-    }
-
-    pub fn begin_group(
-        &mut self,
-        kind: GroupKind,
-        entered_line: u32,
-    ) -> Result<GroupFrame, UniverseError> {
-        let core = self.core.as_mut().ok_or(UniverseError::Retired)?;
-        let mut admitted = core.admit_mut()?;
-        admitted
-            .begin_definition_group()
-            .map_err(|_| StateError::GroupDepthExhausted)?;
-        let frame = match admitted.state().begin_group(kind, entered_line) {
-            Ok(frame) => frame,
-            Err(error) => {
-                admitted.end_definition_group();
-                return Err(error.into());
-            }
-        };
-        self.durable_boxes.begin_group(frame.level());
-        Ok(frame)
-    }
-
-    pub fn end_group(
-        &mut self,
-        kind: GroupKind,
-    ) -> Result<crate::GroupRestorations, UniverseError> {
-        let core = self.core.as_mut().ok_or(UniverseError::Retired)?;
-        let mut admitted = core.admit_mut()?;
-        let restored = admitted
-            .state()
-            .end_group_with_boxes(kind, &mut self.durable_boxes)?;
-        admitted.end_definition_group();
-        Ok(restored)
-    }
-
-    /// Admits matching coarse owners once for a command episode.
-    pub fn command_context(&mut self) -> Result<CommandContext<'_>, UniverseError> {
-        let core = self.core.as_mut().ok_or(UniverseError::Retired)?;
-        Ok(CommandContext::new(
-            CommandLifetimeOwners {
-                session: &mut self.command_session,
-                retained: &mut self.command_retained,
-                durable_boxes: &mut self.durable_boxes,
-                durable_forms: &mut self.durable_forms,
-                shipout_scratch: &mut self.shipout_scratch,
-            },
-            core.admit_mut()?,
-            &mut self.page,
-        ))
     }
 
     /// Selects every capacity owned by the executable process profile.
@@ -2827,9 +2242,7 @@ impl ShipoutTransaction<'_> {
             .rollback
             .take()
             .expect("shipout owns its rollback mark");
-        self.universe
-            .commit_state_operation(rollback.state)
-            .expect("shipout owns the active state operation");
+        self.universe.commit_state_operation(rollback.state);
         self.universe
             .command_retained
             .engine_usage

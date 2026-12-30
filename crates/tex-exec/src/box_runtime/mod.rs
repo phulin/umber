@@ -33,7 +33,7 @@ pub(crate) use hmode::{indent_in_hmode, norm_min};
 
 pub(crate) fn append_node_to_current_list(
     nest: &mut crate::ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     node: tex_state::node::Node,
     fuel: &mut tex_command::CommandFuel,

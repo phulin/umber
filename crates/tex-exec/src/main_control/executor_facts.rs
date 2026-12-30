@@ -46,7 +46,7 @@ impl tex_command::CommandHostFacts for ExecutorHostFacts<'_> {
         .then(|| self.modes.current_list().space_factor())
     }
 
-    fn prev_depth(&mut self, stores: &CommandContext<'_>) -> Option<Scaled> {
+    fn prev_depth(&mut self, stores: &Universe) -> Option<Scaled> {
         self.telemetry.record_host_fact_query();
         let mode = self.modes.current_mode();
         let ignored_depth = crate::mode::ignored_depth_with_handle(stores, self.pdf_ignore_depth);
@@ -68,7 +68,7 @@ impl tex_command::CommandHostFacts for ExecutorHostFacts<'_> {
         Some(self.modes.enclosing_vertical_prev_graf())
     }
 
-    fn last_node(&mut self, stores: &CommandContext<'_>) -> Option<tex_command::LastNodeItem> {
+    fn last_node(&mut self, stores: &Universe) -> Option<tex_command::LastNodeItem> {
         self.telemetry.record_host_fact_query();
         let tail = effective_tail_facts(self.modes, stores);
         self.telemetry
@@ -76,7 +76,7 @@ impl tex_command::CommandHostFacts for ExecutorHostFacts<'_> {
         tail.last_node
     }
 
-    fn last_node_type(&mut self, stores: &CommandContext<'_>) -> i32 {
+    fn last_node_type(&mut self, stores: &Universe) -> i32 {
         self.telemetry.record_host_fact_query();
         let tail = effective_tail_facts(self.modes, stores);
         self.telemetry
@@ -91,7 +91,7 @@ impl tex_command::CommandHostFacts for ExecutorHostFacts<'_> {
 /// `is_outer_vertical`/`page_has_last_glue` precedent): contributions move
 /// directly to the page builder, so that list or its swept-tail memo is the
 /// authoritative source.
-fn effective_tail_facts(modes: &ModeNest, context: &CommandContext<'_>) -> EffectiveTailFacts {
+fn effective_tail_facts(modes: &ModeNest, context: &Universe) -> EffectiveTailFacts {
     if is_outer_vertical(modes) {
         let contributions = context.page_contributions();
         let mut nodes = contributions.iter();
@@ -155,7 +155,7 @@ fn effective_tail_facts(modes: &ModeNest, context: &CommandContext<'_>) -> Effec
 /// `is_char_node`) has no matching case, exactly like tex.web's
 /// `case cur_chr of ... end {there are no other cases}`.
 fn classify_last_node(
-    stores: &tex_state::CommandContext<'_>,
+    stores: &tex_state::Universe,
     node: tex_state::node_view::NodeView<'_>,
 ) -> Option<tex_command::LastNodeItem> {
     match node {

@@ -87,7 +87,7 @@ fn assert_aborted_shipout_diagnostic_is_unpublished(stores: &mut Universe) {
             &mut geometry,
         );
     {
-        let command = stores.command_context().expect("diagnostic admission");
+        let command = &*stores;
         let mut diagnostic = command.begin_diagnostic(&mut transaction.diagnostic_effects);
         diagnostic.print_nl("staged shipout diagnostic");
         diagnostic.end(false);

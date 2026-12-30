@@ -13,7 +13,7 @@ use super::expand_render::{
 };
 use super::{CommandProcessor, DeliveryStatus};
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// e-TeX 2.6 etex.ch §53a's `\detokenize`.
     ///
     /// `scan_general_text` collects without expansion, `token_show` renders
@@ -245,7 +245,7 @@ impl CommandProcessor<'_, '_> {
             .node_token_words(*tokens)
             .expect("page mark token key belongs to the admitted generation");
         let level = self.command.push_token_level(
-            PackedTokenSpanHandle::stored_semantic(words),
+            PackedTokenSpanHandle::stored_semantic(&words),
             TokenBehavior::Ordinary,
             RetirementBehavior::Pop,
             ReplayTrace::Stored(crate::input::StoredReplayReason::Mark),

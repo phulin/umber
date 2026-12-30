@@ -8,7 +8,7 @@ use super::*;
 fn nullfont_identifier_is_a_distinct_frozen_control_sequence() {
     crate::test_harness::with_universe(|universe| {
         install_tex82_unexpandable_primitives(universe);
-        let mut context = universe.command_context().expect("fresh context");
+        let context = &mut *universe;
         let frozen = context
             .font_identifier_symbol(tex_state::font::NULL_FONT)
             .expect("TeX82 §553 frozen nullfont identifier");
@@ -43,23 +43,19 @@ fn format_registration_preserves_a_present_nullfont_identifier() {
     crate::test_harness::with_universe(|universe| {
         install_tex82_unexpandable_primitives(universe);
         let frozen = universe
-            .command_context()
-            .expect("fresh context")
             .font_identifier_symbol(tex_state::font::NULL_FONT)
             .expect("fresh frozen identity");
 
         register_tex82_unexpandable_primitives(universe).expect("valid format activation");
         assert_eq!(
             universe
-                .command_context()
-                .expect("restored context")
                 .font_identifier_symbol(tex_state::font::NULL_FONT),
             Some(frozen),
             "re-registration keeps the initialized identity"
         );
 
         let selected = {
-            let mut context = universe.command_context().expect("live context");
+            let context = &mut *universe;
             let selected = context.intern_control_sequence("selected");
             context.set_font_identifier_symbol(tex_state::font::NULL_FONT, selected);
             selected
@@ -67,8 +63,6 @@ fn format_registration_preserves_a_present_nullfont_identifier() {
         register_tex82_unexpandable_primitives(universe).expect("valid format activation");
         assert_eq!(
             universe
-                .command_context()
-                .expect("restored context")
                 .font_identifier_symbol(tex_state::font::NULL_FONT),
             Some(selected),
             "a nonempty serialized identifier must be preserved"
@@ -94,12 +88,10 @@ fn fresh_nullfont_identifier_survives_format_bytes_and_registration() {
         image,
         |universe| {
             let original = universe
-                .command_context()
-                .expect("loaded context")
                 .font_identifier_symbol(tex_state::font::NULL_FONT)
                 .expect("serialized nullfont identifier");
             register_tex82_unexpandable_primitives(universe).expect("valid format activation");
-            let context = universe.command_context().expect("registered context");
+            let context = &*universe;
             assert_eq!(
                 context.font_identifier_symbol(tex_state::font::NULL_FONT),
                 Some(original)
@@ -124,8 +116,6 @@ fn incomplete_format_is_rejected_before_primitive_registration() {
     let image = crate::test_harness::with_universe(|universe| {
         assert_eq!(
             universe
-                .command_context()
-                .expect("fresh context")
                 .font_identifier_symbol(tex_state::font::NULL_FONT),
             None
         );
@@ -142,8 +132,6 @@ fn incomplete_format_is_rejected_before_primitive_registration() {
         |universe| {
             assert_eq!(
                 universe
-                    .command_context()
-                    .expect("loaded context")
                     .font_identifier_symbol(tex_state::font::NULL_FONT),
                 None
             );
@@ -152,13 +140,12 @@ fn incomplete_format_is_rejected_before_primitive_registration() {
                 .expect_err("incomplete TeX format must be rejected");
             assert!(matches!(error, tex_state::FormatError::InvalidState(_)));
             assert!(error.to_string().contains("nullfont identifier"));
-            let context = universe.command_context().expect("rejected context");
+            let context = &*universe;
             assert_eq!(
                 context.font_identifier_symbol(tex_state::font::NULL_FONT),
                 None,
                 "rejection does not heal the missing identifier"
             );
-            drop(context);
             assert_eq!(universe.primitive_meaning("relax"), None);
         },
     )

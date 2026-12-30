@@ -40,7 +40,7 @@ pub(in crate::main_control) fn command_diagnostic_context(
 /// Materializes a scan-time context coordinate against the live `state`.
 pub(in crate::main_control) fn render_diagnostic_context(
     state: &CommandState,
-    stores: &tex_state::CommandContext<'_>,
+    stores: &tex_state::Universe,
     coordinate: tex_command::DiagnosticContextCoordinate,
 ) -> Result<String, ExecError> {
     state
@@ -50,7 +50,7 @@ pub(in crate::main_control) fn render_diagnostic_context(
 
 pub(in crate::main_control) fn render_diagnostic_coordinate(
     command: &CommandMachine<'_, '_>,
-    stores: &tex_state::CommandContext<'_>,
+    stores: &tex_state::Universe,
     coordinate: tex_command::DiagnosticContextCoordinate,
 ) -> Result<String, ExecError> {
     command
@@ -62,7 +62,7 @@ pub(in crate::main_control) fn render_diagnostic_coordinate(
 /// Applies TeX82 §1055's unscoped box-register dimension mutation through
 /// the admitted durable/page-node bridge.
 pub(in crate::main_control) fn assign_box_dimension(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     index: u16,
     dimension: tex_state::BoxDimension,
     value: Scaled,
@@ -78,7 +78,7 @@ pub(in crate::main_control) fn assign_box_dimension(
 /// [`tex_state::EffectRecord::StreamWriteBytes`] so their byte identity
 /// survives rollback and final host commit.
 pub(in crate::main_control) fn write_immediate_encoded_text(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     command: &mut CommandMachine<'_, '_>,
     sink: PrintSink,
     text: String,
@@ -106,7 +106,7 @@ pub(in crate::main_control) fn write_immediate_encoded_text(
 /// leading newline. Reapplying immediate `\write`'s open-line rule would turn
 /// that one canonical break into a blank line.
 pub(in crate::main_control) fn write_preframed_immediate_text(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     command: &mut CommandMachine<'_, '_>,
     sink: PrintSink,
     text: String,
@@ -121,7 +121,7 @@ pub(in crate::main_control) fn write_preframed_immediate_text(
 }
 
 pub(in crate::main_control) fn print_display_content(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     content: &str,
 ) {
@@ -147,7 +147,7 @@ pub(in crate::main_control) fn print_display_content(
 /// structure and the order `unsave` observes it in.
 pub(in crate::main_control) fn schedule_aftergroup(
     command: &mut CommandMachine<'_, '_>,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     tokens: Vec<tex_state::token::TracedTokenWord>,
 ) -> Result<(), ExecError> {
     if tokens.is_empty() {
@@ -162,7 +162,7 @@ pub(in crate::main_control) fn schedule_aftergroup(
 }
 
 pub(in crate::main_control) fn warn_cross_file_group_close(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     command: &mut CommandMachine<'_, '_>,
 ) {
     let (level, frame) = {
@@ -187,7 +187,7 @@ pub(in crate::main_control) fn schedule_afterassignment(
     host_facts: &mut dyn tex_command::CommandHostFacts,
     observations: &mut ObservationSlot,
     diagnostic_effects: &mut DiagnosticEffects,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
 ) -> Result<(), ExecError> {
     let token = {
         command
@@ -247,7 +247,7 @@ pub(in crate::main_control) fn code_table_mutation(
 }
 
 pub(in crate::main_control) fn font_definition_mutation(
-    stores: &tex_state::CommandContext<'_>,
+    stores: &tex_state::Universe,
     target: Symbol,
     global: bool,
     observed: bool,
@@ -287,7 +287,7 @@ pub(in crate::main_control) fn apply_arithmetic(
     operand: ArithmeticOperand,
     global: bool,
     profile: CommandProfile,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
 ) -> Result<crate::assignments::committer::MutationReceipt, ExecError> {
     let receipt = match (target, operand) {
@@ -523,7 +523,7 @@ pub(in crate::main_control) fn begin_replay_box(
     target: Option<PendingSetBox>,
     ships_out: bool,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     boxes: &mut ReplayBoxes,
     command: &mut CommandMachine<'_, '_>,
 ) -> Result<(), ExecError> {
@@ -580,7 +580,7 @@ pub(in crate::main_control) fn begin_replay_box(
 
 pub(in crate::main_control) fn commit_box_normal_paragraph(
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     command: &mut CommandMachine<'_, '_>,
 ) {
     let record =
@@ -609,7 +609,7 @@ pub(in crate::main_control) fn apply_box_shift(
     shift: &mut ScannedBoxShift,
     command: &mut CommandMachine<'_, '_>,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     boxes: &mut ReplayBoxes,
 ) -> Result<ReplayStep, ExecError> {
     match &mut shift.payload {
@@ -713,7 +713,7 @@ pub(in crate::main_control) enum BoxContext {
 pub(in crate::main_control) fn read_box_register(
     index: u16,
     copy: bool,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     _command: &CommandMachine<'_, '_>,
 ) -> Option<tex_state::page_node_arena::PageListId> {
     if !copy {
@@ -754,7 +754,7 @@ pub(in crate::main_control) fn box_end(
     context: BoxContext,
     node: Option<Node>,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     _prepared_dvi_pages: &mut PreparedDviPages,
     command: &mut CommandMachine<'_, '_>,
 ) -> Result<(), ExecError> {
@@ -790,7 +790,7 @@ pub(in crate::main_control) fn box_end(
 pub(in crate::main_control) fn commit_set_box_target(
     pending: PendingSetBox,
     boxed: Option<tex_state::page_node_arena::PageListId>,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     command: &mut CommandMachine<'_, '_>,
 ) {
     let PendingSetBox { target } = pending;
@@ -814,7 +814,7 @@ pub(in crate::main_control) fn commit_set_box_target(
 /// a no-op, matching `box_end`'s `if cur_box<>null` guard.
 pub(in crate::main_control) fn append_shifted_box(
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     node: Option<Node>,
     delta: Scaled,
     command: &mut CommandMachine<'_, '_>,
@@ -841,7 +841,7 @@ pub(in crate::main_control) fn append_shifted_box(
 pub(in crate::main_control) fn apply_scanned_rule(
     command: &mut CommandMachine<'_, '_>,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     width: Option<Scaled>,
     height: Option<Scaled>,
     depth: Option<Scaled>,
@@ -874,12 +874,7 @@ pub(in crate::main_control) fn apply_scanned_rule(
             mode => {
                 return Err(ExecError::UnimplementedTypesetting {
                     mode,
-                    token: Token::Cs(
-                        stores
-                            .intern("hrule")
-                            .expect("rule diagnostic symbol fits the session interner")
-                            .symbol(),
-                    ),
+                    token: Token::Cs(stores.intern_control_sequence("hrule")),
                     origin: tex_state::token::OriginId::UNKNOWN,
                     operation: "\\hrule",
                 });
@@ -945,7 +940,7 @@ pub(in crate::main_control) struct AccentPlacement {
 /// §1125's accent kerns when §1124 produced a base character.
 pub(in crate::main_control) fn apply_accent_nodes(
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     etex_extended: bool,
@@ -1044,7 +1039,7 @@ pub(in crate::main_control) fn apply_accent_nodes(
 }
 
 pub(in crate::main_control) fn assign_math_family_font(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     size: MathFontSize,
     family: u8,
     font: FontId,
@@ -1124,7 +1119,7 @@ pub(in crate::main_control) fn load_font(
 pub(in crate::main_control) fn start_paragraph(
     command: &mut CommandState,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     indent: bool,
 ) -> Result<(), ExecError> {
@@ -1181,7 +1176,7 @@ pub(in crate::main_control) fn finish_insert_or_adjust_group(
     class: u16,
     pre: bool,
     modes: &mut ModeNest,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     command: &mut CommandMachine<'_, '_>,
 ) -> Result<ReplayStep, ExecError> {
     // TeX82 §§993/1100: an outer-vertical insertion invokes `build_page`
@@ -1274,7 +1269,7 @@ pub(in crate::main_control) fn finish_insert_or_adjust_group(
 /// ordinary macro, recovery, retirement, and provenance path for hook tokens.
 pub(in crate::main_control) fn schedule_everybox(
     command: &mut CommandState,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     horizontal: bool,
 ) {
     let parameter = if horizontal {
@@ -1301,7 +1296,7 @@ pub(in crate::main_control) fn schedule_everybox(
 /// `align_peek` a second time after a `\noalign` body.
 pub(in crate::main_control) fn schedule_everycr(
     command: &mut CommandState,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
 ) {
     let Some(tokens) = stores
         .token_parameter(TokParam::EVERY_CR)
@@ -1322,7 +1317,7 @@ pub(in crate::main_control) fn schedule_everycr(
 /// entry boundary has selected this episode.
 pub(in crate::main_control) fn schedule_everyjob(
     command: &mut CommandState,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
 ) {
     let tokens = stores.token_parameter(TokParam::EVERY_JOB).ok().flatten();
     let Some(tokens) = tokens else {
@@ -1333,7 +1328,7 @@ pub(in crate::main_control) fn schedule_everyjob(
 
 pub(in crate::main_control) fn schedule_everymath(
     command: &mut CommandState,
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     display: bool,
 ) {
     let parameter = if display {
@@ -1438,10 +1433,8 @@ pub(in crate::main_control) fn report_pending_diagnostics(
                 .world_mut()
                 .publish_diagnostic_effects_preserving(diagnostic_effects);
         }
-        let mut context = universe
-            .command_context()
-            .expect("pending diagnostic admission");
-        let stores = &mut context;
+        let context = &mut *universe;
+        let stores = context;
         match diagnostic {
             PendingDiagnostic::Command(tex_command::CommandSemanticDiagnostic::Trace {
                 text,
@@ -1589,7 +1582,7 @@ pub(in crate::main_control) fn mode_text_for_command_trace(mode: Mode) -> &'stat
 
 /// Reports TeX82 §1258's and §1259's illegal font-size recoveries.
 pub(in crate::main_control) fn report_font_size_recovery(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     recovery: &tex_command::FontSizeRecovery,
 ) -> Result<(), ExecError> {
@@ -1620,7 +1613,7 @@ pub(in crate::main_control) fn report_font_size_recovery(
 
 /// TeX82 §1279's `token_show(def_ref)` into `new_string`.
 pub(in crate::main_control) fn message_text(
-    stores: &tex_state::CommandContext<'_>,
+    stores: &tex_state::Universe,
     tokens: tex_state::TokenListId,
 ) -> String {
     let words: Vec<_> = stores.token_list(tokens).iter().collect();
@@ -1628,7 +1621,7 @@ pub(in crate::main_control) fn message_text(
 }
 
 pub(in crate::main_control) fn message_tokens_text(
-    stores: &tex_state::CommandContext<'_>,
+    stores: &tex_state::Universe,
     tokens: &[tex_state::token::TokenWord],
 ) -> String {
     let mut text = String::new();
@@ -1641,7 +1634,7 @@ pub(in crate::main_control) fn message_tokens_text(
 /// TeX82 §1297's `token_show(temp_head)` through the active selector.
 #[cfg(test)]
 pub(in crate::main_control) fn show_tokens_text(
-    stores: &tex_state::CommandContext<'_>,
+    stores: &tex_state::Universe,
     tokens: tex_state::TokenListId,
 ) -> String {
     let words: Vec<_> = stores.token_list(tokens).iter().collect();
@@ -1649,7 +1642,7 @@ pub(in crate::main_control) fn show_tokens_text(
 }
 
 pub(in crate::main_control) fn show_tokens_tokens_text(
-    stores: &tex_state::CommandContext<'_>,
+    stores: &tex_state::Universe,
     tokens: &[tex_state::token::TokenWord],
 ) -> String {
     let newlinechar = u32::try_from(stores.int_param(IntParam::NEWLINE_CHAR))
@@ -1707,7 +1700,7 @@ pub(in crate::main_control) fn render_showifs(
 
 /// TeX82 §1280's `<Print string s on the terminal>`.
 pub(in crate::main_control) fn issue_terminal_message(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     text: &str,
 ) {
     let mut printer = stores.printer();
@@ -1722,7 +1715,7 @@ pub(in crate::main_control) fn issue_terminal_message(
 
 /// TeX82 §1283's `<Print string s as an error message>`.
 pub(in crate::main_control) fn issue_error_message(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     text: &str,
     context: String,
@@ -1763,7 +1756,7 @@ pub(in crate::main_control) fn issue_error_message(
 /// the font is not the last one loaded, or a capacity bound -- so all of them
 /// report the same §579 message and leave the font untouched.
 pub(in crate::main_control) fn report_font_parameter_recovery(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     font: tex_state::ids::FontId,
     context: String,
@@ -1794,7 +1787,7 @@ pub(in crate::main_control) fn report_font_parameter_recovery(
 
 /// Returns TeX82 §1257's string `t` for a new font definition.
 pub(in crate::main_control) fn font_identifier_for_definition(
-    stores: &mut tex_state::CommandContext<'_>,
+    stores: &mut tex_state::Universe,
     target: Symbol,
 ) -> SymbolId {
     let (text, always_retained) = match stores.control_sequence_kind(target) {
@@ -1813,7 +1806,7 @@ pub(in crate::main_control) fn font_identifier_for_definition(
             .expect("retained font identifier fits the session interner")
     } else {
         stores
-            .intern(&text)
+            .intern_control_sequence_id(&text)
             .expect("font identifier fits the session interner")
     }
 }

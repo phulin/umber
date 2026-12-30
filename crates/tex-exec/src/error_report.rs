@@ -20,7 +20,7 @@
 //! Every site therefore calls one of the entry points here. Adding a new
 //! error message means adding a `report_*` call, never a `write_text`.
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 
 /// tex.web §73's `print_err`, §79's help lines, and §82's `error`.
@@ -30,7 +30,7 @@ use tex_state::diagnostic::DiagnosticEffects;
 /// renderer consumes an already-admitted command context and never resolves
 /// input or source ownership itself.
 pub(crate) fn report_error(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     message: &str,
     help: &[&str],
@@ -45,7 +45,7 @@ pub(crate) fn report_error(
 /// [`report_error`] after publishing the operation-local diagnostics that
 /// precede this synchronous World-facing dialogue.
 pub(crate) fn report_ordered_error(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     message: &str,
     help: &[&str],

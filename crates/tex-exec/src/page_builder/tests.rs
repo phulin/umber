@@ -20,7 +20,7 @@ fn s(raw: i32) -> Scaled {
 }
 
 fn glue(
-    _stores: &mut CommandContext<'_>,
+    _stores: &mut Universe,
     width: i32,
     stretch: i32,
     stretch_order: Order,
@@ -36,7 +36,7 @@ fn glue(
     }
 }
 
-fn params(stores: &mut CommandContext<'_>, goal: i32, max_depth: i32, top_skip: i32) {
+fn params(stores: &mut Universe, goal: i32, max_depth: i32, top_skip: i32) {
     stores
         .assign_dimen_param(
             DimenParam::V_SIZE,
@@ -62,7 +62,7 @@ fn params(stores: &mut CommandContext<'_>, goal: i32, max_depth: i32, top_skip: 
         .expect("parameter");
 }
 
-fn freeze_page_specs(stores: &mut CommandContext<'_>, contents: PageContents) {
+fn freeze_page_specs(stores: &mut Universe, contents: PageContents) {
     let goal = stores.dimen_param(DimenParam::V_SIZE);
     let max_depth = stores.dimen_param(DimenParam::MAX_DEPTH);
     stores.freeze_page_specs(contents, goal, max_depth);
@@ -76,7 +76,7 @@ fn rule(height: i32, depth: i32) -> Node {
     }
 }
 
-fn boxed(stores: &mut CommandContext<'_>, height: i32, depth: i32, vertical: bool) -> Node {
+fn boxed(stores: &mut Universe, height: i32, depth: i32, vertical: bool) -> Node {
     let children = stores.publish_page_nodes(Vec::new());
     let payload = BoxNode::new(BoxNodeFields {
         width: s(1),
@@ -97,7 +97,7 @@ fn boxed(stores: &mut CommandContext<'_>, height: i32, depth: i32, vertical: boo
 }
 
 fn ins(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     class: u16,
     size: i32,
     floating_penalty: i32,
@@ -117,7 +117,7 @@ fn ins(
 }
 
 fn ins_class(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     class: u16,
     count: i32,
     max: i32,
@@ -147,8 +147,8 @@ fn pdftex_page_top_discards_snapy_but_preserves_other_whatsits() {
     // material with `pdf_snapy_node` only. `\pdfsnaprefpoint` is the subtype
     // negative control, and saving_vdiscards must retain the discarded node.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        params(&mut stores, 1_000, 0, 0);
+        let stores = &mut *universe;
+        params(stores, 1_000, 0, 0);
         stores
             .assign_int_param(
                 IntParam::SAVING_V_DISCARDS,
@@ -162,12 +162,12 @@ fn pdftex_page_top_discards_snapy_but_preserves_other_whatsits() {
         };
         let snap = Node::Whatsit(Whatsit::PdfSnapY { glue: snap_glue });
         let reference = Node::Whatsit(Whatsit::PdfSnapRefPoint);
-        let first_box = boxed(&mut stores, 4, 0, false);
+        let first_box = boxed(stores, 4, 0, false);
         stores.append_page_contribution(snap.clone());
         stores.append_page_contribution(reference.clone());
         stores.append_page_contribution(first_box.clone());
 
-        build_page_without_error_context(&mut stores).expect("page-top snapping classification");
+        build_page_without_error_context(stores).expect("page-top snapping classification");
 
         let discards = stores.take_page_discards();
         assert_eq!(
@@ -199,9 +199,9 @@ fn pdftex_page_top_discards_snapy_but_preserves_other_whatsits() {
 #[test]
 fn page_state_freezes_specs_and_tracks_sorted_insertion_records() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        params(&mut stores, 1_000, 17, 0);
-        freeze_page_specs(&mut stores, PageContents::InsertsOnly);
+        let stores = &mut *universe;
+        params(stores, 1_000, 17, 0);
+        freeze_page_specs(stores, PageContents::InsertsOnly);
         assert_eq!(stores.page_dimension(PageDimension::Goal), s(1_000));
         assert_eq!(stores.page_max_depth(), s(17));
         stores
@@ -221,10 +221,10 @@ fn page_state_freezes_specs_and_tracks_sorted_insertion_records() {
         assert_eq!(stores.page_dimension(PageDimension::Goal), s(1_000));
         assert_eq!(stores.page_max_depth(), s(17));
         for class in [9, 3] {
-            ins_class(&mut stores, class, 1_000, 100, 0, 0);
-            let node = ins(&mut stores, class, 0, 0, &[]);
+            ins_class(stores, class, 1_000, 100, 0, 0);
+            let node = ins(stores, class, 0, 0, &[]);
             prepare_insertion(
-                &mut stores,
+                stores,
                 &mut DiagnosticEffects::new(),
                 &node,
                 &crate::diagnostics::ExecutionDiagnosticContext::default(),
@@ -245,11 +245,11 @@ fn page_state_freezes_specs_and_tracks_sorted_insertion_records() {
 #[test]
 fn page_builder_output_active_boundary_preserves_pending_contributions() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         // TeX.web §§980--990: the frozen page specifications and all accumulated
         // quantities survive calls made while §989's output boundary is pending.
-        params(&mut stores, 1_000, 19, 0);
-        freeze_page_specs(&mut stores, PageContents::BoxThere);
+        params(stores, 1_000, 19, 0);
+        freeze_page_specs(stores, PageContents::BoxThere);
         for (dimension, value) in [
             (PageDimension::Total, 101),
             (PageDimension::Stretch, 102),
@@ -266,7 +266,7 @@ fn page_builder_output_active_boundary_preserves_pending_contributions() {
         stores.record_page_fire_up(0);
         stores.append_page_contribution(Node::Penalty(17));
         stores.append_page_contribution(rule(5, 2));
-        build_page_without_error_context(&mut stores).expect("white-box operation succeeds");
+        build_page_without_error_context(stores).expect("white-box operation succeeds");
         assert_eq!(
             stores
                 .page_contributions()
@@ -303,9 +303,9 @@ fn page_builder_output_active_boundary_preserves_pending_contributions() {
 #[test]
 fn new_current_page_resets_nodes_totals_depth_and_last_item_state() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        params(&mut stores, 1_000, 9, 0);
-        freeze_page_specs(&mut stores, PageContents::BoxThere);
+        let stores = &mut *universe;
+        params(stores, 1_000, 9, 0);
+        freeze_page_specs(stores, PageContents::BoxThere);
         stores.push_current_page_node(Node::Penalty(41));
         for d in [
             PageDimension::Total,
@@ -356,9 +356,9 @@ fn new_current_page_resets_nodes_totals_depth_and_last_item_state() {
 #[test]
 fn output_page_reset_retains_totals_until_the_next_page_starts() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        params(&mut stores, 1_000, 9, 0);
-        freeze_page_specs(&mut stores, PageContents::BoxThere);
+        let stores = &mut *universe;
+        params(stores, 1_000, 9, 0);
+        freeze_page_specs(stores, PageContents::BoxThere);
         stores.push_current_page_node(Node::Penalty(41));
         stores.set_page_dimension(PageDimension::Total, s(52));
         stores.set_page_dimension(PageDimension::Shrink, s(51));
@@ -378,7 +378,7 @@ fn output_page_reset_retains_totals_until_the_next_page_starts() {
             s(51)
         );
 
-        freeze_page_specs(&mut stores, PageContents::BoxThere);
+        freeze_page_specs(stores, PageContents::BoxThere);
         assert_eq!(stores.page_dimension(PageDimension::Total), s(0));
         assert_eq!(stores.page_dimension(PageDimension::Shrink), s(0));
         assert_eq!(
@@ -395,10 +395,10 @@ fn output_page_reset_retains_totals_until_the_next_page_starts() {
 #[test]
 fn box_error_and_ensure_vbox_recover_only_invalid_live_boxes() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         assert_eq!(
             insertion_box_size(
-                &mut stores,
+                stores,
                 &mut DiagnosticEffects::new(),
                 4,
                 &crate::diagnostics::ExecutionDiagnosticContext::default(),
@@ -406,14 +406,14 @@ fn box_error_and_ensure_vbox_recover_only_invalid_live_boxes() {
             .expect("white-box operation succeeds"),
             s(0)
         );
-        let node = boxed(&mut stores, 11, 3, true);
+        let node = boxed(stores, 11, 3, true);
         let list = stores.publish_page_nodes(vec![node]);
         stores
             .assign_page_box(4, Some(list), tex_state::AssignmentScope::Local)
             .expect("box");
         assert_eq!(
             insertion_box_size(
-                &mut stores,
+                stores,
                 &mut DiagnosticEffects::new(),
                 4,
                 &crate::diagnostics::ExecutionDiagnosticContext::default(),
@@ -422,14 +422,14 @@ fn box_error_and_ensure_vbox_recover_only_invalid_live_boxes() {
             s(14)
         );
         assert!(stores.copy_box_to_page(4).is_some());
-        let node = boxed(&mut stores, 9, 2, false);
+        let node = boxed(stores, 9, 2, false);
         let list = stores.publish_page_nodes(vec![node]);
         stores
             .assign_page_box(5, Some(list), tex_state::AssignmentScope::Local)
             .expect("box");
         assert_eq!(
             insertion_box_size(
-                &mut stores,
+                stores,
                 &mut DiagnosticEffects::new(),
                 5,
                 &crate::diagnostics::ExecutionDiagnosticContext::default(),
@@ -438,20 +438,19 @@ fn box_error_and_ensure_vbox_recover_only_invalid_live_boxes() {
             s(0)
         );
         assert!(stores.copy_box_to_page(5).is_none());
-        drop(stores);
         assert!(effects(universe).contains("Insertions can only be added to a vbox"));
     });
 }
 
 #[test]
 fn box_error_voids_the_register_without_creating_local_assignment_history() {
-    fn install_box(stores: &mut CommandContext<'_>, register: u16, vertical: bool) {
+    fn install_box(stores: &mut Universe, register: u16, vertical: bool) {
         let node = boxed(stores, 9, 2, vertical);
         let list = stores.publish_page_nodes(vec![node]);
         stores.assign_page_box_global(register, list).expect("box");
     }
 
-    fn enable_restoration_trace(stores: &mut CommandContext<'_>) {
+    fn enable_restoration_trace(stores: &mut Universe) {
         for (parameter, value) in [
             (IntParam::TRACING_RESTORES, 1),
             (IntParam::NEWLINE_CHAR, 0),
@@ -481,16 +480,16 @@ fn box_error_voids_the_register_without_creating_local_assignment_history() {
 
     let register = 5;
     let recovered_effects = crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
-        enable_restoration_trace(&mut stores);
-        install_box(&mut stores, register, false);
+        enable_restoration_trace(stores);
+        install_box(stores, register, false);
         stores
             .begin_group(tex_state::GroupKind::Simple, 0)
             .expect("group");
         assert_eq!(
             insertion_box_size(
-                &mut stores,
+                stores,
                 &mut DiagnosticEffects::new(),
                 register,
                 &crate::diagnostics::ExecutionDiagnosticContext::default(),
@@ -498,17 +497,16 @@ fn box_error_voids_the_register_without_creating_local_assignment_history() {
             .expect("section 993 recovery is nonfatal"),
             s(0)
         );
-        install_box(&mut stores, register, true);
+        install_box(stores, register, true);
         let receipt = stores
             .end_group(tex_state::GroupKind::Simple)
             .expect("group");
         crate::assignments::tracing::trace_group_restorations(
-            &mut stores,
+            stores,
             &mut diagnostic_effects,
             &receipt,
         );
         assert!(stores.copy_box_to_page(register).is_some());
-        drop(stores);
         universe
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);
@@ -522,26 +520,25 @@ fn box_error_voids_the_register_without_creating_local_assignment_history() {
     // Negative control: the ordinary local assignment barrier must still
     // save and report the retained global value under TeX82 §§275/283.
     let assigned_effects = crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
-        enable_restoration_trace(&mut stores);
-        install_box(&mut stores, register, false);
+        enable_restoration_trace(stores);
+        install_box(stores, register, false);
         stores
             .begin_group(tex_state::GroupKind::Simple, 0)
             .expect("group");
         stores
             .assign_page_box(register, None, tex_state::AssignmentScope::Local)
             .expect("box");
-        install_box(&mut stores, register, true);
+        install_box(stores, register, true);
         let receipt = stores
             .end_group(tex_state::GroupKind::Simple)
             .expect("group");
         crate::assignments::tracing::trace_group_restorations(
-            &mut stores,
+            stores,
             &mut diagnostic_effects,
             &receipt,
         );
-        drop(stores);
         universe
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);
@@ -556,8 +553,8 @@ fn box_error_voids_the_register_without_creating_local_assignment_history() {
 #[test]
 fn outer_vertical_contribution_routes_every_node_kind_canonically() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        params(&mut stores, 10_000, 10, 10);
+        let stores = &mut *universe;
+        params(stores, 10_000, 10, 10);
         stores
             .assign_int_param(
                 IntParam::SAVING_V_DISCARDS,
@@ -565,7 +562,7 @@ fn outer_vertical_contribution_routes_every_node_kind_canonically() {
                 tex_state::AssignmentScope::Global,
             )
             .expect("parameter");
-        let leading = glue(&mut stores, 2, 0, Order::Normal, 0, Order::Normal);
+        let leading = glue(stores, 2, 0, Order::Normal, 0, Order::Normal);
         let mark = tex_state::node::NodeTokenKey::default();
         stores.append_page_contribution(Node::Glue {
             origin: tex_state::node::GlueSpecOrigin::Owned,
@@ -584,7 +581,7 @@ fn outer_vertical_contribution_routes_every_node_kind_canonically() {
         });
         stores.append_page_contribution(rule(5, 1));
         stores.append_page_contribution(Node::Penalty(INF_PENALTY));
-        build_page_without_error_context(&mut stores).expect("white-box operation succeeds");
+        build_page_without_error_context(stores).expect("white-box operation succeeds");
         assert_eq!(stores.take_page_discards().len(), 3);
         let current_page = stores.current_page_nodes().cloned().collect::<Vec<_>>();
         assert!(matches!(current_page[0], Node::Mark { class: 2, .. }));
@@ -671,8 +668,8 @@ fn page_builder_rejects_impossible_contribution_nodes_with_page_confusion() {
 
     for node in impossible {
         crate::test_harness::with_nonstop_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
-            params(&mut stores, 1_000, 17, 0);
+            let stores = &mut *universe;
+            params(stores, 1_000, 17, 0);
             stores.set_page_contents(PageContents::BoxThere);
             stores.set_page_dimension(PageDimension::Total, s(23));
             stores.set_page_dimension(PageDimension::Depth, s(5));
@@ -683,7 +680,7 @@ fn page_builder_rejects_impossible_contribution_nodes_with_page_confusion() {
             });
             stores.append_page_contribution(node.clone());
 
-            let error = build_page_without_error_context(&mut stores)
+            let error = build_page_without_error_context(stores)
                 .expect_err("impossible page node must be fatal");
 
             assert_eq!(error.as_fatal(), Some(FatalError::confusion("page")));
@@ -707,14 +704,14 @@ fn page_builder_rejects_impossible_contribution_nodes_with_page_confusion() {
 #[test]
 fn page_topskip_totals_depth_and_terminal_kern_boundaries_match_tex82() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        params(&mut stores, 10_000, 3, 10);
+        let stores = &mut *universe;
+        params(stores, 10_000, 3, 10);
         stores.append_page_contribution(rule(5, 4));
         stores.append_page_contribution(Node::Kern {
             amount: s(2),
             kind: KernKind::Explicit,
         });
-        build_page_without_error_context(&mut stores).expect("white-box operation succeeds");
+        build_page_without_error_context(stores).expect("white-box operation succeeds");
         assert_eq!(stores.page_dimension(PageDimension::Total), s(11));
         assert_eq!(stores.page_dimension(PageDimension::Depth), s(3));
         assert!(matches!(
@@ -722,7 +719,7 @@ fn page_topskip_totals_depth_and_terminal_kern_boundaries_match_tex82() {
             Some(tex_state::NodeView::Kern { .. })
         ));
         stores.append_page_contribution(Node::Penalty(INF_PENALTY));
-        build_page_without_error_context(&mut stores).expect("white-box operation succeeds");
+        build_page_without_error_context(stores).expect("white-box operation succeeds");
         assert_eq!(stores.page_dimension(PageDimension::Total), s(16));
         assert_eq!(stores.page_dimension(PageDimension::Depth), s(0));
         assert!(stores.page_contributions().is_empty());
@@ -735,25 +732,25 @@ fn page_contribution_last_items_and_max_depth_matrix() {
     // enquiries, while §1004 corrects the preceding depth immediately before
     // the next node is linked to the current page.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        params(&mut stores, 10_000, 3, 0);
+        let stores = &mut *universe;
+        params(stores, 10_000, 3, 0);
 
         stores.append_page_contribution(rule(5, 7));
-        build_page_without_error_context(&mut stores).expect("box contribution succeeds");
+        build_page_without_error_context(stores).expect("box contribution succeeds");
         assert!(!stores.page_has_last_glue());
         assert_eq!(stores.page_last_penalty(), 0);
         assert_eq!(stores.page_last_kern(), s(0));
         assert_eq!(stores.page_dimension(PageDimension::Total), s(9));
         assert_eq!(stores.page_dimension(PageDimension::Depth), s(3));
 
-        let zero_glue = glue(&mut stores, 0, 0, Order::Normal, 0, Order::Normal);
+        let zero_glue = glue(stores, 0, 0, Order::Normal, 0, Order::Normal);
         stores.append_page_contribution(Node::Glue {
             origin: tex_state::node::GlueSpecOrigin::Owned,
             spec: zero_glue,
             kind: GlueKind::Normal,
             leader: None,
         });
-        build_page_without_error_context(&mut stores).expect("glue contribution succeeds");
+        build_page_without_error_context(stores).expect("glue contribution succeeds");
         assert!(stores.page_has_last_glue());
         assert_eq!(stores.page_last_skip(), Some(GlueSpec::ZERO));
         assert_eq!(stores.page_dimension(PageDimension::Total), s(12));
@@ -763,7 +760,7 @@ fn page_contribution_last_items_and_max_depth_matrix() {
             amount: s(11),
             kind: KernKind::Explicit,
         });
-        build_page_without_error_context(&mut stores).expect("terminal kern remains pending");
+        build_page_without_error_context(stores).expect("terminal kern remains pending");
         assert_eq!(stores.page_last_kern(), s(11));
         assert_eq!(stores.current_page_len(), 3);
         assert!(matches!(
@@ -772,7 +769,7 @@ fn page_contribution_last_items_and_max_depth_matrix() {
         ));
 
         stores.append_page_contribution(Node::Penalty(23));
-        build_page_without_error_context(&mut stores)
+        build_page_without_error_context(stores)
             .expect("kern and penalty contributions succeed");
         assert!(!stores.page_has_last_glue());
         assert_eq!(stores.page_last_penalty(), 23);
@@ -784,7 +781,7 @@ fn page_contribution_last_items_and_max_depth_matrix() {
             class: 4,
             tokens: mark,
         });
-        build_page_without_error_context(&mut stores).expect("mark contribution succeeds");
+        build_page_without_error_context(stores).expect("mark contribution succeeds");
         assert!(!stores.page_has_last_glue());
         assert_eq!(stores.page_last_penalty(), 0);
         assert_eq!(stores.page_last_kern(), s(0));
@@ -798,8 +795,8 @@ fn page_infinite_shrink_recovery_normalizes_only_the_offending_glue() {
     // glue's infinite shrink. The operation-local trace must be published
     // before the synchronous error dialogue without changing either event.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        params(&mut stores, 10_000, 10, 0);
+        let stores = &mut *universe;
+        params(stores, 10_000, 10, 0);
         stores
             .assign_int_param(
                 IntParam::TRACING_PAGES,
@@ -808,8 +805,8 @@ fn page_infinite_shrink_recovery_normalizes_only_the_offending_glue() {
             )
             .expect("parameter");
         stores.append_page_contribution(rule(1, 0));
-        let bad = glue(&mut stores, 2, 0, Order::Normal, 5, Order::Fil);
-        let good = glue(&mut stores, 3, 0, Order::Normal, 7, Order::Normal);
+        let bad = glue(stores, 2, 0, Order::Normal, 5, Order::Fil);
+        let good = glue(stores, 3, 0, Order::Normal, 7, Order::Normal);
         stores.append_page_contribution(Node::Glue {
             origin: tex_state::node::GlueSpecOrigin::Owned,
             spec: bad,
@@ -824,7 +821,7 @@ fn page_infinite_shrink_recovery_normalizes_only_the_offending_glue() {
         });
         reset_page_context_render_measurement();
         build_page_with_error_context(
-            &mut stores,
+            stores,
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
             "l.27 published page continuation",
         )
@@ -859,7 +856,6 @@ fn page_infinite_shrink_recovery_normalizes_only_the_offending_glue() {
             (Order::Normal, s(7))
         );
         assert_eq!(stores.page_dimension(PageDimension::Shrink), s(12));
-        drop(stores);
         let output = universe
             .world()
             .effect_records()
@@ -890,7 +886,7 @@ fn page_break_badness_cost_and_equal_champion_boundaries_match_tex82() {
     // TeX82 §§1005--1007 compute cost 100 from this underfull page and
     // replace the champion on an equal cost, leaving the least cost at 100.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         stores.set_page_contents(PageContents::BoxThere);
         stores.set_page_dimension(PageDimension::Goal, s(100));
         stores.set_page_dimension(PageDimension::Stretch, s(100));
@@ -898,7 +894,7 @@ fn page_break_badness_cost_and_equal_champion_boundaries_match_tex82() {
             page_badness(&stores).expect("white-box operation succeeds"),
             100
         );
-        check_break(&mut stores, &mut DiagnosticEffects::new(), 0)
+        check_break(stores, &mut DiagnosticEffects::new(), 0)
             .expect("white-box operation succeeds");
         assert_eq!(stores.least_page_cost(), 100);
         stores.record_page_fire_up(stores.current_page_len());
@@ -910,7 +906,7 @@ fn page_break_badness_cost_and_equal_champion_boundaries_match_tex82() {
             PageBreak::new(0)
         );
         stores.push_current_page_node(Node::Penalty(1));
-        check_break(&mut stores, &mut DiagnosticEffects::new(), 0)
+        check_break(stores, &mut DiagnosticEffects::new(), 0)
             .expect("white-box operation succeeds");
         assert_eq!(stores.least_page_cost(), 100);
         stores.record_page_fire_up(stores.current_page_len());
@@ -942,15 +938,15 @@ fn page_break_higher_cost_preserves_the_champion() {
     // candidate's penalty makes its cost 101, so it must not replace the
     // cost-100 champion selected at the preceding breakpoint.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         stores.set_page_contents(PageContents::BoxThere);
         stores.set_page_dimension(PageDimension::Goal, s(100));
         stores.set_page_dimension(PageDimension::Stretch, s(100));
 
-        check_break(&mut stores, &mut DiagnosticEffects::new(), 0)
+        check_break(stores, &mut DiagnosticEffects::new(), 0)
             .expect("the cost-100 candidate succeeds");
         stores.push_current_page_node(Node::Penalty(1));
-        check_break(&mut stores, &mut DiagnosticEffects::new(), 1)
+        check_break(stores, &mut DiagnosticEffects::new(), 1)
             .expect("the cost-101 candidate succeeds");
 
         assert_eq!(stores.least_page_cost(), 100);
@@ -967,11 +963,11 @@ fn page_break_higher_cost_preserves_the_champion() {
 #[test]
 fn page_break_eject_and_awful_cost_paths_fire_the_selected_champion() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut forced = universe.command_context().expect("test state is admitted");
+        let forced = &mut *universe;
         forced.set_page_contents(PageContents::BoxThere);
         forced.set_page_dimension(PageDimension::Goal, s(10));
         forced.set_page_dimension(PageDimension::Total, s(10));
-        check_break(&mut forced, &mut DiagnosticEffects::new(), EJECT_PENALTY)
+        check_break(forced, &mut DiagnosticEffects::new(), EJECT_PENALTY)
             .expect("white-box operation succeeds");
         assert_eq!(forced.least_page_cost(), EJECT_PENALTY);
         assert_eq!(
@@ -983,11 +979,11 @@ fn page_break_eject_and_awful_cost_paths_fire_the_selected_champion() {
         );
     });
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut awful = universe.command_context().expect("test state is admitted");
+        let awful = &mut *universe;
         awful.set_page_contents(PageContents::BoxThere);
         awful.set_page_dimension(PageDimension::Goal, s(10));
         awful.set_page_dimension(PageDimension::Total, s(11));
-        check_break(&mut awful, &mut DiagnosticEffects::new(), 0)
+        check_break(awful, &mut DiagnosticEffects::new(), 0)
             .expect("white-box operation succeeds");
         assert_eq!(awful.least_page_cost(), AWFUL_BAD);
         assert_eq!(
@@ -1000,23 +996,23 @@ fn page_break_eject_and_awful_cost_paths_fire_the_selected_champion() {
     });
 
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut insertion_overflow = universe.command_context().expect("test state is admitted");
+        let insertion_overflow = &mut *universe;
         insertion_overflow.set_page_contents(PageContents::BoxThere);
         insertion_overflow.set_page_dimension(PageDimension::Goal, s(10));
         insertion_overflow.set_page_dimension(PageDimension::Total, s(10));
         insertion_overflow.set_page_integer(PageInteger::InsertPenalties, INF_PENALTY);
-        check_break(&mut insertion_overflow, &mut DiagnosticEffects::new(), 0)
+        check_break(insertion_overflow, &mut DiagnosticEffects::new(), 0)
             .expect("white-box operation succeeds");
         assert_eq!(insertion_overflow.least_page_cost(), AWFUL_BAD);
         assert!(insertion_overflow.page_fire_up().is_some());
     });
 
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut prohibited = universe.command_context().expect("test state is admitted");
+        let prohibited = &mut *universe;
         prohibited.set_page_contents(PageContents::BoxThere);
         prohibited.set_page_dimension(PageDimension::Goal, s(10));
         prohibited.set_page_dimension(PageDimension::Total, s(10));
-        check_break(&mut prohibited, &mut DiagnosticEffects::new(), INF_PENALTY)
+        check_break(prohibited, &mut DiagnosticEffects::new(), INF_PENALTY)
             .expect("white-box operation succeeds");
         assert_eq!(prohibited.page_fire_up(), None);
     });
@@ -1025,22 +1021,22 @@ fn page_break_eject_and_awful_cost_paths_fire_the_selected_champion() {
 #[test]
 fn page_insertion_class_order_scaling_skip_and_fit_match_tex82() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        params(&mut stores, 100_000, 0, 0);
-        freeze_page_specs(&mut stores, PageContents::InsertsOnly);
-        ins_class(&mut stores, 9, 500, 100_000, 10, 3);
-        ins_class(&mut stores, 3, 1_000, 100_000, 4, 3);
-        let nine = ins(&mut stores, 9, 20_000, 0, &[]);
+        let stores = &mut *universe;
+        params(stores, 100_000, 0, 0);
+        freeze_page_specs(stores, PageContents::InsertsOnly);
+        ins_class(stores, 9, 500, 100_000, 10, 3);
+        ins_class(stores, 3, 1_000, 100_000, 4, 3);
+        let nine = ins(stores, 9, 20_000, 0, &[]);
         prepare_insertion(
-            &mut stores,
+            stores,
             &mut DiagnosticEffects::new(),
             &nine,
             &crate::diagnostics::ExecutionDiagnosticContext::default(),
         )
         .expect("white-box operation succeeds");
-        let three = ins(&mut stores, 3, 8_000, 0, &[]);
+        let three = ins(stores, 3, 8_000, 0, &[]);
         prepare_insertion(
-            &mut stores,
+            stores,
             &mut DiagnosticEffects::new(),
             &three,
             &crate::diagnostics::ExecutionDiagnosticContext::default(),
@@ -1063,13 +1059,13 @@ fn page_insertion_class_order_scaling_skip_and_fit_match_tex82() {
 #[test]
 fn page_insertion_split_float_penalty_and_invalid_box_recovery_match_tex82() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
-        params(&mut stores, 1_000, 0, 0);
-        freeze_page_specs(&mut stores, PageContents::InsertsOnly);
-        ins_class(&mut stores, 7, 1_000, 5, 0, 0);
-        let split = ins(&mut stores, 7, 10, 17, &[rule(10, 0), Node::Penalty(51)]);
+        let stores = &mut *universe;
+        params(stores, 1_000, 0, 0);
+        freeze_page_specs(stores, PageContents::InsertsOnly);
+        ins_class(stores, 7, 1_000, 5, 0, 0);
+        let split = ins(stores, 7, 10, 17, &[rule(10, 0), Node::Penalty(51)]);
         prepare_insertion(
-            &mut stores,
+            stores,
             &mut DiagnosticEffects::new(),
             &split,
             &crate::diagnostics::ExecutionDiagnosticContext::default(),
@@ -1084,29 +1080,28 @@ fn page_insertion_split_float_penalty_and_invalid_box_recovery_match_tex82() {
         ));
         let before = stores.insert_penalties();
         prepare_insertion(
-            &mut stores,
+            stores,
             &mut DiagnosticEffects::new(),
             &split,
             &crate::diagnostics::ExecutionDiagnosticContext::default(),
         )
         .expect("white-box operation succeeds");
         assert_eq!(stores.insert_penalties(), before + 17);
-        ins_class(&mut stores, 8, 1_000, 100, 0, 0);
-        let hbox = boxed(&mut stores, 4, 2, false);
+        ins_class(stores, 8, 1_000, 100, 0, 0);
+        let hbox = boxed(stores, 4, 2, false);
         let list = stores.publish_page_nodes(vec![hbox]);
         stores
             .assign_page_box(8, Some(list), tex_state::AssignmentScope::Local)
             .expect("box");
-        let invalid = ins(&mut stores, 8, 0, 0, &[]);
+        let invalid = ins(stores, 8, 0, 0, &[]);
         prepare_insertion(
-            &mut stores,
+            stores,
             &mut DiagnosticEffects::new(),
             &invalid,
             &crate::diagnostics::ExecutionDiagnosticContext::default(),
         )
         .expect("white-box operation succeeds");
         assert!(stores.copy_box_to_page(8).is_none());
-        drop(stores);
         assert!(effects(universe).contains("Insertions can only be added to a vbox"));
     });
 }
@@ -1114,9 +1109,9 @@ fn page_insertion_split_float_penalty_and_invalid_box_recovery_match_tex82() {
 #[test]
 fn page_insertion_split_tracing_reports_class_height_and_penalty() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
-        params(&mut stores, 5, 0, 0);
+        params(stores, 5, 0, 0);
         stores
             .assign_int_param(
                 IntParam::TRACING_PAGES,
@@ -1124,19 +1119,17 @@ fn page_insertion_split_tracing_reports_class_height_and_penalty() {
                 tex_state::AssignmentScope::Global,
             )
             .expect("parameter");
-        freeze_page_specs(&mut stores, PageContents::InsertsOnly);
-        ins_class(&mut stores, 7, 1_000, 20, 0, 0);
-        let split = ins(&mut stores, 7, 10, 0, &[rule(10, 0), Node::Penalty(51)]);
+        freeze_page_specs(stores, PageContents::InsertsOnly);
+        ins_class(stores, 7, 1_000, 20, 0, 0);
+        let split = ins(stores, 7, 10, 0, &[rule(10, 0), Node::Penalty(51)]);
 
         prepare_insertion(
-            &mut stores,
+            stores,
             &mut diagnostic_effects,
             &split,
             &crate::diagnostics::ExecutionDiagnosticContext::default(),
         )
         .expect("traced insertion split succeeds");
-
-        drop(stores);
         universe
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);
@@ -1153,21 +1146,21 @@ fn page_insertion_count_capacity_and_null_split_matrix() {
     // repeated insertion is count-scaled, equality fits both the page and the
     // class capacity, and a null split contributes the eject penalty.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut repeated = universe.command_context().expect("test state is admitted");
-        params(&mut repeated, 100_000, 0, 0);
-        freeze_page_specs(&mut repeated, PageContents::InsertsOnly);
-        ins_class(&mut repeated, 2, 500, 40_000, 7_000, 3_000);
-        let first = ins(&mut repeated, 2, 10_000, 0, &[]);
+        let repeated = &mut *universe;
+        params(repeated, 100_000, 0, 0);
+        freeze_page_specs(repeated, PageContents::InsertsOnly);
+        ins_class(repeated, 2, 500, 40_000, 7_000, 3_000);
+        let first = ins(repeated, 2, 10_000, 0, &[]);
         prepare_insertion(
-            &mut repeated,
+            repeated,
             &mut DiagnosticEffects::new(),
             &first,
             &crate::diagnostics::ExecutionDiagnosticContext::default(),
         )
         .expect("first insertion fits");
-        let second = ins(&mut repeated, 2, 20_000, 0, &[]);
+        let second = ins(repeated, 2, 20_000, 0, &[]);
         prepare_insertion(
-            &mut repeated,
+            repeated,
             &mut DiagnosticEffects::new(),
             &second,
             &crate::diagnostics::ExecutionDiagnosticContext::default(),
@@ -1181,13 +1174,13 @@ fn page_insertion_count_capacity_and_null_split_matrix() {
     });
 
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut exact = universe.command_context().expect("test state is admitted");
-        params(&mut exact, 10, 0, 0);
-        freeze_page_specs(&mut exact, PageContents::InsertsOnly);
-        ins_class(&mut exact, 3, 1_000, 10, 0, 0);
-        let at_capacity = ins(&mut exact, 3, 10, 0, &[]);
+        let exact = &mut *universe;
+        params(exact, 10, 0, 0);
+        freeze_page_specs(exact, PageContents::InsertsOnly);
+        ins_class(exact, 3, 1_000, 10, 0, 0);
+        let at_capacity = ins(exact, 3, 10, 0, &[]);
         prepare_insertion(
-            &mut exact,
+            exact,
             &mut DiagnosticEffects::new(),
             &at_capacity,
             &crate::diagnostics::ExecutionDiagnosticContext::default(),
@@ -1205,13 +1198,13 @@ fn page_insertion_count_capacity_and_null_split_matrix() {
     });
 
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut null_split = universe.command_context().expect("test state is admitted");
-        params(&mut null_split, 0, 0, 0);
-        freeze_page_specs(&mut null_split, PageContents::InsertsOnly);
-        ins_class(&mut null_split, 5, 1_000, 20, 0, 0);
-        let unsplittable = ins(&mut null_split, 5, 9, 37, &[rule(9, 0)]);
+        let null_split = &mut *universe;
+        params(null_split, 0, 0, 0);
+        freeze_page_specs(null_split, PageContents::InsertsOnly);
+        ins_class(null_split, 5, 1_000, 20, 0, 0);
+        let unsplittable = ins(null_split, 5, 9, 37, &[rule(9, 0)]);
         prepare_insertion(
-            &mut null_split,
+            null_split,
             &mut DiagnosticEffects::new(),
             &unsplittable,
             &crate::diagnostics::ExecutionDiagnosticContext::default(),
@@ -1231,7 +1224,7 @@ fn page_insertion_count_capacity_and_null_split_matrix() {
         ));
 
         prepare_insertion(
-            &mut null_split,
+            null_split,
             &mut DiagnosticEffects::new(),
             &unsplittable,
             &crate::diagnostics::ExecutionDiagnosticContext::default(),

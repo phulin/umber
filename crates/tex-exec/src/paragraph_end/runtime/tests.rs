@@ -50,7 +50,7 @@ fn test_post_line_break_params(width: i32) -> PostLineBreakParams {
 }
 
 fn normalize_test_paragraph(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     source: tex_state::page_node_arena::PageListId,
 ) -> tex_state::page_node_arena::PageListId {
     let mut params = snapshot_paragraph_params(&ModeNest::new(), stores);
@@ -71,7 +71,7 @@ fn production_post_line_discards_an_explicit_kern_chosen_as_a_break() {
     // TeX82 §§822/866 chooses the breakpoint before an explicit kern and
     // discards both that kern and the following glue during post-line breakup.
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let rule = || Node::Rule {
             width: Some(Scaled::from_raw(10)),
             height: Some(Scaled::from_raw(1)),
@@ -116,7 +116,7 @@ fn production_post_line_discards_an_explicit_kern_chosen_as_a_break() {
         );
 
         let first = materializer
-            .materialize_next(&mut stores)
+            .materialize_next(stores)
             .expect("the first line materializes");
         let first_nodes = stores
             .page_node_list(&first.nodes)
@@ -137,7 +137,7 @@ fn production_post_line_discards_an_explicit_kern_chosen_as_a_break() {
         ));
 
         let second = materializer
-            .materialize_next(&mut stores)
+            .materialize_next(stores)
             .expect("the second line materializes");
         let second_nodes = stores
             .page_node_list(&second.nodes)
@@ -156,7 +156,7 @@ fn production_post_line_discards_an_explicit_kern_chosen_as_a_break() {
                 }
             ]
         ));
-        assert!(materializer.materialize_next(&mut stores).is_none());
+        assert!(materializer.materialize_next(stores).is_none());
     });
 }
 
@@ -166,7 +166,7 @@ fn final_font_expansion_includes_the_preceding_margin_kern_width() {
     // `hpack(..., cal_expand_ratio)`, so their negative width participates in
     // the ratio that §823 uses to select expanded fonts.
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut characters = vec![None; 256];
         for code in *b"A." {
             characters[usize::from(code)] = Some(tex_fonts::CharMetrics {
@@ -222,7 +222,7 @@ fn final_font_expansion_includes_the_preceding_margin_kern_width() {
         let target = Scaled::from_raw(100_108);
 
         let without_protrusion =
-            materialize_pdf_line_list(&mut stores, source.clone(), 0, target, true, false)
+            materialize_pdf_line_list(stores, source.clone(), 0, target, true, false)
                 .expect("ordinary expansion materializes");
         let without_font = match stores
             .page_node_list(&without_protrusion)
@@ -239,7 +239,7 @@ fn final_font_expansion_includes_the_preceding_margin_kern_width() {
             tex_fonts::FontConstruction::Expanded { ratio: 1, .. }
         ));
 
-        let protruded = materialize_pdf_line_list(&mut stores, source, 0, target, true, true)
+        let protruded = materialize_pdf_line_list(stores, source, 0, target, true, true)
             .expect("protruded expansion materializes");
         let protruded_nodes = stores
             .page_node_list(&protruded)
@@ -268,7 +268,7 @@ fn paragraph_glue_normalization_rewrites_infinite_shrink_without_mutating_source
     const OFFENDING_STEP: usize = 257;
 
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let infinite = GlueSpec {
             shrink: Scaled::from_raw(1),
             shrink_order: Order::Fil,
@@ -289,7 +289,7 @@ fn paragraph_glue_normalization_rewrites_infinite_shrink_without_mutating_source
             })
             .collect::<Vec<_>>();
         let source = stores.publish_page_nodes(source_nodes.clone());
-        let output = normalize_test_paragraph(&mut stores, source.clone());
+        let output = normalize_test_paragraph(stores, source.clone());
         let normalized = stores
             .page_node_list(&output)
             .expect("normalized paragraph remains live")

@@ -47,13 +47,10 @@ fn capture_mode_checkpoint(
         .expect("checkpoint captures");
     for index in 0..accepted_tail_len {
         let penalty = i32::try_from(index).expect("test penalty fits");
-        let mut context = admitted
-            .universe()
-            .command_context()
-            .expect("accepted context");
+        let context = admitted.universe();
         control
             .mode_nest_mut_for_test()
-            .push_current_node(&mut context, tex_state::node::Node::Penalty(penalty));
+            .push_current_node(context, tex_state::node::Node::Penalty(penalty));
         context.append_page_contribution(tex_state::node::Node::Penalty(penalty));
     }
     admitted
@@ -70,19 +67,14 @@ fn inspect_and_reject_mode_fork(
         .take_checkpoint_control()
         .expect("fork owns typed main control");
     if let Some(penalty) = append_penalty {
-        let mut context = admitted
-            .universe()
-            .command_context()
-            .expect("candidate context");
+        let context = admitted.universe();
         control
             .mode_nest_mut_for_test()
-            .push_current_node(&mut context, tex_state::node::Node::Penalty(penalty));
+            .push_current_node(context, tex_state::node::Node::Penalty(penalty));
     }
     let penalties = {
         let context = admitted
-            .universe()
-            .command_context()
-            .expect("candidate inspection context");
+            .universe();
         control
             .mode_nest_for_test()
             .current_list()
@@ -103,8 +95,6 @@ fn inspect_and_reject_mode_fork(
 fn page_contribution_count(mut admitted: AdmittedEngineGeneration<'_>) -> usize {
     admitted
         .universe()
-        .command_context()
-        .expect("page inspection context")
         .page_contributions()
         .len()
 }
@@ -307,8 +297,6 @@ fn retention_descriptor_covers_every_aggregate_owner_family() {
 fn retained_checkpoint_restores_command_tokens_and_scalar_mode_state() {
     crate::test_harness::with_nonstop_universe(|universe| {
         let command_root = universe
-            .command_context()
-            .expect("command context")
             .allocate_token_list(&[TokenWord::pack(Token::Char {
                 ch: 'c',
                 cat: Catcode::Other,
@@ -317,12 +305,12 @@ fn retained_checkpoint_restores_command_tokens_and_scalar_mode_state() {
         let mut command = CommandState::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         command.push_everypar(
-            &universe.command_context().expect("command context"),
+            &universe,
             command_root,
         );
         let mut observations = ObservationRecorder::default();
         command.publish_named_token_list_pushes(
-            &mut universe.command_context().expect("command context"),
+            universe,
             &mut diagnostic_effects,
             Some(&mut observations),
         );
@@ -343,19 +331,17 @@ fn retained_checkpoint_restores_command_tokens_and_scalar_mode_state() {
         .expect("checkpoint captures");
 
         let later_command_root = universe
-            .command_context()
-            .expect("command context")
             .allocate_token_list(&[TokenWord::pack(Token::Char {
                 ch: 'x',
                 cat: Catcode::Other,
             })])
             .expect("later command root");
         command.push_everypar(
-            &universe.command_context().expect("command context"),
+            &universe,
             later_command_root,
         );
         command.publish_named_token_list_pushes(
-            &mut universe.command_context().expect("command context"),
+            universe,
             &mut diagnostic_effects,
             None,
         );
@@ -366,10 +352,10 @@ fn retained_checkpoint_restores_command_tokens_and_scalar_mode_state() {
 
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = tex_command::CommandFuelLedger::default();
-        let mut context = universe.command_context().expect("command context");
+        let context = &mut *universe;
         let mut processor = CommandProcessor::new(
             &mut command,
-            &mut context,
+            context,
             &mut capabilities,
             fuel.fuel_mut(),
             None,
@@ -429,8 +415,6 @@ fn retained_checkpoint_rejects_a_fresh_command_timeline_before_mutation() {
         );
         assert_eq!(
             universe
-                .command_context()
-                .expect("command context")
                 .count(0)
                 .expect("count"),
             20,
@@ -466,8 +450,6 @@ fn command_validation_failure_leaves_runtime_and_mode_unchanged() {
         assert_eq!(command.profile(), CommandProfile::PDFTEX14029);
         assert_eq!(
             universe
-                .command_context()
-                .expect("command context")
                 .count(0)
                 .expect("count"),
             20,
@@ -499,8 +481,6 @@ fn candidate_replay_preflight_rejects_foreign_output_without_mutation() {
         checkpoint.set_output_ledger(foreign_output.checkpoint());
 
         let count_before = candidate
-            .command_context()
-            .expect("candidate context")
             .count(0)
             .expect("count");
         let mode_before = control.mode_nest_for_test().summary();
@@ -515,8 +495,6 @@ fn candidate_replay_preflight_rejects_foreign_output_without_mutation() {
         ));
         assert_eq!(
             candidate
-                .command_context()
-                .expect("candidate context")
                 .count(0)
                 .expect("count"),
             count_before,

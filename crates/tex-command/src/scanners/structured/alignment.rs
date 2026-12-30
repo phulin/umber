@@ -1,6 +1,6 @@
 use super::*;
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     fn push_alignment_live_token(
         &mut self,
         builder: TokenBuilderId,

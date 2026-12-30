@@ -9,7 +9,7 @@ use tex_state::glue::{GlueSpec, Order};
 use tex_state::node::{AdjustNode, BoxNode, BoxNodeFields, DiscKind, GlueKind, KernKind, Sign};
 use tex_state::scaled::{GlueSetRatio, Scaled};
 
-fn empty_hbox(_stores: &mut CommandContext<'_>) -> Node {
+fn empty_hbox(_stores: &mut Universe) -> Node {
     Node::HList(BoxNode::new(BoxNodeFields {
         width: Scaled::from_raw(0),
         height: Scaled::from_raw(0),
@@ -52,7 +52,7 @@ fn sink_text(stores: &tex_state::Universe, terminal: bool) -> String {
 #[test]
 fn short_display_skips_the_physical_discretionary_replacement_count() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let empty = tex_state::page_node_arena::PageListId::empty();
         let replacement = stores.publish_page_nodes(vec![Node::Kern {
             amount: Scaled::from_raw(Scaled::UNITY),
@@ -63,9 +63,9 @@ fn short_display_skips_the_physical_discretionary_replacement_count() {
             ..GlueSpec::ZERO
         };
         let mut nodes = vec![
-            empty_hbox(&mut stores),
-            empty_hbox(&mut stores),
-            empty_hbox(&mut stores),
+            empty_hbox(stores),
+            empty_hbox(stores),
+            empty_hbox(stores),
         ];
         for _ in 0..3 {
             nodes.push(Node::Glue {
@@ -74,7 +74,7 @@ fn short_display_skips_the_physical_discretionary_replacement_count() {
                 kind: GlueKind::Normal,
                 leader: None,
             });
-            nodes.push(empty_hbox(&mut stores));
+            nodes.push(empty_hbox(stores));
         }
         nodes.extend([
             Node::Disc {
@@ -112,7 +112,7 @@ fn short_display_retains_rule_after_nonphysical_discretionary_replacement() {
     // immutable replacement remains available, but no replacement node is
     // linked after the disc, and the following rule must print as `|`.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let empty = tex_state::page_node_arena::PageListId::empty();
         let replacement = stores.publish_page_nodes(vec![Node::Kern {
             amount: Scaled::from_raw(Scaled::UNITY),
@@ -123,9 +123,9 @@ fn short_display_retains_rule_after_nonphysical_discretionary_replacement() {
             ..GlueSpec::ZERO
         };
         let mut nodes = vec![
-            empty_hbox(&mut stores),
-            empty_hbox(&mut stores),
-            empty_hbox(&mut stores),
+            empty_hbox(stores),
+            empty_hbox(stores),
+            empty_hbox(stores),
         ];
         for _ in 0..3 {
             nodes.push(Node::Glue {
@@ -134,7 +134,7 @@ fn short_display_retains_rule_after_nonphysical_discretionary_replacement() {
                 kind: GlueKind::Normal,
                 leader: None,
             });
-            nodes.push(empty_hbox(&mut stores));
+            nodes.push(empty_hbox(stores));
         }
         nodes.extend([
             Node::Disc {
@@ -165,7 +165,7 @@ fn short_display_physical_count_is_independent_of_empty_side_list() {
     // skipped even when this frozen representation no longer needs to retain
     // their source side list.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let empty = tex_state::page_node_arena::PageListId::empty();
         let nodes = [
             Node::Disc {
@@ -198,7 +198,7 @@ fn line_trace_hides_all_linked_replacements_when_side_list_is_shorter() {
     // reconstituted ligature can occupy one side-list node while the linked
     // physical replacement occupies three nodes.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let font = tex_state::font::NULL_FONT;
         let chars = |text: &str| {
             text.chars()
@@ -241,7 +241,7 @@ fn line_trace_projection_renders_detached_replacement_content() {
     // retains a physical count. Keep this as the negative control for the
     // linked trace path above.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let font = tex_state::font::NULL_FONT;
         let chars = |text: &str| {
             text.chars()
@@ -282,7 +282,7 @@ fn frozen_line_diagnostic_renders_both_disc_branches_then_skips_replacement() {
     // line shape: `BB`, then `-`/`B-`, one hidden replacement node, then
     // `BBB`, yielding exactly `BB-B-BBB`.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let font = tex_state::font::NULL_FONT;
         let chars = |text: &str| {
             text.chars()
@@ -320,7 +320,7 @@ fn frozen_line_diagnostic_renders_both_disc_branches_then_skips_replacement() {
 #[test]
 fn short_display_maps_all_node_classes() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let empty = tex_state::page_node_arena::PageListId::empty();
         let zero_glue = GlueSpec::ZERO;
         let nonzero_glue = GlueSpec {
@@ -337,7 +337,7 @@ fn short_display_maps_all_node_classes() {
             kind: KernKind::Explicit,
         }]);
         let nodes = [
-            empty_hbox(&mut stores),
+            empty_hbox(stores),
             Node::Rule {
                 width: None,
                 height: None,
@@ -389,7 +389,7 @@ fn short_display_maps_all_node_classes() {
 #[test]
 fn etex_direction_nodes_follow_short_display_subtypes_without_mutation() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let stores = universe.command_context().expect("test state is admitted");
+        let stores = &*universe;
         let nodes = [
             Node::Direction(tex_state::node::Direction::BeginM),
             Node::Direction(tex_state::node::Direction::EndM),
@@ -416,7 +416,7 @@ fn short_display_renderer_retains_font_across_fragments_until_reset() {
     // `font_in_short_display` once, then successive feasible-break fragments
     // omit an unchanged font identifier. The next pass resets it.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let stores = universe.command_context().expect("test state is admitted");
+        let stores = &*universe;
         let font = tex_state::font::NULL_FONT;
         let fragment = [Node::Char {
             font,
@@ -442,7 +442,7 @@ fn short_display_renderer_retains_font_across_fragments_until_reset() {
 #[test]
 fn short_display_uses_print_ascii_for_eight_bit_character_codes() {
     crate::test_harness::with_nonstop_universe(|universe| {
-        let stores = universe.command_context().expect("test state is admitted");
+        let stores = &*universe;
         let font = tex_state::font::NULL_FONT;
         let nodes = [
             Node::Lig {
@@ -476,7 +476,7 @@ fn short_display_honors_live_newline_character() {
     // one-character string path, where `\newlinechar` is recognized before
     // the `^^` spelling for an unprintable character.
     crate::test_harness::with_nonstop_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         stores
             .assign_int_param(
                 IntParam::NEWLINE_CHAR,
@@ -528,7 +528,7 @@ fn short_display_renders_byte_zero_in_a_font_identifier_through_print() {
         FontMetrics::new(Vec::new(), Vec::new(), None, None, Vec::new()),
     );
     crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let font = stores.intern_font(loaded);
         let nodes = [Node::Char {
             font,
@@ -564,13 +564,13 @@ fn short_display_renders_byte_zero_in_a_font_identifier_through_print() {
 fn batch_mode_routes_pack_headline_and_box_dump_to_log_only() {
     crate::test_harness::with_nonstop_universe(|universe| {
         universe.set_interaction_mode(tex_state::InteractionMode::Batch);
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
         let context = PackDiagnosticContext::default();
-        let packed = empty_hbox(&mut stores);
+        let packed = empty_hbox(stores);
 
         report_pack_diagnostics(
-            &mut stores,
+            stores,
             &mut diagnostic_effects,
             &context,
             PackedDirection::Horizontal,
@@ -580,8 +580,6 @@ fn batch_mode_routes_pack_headline_and_box_dump_to_log_only() {
             &packed,
             DiagnosticListLayout::FrozenList,
         );
-
-        drop(stores);
         universe
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);
@@ -599,7 +597,7 @@ fn batch_mode_routes_pack_headline_and_box_dump_to_log_only() {
 fn nonstop_mode_keeps_pack_headline_before_dump_on_both_channels() {
     crate::test_harness::with_nonstop_universe(|universe| {
         universe.set_interaction_mode(tex_state::InteractionMode::Nonstop);
-        let mut stores = universe.command_context().expect("test state is admitted");
+        let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
         stores
             .assign_int_param(
@@ -609,10 +607,10 @@ fn nonstop_mode_keeps_pack_headline_before_dump_on_both_channels() {
             )
             .expect("parameter");
         let context = PackDiagnosticContext::default();
-        let packed = empty_hbox(&mut stores);
+        let packed = empty_hbox(stores);
 
         report_pack_diagnostics(
-            &mut stores,
+            stores,
             &mut diagnostic_effects,
             &context,
             PackedDirection::Horizontal,
@@ -622,8 +620,6 @@ fn nonstop_mode_keeps_pack_headline_before_dump_on_both_channels() {
             &packed,
             DiagnosticListLayout::FrozenList,
         );
-
-        drop(stores);
         universe
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);
@@ -645,17 +641,17 @@ fn output_active_vbox_dump_supplies_the_headline_newline() {
     // Outside `\output`, §675's explicit newline remains in addition.
     for (output_active, separator) in [(true, "\n"), (false, "\n\n")] {
         crate::test_harness::with_nonstop_tex82_universe(|universe| {
-            let mut stores = universe.command_context().expect("test state is admitted");
+            let stores = &mut *universe;
             let mut diagnostic_effects = DiagnosticEffects::new();
             let context = PackDiagnosticContext {
                 current_line: 0,
                 pack_begin_line: 0,
                 output_routine_active: output_active,
             };
-            let packed = empty_hbox(&mut stores);
+            let packed = empty_hbox(stores);
 
             report_pack_diagnostics(
-                &mut stores,
+                stores,
                 &mut diagnostic_effects,
                 &context,
                 PackedDirection::Vertical,
@@ -671,7 +667,6 @@ fn output_active_vbox_dump_supplies_the_headline_newline() {
             } else {
                 ") detected at line 0"
             };
-            drop(stores);
             universe
                 .world_mut()
                 .publish_diagnostic_effects(diagnostic_effects);
@@ -707,17 +702,17 @@ fn pack_diagnostic_origin_contexts() {
         for (mode, headline_on_terminal) in modes {
             crate::test_harness::with_nonstop_tex82_universe(|universe| {
                 universe.set_interaction_mode(mode);
-                let mut stores = universe.command_context().expect("test state is admitted");
+                let stores = &mut *universe;
                 let mut diagnostic_effects = DiagnosticEffects::new();
                 let context = PackDiagnosticContext {
                     current_line: 29,
                     pack_begin_line,
                     output_routine_active: output_active,
                 };
-                let packed = empty_hbox(&mut stores);
+                let packed = empty_hbox(stores);
 
                 report_pack_diagnostics(
-                    &mut stores,
+                    stores,
                     &mut diagnostic_effects,
                     &context,
                     PackedDirection::Horizontal,
@@ -730,7 +725,6 @@ fn pack_diagnostic_origin_contexts() {
                 );
 
                 let expected_headline = format!("\nUnderfull \\hbox (badness 10000{origin}\n\n");
-                drop(stores);
                 universe
                     .world_mut()
                     .publish_diagnostic_effects(diagnostic_effects);

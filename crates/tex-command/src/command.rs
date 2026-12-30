@@ -1,6 +1,6 @@
 //! Ephemeral current-command representation.
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::DefinitionRef;
 use tex_state::ids::FontId;
 use tex_state::interner::Symbol;
@@ -546,7 +546,7 @@ impl HotCommand {
         direct_source: bool,
         direct_source_line: Option<u32>,
         suppress_expandable: bool,
-        state: &CommandContext<'_>,
+        state: &Universe,
     ) -> tex_state::token::PackedMeaningResolution {
         if let Some(command) = destination {
             command.write_resolved_delivery(
@@ -594,7 +594,7 @@ impl HotCommand {
         direct_source: bool,
         direct_source_line: Option<u32>,
         suppress_expandable: bool,
-        state: &CommandContext<'_>,
+        state: &Universe,
     ) -> (Self, tex_state::token::PackedMeaningResolution) {
         let mut command = Self::delivery_storage(
             word,
@@ -679,7 +679,7 @@ impl HotCommand {
         direct_source: bool,
         direct_source_line: Option<u32>,
         suppress_expandable: bool,
-        state: &CommandContext<'_>,
+        state: &Universe,
     ) -> tex_state::token::PackedMeaningResolution {
         self.token = HotToken {
             word,
@@ -970,7 +970,7 @@ impl CurrentCommand {
         source_provenance: Option<SourceProvenance>,
         direct_source: bool,
         direct_source_line: Option<u32>,
-        state: &CommandContext<'_>,
+        state: &Universe,
     ) -> Self {
         let mut command = HotCommand::empty();
         let active_source = source_provenance.map(|provenance| {

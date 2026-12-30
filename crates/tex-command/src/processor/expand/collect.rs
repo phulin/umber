@@ -8,7 +8,7 @@ use crate::{CommandError, CommandProcessor, DeliveryStatus};
 use tex_state::interner::Symbol;
 use tex_state::token::{Catcode, TracedTokenWord};
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     pub(crate) fn collect_unexpanded_replacement(
         &mut self,
         parameters: Option<(u8, Option<Symbol>)>,

@@ -1,6 +1,6 @@
 //! Shared vertical-list splitting helpers for insertions and `\vsplit`.
 
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::glue::GlueSpec;
 use tex_state::node::{BoxNode, GlueKind, Node, Whatsit};
@@ -12,7 +12,7 @@ use tex_typeset::{INF_BAD, PackSpec, VpackParams};
 use crate::ExecError;
 
 pub(crate) fn prune_page_top_list(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     source: PageListId,
     split_top_skip: GlueSpec,
 ) -> PageListId {
@@ -86,7 +86,7 @@ pub(crate) fn prune_page_top_list(
 }
 
 pub(crate) fn prune_page_top_list_with_discards(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     source: PageListId,
     split_top_skip: GlueSpec,
 ) -> (PageListId, PageListId) {
@@ -190,7 +190,7 @@ pub(crate) fn is_page_top_discardable(node: NodeView<'_>) -> bool {
 }
 
 pub(crate) fn natural_vlist_size(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -210,7 +210,7 @@ pub(crate) fn natural_vlist_size(
 }
 
 pub(crate) fn vpack_natural(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,

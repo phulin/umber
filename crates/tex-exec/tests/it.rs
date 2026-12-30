@@ -18,8 +18,6 @@ fn run_tex82(source: &[u8], tracing_online: bool) -> String {
     support::with_plain_universe(|stores| {
         if tracing_online {
             stores
-                .command_context()
-                .expect("command admission")
                 .assign_int_param(
                     tex_state::env::banks::IntParam::TRACING_ONLINE,
                     1,
@@ -89,8 +87,6 @@ fn observed_etex(source: &[u8]) -> (i32, Vec<CommandObservation>) {
             }
         }
         let count = stores
-            .command_context()
-            .expect("command admission")
             .count(0)
             .expect("count register");
         (count, observer.0)
@@ -128,13 +124,12 @@ fn unified_operation_preserves_state_output_and_typed_evidence() {
             }
         }
         let telemetry = control.episode_telemetry();
-        let context = stores.command_context().expect("command admission");
+        let context = &*stores;
         let state = (
             context.count(0).expect("count zero"),
             context.count(1).expect("count one"),
             context.box_register(0).is_some(),
         );
-        drop(context);
         (
             state,
             stores.world().effect_records().to_vec(),
@@ -169,13 +164,12 @@ fn unified_operation_preserves_state_output_and_typed_evidence() {
                 StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
             }
         }
-        let context = stores.command_context().expect("command admission");
+        let context = &*stores;
         let state = (
             context.count(0).expect("count zero"),
             context.count(1).expect("count one"),
             context.box_register(0).is_some(),
         );
-        drop(context);
         (
             (
                 state,
@@ -200,13 +194,12 @@ fn unified_operation_preserves_state_output_and_typed_evidence() {
                 StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
             }
         }
-        let context = stores.command_context().expect("command admission");
+        let context = &*stores;
         let state = (
             context.count(0).expect("count zero"),
             context.count(1).expect("count one"),
             context.box_register(0).is_some(),
         );
-        drop(context);
         (
             state,
             stores.world().effect_records().to_vec(),
@@ -387,7 +380,7 @@ fn let_endgroup_alias_runs_off_save_and_restores_the_primitive() {
     // covered by the tests below.
     support::with_plain_universe(|stores| {
         let (alias, restored) = {
-            let mut context = stores.command_context().expect("command admission");
+            let context = &mut *stores;
             (
                 context.intern_control_sequence("alias"),
                 context.intern_control_sequence("restored"),
@@ -414,7 +407,7 @@ fn let_endgroup_alias_runs_off_save_and_restores_the_primitive() {
             }
         }
 
-        let context = stores.command_context().expect("command admission");
+        let context = &*stores;
         assert_eq!(
             context.meaning(alias),
             ResolvedMeaning::Static(Meaning::UnexpandablePrimitive(
@@ -423,7 +416,6 @@ fn let_endgroup_alias_runs_off_save_and_restores_the_primitive() {
         );
         assert_eq!(context.meaning(restored), context.meaning(alias));
         assert_eq!(context.count(0).expect("count register"), 17);
-        drop(context);
         assert!(control.fuel_burned() < 128);
         let transcript = stores
             .world()

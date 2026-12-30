@@ -281,8 +281,6 @@ fn detach_pdf_run(stores: &mut Universe, source: &str) -> DetachedPdfCompletion 
     )
     .expect("PDF execution");
     stores
-        .command_context()
-        .expect("admit terminal PDF completion")
         .detach_pdf_completion()
         .expect("detach terminal PDF completion")
 }

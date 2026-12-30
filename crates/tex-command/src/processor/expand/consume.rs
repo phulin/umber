@@ -121,7 +121,7 @@ impl ResidentWord {
     }
 }
 
-impl CommandProcessor<'_, '_> {
+impl CommandProcessor<'_> {
     /// TeX.web §494's raw skip consumer. Literal resident characters that
     /// cannot affect skipping share one physical-frame admission. A run that
     /// ends at its frame's end or at a parameter reference settles that input
@@ -275,7 +275,7 @@ impl CommandProcessor<'_, '_> {
     /// lookup and no delivery record.
     #[inline(always)]
     fn skipped_command(
-        state: &tex_state::CommandContext<'_>,
+        state: &tex_state::Universe,
         word: tex_state::token::TokenWord,
         nested_conditions: u32,
     ) -> SkippedWord {

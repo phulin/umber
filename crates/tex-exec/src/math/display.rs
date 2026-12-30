@@ -1,4 +1,4 @@
-use tex_state::CommandContext;
+use tex_state::Universe;
 use tex_state::env::banks::{DimenParam, GlueParam, IntParam};
 use tex_state::glue::{GlueSpec, Order};
 use tex_state::node::{BoxNode, GlueKind, KernKind, Node, Sign};
@@ -27,7 +27,7 @@ fn scaled_mul(factor: i32, value: Scaled) -> Scaled {
     Scaled::from_raw(i32::try_from(product).expect("display-math scaled multiplication overflow"))
 }
 
-fn glue_parameter_value(stores: &CommandContext<'_>, parameter: GlueParam) -> GlueSpec {
+fn glue_parameter_value(stores: &Universe, parameter: GlueParam) -> GlueSpec {
     stores
         .glue_param(parameter)
         .map_or(GlueSpec::ZERO, |id| stores.glue(id))
@@ -48,7 +48,7 @@ pub(crate) struct FinishedEqNo {
 }
 
 pub(crate) fn finish_eq_no(
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -84,7 +84,7 @@ pub(crate) fn finish_eq_no(
 #[allow(clippy::too_many_arguments)] // Display completion keeps nest, pack services, and optional equation state explicit.
 pub(crate) fn finish_display_math(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
@@ -312,7 +312,7 @@ pub(crate) fn finish_display_math(
 
 pub(crate) fn finish_display_alignment(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     finished: crate::align::FinishedAlignment,
 ) -> Result<(), ExecError> {
     append_vertical_contribution(
@@ -435,7 +435,7 @@ const fn tex_half(x: i32) -> i32 {
 
 pub(crate) fn build_page_after_display_resume(
     nest: &ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     error_context: &str,
 ) -> Result<(), ExecError> {
@@ -497,7 +497,7 @@ fn hlist_shrink(nodes: tex_state::node_view::NodeCursor<'_>) -> ShrinkTotals {
 
 fn append_display_list(
     nest: &mut ModeNest,
-    stores: &mut CommandContext<'_>,
+    stores: &mut Universe,
     nodes: tex_state::page_node_arena::PageListId,
 ) {
     if crate::vertical::is_outer_vertical(nest) {
@@ -507,7 +507,7 @@ fn append_display_list(
     }
 }
 
-pub(crate) fn pre_display_size(stores: &CommandContext<'_>, line: &BoxNode) -> Scaled {
+pub(crate) fn pre_display_size(stores: &Universe, line: &BoxNode) -> Scaled {
     let quad = stores.font_parameter(stores.current_font(), 6);
     let mut v = line.shift + quad + quad;
     let mut w = Scaled::from_raw(-Scaled::MAX_DIMEN.raw());
@@ -535,7 +535,7 @@ pub(crate) fn pre_display_size(stores: &CommandContext<'_>, line: &BoxNode) -> S
 }
 
 fn pre_display_node_width(
-    stores: &CommandContext<'_>,
+    stores: &Universe,
     line: &BoxNode,
     node: tex_state::node_view::NodeView<'_>,
 ) -> (Scaled, bool, bool) {
