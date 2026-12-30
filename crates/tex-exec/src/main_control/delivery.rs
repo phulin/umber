@@ -95,31 +95,16 @@ pub(super) fn command_uses_pdf_output(meaning: ResolvedMeaning) -> bool {
 }
 
 /// Selects the uncommon static barrier directly from the resident command.
-///
-/// Ordinary deliveries return `None` and never write a classification into
-/// [`OperationPreparation`].
 pub(super) fn operation_barrier(
     delivery: &OperationDelivery,
     frame: &CommandEpisode,
 ) -> Option<CommandBarrier> {
     match delivery {
-        OperationDelivery::Command => match frame.phase {
-            Some(PreflightCommandPhase::ImmediatePdfRetry(primitive)) => {
-                canonical_static_command_barrier(Meaning::UnexpandablePrimitive(primitive))
-            }
-            _ => frame
-                .current_option()
-                .and_then(|command| canonical_command_barrier(command.meaning())),
-        },
-        OperationDelivery::AppliedDirect => None,
+        OperationDelivery::Command => frame
+            .current_option()
+            .and_then(|command| canonical_command_barrier(command.meaning())),
         _ => None,
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum PreflightReadiness {
-    Ready,
-    Failed,
 }
 
 /// Whether operand scanning must wait for a resource/transaction boundary.
@@ -193,21 +178,24 @@ impl MainControl {
         operation_mark: &mut Option<DirectOperationMark>,
         operations: &mut usize,
         max_operations: usize,
-        host_preparation: &mut OperationPreparation,
         diagnostic_effects: &mut DiagnosticEffects,
         frame: &mut CommandEpisode,
         cold: &mut ColdOperationSlot,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> PreflightReadiness {
+    ) -> Result<OperationDelivery, ExecError> {
         frame.assert_empty();
         self.ensure_primitive_handles(stores);
         let mut diagnostics = Vec::new();
         let mut hot_admission;
         let mut direct_cold_operation;
+        let mut delivery: Option<OperationDelivery> = None;
+        let mut delivery_status;
+        let mut trace_reported;
+        let mut scan_error = None;
         let raw_main_loop_delivery = self.main_loop_active;
         let outer_paragraph_was_active =
             self.modes.current_mode() == Mode::Horizontal && self.modes.depth() == 2;
-        let context_readiness = {
+        {
             let mut admitted_context = stores.command_context().expect("live generation");
             let context = &mut admitted_context;
             'admitted: loop {
@@ -218,8 +206,7 @@ impl MainControl {
                     || (mode == Mode::DisplayMath
                         && self.modes.current_list().has_display_alignment())
                 {
-                    host_preparation.fill_delivery(OperationDelivery::Replay);
-                    return PreflightReadiness::Ready;
+                    return Ok(OperationDelivery::Replay);
                 }
 
                 if self.enter_main_control(context) {
@@ -242,51 +229,29 @@ impl MainControl {
                         pdf_ignore_depth: self.pdf_ignore_depth,
                         telemetry: &mut self.episode_telemetry,
                     };
-                    let mut processor = if let Some(provider) = resource_provider.as_deref_mut() {
-                        command_processor_with_resource_provider(
-                            &mut self.command,
-                            self.fuel.fuel_mut(),
-                            &mut self.capabilities,
-                            &mut host_facts,
-                            provider,
-                            &mut self.declined_resource_attempt,
-                            &mut self.operation_observations,
-                            diagnostic_effects,
-                            context,
-                        )
-                    } else {
-                        command_processor(
-                            &mut self.command,
-                            self.fuel.fuel_mut(),
-                            &mut self.capabilities,
-                            &mut host_facts,
-                            &mut self.operation_observations,
-                            diagnostic_effects,
-                            context,
-                        )
-                    };
+                    let mut processor = open_processor_with_provider(
+                        &mut self.command,
+                        self.fuel.fuel_mut(),
+                        &mut self.capabilities,
+                        &mut host_facts,
+                        resource_provider.as_deref_mut(),
+                        &mut self.declined_resource_attempt,
+                        &mut self.operation_observations,
+                        diagnostic_effects,
+                        context,
+                    );
                     processor.set_output_routine_active(self.boxes.output_routine_active);
                     prepare_command_trace(&mut processor, mode, self.shown_mode);
-                    // TeX82 has one raw-fetch/classification loop. Enter it once with
-                    // §1038's first-command policy when the character loop is active;
-                    // otherwise ordinary preflight publishes the unexpandable
-                    // command's expanded observation directly and continues in place
-                    // only when expansion is actually required.
-                    let delivery = if raw_main_loop_delivery {
+                    let raw_delivery = if raw_main_loop_delivery {
                         processor.main_loop_lookahead_into(&mut frame.command)
                     } else {
                         processor.preflight_command_into(&mut frame.command)
                     };
-                    let status = match delivery {
+                    let status = match raw_delivery {
                         Ok(status) => status,
                         Err(error) => {
-                            // Ordinary delivery unwinds on every host/resource
-                            // error. Checkpoint replay will construct a fresh
-                            // processor episode; no expansion continuation is
-                            // parked here.
                             drop(processor);
-                            frame.error = Some(command_error(error));
-                            return PreflightReadiness::Failed;
+                            return Err(command_error(error));
                         }
                     };
                     diagnostics.extend(
@@ -295,11 +260,6 @@ impl MainControl {
                             .into_iter()
                             .map(PendingDiagnostic::Command),
                     );
-                    // TeX82 §§299/367 advance `shown_mode` as soon as expansion
-                    // prints a command trace. A recoverable expansion diagnostic is a
-                    // reporting barrier below, but it does not undo that trace-state
-                    // transition: the following settled command must not print the
-                    // same mode prefix again in a fresh processor facade.
                     if processor.command_trace_printed() {
                         self.shown_mode = Some(mode);
                     }
@@ -374,59 +334,35 @@ impl MainControl {
                                 Ok(()) => {
                                     frame.retain_source_role();
                                     frame.clear_preflight();
-                                    let operation = frame.unavailable(cold);
+                                    let operation = cold
+                                        .as_ref()
+                                        .expect("dispatch_main_control_command fills cold slot");
                                     if operation.executes_directly()
                                         || (!observing && operation.is_admitted_scalar_assignment())
                                     {
                                         direct_cold_operation = true;
                                     } else {
-                                        host_preparation
-                                            .fill_delivery(OperationDelivery::ResidentCold);
+                                        delivery = Some(OperationDelivery::ResidentCold);
                                     }
                                 }
                                 Err(error) => {
-                                    // The enclosing retained-generation replay
-                                    // owns the retry. Do not preserve a command,
-                                    // scanner, or expansion cursor here.
                                     frame.discard_resident_command();
-                                    frame.error = Some(error);
+                                    scan_error = Some(error);
                                 }
                             }
                         }
                     }
                     if status == tex_command::DeliveryStatus::Command
                         && frame.current_option().is_some()
-                        && !frame.has_preflight()
-                        && !host_preparation.has_delivery()
+                        && delivery.is_none()
                     {
-                        let cursor = processor.delivery_cursor();
-                        let continues_main_loop = self.main_loop_active
-                            && matches!(
-                                frame.current().meaning(),
-                                ResolvedMeaning::Static(
-                                    Meaning::CharToken {
-                                        cat: Catcode::Letter | Catcode::Other,
-                                        ..
-                                    } | Meaning::CharGiven(_)
-                                        | Meaning::UnexpandablePrimitive(
-                                            UnexpandablePrimitive::Char
-                                        )
-                                )
-                            );
-                        if raw_main_loop_delivery && continues_main_loop {
-                            frame.mark_resident_raw(Some(cursor));
-                        } else {
-                            frame.mark_resident_settled(Some(cursor));
-                        }
+                        frame.cursor = Some(processor.delivery_cursor());
                     }
-                    host_preparation.record_delivery_status(status, reported);
+                    delivery_status = Some(status);
+                    trace_reported = reported;
                 };
                 if !diagnostics.is_empty() && direct_cold_operation {
-                    // Scanning the operand raised a recoverable diagnostic
-                    // (for example §373's missing `\endcsname` inside
-                    // `scan_int`). Report it first, then settle the already
-                    // scanned operation through the ordinary resident path.
-                    host_preparation.fill_delivery(OperationDelivery::ResidentCold);
+                    delivery = Some(OperationDelivery::ResidentCold);
                 }
                 if diagnostics.is_empty() && direct_cold_operation {
                     let output_start = OperationOutputStart {
@@ -438,11 +374,10 @@ impl MainControl {
                     };
                     let admission = self.apply_direct_cold_operation(
                         context,
-                        host_preparation,
                         diagnostic_effects,
-                        frame.unavailable_mut(cold),
+                        cold.as_mut().expect("direct cold operation occupies slot"),
                     );
-                    frame.clear_cold(cold);
+                    *cold = None;
                     hot_admission = Some((admission, output_start));
                 }
                 let can_continue =
@@ -460,26 +395,15 @@ impl MainControl {
                                 && *operations + 1 < max_operations
                         });
                 if !can_continue {
-                    break 'admitted PreflightReadiness::Ready;
+                    break 'admitted;
                 }
 
-                // The command has applied, published its mutation evidence,
-                // and scheduled `afterassignment` entirely through this
-                // admitted context.  Settle its journals here and immediately
-                // reuse the same borrowed owners for the next ordinary
-                // delivery.  Any page, diagnostic, observation, resource, or
-                // checkpoint work fails the predicate above and returns to
-                // the enclosing-Universe driver instead.
                 if let Some(main_loop_active) = hot_admission
                     .as_ref()
                     .and_then(|(admission, _)| admission.main_loop_active)
                 {
                     self.main_loop_active = main_loop_active;
                 }
-                let checked = host_preparation
-                    .take_checked_save_stack_words()
-                    .expect("admitted direct operation captures save-stack usage");
-                self.max_save_stack = self.max_save_stack.max(checked);
                 self.page_output_observations.clear();
                 frame.clear_operation_origin();
                 frame.assert_empty();
@@ -490,59 +414,41 @@ impl MainControl {
                         .as_mut()
                         .expect("admitted run owns its current operation mark"),
                 );
-                *host_preparation = OperationPreparation::new();
+                delivery = None;
                 continue 'admitted;
             }
-        };
-        if context_readiness == PreflightReadiness::Failed {
-            return PreflightReadiness::Failed;
         }
         let mode = self.modes.current_mode();
         self.capture_first_reported_command_error_context(stores);
         self.capture_first_causal_context(stores, &diagnostics);
         if let Some((admission, output_start)) = hot_admission {
-            if let Err(error) = self.finish_hot_operation_admission(
-                stores,
-                host_preparation,
-                diagnostic_effects,
-                admission,
-                output_start,
-            ) {
-                frame.error = Some(error);
-            }
+            let apply_error = self
+                .finish_hot_operation_admission(stores, diagnostic_effects, admission, output_start)
+                .err();
             frame.clear_preflight();
             frame.clear_operation_origin();
-            host_preparation.fill_applied_direct();
-            host_preparation.discard_delivery_status();
-            return PreflightReadiness::Ready;
+            return Ok(OperationDelivery::AppliedDirect(apply_error));
         }
-        if let Err(error) = report_pending_diagnostics(stores, diagnostic_effects, diagnostics) {
-            frame.error = Some(error);
-            return PreflightReadiness::Failed;
+        report_pending_diagnostics(stores, diagnostic_effects, diagnostics)?;
+        if let Some(error) = scan_error {
+            return Err(error);
         }
-        if frame.error.is_some() {
-            return PreflightReadiness::Failed;
-        }
-        if host_preparation.has_delivery() {
-            host_preparation.discard_delivery_status();
-            return PreflightReadiness::Ready;
+        if let Some(delivery) = delivery {
+            return Ok(delivery);
         }
 
-        let delivery_status = host_preparation.take_delivery_status();
-        let trace_reported = host_preparation.take_trace_reported();
+        let delivery_status = delivery_status.expect("raw preflight fills one delivery status");
 
         match delivery_status {
             tex_command::DeliveryStatus::End => {
                 debug_assert!(frame.command.is_none());
-                frame.write_unavailable(cold, ColdOperation::EndOfInput);
-                host_preparation.fill_delivery(OperationDelivery::ResidentCold);
-                return PreflightReadiness::Ready;
+                write_cold_scan!(cold, ColdOperation::EndOfInput);
+                return Ok(OperationDelivery::ResidentCold);
             }
             tex_command::DeliveryStatus::ReplayCompleted(episode) => {
                 debug_assert!(frame.command.is_none());
-                frame.write_unavailable(cold, ColdOperation::ReplayCompleted(episode));
-                host_preparation.fill_delivery(OperationDelivery::ResidentCold);
-                return PreflightReadiness::Ready;
+                write_cold_scan!(cold, ColdOperation::ReplayCompleted(episode));
+                return Ok(OperationDelivery::ResidentCold);
             }
             tex_command::DeliveryStatus::Command => {}
             _ => unreachable!("raw preflight delivery has no alignment event"),
@@ -595,7 +501,7 @@ impl MainControl {
             )
             && self.operation_observations.is_none()
         {
-            frame.write_unavailable(
+            write_cold_scan!(
                 cold,
                 ColdOperation::NoBoundary {
                     suppress_right: true,
@@ -603,19 +509,13 @@ impl MainControl {
             );
             frame.retain_source_role();
             frame.discard_resident_command();
-            host_preparation.fill_delivery(OperationDelivery::ResidentCold);
-            return PreflightReadiness::Ready;
+            return Ok(OperationDelivery::ResidentCold);
         }
         assert!(
             frame.cursor.is_some(),
             "a live command crossing preflight retains its delivery cursor"
         );
-        debug_assert_eq!(
-            matches!(frame.phase, Some(PreflightCommandPhase::Raw)),
-            raw_main_loop_delivery && continues_main_loop
-        );
-        host_preparation.fill_delivery(OperationDelivery::Command);
-        PreflightReadiness::Ready
+        Ok(OperationDelivery::Command)
     }
 }
 
@@ -750,9 +650,7 @@ pub(super) fn scan_replay_step(
                 )
             }
             AlignmentPreamblePhase::AlignPeek { after_noalign } => {
-                scan_alignment_peek(cold, processor, alignment, after_noalign)?;
-                frame.mark_resident_cold(cold);
-                Ok(())
+                scan_alignment_peek(cold, processor, alignment, after_noalign)
             }
             AlignmentPreamblePhase::NoAlignBody => scan_noalign_body(
                 processor,
@@ -1087,9 +985,7 @@ pub(super) fn scan_alignment_delivery_step(
                 if boxes.recovery_simple_group_open
                     || innermost_group == Some(GroupKind::SemiSimple)
                 {
-                    scan_off_save(cold, processor, command, innermost_group)?;
-                    frame.mark_resident_cold(cold);
-                    return Ok(());
+                    return scan_off_save(cold, processor, command, innermost_group);
                 }
                 return retain_cold_operation(
                     frame,
@@ -1121,17 +1017,13 @@ pub(super) fn scan_alignment_delivery_step(
             let event = tex_command::AlignmentDeliveryEvent::EndTemplate(
                 destination.expect("alignment status initializes destination"),
             );
-            scan_alignment_delivery_event(cold, processor, alignment, event)?;
-            frame.mark_resident_cold(cold);
-            Ok(())
+            scan_alignment_delivery_event(cold, processor, alignment, event)
         }
         tex_command::DeliveryStatus::AlignmentClosingBrace => {
             let event = tex_command::AlignmentDeliveryEvent::ClosingBrace(
                 destination.expect("alignment status initializes destination"),
             );
-            scan_alignment_delivery_event(cold, processor, alignment, event)?;
-            frame.mark_resident_cold(cold);
-            Ok(())
+            scan_alignment_delivery_event(cold, processor, alignment, event)
         }
         tex_command::DeliveryStatus::PendingExpanded => {
             unreachable!("alignment delivery commits terminal observations")
@@ -1191,52 +1083,21 @@ pub(super) fn scan_preflight_command(
     if let Some(cursor) = command.cursor {
         processor.resume_delivery_cursor(cursor);
     }
-    match command
-        .phase
-        .expect("operation frame owns its delivery phase")
-    {
-        PreflightCommandPhase::Settled | PreflightCommandPhase::Raw => {
-            processor.resume_current_command(command.current());
-            dispatch_main_control_command(
-                processor,
-                command,
-                cold,
-                mode,
-                boxes,
-                innermost_group,
-                job_is_all_over,
-                display_eq_no,
-                shown_mode,
-                diagnostics,
-                None,
-                true,
-            )
-        }
-        PreflightCommandPhase::ImmediatePdfRetry(primitive) => {
-            let operation = match primitive {
-                UnexpandablePrimitive::PdfObject => {
-                    ColdOperation::ImmediateExtension(ImmediateExtension::PdfObject(
-                        processor.scan_pdf_object_request().map_err(command_error)?,
-                    ))
-                }
-                UnexpandablePrimitive::PdfXForm => {
-                    ColdOperation::ImmediateExtension(ImmediateExtension::PdfForm(
-                        processor
-                            .scan_pdf_form_request(UnexpandablePrimitive::PdfXForm)
-                            .map_err(command_error)?,
-                    ))
-                }
-                UnexpandablePrimitive::PdfXImage => ColdOperation::PdfXImage {
-                    request: processor.scan_pdf_image_request().map_err(command_error)?,
-                    resource: PdfImageResource::Unavailable,
-                },
-                _ => unreachable!("only immediate PDF retries reach this delivery"),
-            };
-            write_cold_scan!(cold, operation);
-            command.mark_resident_cold(cold);
-            Ok(())
-        }
-    }
+    processor.resume_current_command(command.current());
+    dispatch_main_control_command(
+        processor,
+        command,
+        cold,
+        mode,
+        boxes,
+        innermost_group,
+        job_is_all_over,
+        display_eq_no,
+        shown_mode,
+        diagnostics,
+        None,
+        true,
+    )
 }
 
 #[allow(clippy::too_many_arguments)] // carries command-owned replay facts
@@ -2015,7 +1876,6 @@ pub(super) fn dispatch_main_control_command_inner(
         if !scanned? {
             return retain_cold_operation(command, cold, ColdOperation::LeadersNotFollowedByGlue);
         }
-        command.mark_resident_cold(cold);
         return Ok(());
     }
     // §1030's `reswitch:` label sits *above* the big case, not at the fetch:
@@ -2160,9 +2020,7 @@ pub(super) fn dispatch_main_control_command_inner(
                                     .take()
                                     .expect("alignment status initializes destination"),
                             );
-                            scan_alignment_delivery_event(cold, processor, alignment, event)?;
-                            command.mark_resident_cold(cold);
-                            return Ok(());
+                            return scan_alignment_delivery_event(cold, processor, alignment, event);
                         }
                         tex_command::DeliveryStatus::AlignmentClosingBrace => {
                             let event = tex_command::AlignmentDeliveryEvent::ClosingBrace(
@@ -2170,9 +2028,7 @@ pub(super) fn dispatch_main_control_command_inner(
                                     .take()
                                     .expect("alignment status initializes destination"),
                             );
-                            scan_alignment_delivery_event(cold, processor, alignment, event)?;
-                            command.mark_resident_cold(cold);
-                            return Ok(());
+                            return scan_alignment_delivery_event(cold, processor, alignment, event);
                         }
                         tex_command::DeliveryStatus::Command
                             if matches!(
@@ -2262,7 +2118,6 @@ pub(super) fn dispatch_main_control_command_inner(
                     ))
                 ),
         );
-        command.phase = Some(PreflightCommandPhase::Settled);
         let scanned_result = scan_command(
             processor,
             command,
@@ -2279,14 +2134,16 @@ pub(super) fn dispatch_main_control_command_inner(
         );
         scanned_result?;
         if suppress_left_boundary
-            && let ColdOperation::Character {
-                suppress_left_boundary,
-                ..
-            }
-            | ColdOperation::CharacterCode {
-                suppress_left_boundary,
-                ..
-            } = command.unavailable_mut(cold)
+            && let Some(
+                ColdOperation::Character {
+                    suppress_left_boundary,
+                    ..
+                }
+                | ColdOperation::CharacterCode {
+                    suppress_left_boundary,
+                    ..
+                },
+            ) = cold.as_mut()
         {
             *suppress_left_boundary = true;
         }
@@ -2648,9 +2505,7 @@ pub(super) fn scan_command(
     {
         let size = tex_command::MathFamilySize::of_primitive(primitive)
             .expect("the outer match restricts this to `def_family`");
-        scan_math_family_assignment(cold, processor, size, global)?;
-        command.mark_resident_cold(cold);
-        return Ok(());
+        return scan_math_family_assignment(cold, processor, size, global);
     }
     // Math operands are scanned exclusively by `tex-command`.  The replay
     // driver receives a typed scalar request and schedules any opaque field
@@ -2942,7 +2797,5 @@ pub(super) fn scan_command(
         display_eq_no,
         set_box_allowed,
         shown_mode,
-    )?;
-    command.mark_resident_cold(cold);
-    Ok(())
+    )
 }

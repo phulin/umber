@@ -163,43 +163,23 @@ impl MainControl {
             let mut diagnostics = Vec::new();
             {
                 let mut context = stores.command_context().expect("live generation");
-                let mut host_facts = ExecutorHostFacts {
-                    modes: &self.modes,
-                    pdf_ignore_depth: self.pdf_ignore_depth,
-                    telemetry: &mut self.episode_telemetry,
-                };
-                let mut processor = if let Some(provider) = resource_provider.as_deref_mut() {
-                    command_processor_with_resource_provider(
-                        &mut self.command,
-                        self.fuel.fuel_mut(),
-                        &mut self.capabilities,
-                        &mut host_facts,
-                        provider,
-                        &mut self.declined_resource_attempt,
-                        &mut self.operation_observations,
-                        diagnostic_effects,
-                        &mut context,
-                    )
-                } else {
-                    command_processor(
-                        &mut self.command,
-                        self.fuel.fuel_mut(),
-                        &mut self.capabilities,
-                        &mut host_facts,
-                        &mut self.operation_observations,
-                        diagnostic_effects,
-                        &mut context,
-                    )
-                };
-                let _ = processor
-                    .scan_discretionary_opening()
-                    .map_err(command_error)?;
-                diagnostics.extend(
-                    processor
-                        .take_semantic_diagnostics()
-                        .into_iter()
-                        .map(PendingDiagnostic::Command),
-                );
+                self.with_processor(
+                    &mut context,
+                    diagnostic_effects,
+                    resource_provider,
+                    |processor| {
+                        let _ = processor
+                            .scan_discretionary_opening()
+                            .map_err(command_error)?;
+                        diagnostics.extend(
+                            processor
+                                .take_semantic_diagnostics()
+                                .into_iter()
+                                .map(PendingDiagnostic::Command),
+                        );
+                        Ok::<_, ExecError>(())
+                    },
+                )?;
             }
             self.capture_first_causal_context(stores, &diagnostics);
             report_pending_diagnostics(stores, diagnostic_effects, diagnostics)?;

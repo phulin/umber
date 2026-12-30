@@ -416,57 +416,6 @@ impl MainControl {
             .expect("direct operation owns the top mode journal frame");
     }
 
-    /// Finishes a failed prepared-resource preflight while the operation
-    /// capability still has exactly one structural location.
-    ///
-    /// Diagnostic classification runs before suspension moves the attempt out
-    /// of command state. A genuine resource suspension then moves it into the
-    /// pending continuation and retains the other journals; every terminal
-    /// result commits while the owner is still installed. Callers therefore
-    /// cannot commit an emptied command attempt after moving its owner.
-    pub(super) fn finish_unavailable_prepared_resource_operation(
-        &mut self,
-        stores: &mut Universe,
-        mark: DirectOperationMark,
-        mut frame: CommandEpisode,
-        cold: ColdOperationSlot,
-        diagnostic_effects: &mut DiagnosticEffects,
-    ) -> Result<StepResult, ExecError> {
-        assert!(
-            frame.has_unavailable(&cold),
-            "unavailable resource remains in its attempt-owned frame"
-        );
-        let error = frame.take_error();
-        let result = self.finish_resource_preflight_failure(stores, error, diagnostic_effects);
-        if matches!(result, Ok(StepResult::Suspended(_))) {
-            // The resource need is the only owned value that escapes this
-            // operation. Its diagnostic origin and host outcome live outside
-            // the rewindable engine roots; the command/scanner/cold frame is
-            // discarded before any full-checkpoint restore can run.
-            self.discard_direct_operation(stores, mark);
-            return result;
-        }
-        let Err(error) = result else {
-            self.commit_direct_operation(stores, mark, diagnostic_effects);
-            return result;
-        };
-        let error = {
-            let mut context = stores.command_context().expect("diagnostic admission");
-            error.freeze_diagnostic_origin(&mut context, self.command.diagnostic_input_context(8))
-        };
-        Self::publish_pdf_fatal_error(stores, &error)?;
-        if error.is_pdftex_output_fatal() {
-            self.observe_committed([CommandObservation::Effect(engine_termination_effect())]);
-        }
-        let evidence_error = self.commit_direct_operation_after_error(
-            stores,
-            mark,
-            diagnostic_effects,
-            OperationTermination::Failed,
-        );
-        evidence_error.map_or(Err(error), Err)
-    }
-
     pub(super) fn discard_direct_operation(
         &mut self,
         stores: &mut Universe,
@@ -688,6 +637,8 @@ impl MainControl {
             output_start.source_role,
             stores,
         );
+        let context = stores.command_context().expect("save-stack admission");
+        self.record_save_stack_usage(&context);
         Ok(applied)
     }
 

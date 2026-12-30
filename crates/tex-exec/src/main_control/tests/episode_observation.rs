@@ -99,45 +99,6 @@ fn production_batch_commits_ordinary_prefix_before_terminal_transaction() {
         assert_eq!(control.advance_telemetry().commits, 2);
     });
 }
-#[cfg(feature = "profiling")]
-#[test]
-fn one_and_4096_ordinary_episodes_construct_zero_operation_frames() {
-    let (one_allocations, one_transitions, one_copies, one_overlapping_moves) =
-        ordinary_command_episode_evidence(1);
-    let (many_allocations, many_transitions, many_copies, many_overlapping_moves) =
-        ordinary_command_episode_evidence(4_096);
-
-    assert_eq!(one_allocations.calls, 0);
-    assert_eq!(one_allocations.requested_bytes, 0);
-    assert_eq!(many_allocations.calls, 0);
-    assert_eq!(many_allocations.requested_bytes, 0);
-    assert_eq!(one_transitions, 2);
-    assert_eq!(many_transitions, 8_192);
-    assert_eq!(one_copies, 0);
-    assert_eq!(many_copies, 0);
-    assert_eq!(one_overlapping_moves, 0);
-    assert_eq!(many_overlapping_moves, 0);
-}
-#[cfg(feature = "profiling")]
-#[test]
-fn one_and_4096_cold_scan_cycles_are_allocation_free_and_stationary() {
-    let (one_allocations, one_transitions, one_address_changes, one_moves, one_checksum) =
-        resident_cold_scan_evidence(1);
-    let (many_allocations, many_transitions, many_address_changes, many_moves, many_checksum) =
-        resident_cold_scan_evidence(4_096);
-
-    assert_eq!(one_allocations.calls, 0);
-    assert_eq!(one_allocations.requested_bytes, 0);
-    assert_eq!(many_allocations.calls, 0);
-    assert_eq!(many_allocations.requested_bytes, 0);
-    assert_eq!(one_transitions, 2);
-    assert_eq!(many_transitions, 8_192);
-    assert_eq!(one_address_changes, 0);
-    assert_eq!(many_address_changes, 0);
-    assert_eq!(one_moves, 0);
-    assert_eq!(many_moves, 0);
-    assert_ne!(one_checksum, many_checksum);
-}
 #[test]
 fn production_batch_returns_after_a_world_effect() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {

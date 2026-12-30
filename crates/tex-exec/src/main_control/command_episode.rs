@@ -3,26 +3,16 @@
 use super::*;
 
 /// The small command-delivery choice at the front of one operation.
-///
-/// Delivery selects only how the next completed command enters main control;
-/// typed dispatch then stays inside the selected hot or cold execution branch.
 pub(super) enum OperationDelivery {
     Replay,
     /// The caller-owned command episode contains the sole live command and
     /// its compact delivery coordinates.
     Command,
     /// Ordinary application completed in the admitted command context.
-    AppliedDirect,
+    AppliedDirect(Option<ExecError>),
     /// Ordinary preflight completed delivery and scanning in its admitted
     /// context; the adjacent typed slot contains the cold operation.
     ResidentCold,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) enum PreflightCommandPhase {
-    Settled,
-    Raw,
-    ImmediatePdfRetry(UnexpandablePrimitive),
 }
 
 #[derive(Clone, Debug)]
@@ -38,42 +28,12 @@ pub(super) enum LeaderGlueResult {
     },
 }
 
-/// Caller-owned storage for the uncommon operation leaf.
-///
-/// The resident frame carries only the mutually exclusive payload tag and the
-/// measured hot operand. Cold scanning installs its completed value once in
-/// this adjacent typed slot; preparation and application borrow that same
-/// value in place. The slot moves with the frame only at a genuine typed
-/// suspension boundary.
-#[derive(Default)]
-pub(super) struct ColdOperationSlot {
-    pub(super) operation: Option<ColdOperation>,
-}
-
-impl ColdOperationSlot {
-    /// Moves a completed leaf into the slot at a genuine suspension handoff.
-    ///
-    /// Ordinary scanner helpers construct directly through `write_cold_scan!`;
-    /// this by-value boundary remains only where the operation itself must
-    /// move into the unavailable-resource owner.
-    #[inline(always)]
-    pub(super) fn write(&mut self, operation: ColdOperation) {
-        assert!(
-            self.operation.is_none(),
-            "one command episode owns one cold leaf"
-        );
-        self.operation = Some(operation);
-    }
-}
+/// Caller-owned storage for the scanned operation leaf.
+pub(super) type ColdOperationSlot = Option<ColdOperation>;
 
 pub(super) struct ColdExecutionEpisode<'operation> {
     pub(super) operation: &'operation mut ColdOperation,
     pub(super) alignment_preamble: Option<PreparedAlignmentPreamble>,
-    /// Active font payload returned by the provider or materialized from a
-    /// retained capability. It is scoped to this cold application only; the
-    /// capability owner keeps a copy with active World records stripped. Any
-    /// retained input-record hint is cache metadata validated by World and
-    /// cannot retain World state.
     pub(super) font_resource: Option<tex_command::FontResource>,
     pub(super) output_start: OperationOutputStart,
 }
@@ -91,21 +51,11 @@ impl TypedOperationError {
     }
 }
 
-/// Singular stationary owner for one command attempt.
-///
-/// This value is resident in the executor loop only for delivery state.
-/// Completed hot operands return directly to their admitted caller and never
-/// enter it. A resource miss unwinds this owner; no caller or scanner frame
-/// survives the host boundary.
+/// Resident delivery state for one command attempt.
 #[derive(Default)]
 pub(super) struct CommandEpisode {
-    pub(super) error: Option<ExecError>,
     pub(super) command: Option<tex_command::CurrentCommand>,
-    pub(super) phase: Option<PreflightCommandPhase>,
     pub(super) cursor: Option<tex_command::CommandDeliveryCursor>,
-    /// Host/VFS source role active when this detached operation was formed.
-    /// This is written only when the command slot is about to be retired, then
-    /// travels with that operation through resource suspension.
     pub(super) source_role: Option<tex_command::SourceRole>,
 }
 
@@ -115,54 +65,8 @@ impl CommandEpisode {
         command: tex_command::CurrentCommand,
         cursor: Option<tex_command::CommandDeliveryCursor>,
     ) {
-        self.admit_command(command, PreflightCommandPhase::Settled, cursor);
-    }
-
-    pub(super) fn admit_command(
-        &mut self,
-        command: tex_command::CurrentCommand,
-        phase: PreflightCommandPhase,
-        cursor: Option<tex_command::CommandDeliveryCursor>,
-    ) {
         assert!(self.command.replace(command).is_none());
-        assert!(self.phase.replace(phase).is_none());
         self.cursor = cursor;
-    }
-
-    /// Marks a command which raw delivery already wrote into this frame.
-    ///
-    /// The initial delivery and synchronous expansion paths use the frame's
-    /// `command` field as their destination. Advancing that resident value to
-    /// a new phase updates only the delivery facts.
-    pub(super) fn mark_resident_command(
-        &mut self,
-        phase: PreflightCommandPhase,
-        cursor: Option<tex_command::CommandDeliveryCursor>,
-    ) {
-        assert!(self.command.is_some());
-        assert!(self.phase.replace(phase).is_none());
-        self.cursor = cursor;
-    }
-
-    pub(super) fn mark_resident_settled(
-        &mut self,
-        cursor: Option<tex_command::CommandDeliveryCursor>,
-    ) {
-        self.mark_resident_command(PreflightCommandPhase::Settled, cursor);
-    }
-
-    pub(super) fn mark_resident_raw(&mut self, cursor: Option<tex_command::CommandDeliveryCursor>) {
-        self.mark_resident_command(PreflightCommandPhase::Raw, cursor);
-    }
-
-    pub(super) fn admit_immediate_pdf(&mut self, primitive: UnexpandablePrimitive) {
-        assert!(self.command.is_none());
-        assert!(
-            self.phase
-                .replace(PreflightCommandPhase::ImmediatePdfRetry(primitive))
-                .is_none()
-        );
-        self.cursor = None;
     }
 
     pub(super) fn current(&self) -> &tex_command::CurrentCommand {
@@ -189,13 +93,8 @@ impl CommandEpisode {
         self.command = None;
     }
 
-    pub(super) fn has_preflight(&self) -> bool {
-        self.phase.is_some()
-    }
-
     pub(super) fn clear_preflight(&mut self) {
-        let _ = self.command.take();
-        self.phase = None;
+        self.command = None;
         self.cursor = None;
     }
 
@@ -217,73 +116,9 @@ impl CommandEpisode {
 
     pub(super) fn assert_empty(&self) {
         assert!(
-            self.error.is_none()
-                && self.command.is_none()
-                && self.phase.is_none()
-                && self.cursor.is_none()
-                && self.source_role.is_none(),
+            self.command.is_none() && self.cursor.is_none() && self.source_role.is_none(),
             "one command attempt owns one empty operation frame"
         );
-    }
-
-    pub(super) fn write_retry_failure(
-        &mut self,
-        error: ExecError,
-        cursor: tex_command::CommandDeliveryCursor,
-    ) {
-        self.error = Some(error);
-        self.cursor = Some(cursor);
-    }
-
-    pub(super) fn assert_command_only(&self) {
-        assert!(
-            self.error.is_none() && self.phase.is_some(),
-            "command delivery owns only its operation-local command frame"
-        );
-    }
-
-    pub(super) fn take_error(&mut self) -> ExecError {
-        self.error
-            .take()
-            .expect("failed preparation writes its diagnostic into the frame")
-    }
-
-    pub(super) fn has_unavailable(&self, cold: &ColdOperationSlot) -> bool {
-        cold.operation.is_some()
-    }
-
-    pub(super) fn write_unavailable(
-        &mut self,
-        cold: &mut ColdOperationSlot,
-        operation: ColdOperation,
-    ) {
-        cold.write(operation);
-    }
-
-    pub(super) fn mark_resident_cold(&mut self, cold: &ColdOperationSlot) {
-        assert!(
-            cold.operation.is_some(),
-            "cold scanning fills the resident leaf before publishing its tag"
-        );
-    }
-
-    pub(super) fn unavailable<'a>(&self, cold: &'a ColdOperationSlot) -> &'a ColdOperation {
-        cold.operation
-            .as_ref()
-            .expect("operation frame owns its unavailable cold leaf")
-    }
-
-    pub(super) fn unavailable_mut<'a>(
-        &self,
-        cold: &'a mut ColdOperationSlot,
-    ) -> &'a mut ColdOperation {
-        cold.operation
-            .as_mut()
-            .expect("operation frame owns its unavailable cold leaf")
-    }
-
-    pub(super) fn clear_cold(&mut self, cold: &mut ColdOperationSlot) {
-        cold.operation = None;
     }
 }
 
@@ -296,10 +131,10 @@ impl std::ops::Deref for CommandEpisode {
 }
 
 pub(super) fn retain_cold_operation(
-    frame: &mut CommandEpisode,
+    _frame: &mut CommandEpisode,
     cold: &mut ColdOperationSlot,
     operation: ColdOperation,
 ) -> Result<(), ExecError> {
-    frame.write_unavailable(cold, operation);
+    write_cold_scan!(cold, operation);
     Ok(())
 }

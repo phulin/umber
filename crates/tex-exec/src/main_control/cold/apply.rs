@@ -130,8 +130,6 @@ pub(in crate::main_control) fn apply(
     prepared_dvi_pages: &mut PreparedDviPages,
     font_resource: Option<&FontResource>,
 ) -> Result<ReplayStep, ExecError> {
-    let mut stores = LinearCommandContext::new(stores);
-    let stores = &mut stores;
     match scanned {
         ColdOperation::Continue => Ok(ReplayStep::Continue),
         ColdOperation::MacroDefinition {
@@ -2180,7 +2178,7 @@ pub(in crate::main_control) fn apply(
             let mut text = String::new();
             for word in tokens {
                 tex_state::token_show::append_token_string_text(
-                    &**stores,
+                    stores,
                     word.semantic_token(),
                     &mut text,
                 );

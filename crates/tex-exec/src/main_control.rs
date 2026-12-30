@@ -65,11 +65,8 @@ use crate::{ExecError, Mode, ModeNest};
 /// Writes a completed cold leaf at its final caller-owned destination.
 macro_rules! write_cold_scan {
     ($cold:expr, $operation:expr $(,)?) => {{
-        assert!(
-            $cold.operation.is_none(),
-            "one operation frame owns one cold leaf"
-        );
-        $cold.operation = Some($operation);
+        assert!($cold.is_none(), "one operation frame owns one cold leaf");
+        *$cold = Some($operation);
     }};
 }
 
@@ -99,7 +96,6 @@ use cold::*;
 use command_episode::*;
 use delivery::*;
 use executor_facts::ExecutorHostFacts;
-use executor_facts::OperationPreparation;
 use settlement::*;
 
 fn font_metrics(resource: &FontResource) -> Option<&tex_state::FileContent> {
@@ -1004,12 +1000,12 @@ fn command_processor<'episode, 'admission>(
 }
 
 #[allow(clippy::too_many_arguments)] // each argument is a distinct replay owner
-fn command_processor_with_resource_provider<'episode, 'admission>(
+fn open_processor_with_provider<'episode, 'admission, 'provider>(
     command: &'episode mut CommandState,
     fuel: &'episode mut tex_command::CommandFuel,
     capabilities: &'episode mut CommandHostCapabilities,
     host_facts: &'episode mut dyn tex_command::CommandHostFacts,
-    resource_provider: &'episode mut dyn ResourceProvider,
+    resource_provider: Option<&'episode mut (dyn ResourceProvider + 'provider)>,
     declined_resource_attempt: &'episode mut Option<ResourceNeed>,
     observations: &'episode mut ObservationSlot,
     diagnostic_effects: &'episode mut DiagnosticEffects,
@@ -1018,19 +1014,16 @@ fn command_processor_with_resource_provider<'episode, 'admission>(
     let observer = observations
         .as_mut()
         .map(|buffer| buffer as &mut dyn CommandObserver);
-    open_command_processor(
-        command,
-        stores,
-        CommandHostContext::with_facts_and_resource_provider(
+    let host = match resource_provider {
+        Some(provider) => CommandHostContext::with_facts_and_resource_provider(
             capabilities,
             host_facts,
-            resource_provider,
+            provider,
             declined_resource_attempt,
         ),
-        fuel,
-        observer,
-        diagnostic_effects,
-    )
+        None => CommandHostContext::with_facts(capabilities, host_facts),
+    };
+    open_command_processor(command, stores, host, fuel, observer, diagnostic_effects)
 }
 
 fn publish_named_token_list_pushes(
@@ -1203,6 +1196,30 @@ impl MainControl {
         self.advance(stores).map(AdvanceOutcome::Step)
     }
 
+    fn with_processor<R>(
+        &mut self,
+        context: &mut CommandContext<'_>,
+        diagnostic_effects: &mut DiagnosticEffects,
+        resource_provider: &mut Option<&mut dyn ResourceProvider>,
+        use_processor: impl FnOnce(&mut CommandProcessor<'_, '_>) -> R,
+    ) -> R {
+        with_modes_processor(
+            &mut self.command,
+            self.fuel.fuel_mut(),
+            &mut self.capabilities,
+            resource_provider,
+            &mut self.declined_resource_attempt,
+            self.pdf_ignore_depth,
+            &mut self.episode_telemetry,
+            &mut self.operation_observations,
+            diagnostic_effects,
+            self.boxes.output_routine_active,
+            context,
+            &self.modes,
+            use_processor,
+        )
+    }
+
     fn pause_for_instructions(&mut self, stores: &mut Universe) -> Result<(), ExecError> {
         // tex.web §330: an injected interruption always enters ErrorStop,
         // reports against the live canonical input cursor, and leaves that
@@ -1211,22 +1228,12 @@ impl MainControl {
         self.ensure_primitive_handles(stores);
         let mut diagnostic_effects = DiagnosticEffects::new();
         let mut command_context = stores.command_context().expect("live generation");
-        let mut host_facts = ExecutorHostFacts {
-            modes: &self.modes,
-            pdf_ignore_depth: self.pdf_ignore_depth,
-            telemetry: &mut self.episode_telemetry,
-        };
-        let processor = command_processor(
-            &mut self.command,
-            self.fuel.fuel_mut(),
-            &mut self.capabilities,
-            &mut host_facts,
-            &mut self.operation_observations,
-            &mut diagnostic_effects,
+        let context = self.with_processor(
             &mut command_context,
+            &mut diagnostic_effects,
+            &mut None,
+            |processor| processor.error_context(),
         );
-        let context = processor.error_context();
-        drop(processor);
         let result = crate::error_report::report_error(
             &mut command_context,
             &mut diagnostic_effects,
@@ -2412,18 +2419,10 @@ impl MainControl {
     /// `resume_after_display` ends with `if nest_ptr=1 then build_page` -- kept
     /// `page_fire_up` pending until some later ordinary command's step, and
     /// `\output` was entered that many deliveries late.
-    /// Captures TeX's checked save-stack projection into the resident
-    /// operation facts while semantic admission is still live.
-    fn capture_save_stack_usage(
-        preparation: &mut OperationPreparation,
-        stores: &CommandContext<'_>,
-        boxes: &ReplayBoxes,
-        command: &tex_command::CommandState,
-        profile: CommandProfile,
-    ) {
-        preparation.record_checked_save_stack_words(Self::save_stack_words(
-            stores, boxes, command, profile,
-        ));
+    /// Updates TeX's checked save-stack high-water mark from the admitted context.
+    pub(super) fn record_save_stack_usage(&mut self, stores: &CommandContext<'_>) {
+        let checked = Self::save_stack_words(stores, &self.boxes, &self.command, self.command_profile());
+        self.max_save_stack = self.max_save_stack.max(checked);
     }
 
     /// The checked save-stack words §273 would count for the live group,
@@ -2451,32 +2450,6 @@ impl MainControl {
                 profile.capabilities().supports_etex(),
             )
             .saturating_add(box_spec_words)
-    }
-
-    /// Drains the field-level save projection after application. Exceptional
-    /// host-owned paths which had to release command admission reacquire only
-    /// for this missing scalar rather than moving a second facts aggregate.
-    fn settle_save_stack_usage(
-        &mut self,
-        stores: &mut Universe,
-        preparation: &mut OperationPreparation,
-    ) {
-        let checked = if let Some(checked) = preparation.take_checked_save_stack_words() {
-            checked
-        } else {
-            let context = stores.command_context().expect("save-stack admission");
-            Self::capture_save_stack_usage(
-                preparation,
-                &context,
-                &self.boxes,
-                &self.command,
-                self.command_profile(),
-            );
-            preparation
-                .take_checked_save_stack_words()
-                .expect("exceptional settlement captures its save projection")
-        };
-        self.max_save_stack = self.max_save_stack.max(checked);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2516,12 +2489,112 @@ impl MainControl {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn finish_preparation_failure(
+        &mut self,
+        stores: &mut Universe,
+        operation_mark: DirectOperationMark,
+        error: ExecError,
+        diagnostic_effects: &mut DiagnosticEffects,
+        freeze_origin: bool,
+        discard_on_error: bool,
+        record_resource_rollback: bool,
+    ) -> Result<StepResult, ExecError> {
+        let result = self.finish_resource_preflight_failure(stores, error, diagnostic_effects);
+        match result {
+            Ok(step @ StepResult::Suspended(_)) => {
+                self.discard_direct_operation(stores, operation_mark);
+                if record_resource_rollback {
+                    self.advance_telemetry.rollbacks += 1;
+                    #[cfg(feature = "profiling")]
+                    self.episode_telemetry
+                        .record_rollback(crate::SemanticEpisodeBarrier::Resource, 1);
+                    #[cfg(not(feature = "profiling"))]
+                    self.episode_telemetry
+                        .record_rollback(crate::SemanticEpisodeBarrier::Resource);
+                }
+                Ok(step)
+            }
+            Ok(step) => {
+                self.commit_direct_operation(stores, operation_mark, diagnostic_effects);
+                Ok(step)
+            }
+            Err(error) => {
+                if discard_on_error {
+                    self.discard_direct_operation(stores, operation_mark);
+                    Self::publish_pdf_fatal_error(stores, &error)?;
+                    return Err(error);
+                }
+                let error = if freeze_origin {
+                    let mut context = stores.command_context().expect("diagnostic admission");
+                    error.freeze_diagnostic_origin(
+                        &mut context,
+                        self.command.diagnostic_input_context(8),
+                    )
+                } else {
+                    error
+                };
+                Self::publish_pdf_fatal_error(stores, &error)?;
+                if error.is_pdftex_output_fatal() {
+                    self.observe_committed([CommandObservation::Effect(
+                        engine_termination_effect(),
+                    )]);
+                }
+                let evidence_error = self.commit_direct_operation_after_error(
+                    stores,
+                    operation_mark,
+                    diagnostic_effects,
+                    OperationTermination::Failed,
+                );
+                evidence_error.map_or(Err(error), Err)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_direct_step(
+        &mut self,
+        stores: &mut Universe,
+        operation_mark: DirectOperationMark,
+        step: ReplayStep,
+        operations: usize,
+        boundary: Option<crate::EpisodeCommitBoundary>,
+        force_return: bool,
+        initial_artifacts: usize,
+        initial_boundaries: usize,
+        initial_effect_pos: tex_state::EffectPos,
+        diagnostic_effects: &mut DiagnosticEffects,
+    ) -> Result<Option<StepResult>, ExecError> {
+        stores
+            .world_mut()
+            .publish_diagnostic_effects_preserving(diagnostic_effects);
+        if let Some(error) =
+            self.admit_observed_receipt(stores, operation_termination(step, self.fatal))
+        {
+            self.commit_direct_operation(stores, operation_mark, diagnostic_effects);
+            return Err(error);
+        }
+        self.commit_direct_operation(stores, operation_mark, diagnostic_effects);
+        let commit_boundary = if force_return {
+            Some(boundary.unwrap_or(crate::EpisodeCommitBoundary::SliceLimit))
+        } else {
+            boundary
+        };
+        if let Some(commit_boundary) = commit_boundary {
+            self.record_direct_episode_commit(
+                stores,
+                operations,
+                commit_boundary,
+                initial_artifacts,
+                initial_boundaries,
+                initial_effect_pos,
+            );
+            return Ok(Some(StepResult::Progress(step)));
+        }
+        Ok(None)
+    }
+
     /// Executes successful ordinary commands directly on canonical state.
-    /// Group entry and exit, deferred effects, and nonpublishing PDF ledger
-    /// mutations are ordinary journal/save-stack mutations, so the bounded
-    /// loop deliberately has no group-depth stop and owns no retry snapshot.
-    /// Only a capability with an explicit transaction specification, dynamic
-    /// output continuation, or unsettled expansion leaves this path.
     fn execute_direct_episode(
         &mut self,
         stores: &mut Universe,
@@ -2541,18 +2614,9 @@ impl MainControl {
         let mut cold_operation = ColdOperationSlot::default();
 
         loop {
-            let mut host_preparation = OperationPreparation::new();
-            // Resource misses unwind this entire direct operation. The next
-            // host drive starts from the retained full checkpoint (or, for a
-            // direct caller, from the ordinary semantic rollback point); no
-            // command, scanner, expansion, or caller frame is parked here.
             let mut operation_mark = self.begin_direct_operation(stores);
             let mut diagnostic_effects = DiagnosticEffects::new();
             self.restore_first_recoverable_after_retry(&mut diagnostic_effects);
-            // A cascading §1026 page break can become ready while the prior
-            // operation still owns a rollback-restorable mode root. Resume
-            // that builder continuation in its own journaled operation before
-            // delivering another TeX command.
             let pending_page_output = if !self.boxes.output_routine_active {
                 PendingPageOutputFacts::capture(&stores.command_context().expect("live generation"))
             } else {
@@ -2591,103 +2655,55 @@ impl MainControl {
                         );
                     }
                 };
-                stores
-                    .world_mut()
-                    .publish_diagnostic_effects_preserving(&mut diagnostic_effects);
-                if let Some(error) =
-                    self.admit_observed_receipt(stores, OperationTermination::Continue)
-                {
-                    self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-                    return Err(error);
-                }
-                self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-                self.record_direct_episode_commit(
-                    stores,
-                    1,
-                    boundary.unwrap_or(crate::EpisodeCommitBoundary::SliceLimit),
-                    initial_artifacts,
-                    initial_boundaries,
-                    initial_effect_pos,
-                );
-                return Ok(StepResult::Progress(step));
+                return Ok(self
+                    .commit_direct_step(
+                        stores,
+                        operation_mark,
+                        step,
+                        1,
+                        boundary,
+                        true,
+                        initial_artifacts,
+                        initial_boundaries,
+                        initial_effect_pos,
+                        &mut diagnostic_effects,
+                    )?
+                    .expect("forced direct step return produces progress"));
             }
-            let preflight_readiness = if host_preparation.has_delivery() {
-                // A retry reuses only its typed delivery/scanner owners. Live
-                // executor facts are sampled by the resumed processor if and
-                // when that scanner requests one.
-                PreflightReadiness::Ready
-            } else {
-                let mut admitted_operation_mark = Some(operation_mark);
-                let readiness = self.preflight_replay_delivery(
-                    stores,
-                    &mut admitted_operation_mark,
-                    &mut operations,
-                    max_operations,
-                    &mut host_preparation,
-                    &mut diagnostic_effects,
-                    &mut command_episode,
-                    &mut cold_operation,
-                    &mut resource_provider,
-                );
-                operation_mark =
-                    admitted_operation_mark.expect("preflight returns its current operation mark");
-                readiness
-            };
-            if preflight_readiness == PreflightReadiness::Failed {
-                let error = command_episode.take_error();
-                if execution_error_is_fuel(&error) {
-                    self.episode_telemetry
-                        .record_semantic_barrier(crate::SemanticEpisodeBarrier::Fuel);
-                }
-                let result =
-                    self.finish_resource_preflight_failure(stores, error, &mut diagnostic_effects);
-                if let Err(error) = &result {
-                    Self::publish_pdf_fatal_error(stores, error)?;
-                    if error.is_pdftex_output_fatal() {
-                        self.observe_committed([CommandObservation::Effect(
-                            engine_termination_effect(),
-                        )]);
-                    }
-                }
-                if matches!(result, Ok(StepResult::Suspended(_))) {
-                    self.advance_telemetry.rollbacks += 1;
-                    #[cfg(feature = "profiling")]
-                    self.episode_telemetry
-                        .record_rollback(crate::SemanticEpisodeBarrier::Resource, 1);
-                    #[cfg(not(feature = "profiling"))]
-                    self.episode_telemetry
-                        .record_rollback(crate::SemanticEpisodeBarrier::Resource);
-                }
-                if matches!(result, Ok(StepResult::Suspended(_))) {
-                    self.discard_direct_operation(stores, operation_mark);
-                } else {
-                    if result.is_err() {
-                        let evidence_error = self.commit_direct_operation_after_error(
-                            stores,
-                            operation_mark,
-                            &mut diagnostic_effects,
-                            OperationTermination::Failed,
-                        );
-                        return evidence_error.map_or(result, Err);
-                    }
-                    self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-                }
-                return result;
-            }
-            // The admitted delivery callback has already executed and settled
-            // an ordinary direct operation. Do not send that caller-owned result
-            // back through command classification or the typed executor.
-            let applied_directly = matches!(
-                host_preparation.delivery(),
-                OperationDelivery::AppliedDirect
+            let mut admitted_operation_mark = Some(operation_mark);
+            let delivery = self.preflight_replay_delivery(
+                stores,
+                &mut admitted_operation_mark,
+                &mut operations,
+                max_operations,
+                &mut diagnostic_effects,
+                &mut command_episode,
+                &mut cold_operation,
+                &mut resource_provider,
             );
-            let barrier = if applied_directly {
-                None
-            } else {
-                operation_barrier(host_preparation.delivery(), &command_episode)
+            operation_mark =
+                admitted_operation_mark.expect("preflight returns its current operation mark");
+            let delivery = match delivery {
+                Ok(delivery) => delivery,
+                Err(error) => {
+                    if execution_error_is_fuel(&error) {
+                        self.episode_telemetry
+                            .record_semantic_barrier(crate::SemanticEpisodeBarrier::Fuel);
+                    }
+                    return self.finish_preparation_failure(
+                        stores,
+                        operation_mark,
+                        error,
+                        &mut diagnostic_effects,
+                        false,
+                        false,
+                        true,
+                    );
+                }
             };
-            if matches!(barrier, Some(CommandBarrier::Resource))
-                && !(matches!(host_preparation.delivery(), OperationDelivery::Command)
+            let barrier = operation_barrier(&delivery, &command_episode);
+            let is_resource_barrier = matches!(barrier, Some(CommandBarrier::Resource))
+                && !(matches!(delivery, OperationDelivery::Command)
                     && command_episode.current_option().is_some_and(|command| {
                         matches!(
                             command.meaning(),
@@ -2696,8 +2712,13 @@ impl MainControl {
                             ))
                         )
                     })
-                    && stores.int_param(IntParam::PDF_OUTPUT) <= 0)
-            {
+                    && stores.int_param(IntParam::PDF_OUTPUT) <= 0);
+            let is_transaction_barrier = !is_resource_barrier
+                && (matches!(barrier, Some(CommandBarrier::Transaction))
+                    || (!matches!(delivery, OperationDelivery::AppliedDirect(_))
+                        && self.command_requires_transaction(stores, &command_episode)));
+
+            if is_resource_barrier || is_transaction_barrier {
                 if operations != 0 {
                     self.record_direct_episode_commit(
                         stores,
@@ -2708,195 +2729,37 @@ impl MainControl {
                         initial_effect_pos,
                     );
                 }
-                self.episode_telemetry.record_attempt();
-                self.advance_telemetry.attempts += 1;
+                if is_resource_barrier {
+                    self.episode_telemetry.record_attempt();
+                    self.advance_telemetry.attempts += 1;
+                }
                 let applied = match self.execute_typed_operation(
                     stores,
-                    &mut host_preparation,
+                    delivery,
                     &mut diagnostic_effects,
                     &mut command_episode,
                     &mut cold_operation,
                     &mut resource_provider,
                 ) {
                     Err(TypedOperationError::Preparation(error)) => {
-                        command_episode.error = Some(error);
-                        if command_episode.has_unavailable(&cold_operation) {
-                            let result = self.finish_unavailable_prepared_resource_operation(
-                                stores,
-                                operation_mark,
-                                command_episode,
-                                cold_operation,
-                                &mut diagnostic_effects,
-                            );
-                            if matches!(result, Ok(StepResult::Suspended(_))) {
-                                self.advance_telemetry.rollbacks += 1;
-                                #[cfg(feature = "profiling")]
-                                self.episode_telemetry
-                                    .record_rollback(crate::SemanticEpisodeBarrier::Resource, 1);
-                                #[cfg(not(feature = "profiling"))]
-                                self.episode_telemetry
-                                    .record_rollback(crate::SemanticEpisodeBarrier::Resource);
-                            }
-                            return result;
-                        }
-                        let result = self.finish_resource_preflight_failure(
-                            stores,
-                            command_episode.take_error(),
-                            &mut diagnostic_effects,
-                        );
-                        if matches!(result, Ok(StepResult::Suspended(_))) {
-                            self.discard_direct_operation(stores, operation_mark);
-                            self.advance_telemetry.rollbacks += 1;
-                            #[cfg(feature = "profiling")]
-                            self.episode_telemetry
-                                .record_rollback(crate::SemanticEpisodeBarrier::Resource, 1);
-                            #[cfg(not(feature = "profiling"))]
-                            self.episode_telemetry
-                                .record_rollback(crate::SemanticEpisodeBarrier::Resource);
-                            return result;
-                        } else {
-                            let Err(error) = result else {
-                                self.commit_direct_operation(
-                                    stores,
-                                    operation_mark,
-                                    &mut diagnostic_effects,
-                                );
-                                return result;
-                            };
-                            Self::publish_pdf_fatal_error(stores, &error)?;
-                            if error.is_pdftex_output_fatal() {
-                                self.observe_committed([CommandObservation::Effect(
-                                    engine_termination_effect(),
-                                )]);
-                            }
-                            let evidence_error = self.commit_direct_operation_after_error(
-                                stores,
-                                operation_mark,
-                                &mut diagnostic_effects,
-                                OperationTermination::Failed,
-                            );
-                            return evidence_error.map_or(Err(error), Err);
-                        }
-                    }
-                    Err(TypedOperationError::Application(error)) => Err(error),
-                    Ok(step) => Ok(step),
-                };
-                self.settle_save_stack_usage(stores, &mut host_preparation);
-                let boundary = self.episode_commit_boundary(
-                    stores,
-                    &applied,
-                    1,
-                    1,
-                    initial_boundaries,
-                    initial_effect_pos,
-                    initial_artifacts,
-                    initial_format_dump,
-                    initial_diagnostic,
-                    initial_error_count,
-                );
-                let step = match applied {
-                    Ok(step) => step,
-                    Err(error) => {
-                        return self.finish_direct_failure(
+                        let unavailable = cold_operation.is_some();
+                        return self.finish_preparation_failure(
                             stores,
                             operation_mark,
                             error,
-                            DirectFailureContext {
-                                operations: 1,
-                                initial_artifacts,
-                                initial_boundaries,
-                                initial_effect_pos,
-                            },
-                            diagnostic_effects,
-                        );
-                    }
-                };
-                stores
-                    .world_mut()
-                    .publish_diagnostic_effects_preserving(&mut diagnostic_effects);
-                if let Some(error) =
-                    self.admit_observed_receipt(stores, operation_termination(step, self.fatal))
-                {
-                    self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-                    return Err(error);
-                }
-                self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-                self.record_direct_episode_commit(
-                    stores,
-                    1,
-                    boundary.unwrap_or(crate::EpisodeCommitBoundary::SliceLimit),
-                    initial_artifacts,
-                    initial_boundaries,
-                    initial_effect_pos,
-                );
-                return Ok(StepResult::Progress(step));
-            }
-
-            if matches!(barrier, Some(CommandBarrier::Transaction))
-                || (!applied_directly
-                    && self.command_requires_transaction(stores, &command_episode))
-            {
-                if operations != 0 {
-                    self.record_direct_episode_commit(
-                        stores,
-                        operations,
-                        crate::EpisodeCommitBoundary::SliceLimit,
-                        initial_artifacts,
-                        initial_boundaries,
-                        initial_effect_pos,
-                    );
-                }
-                let applied = match self.execute_typed_operation(
-                    stores,
-                    &mut host_preparation,
-                    &mut diagnostic_effects,
-                    &mut command_episode,
-                    &mut cold_operation,
-                    &mut resource_provider,
-                ) {
-                    Err(TypedOperationError::Preparation(error)) => {
-                        command_episode.error = Some(error);
-                        if command_episode.has_unavailable(&cold_operation) {
-                            let result = self.finish_unavailable_prepared_resource_operation(
-                                stores,
-                                operation_mark,
-                                command_episode,
-                                cold_operation,
-                                &mut diagnostic_effects,
-                            );
-                            return result;
-                        }
-                        let result = self.finish_resource_preflight_failure(
-                            stores,
-                            command_episode.take_error(),
                             &mut diagnostic_effects,
+                            unavailable,
+                            is_transaction_barrier && !unavailable,
+                            is_resource_barrier,
                         );
-                        match result {
-                            Ok(step @ StepResult::Suspended(_)) => {
-                                self.discard_direct_operation(stores, operation_mark);
-                                return Ok(step);
-                            }
-                            Ok(step) => {
-                                self.commit_direct_operation(
-                                    stores,
-                                    operation_mark,
-                                    &mut diagnostic_effects,
-                                );
-                                return Ok(step);
-                            }
-                            Err(error) => {
-                                self.discard_direct_operation(stores, operation_mark);
-                                Self::publish_pdf_fatal_error(stores, &error)?;
-                                return Err(error);
-                            }
-                        }
                     }
                     Err(TypedOperationError::Application(error)) => Err(error),
                     Ok(step) => Ok(step),
                 };
-                self.episode_telemetry.record_attempt();
-                self.advance_telemetry.attempts += 1;
-                self.settle_save_stack_usage(stores, &mut host_preparation);
+                if is_transaction_barrier {
+                    self.episode_telemetry.record_attempt();
+                    self.advance_telemetry.attempts += 1;
+                }
                 let boundary = self.episode_commit_boundary(
                     stores,
                     &applied,
@@ -2912,13 +2775,10 @@ impl MainControl {
                 let step = match applied {
                     Ok(step) => step,
                     Err(error) => {
-                        if error.as_fatal().is_none() && !error.requires_terminal_settlement() {
-                            if matches!(
-                                command_episode.phase,
-                                Some(PreflightCommandPhase::ImmediatePdfRetry(_))
-                            ) {
-                                command_episode.clear_cold(&mut cold_operation);
-                            }
+                        if is_transaction_barrier
+                            && error.as_fatal().is_none()
+                            && !error.requires_terminal_settlement()
+                        {
                             self.discard_direct_operation(stores, operation_mark);
                             self.advance_telemetry.commits += 1;
                             let error = {
@@ -2946,25 +2806,20 @@ impl MainControl {
                         );
                     }
                 };
-                stores
-                    .world_mut()
-                    .publish_diagnostic_effects_preserving(&mut diagnostic_effects);
-                if let Some(error) =
-                    self.admit_observed_receipt(stores, operation_termination(step, self.fatal))
-                {
-                    self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-                    return Err(error);
-                }
-                self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-                self.record_direct_episode_commit(
-                    stores,
-                    1,
-                    boundary.unwrap_or(crate::EpisodeCommitBoundary::SliceLimit),
-                    initial_artifacts,
-                    initial_boundaries,
-                    initial_effect_pos,
-                );
-                return Ok(StepResult::Progress(step));
+                return Ok(self
+                    .commit_direct_step(
+                        stores,
+                        operation_mark,
+                        step,
+                        1,
+                        boundary,
+                        true,
+                        initial_artifacts,
+                        initial_boundaries,
+                        initial_effect_pos,
+                        &mut diagnostic_effects,
+                    )?
+                    .expect("forced direct step return produces progress"));
             }
 
             if !direct_attempt_recorded {
@@ -2973,100 +2828,54 @@ impl MainControl {
                 direct_attempt_recorded = true;
             }
             let preserves_undefined_for_executor_diagnostic =
-                matches!(host_preparation.delivery(), OperationDelivery::Command)
+                matches!(delivery, OperationDelivery::Command)
                     && command_episode.current_option().is_some_and(|command| {
                         matches!(
                             command.meaning(),
                             ResolvedMeaning::Static(Meaning::Undefined | Meaning::Unknown(_))
                         )
                     });
-            // Capability preflight preserves an undefined command instead of
-            // diagnosing it inside expansion. The executor reports that one
-            // settled command without entering a second ErrorStop input
-            // dialogue; recovery input still belongs to diagnostics raised
-            // by operand scanning and semantic application.
             let saved_interaction = preserves_undefined_for_executor_diagnostic
                 .then(|| stores.interaction_mode())
                 .filter(|mode| *mode == tex_state::InteractionMode::ErrorStop);
             if saved_interaction.is_some() {
                 stores.set_interaction_mode(tex_state::InteractionMode::Nonstop);
             }
-            let applied = if applied_directly {
-                match command_episode.error.take() {
+            let applied = match delivery {
+                OperationDelivery::AppliedDirect(error) => match error {
                     Some(error) => Err(error),
                     None => Ok(ReplayStep::Continue),
-                }
-            } else {
-                match self.execute_typed_operation(
+                },
+                delivery => match self.execute_typed_operation(
                     stores,
-                    &mut host_preparation,
+                    delivery,
                     &mut diagnostic_effects,
                     &mut command_episode,
                     &mut cold_operation,
                     &mut resource_provider,
                 ) {
                     Err(TypedOperationError::Preparation(error)) => {
-                        command_episode.error = Some(error);
                         if let Some(interaction) = saved_interaction {
                             stores.set_interaction_mode(interaction);
                         }
-                        if command_episode.has_unavailable(&cold_operation) {
-                            return self.finish_unavailable_prepared_resource_operation(
-                                stores,
-                                operation_mark,
-                                command_episode,
-                                cold_operation,
-                                &mut diagnostic_effects,
-                            );
-                        }
-                        let result = self.finish_resource_preflight_failure(
-                            stores,
-                            command_episode.take_error(),
-                            &mut diagnostic_effects,
-                        );
-                        if matches!(result, Ok(StepResult::Suspended(_))) {
-                            self.discard_direct_operation(stores, operation_mark);
-                            return result;
-                        }
-                        let Err(error) = result else {
-                            self.commit_direct_operation(
-                                stores,
-                                operation_mark,
-                                &mut diagnostic_effects,
-                            );
-                            return result;
-                        };
-                        let error = {
-                            let mut context =
-                                stores.command_context().expect("diagnostic admission");
-                            error.freeze_diagnostic_origin(
-                                &mut context,
-                                self.command.diagnostic_input_context(8),
-                            )
-                        };
-                        Self::publish_pdf_fatal_error(stores, &error)?;
-                        if error.is_pdftex_output_fatal() {
-                            self.observe_committed([CommandObservation::Effect(
-                                engine_termination_effect(),
-                            )]);
-                        }
-                        let evidence_error = self.commit_direct_operation_after_error(
+                        return self.finish_preparation_failure(
                             stores,
                             operation_mark,
+                            error,
                             &mut diagnostic_effects,
-                            OperationTermination::Failed,
+                            true,
+                            false,
+                            false,
                         );
-                        return evidence_error.map_or(Err(error), Err);
                     }
                     Err(TypedOperationError::Application(error)) => Err(error),
                     Ok(step) => Ok(step),
-                }
+                },
             };
             if let Some(interaction) = saved_interaction {
                 stores.set_interaction_mode(interaction);
             }
             operations += 1;
-            self.settle_save_stack_usage(stores, &mut host_preparation);
             let boundary = self.episode_commit_boundary(
                 stores,
                 &applied,
@@ -3090,7 +2899,7 @@ impl MainControl {
                         );
                         if matches!(result, Ok(StepResult::Suspended(_))) {
                             assert!(
-                                command_episode.has_unavailable(&cold_operation),
+                                cold_operation.is_some(),
                                 "nested resource suspension reports its enclosing operation"
                             );
                             self.discard_direct_operation(stores, operation_mark);
@@ -3119,59 +2928,29 @@ impl MainControl {
                     );
                 }
             };
-            stores
-                .world_mut()
-                .publish_diagnostic_effects_preserving(&mut diagnostic_effects);
-            if let Some(error) =
-                self.admit_observed_receipt(stores, operation_termination(step, self.fatal))
-            {
-                self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-                return Err(error);
-            }
-            self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-            if let Some(boundary) = boundary {
-                self.record_direct_episode_commit(
-                    stores,
-                    operations,
-                    boundary,
-                    initial_artifacts,
-                    initial_boundaries,
-                    initial_effect_pos,
-                );
-                return Ok(StepResult::Progress(step));
+            if let Some(done) = self.commit_direct_step(
+                stores,
+                operation_mark,
+                step,
+                operations,
+                boundary,
+                false,
+                initial_artifacts,
+                initial_boundaries,
+                initial_effect_pos,
+                &mut diagnostic_effects,
+            )? {
+                return Ok(done);
             }
         }
     }
 
-    fn execute_operation(
+    fn advance_inner(
         &mut self,
         stores: &mut Universe,
         max_operations: usize,
+        resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> Result<StepResult, ExecError> {
-        // Once execution begins, this control can no longer truthfully
-        // produce job-start restart eligibility even if the caller skipped
-        // the ordinary initial publication hook.
-        self.job_start_eligibility = None;
-        self.execute_direct_episode(stores, max_operations, None)
-    }
-
-    fn execute_operation_with_resource_provider(
-        &mut self,
-        stores: &mut Universe,
-        max_operations: usize,
-        resource_provider: &mut dyn ResourceProvider,
-    ) -> Result<StepResult, ExecError> {
-        self.job_start_eligibility = None;
-        self.execute_direct_episode(stores, max_operations, Some(resource_provider))
-    }
-
-    /// Attempts one atomic main-control operation.
-    ///
-    /// Missing retained input is returned as a typed suspension after the
-    /// direct operation has unwound completely. The outer checkpoint owner
-    /// must restore a full checkpoint before entering this control again;
-    /// this object never resumes a parked scanner or caller frame.
-    pub fn advance(&mut self, stores: &mut Universe) -> Result<StepResult, ExecError> {
         if self.ended {
             return Err(ExecError::ExecutionAlreadyTerminated);
         }
@@ -3180,41 +2959,27 @@ impl MainControl {
         if self.fatal.is_some() {
             return Ok(StepResult::Progress(MainControlStep::End));
         }
-        self.execute_operation(stores, 1)
+        self.job_start_eligibility = None;
+        self.execute_direct_episode(stores, max_operations, resource_provider)
     }
 
-    /// Provider-aware ordinary advance. A ready or unavailable resource is
-    /// installed during this call and the operation continues in place;
-    /// only a declined provider result reaches the outer suspension seam.
+    /// Attempts one atomic main-control operation.
+    pub fn advance(&mut self, stores: &mut Universe) -> Result<StepResult, ExecError> {
+        self.advance_inner(stores, 1, None)
+    }
+
+    /// Provider-aware ordinary advance.
     pub fn advance_with_resource_provider(
         &mut self,
         stores: &mut Universe,
         resource_provider: &mut dyn ResourceProvider,
     ) -> Result<StepResult, ExecError> {
-        if self.ended {
-            return Err(ExecError::ExecutionAlreadyTerminated);
-        }
-        self.declined_resource_attempt = None;
-        self.ensure_resource_replay_boundary()?;
-        if self.fatal.is_some() {
-            return Ok(StepResult::Progress(MainControlStep::End));
-        }
-        self.execute_operation_with_resource_provider(stores, 1, resource_provider)
+        self.advance_inner(stores, 1, Some(resource_provider))
     }
 
-    /// Advances one production driver chunk under a single bounded retry
-    /// point. The public one-operation [`Self::advance`] contract remains
-    /// available to diagnostic and focused-test callers.
+    /// Advances one production driver chunk under a single bounded retry point.
     pub fn advance_episode(&mut self, stores: &mut Universe) -> Result<StepResult, ExecError> {
-        if self.ended {
-            return Err(ExecError::ExecutionAlreadyTerminated);
-        }
-        self.declined_resource_attempt = None;
-        self.ensure_resource_replay_boundary()?;
-        if self.fatal.is_some() {
-            return Ok(StepResult::Progress(MainControlStep::End));
-        }
-        self.execute_operation(stores, 256)
+        self.advance_inner(stores, 256, None)
     }
 
     /// Provider-aware production-sized episode advance.
@@ -3223,15 +2988,7 @@ impl MainControl {
         stores: &mut Universe,
         resource_provider: &mut dyn ResourceProvider,
     ) -> Result<StepResult, ExecError> {
-        if self.ended {
-            return Err(ExecError::ExecutionAlreadyTerminated);
-        }
-        self.declined_resource_attempt = None;
-        self.ensure_resource_replay_boundary()?;
-        if self.fatal.is_some() {
-            return Ok(StepResult::Progress(MainControlStep::End));
-        }
-        self.execute_operation_with_resource_provider(stores, 256, resource_provider)
+        self.advance_inner(stores, 256, Some(resource_provider))
     }
 
     /// Expands one command for an analysis host without entering ordinary
@@ -3266,130 +3023,93 @@ impl MainControl {
         self.ensure_resource_replay_boundary()?;
         let mut command_episode = CommandEpisode::default();
         let mut cold_operation = ColdOperationSlot::default();
-        let mut host_preparation = OperationPreparation::new();
         let operation_mark = self.begin_direct_operation(stores);
         let mut diagnostic_effects = DiagnosticEffects::new();
         self.restore_first_recoverable_after_retry(&mut diagnostic_effects);
-        if !host_preparation.has_delivery() {
-            self.ensure_primitive_handles(stores);
-            let (status, destination, cursor, source_provenance) = {
-                let mut context = stores.command_context().expect("live generation");
-                let mut host_facts = ExecutorHostFacts {
-                    modes: &self.modes,
-                    pdf_ignore_depth: self.pdf_ignore_depth,
-                    telemetry: &mut self.episode_telemetry,
-                };
-                let mut processor = if let Some(provider) = resource_provider.as_deref_mut() {
-                    command_processor_with_resource_provider(
-                        &mut self.command,
-                        self.fuel.fuel_mut(),
-                        &mut self.capabilities,
-                        &mut host_facts,
-                        provider,
-                        &mut self.declined_resource_attempt,
-                        &mut self.operation_observations,
-                        &mut diagnostic_effects,
-                        &mut context,
-                    )
+        self.ensure_primitive_handles(stores);
+        let (status, destination, cursor, source_provenance) = {
+            let mut context = stores.command_context().expect("live generation");
+            self.with_processor(
+                &mut context,
+                &mut diagnostic_effects,
+                &mut resource_provider,
+                |processor| {
+                    let mut destination = None;
+                    let status = processor
+                        .get_x_token_preserving_undefined_into(&mut destination)
+                        .map_err(command_error);
+                    let cursor = processor.delivery_cursor();
+                    let source_provenance =
+                        if matches!(status, Ok(tex_command::DeliveryStatus::Command)) {
+                            destination
+                                .as_ref()
+                                .and_then(|command| processor.source_provenance(command))
+                        } else {
+                            None
+                        };
+                    (status, destination, cursor, source_provenance)
+                },
+            )
+        };
+        let status = match status {
+            Ok(status) => status,
+            Err(error) => {
+                let result = self.finish_resource_preflight_failure(
+                    stores,
+                    error,
+                    &mut diagnostic_effects,
+                );
+                if matches!(result, Ok(StepResult::Suspended(_))) {
+                    self.discard_direct_operation(stores, operation_mark);
                 } else {
-                    command_processor(
-                        &mut self.command,
-                        self.fuel.fuel_mut(),
-                        &mut self.capabilities,
-                        &mut host_facts,
-                        &mut self.operation_observations,
-                        &mut diagnostic_effects,
-                        &mut context,
-                    )
-                };
-                let mut destination = None;
-                let status = processor
-                    .get_x_token_preserving_undefined_into(&mut destination)
-                    .map_err(command_error);
-                let cursor = processor.delivery_cursor();
-                let source_provenance =
-                    if matches!(status, Ok(tex_command::DeliveryStatus::Command)) {
-                        destination
-                            .as_ref()
-                            .and_then(|command| processor.source_provenance(command))
-                    } else {
-                        None
-                    };
-                (status, destination, cursor, source_provenance)
-            };
-            let status = match status {
-                Ok(status) => status,
-                Err(error) => {
-                    let result = self.finish_resource_preflight_failure(
-                        stores,
-                        error,
-                        &mut diagnostic_effects,
-                    );
-                    if matches!(result, Ok(StepResult::Suspended(_))) {
-                        // The host retry starts from a retained full
-                        // checkpoint; no expansion or caller frame survives.
-                        self.discard_direct_operation(stores, operation_mark);
-                    } else {
-                        self.commit_direct_operation(
-                            stores,
-                            operation_mark,
-                            &mut diagnostic_effects,
-                        );
-                    }
-                    return match result? {
-                        StepResult::Suspended(need) => Ok(DiagnosticStepResult::Suspended(need)),
-                        StepResult::Progress(_) => {
-                            unreachable!("diagnostic expansion failure made progress")
-                        }
-                    };
-                }
-            };
-            let command = match status {
-                tex_command::DeliveryStatus::Command => {
-                    destination.expect("command status filled diagnostic caller slot")
-                }
-                tex_command::DeliveryStatus::End => {
-                    debug_assert!(destination.is_none());
                     self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-                    return Ok(DiagnosticStepResult::Progress(DiagnosticStep::EndOfInput));
                 }
-                _ => unreachable!("diagnostic expanded delivery returns command or end"),
-            };
-            if !tex_command::exceeds_max_non_prefixed_command(static_meaning(command.meaning())) {
-                let step = DiagnosticStep::Token {
-                    spelling: command.spelling(),
-                    meaning: static_meaning(command.meaning()),
-                    control_sequence: command.control_sequence(),
-                    source_provenance,
+                return match result? {
+                    StepResult::Suspended(need) => Ok(DiagnosticStepResult::Suspended(need)),
+                    StepResult::Progress(_) => {
+                        unreachable!("diagnostic expansion failure made progress")
+                    }
                 };
-                self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
-                return Ok(DiagnosticStepResult::Progress(step));
             }
-            command_episode.admit_settled(command, Some(cursor));
-            host_preparation.fill_delivery(OperationDelivery::Command);
+        };
+        let command = match status {
+            tex_command::DeliveryStatus::Command => {
+                destination.expect("command status filled diagnostic caller slot")
+            }
+            tex_command::DeliveryStatus::End => {
+                debug_assert!(destination.is_none());
+                self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
+                return Ok(DiagnosticStepResult::Progress(DiagnosticStep::EndOfInput));
+            }
+            _ => unreachable!("diagnostic expanded delivery returns command or end"),
+        };
+        if !tex_command::exceeds_max_non_prefixed_command(static_meaning(command.meaning())) {
+            let step = DiagnosticStep::Token {
+                spelling: command.spelling(),
+                meaning: static_meaning(command.meaning()),
+                control_sequence: command.control_sequence(),
+                source_provenance,
+            };
+            self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
+            return Ok(DiagnosticStepResult::Progress(step));
         }
+        command_episode.admit_settled(command, Some(cursor));
         let mode_mark = self.modes.begin_journal();
         let applied = match self.execute_typed_operation(
             stores,
-            &mut host_preparation,
+            OperationDelivery::Command,
             &mut diagnostic_effects,
             &mut command_episode,
             &mut cold_operation,
             &mut resource_provider,
         ) {
             Err(TypedOperationError::Preparation(error)) => {
-                command_episode.error = Some(error);
-                let unavailable = command_episode.has_unavailable(&cold_operation);
-                let result = self.finish_resource_preflight_failure(
-                    stores,
-                    command_episode.take_error(),
-                    &mut diagnostic_effects,
-                );
+                let result =
+                    self.finish_resource_preflight_failure(stores, error, &mut diagnostic_effects);
                 self.modes
                     .rollback_journal(mode_mark)
                     .expect("diagnostic assignment owns the mode mark");
                 if matches!(result, Ok(StepResult::Suspended(_))) {
-                    let _ = unavailable;
                     self.discard_direct_operation(stores, operation_mark);
                 } else {
                     self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
@@ -3557,36 +3277,12 @@ impl MainControl {
         loop {
             let outcome = {
                 let mut context = stores.command_context().expect("live generation");
-                let mut host_facts = ExecutorHostFacts {
-                    modes: &self.modes,
-                    pdf_ignore_depth: self.pdf_ignore_depth,
-                    telemetry: &mut self.episode_telemetry,
-                };
-                let mut processor = if let Some(provider) = resource_provider.as_deref_mut() {
-                    command_processor_with_resource_provider(
-                        &mut self.command,
-                        self.fuel.fuel_mut(),
-                        &mut self.capabilities,
-                        &mut host_facts,
-                        provider,
-                        &mut self.declined_resource_attempt,
-                        &mut self.operation_observations,
-                        diagnostic_effects,
-                        &mut context,
-                    )
-                } else {
-                    command_processor(
-                        &mut self.command,
-                        self.fuel.fuel_mut(),
-                        &mut self.capabilities,
-                        &mut host_facts,
-                        &mut self.operation_observations,
-                        diagnostic_effects,
-                        &mut context,
-                    )
-                };
-                let outcome = processor.scan_accent_base();
-                outcome.map_err(command_error)?
+                self.with_processor(
+                    &mut context,
+                    diagnostic_effects,
+                    resource_provider,
+                    |processor| processor.scan_accent_base().map_err(command_error),
+                )?
             };
             match outcome {
                 ScannedAccentBase::Character {
@@ -5228,36 +4924,12 @@ impl MainControl {
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<tex_command::MathFieldEpisode, ExecError> {
         let mut context = stores.command_context().expect("live generation");
-        let mut host_facts = ExecutorHostFacts {
-            modes: &self.modes,
-            pdf_ignore_depth: self.pdf_ignore_depth,
-            telemetry: &mut self.episode_telemetry,
-        };
-        let mut processor = if let Some(provider) = resource_provider.as_deref_mut() {
-            command_processor_with_resource_provider(
-                &mut self.command,
-                self.fuel.fuel_mut(),
-                &mut self.capabilities,
-                &mut host_facts,
-                provider,
-                &mut self.declined_resource_attempt,
-                &mut self.operation_observations,
-                diagnostic_effects,
-                &mut context,
-            )
-        } else {
-            command_processor(
-                &mut self.command,
-                self.fuel.fuel_mut(),
-                &mut self.capabilities,
-                &mut host_facts,
-                &mut self.operation_observations,
-                diagnostic_effects,
-                &mut context,
-            )
-        };
-        let scanned = processor.scan_math_field_episode();
-        scanned.map_err(command_error)
+        self.with_processor(
+            &mut context,
+            diagnostic_effects,
+            resource_provider,
+            |processor| processor.scan_math_field_episode().map_err(command_error),
+        )
     }
 
     /// Runs TeX82 §436's `scan_fifteen_bit_int` after an executor-owned
@@ -5269,35 +4941,12 @@ impl MainControl {
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<tex_command::ScannedMathCharacter, ExecError> {
         let mut context = stores.command_context().expect("live generation");
-        let mut host_facts = ExecutorHostFacts {
-            modes: &self.modes,
-            pdf_ignore_depth: self.pdf_ignore_depth,
-            telemetry: &mut self.episode_telemetry,
-        };
-        let mut processor = if let Some(provider) = resource_provider.as_deref_mut() {
-            command_processor_with_resource_provider(
-                &mut self.command,
-                self.fuel.fuel_mut(),
-                &mut self.capabilities,
-                &mut host_facts,
-                provider,
-                &mut self.declined_resource_attempt,
-                &mut self.operation_observations,
-                diagnostic_effects,
-                &mut context,
-            )
-        } else {
-            command_processor(
-                &mut self.command,
-                self.fuel.fuel_mut(),
-                &mut self.capabilities,
-                &mut host_facts,
-                &mut self.operation_observations,
-                diagnostic_effects,
-                &mut context,
-            )
-        };
-        processor.scan_math_character().map_err(command_error)
+        self.with_processor(
+            &mut context,
+            diagnostic_effects,
+            resource_provider,
+            |processor| processor.scan_math_character().map_err(command_error),
+        )
     }
 
     /// TeX82 §1172/§1174's `scan_left_brace` for one `\mathchoice` branch.
@@ -5310,36 +4959,12 @@ impl MainControl {
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<bool, ExecError> {
         let mut context = stores.command_context().expect("live generation");
-        let mut host_facts = ExecutorHostFacts {
-            modes: &self.modes,
-            pdf_ignore_depth: self.pdf_ignore_depth,
-            telemetry: &mut self.episode_telemetry,
-        };
-        let mut processor = if let Some(provider) = resource_provider.as_deref_mut() {
-            command_processor_with_resource_provider(
-                &mut self.command,
-                self.fuel.fuel_mut(),
-                &mut self.capabilities,
-                &mut host_facts,
-                provider,
-                &mut self.declined_resource_attempt,
-                &mut self.operation_observations,
-                diagnostic_effects,
-                &mut context,
-            )
-        } else {
-            command_processor(
-                &mut self.command,
-                self.fuel.fuel_mut(),
-                &mut self.capabilities,
-                &mut host_facts,
-                &mut self.operation_observations,
-                diagnostic_effects,
-                &mut context,
-            )
-        };
-        let scanned = processor.scan_math_choice_group();
-        scanned.map_err(command_error)
+        self.with_processor(
+            &mut context,
+            diagnostic_effects,
+            resource_provider,
+            |processor| processor.scan_math_choice_group().map_err(command_error),
+        )
     }
 
     /// Atomic observed variant of [`Self::advance`]. Observations are held
@@ -5368,7 +4993,7 @@ impl MainControl {
         &mut self,
         stores: &mut Universe,
         observer: &mut dyn CommandObserver,
-        mut resource_provider: Option<&mut dyn ResourceProvider>,
+        resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> Result<StepResult, ExecError> {
         if self.ended {
             return Err(ExecError::ExecutionAlreadyTerminated);
@@ -5388,14 +5013,8 @@ impl MainControl {
             effect: effect_start.raw(),
             artifact: artifact_start,
         });
-        let stepped = match resource_provider.as_mut() {
-            Some(resource_provider) => self.execute_operation_with_resource_provider(
-                stores,
-                1,
-                &mut **resource_provider,
-            ),
-            None => self.execute_operation(stores, 1),
-        };
+        self.job_start_eligibility = None;
+        let stepped = self.execute_direct_episode(stores, 1, resource_provider);
         let mut pending = self.operation_observations.take().unwrap_or_default();
         self.operation_receipt_start.take();
         match &stepped {
@@ -5531,18 +5150,15 @@ impl MainControl {
         } else {
             OperationDelivery::Replay
         };
-        let mut host_preparation = OperationPreparation::new();
-        host_preparation.fill_delivery(delivery);
-        let result = self.execute_typed_operation(
+        self.execute_typed_operation(
             stores,
-            &mut host_preparation,
+            delivery,
             diagnostic_effects,
             &mut frame,
             &mut cold,
             resource_provider,
-        );
-        self.settle_save_stack_usage(stores, &mut host_preparation);
-        result.map_err(TypedOperationError::into_exec_error)
+        )
+        .map_err(TypedOperationError::into_exec_error)
     }
 
     fn apply_error_stop_transition(
@@ -5556,35 +5172,18 @@ impl MainControl {
         let mut context = stores
             .command_context()
             .expect("error-stop transition has a live generation");
-        let mut host_facts = ExecutorHostFacts {
-            modes: &self.modes,
-            pdf_ignore_depth: self.pdf_ignore_depth,
-            telemetry: &mut self.episode_telemetry,
-        };
-        let mut processor = command_processor(
-            &mut self.command,
-            self.fuel.fuel_mut(),
-            &mut self.capabilities,
-            &mut host_facts,
-            &mut self.operation_observations,
-            diagnostic_effects,
-            &mut context,
-        );
-        processor.set_output_routine_active(self.boxes.output_routine_active);
-        processor
-            .apply_error_stop_recovery(request)
-            .map_err(command_error)
+        self.with_processor(&mut context, diagnostic_effects, &mut None, |processor| {
+            processor
+                .apply_error_stop_recovery(request)
+                .map_err(command_error)
+        })
     }
 
-    /// Completes one canonically delivered operation. Common unexpandable
-    /// families scan and apply here without a
-    /// universal DTO; cold and barrier families enter a borrow-typed execution
-    /// episode immediately after immutable resource resolution.
-    #[allow(clippy::too_many_arguments)] // typed dispatch keeps each rollback owner explicit
+    #[allow(clippy::too_many_arguments)]
     fn execute_typed_operation(
         &mut self,
         stores: &mut Universe,
-        host_preparation: &mut OperationPreparation,
+        delivery: OperationDelivery,
         diagnostic_effects: &mut DiagnosticEffects,
         frame: &mut CommandEpisode,
         cold: &mut ColdOperationSlot,
@@ -5592,7 +5191,7 @@ impl MainControl {
     ) -> Result<ReplayStep, TypedOperationError> {
         let result = self.dispatch_typed_operation(
             stores,
-            host_preparation,
+            delivery,
             diagnostic_effects,
             frame,
             cold,
@@ -5607,39 +5206,42 @@ impl MainControl {
         result
     }
 
-    #[allow(clippy::too_many_arguments)] // typed dispatch keeps each rollback owner explicit
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_typed_operation(
         &mut self,
         stores: &mut Universe,
-        host_preparation: &mut OperationPreparation,
+        delivery: OperationDelivery,
         diagnostic_effects: &mut DiagnosticEffects,
         frame: &mut CommandEpisode,
         cold: &mut ColdOperationSlot,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, TypedOperationError> {
-        let delivery = host_preparation.take_delivery();
-        // Resource retries replay the aggregate checkpoint. No scanner or
-        // expansion continuation crosses a host boundary.
-        if matches!(&delivery, OperationDelivery::ResidentCold) {
-            assert!(
-                frame.has_unavailable(cold) && frame.error.is_none(),
-                "prepared delivery resumes the exact occupied operation frame"
-            );
-        } else if matches!(&delivery, OperationDelivery::Command) {
-            frame.assert_command_only();
-        } else if matches!(&delivery, OperationDelivery::AppliedDirect) {
-            assert!(
-                frame.command.is_none() && frame.phase.is_none() && frame.cursor.is_none(),
-                "applied hot delivery retains only an application error"
-            );
-        } else {
-            frame.assert_empty();
+        match &delivery {
+            OperationDelivery::ResidentCold => {
+                assert!(
+                    cold.is_some(),
+                    "prepared delivery resumes the exact occupied operation frame"
+                );
+            }
+            OperationDelivery::Command => {
+                assert!(
+                    frame.command.is_some(),
+                    "command delivery owns its operation-local command frame"
+                );
+            }
+            OperationDelivery::AppliedDirect(_) => {
+                assert!(
+                    frame.command.is_none() && frame.cursor.is_none(),
+                    "applied hot delivery leaves preflight empty"
+                );
+            }
+            OperationDelivery::Replay => frame.assert_empty(),
         }
         let mode = self.modes.current_mode();
         let outer_paragraph_was_active = mode == Mode::Horizontal && self.modes.depth() == 2;
         let source_role = frame.operation_source_role();
-        if matches!(delivery, OperationDelivery::AppliedDirect) {
-            return match frame.error.take() {
+        if let OperationDelivery::AppliedDirect(error) = delivery {
+            return match error {
                 Some(error) => Err(TypedOperationError::Application(error)),
                 None => Ok(ReplayStep::Continue),
             };
@@ -5647,9 +5249,7 @@ impl MainControl {
         if matches!(delivery, OperationDelivery::ResidentCold) {
             return self.execute_scanned_cold_episode(
                 stores,
-                host_preparation,
                 diagnostic_effects,
-                frame,
                 cold,
                 OperationOutputStart {
                     outer_paragraph_was_active,
@@ -5661,10 +5261,6 @@ impl MainControl {
                 resource_provider,
             );
         }
-        // Observation is an instrumentation boundary, not an alternate
-        // execution mode. Keep the command processor's borrowed mode facts
-        // identical to an unobserved step (notably for \ifhmode after a
-        // paragraph-start transition).
         self.ensure_primitive_handles(stores);
         let alignment_preamble = alignment_preamble(self.active_alignment.as_mut());
         let mut diagnostics = Vec::new();
@@ -5674,9 +5270,6 @@ impl MainControl {
                 .expect("cold scanning keeps its generation admitted");
             let context = &mut admitted_context;
             if matches!(&delivery, OperationDelivery::Replay) && self.enter_main_control(context) {
-                // §1030's prologue precedes `big_switch`, so its push is published
-                // ahead of the first command this step delivers rather than with
-                // the step's own applied records.
                 publish_named_token_list_pushes(
                     &mut self.command,
                     context,
@@ -5702,29 +5295,17 @@ impl MainControl {
                     pdf_ignore_depth: self.pdf_ignore_depth,
                     telemetry: &mut self.episode_telemetry,
                 };
-                let mut processor = if let Some(provider) = resource_provider.as_deref_mut() {
-                    command_processor_with_resource_provider(
-                        &mut self.command,
-                        self.fuel.fuel_mut(),
-                        &mut self.capabilities,
-                        &mut host_facts,
-                        provider,
-                        &mut self.declined_resource_attempt,
-                        &mut self.operation_observations,
-                        diagnostic_effects,
-                        context,
-                    )
-                } else {
-                    command_processor(
-                        &mut self.command,
-                        self.fuel.fuel_mut(),
-                        &mut self.capabilities,
-                        &mut host_facts,
-                        &mut self.operation_observations,
-                        diagnostic_effects,
-                        context,
-                    )
-                };
+                let mut processor = open_processor_with_provider(
+                    &mut self.command,
+                    self.fuel.fuel_mut(),
+                    &mut self.capabilities,
+                    &mut host_facts,
+                    resource_provider.as_deref_mut(),
+                    &mut self.declined_resource_attempt,
+                    &mut self.operation_observations,
+                    diagnostic_effects,
+                    context,
+                );
                 processor.set_output_routine_active(self.boxes.output_routine_active);
                 let display_alignment_tail = matches!(&delivery, OperationDelivery::Replay)
                     && mode == Mode::DisplayMath
@@ -5804,7 +5385,7 @@ impl MainControl {
                             frame,
                             cold,
                         )?,
-                        OperationDelivery::AppliedDirect => {
+                        OperationDelivery::AppliedDirect(_) => {
                             unreachable!("applied hot delivery returns before scanning")
                         }
                         OperationDelivery::ResidentCold => {
@@ -5813,18 +5394,11 @@ impl MainControl {
                     }
                     Ok(())
                 })();
-                let cursor = processor.delivery_cursor();
                 if let Err(error) = scanned {
-                    frame.write_retry_failure(error, cursor);
-                    return Err(TypedOperationError::Preparation(frame.take_error()));
+                    frame.cursor = Some(processor.delivery_cursor());
+                    return Err(TypedOperationError::Preparation(error));
                 }
-                if frame.command.is_none()
-                    && frame.has_preflight()
-                    && !matches!(
-                        frame.phase,
-                        Some(PreflightCommandPhase::ImmediatePdfRetry(_))
-                    )
-                {
+                if frame.command.is_none() {
                     frame.clear_preflight();
                 }
                 #[cfg(feature = "profiling")]
@@ -5839,13 +5413,6 @@ impl MainControl {
                 );
             };
         }
-        // tex.web's `line` is maintained by `get_next` as it moves to a new
-        // input line, so it is already the delivered command's own line by
-        // the time that command is applied. Publish it here, after delivery,
-        // rather than at the step's start: §660/§675's box diagnostics and
-        // §1091's `mode_line` both name the line the command is *on*, and a
-        // command that is the first thing on a line is scanned by a step
-        // that began on the previous one.
         self.capture_first_reported_command_error_context(stores);
         self.capture_first_causal_context(stores, &diagnostics);
         if let Err(error) = report_pending_diagnostics(stores, diagnostic_effects, diagnostics) {
@@ -5853,9 +5420,7 @@ impl MainControl {
         }
         self.execute_scanned_cold_episode(
             stores,
-            host_preparation,
             diagnostic_effects,
-            frame,
             cold,
             OperationOutputStart {
                 outer_paragraph_was_active,
@@ -5869,44 +5434,29 @@ impl MainControl {
     }
 
     /// Executes a completed cold branch through its typed borrow-owned episode.
-    #[allow(clippy::too_many_arguments)] // cold execution owns separate scan, output, and provider state
+    #[allow(clippy::too_many_arguments)]
     fn execute_scanned_cold_episode(
         &mut self,
         stores: &mut Universe,
-        host_preparation: &mut OperationPreparation,
         diagnostic_effects: &mut DiagnosticEffects,
-        frame: &mut CommandEpisode,
         cold: &mut ColdOperationSlot,
         output_start: OperationOutputStart,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, TypedOperationError> {
-        let immediate_pdf_retry = match frame.unavailable_mut(cold) {
-            ColdOperation::ImmediateExtension(
-                tex_command::ImmediateExtension::PdfExtensionInDviMode(primitive),
-            ) => Some(*primitive),
-            _ => None,
-        };
-        if let Some(primitive) = immediate_pdf_retry {
-            frame.clear_preflight();
-            frame.admit_immediate_pdf(primitive);
-        }
+        let operation = cold
+            .as_mut()
+            .expect("scanned cold episode owns its operation leaf");
         let episode = self.prepare_cold_execution_episode(
             stores,
-            frame.unavailable_mut(cold),
+            operation,
             output_start,
             resource_provider,
         )?;
         let result = self
-            .execute_cold_episode(
-                stores,
-                host_preparation,
-                episode,
-                diagnostic_effects,
-                resource_provider,
-            )
+            .execute_cold_episode(stores, episode, diagnostic_effects, resource_provider)
             .map_err(TypedOperationError::Application);
         if result.is_ok() {
-            frame.clear_cold(cold);
+            *cold = None;
         }
         result
     }
@@ -5997,7 +5547,6 @@ impl MainControl {
     fn apply_direct_cold_operation(
         &mut self,
         context: &mut CommandContext<'_>,
-        host_preparation: &mut OperationPreparation,
         diagnostic_effects: &mut DiagnosticEffects,
         operation: &mut ColdOperation,
     ) -> HotApplyAdmission {
@@ -6030,18 +5579,10 @@ impl MainControl {
         if result.is_ok() {
             command.publish_named_token_list_pushes(context);
         }
-        Self::capture_save_stack_usage(
-            host_preparation,
-            context,
-            &self.boxes,
-            command.state,
-            command.state.profile(),
-        );
+        let checked_save_stack =
+            Self::save_stack_words(context, &self.boxes, command.state, command.state.profile());
+        self.max_save_stack = self.max_save_stack.max(checked_save_stack);
         let main_loop_active = parking.post_apply(self.modes.current_mode(), context);
-        // An operation that published no host effect settles here like the
-        // hot assignment arms; for an assignment §1269 replays
-        // `afterassignment` before the next command is delivered through
-        // this same context.
         let mut result = result;
         let settled_in_admission = settles
             && result.is_ok()
@@ -6071,14 +5612,12 @@ impl MainControl {
             settled_in_admission,
             fires_afterassignment: scalar_assignment,
             pending_page_output: PendingPageOutputFacts::capture(context),
-            assignment_receipts: None,
         }
     }
 
     fn finish_hot_operation_admission(
         &mut self,
         stores: &mut Universe,
-        _host_preparation: &mut OperationPreparation,
         diagnostic_effects: &mut DiagnosticEffects,
         admission: HotApplyAdmission,
         output_start: OperationOutputStart,
@@ -6089,7 +5628,6 @@ impl MainControl {
             settled_in_admission,
             fires_afterassignment,
             pending_page_output,
-            assignment_receipts,
         } = admission;
         if result.is_ok()
             && let Some(main_loop_active) = main_loop_active
@@ -6117,12 +5655,6 @@ impl MainControl {
             );
             drop(context);
             let mut records = Vec::new();
-            records.extend(
-                assignment_receipts
-                    .into_iter()
-                    .flatten()
-                    .map(CommandObservation::Mutation),
-            );
             records.extend(
                 committed_stream_effect_observations(
                     output_start.effect_count,
@@ -6179,11 +5711,10 @@ impl MainControl {
         result
     }
 
-    #[allow(clippy::too_many_arguments)] // cold execution keeps host preparation and provider borrows distinct
+    #[allow(clippy::too_many_arguments)]
     fn execute_cold_episode(
         &mut self,
         stores: &mut Universe,
-        host_preparation: &mut OperationPreparation,
         episode: ColdExecutionEpisode<'_>,
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
@@ -6455,6 +5986,13 @@ impl MainControl {
                     context,
                     provenance_demand,
                 );
+                let checked_save_stack = Self::save_stack_words(
+                    context,
+                    &self.boxes,
+                    command.state,
+                    command.state.profile(),
+                );
+                self.max_save_stack = self.max_save_stack.max(checked_save_stack);
                 let post_apply_facts =
                     PostApplyFacts::capture(parking, self.modes.current_mode(), context);
                 Ok::<_, ExecError>((form, source_resolver, post_apply_facts, effect))
@@ -6547,13 +6085,13 @@ impl MainControl {
                 if result.is_ok() {
                     command.publish_named_token_list_pushes(context);
                 }
-                Self::capture_save_stack_usage(
-                    host_preparation,
+                let checked_save_stack = Self::save_stack_words(
                     context,
                     &self.boxes,
                     command.state,
                     command.state.profile(),
                 );
+                self.max_save_stack = self.max_save_stack.max(checked_save_stack);
                 let post_apply_facts =
                     PostApplyFacts::capture(parking, self.modes.current_mode(), context);
                 (result, post_apply_facts, redundant_glue, effect)
@@ -7709,7 +7247,6 @@ struct HotApplyAdmission {
     settled_in_admission: bool,
     fires_afterassignment: bool,
     pending_page_output: PendingPageOutputFacts,
-    assignment_receipts: Option<Vec<MutationRecord>>,
 }
 
 impl PendingPageOutputFacts {

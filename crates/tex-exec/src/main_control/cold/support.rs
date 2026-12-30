@@ -4,37 +4,6 @@ use super::super::*;
 use super::apply::enter_group;
 use super::operation::*;
 
-/// Borrow-only facade for one admitted command context used by semantic apply.
-///
-/// Short command-processor episodes borrow this value in place. The facade
-/// adds no state API or ownership; the caller's admission remains resident
-/// across the large dispatcher instead of moving into another carrier.
-pub(in crate::main_control) struct LinearCommandContext<'borrow, 'stores> {
-    context: &'borrow mut tex_state::CommandContext<'stores>,
-}
-
-impl<'borrow, 'stores> LinearCommandContext<'borrow, 'stores> {
-    pub(in crate::main_control) const fn new(
-        context: &'borrow mut tex_state::CommandContext<'stores>,
-    ) -> Self {
-        Self { context }
-    }
-}
-
-impl<'borrow, 'stores> core::ops::Deref for LinearCommandContext<'borrow, 'stores> {
-    type Target = tex_state::CommandContext<'stores>;
-
-    fn deref(&self) -> &Self::Target {
-        self.context
-    }
-}
-
-impl core::ops::DerefMut for LinearCommandContext<'_, '_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.context
-    }
-}
-
 pub(in crate::main_control) const fn assignment_scope(
     global: bool,
 ) -> tex_state::env::AssignmentScope {
