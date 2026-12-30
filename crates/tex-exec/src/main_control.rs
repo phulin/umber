@@ -1073,13 +1073,15 @@ impl MainControl {
     }
 
     /// Parks a quiescent command owner.
-    pub(crate) fn into_parked_command(self) -> CommandState {
+    #[doc(hidden)]
+    pub fn into_parked_command(self) -> CommandState {
         self.command
     }
 
     /// Clears detached diagnostic evidence before the command timeline returns
     /// to its accepted checkpoint lineage.
-    pub(crate) fn cancel_external_attempt_for_checkpoint_settlement(&mut self, _stores: &Universe) {
+    #[doc(hidden)]
+    pub fn cancel_external_attempt_for_checkpoint_settlement(&mut self, _stores: &Universe) {
         self.pending_first_recoverable_diagnostic = None;
     }
 

@@ -21,31 +21,18 @@ long-lived editor-session strategy over executor-named checkpoints.
   slot and its repeated claim/release high-water control.
 - `src/history.rs`: handle-free named-boundary observations, convergence
   comparison, and prune-first durable-root selection policy.
-- `src/lib.rs`: reachability-store constructor (`tex_exec::ReachabilityStore`)
-  and owned session/revision APIs, revision/edit model, atomic admitted-input
-  batch registration, host-supplied resolver execution,
-  immutable resource retry overlays, rendered-source demand selection and lazy
-  budgeted/evictable artifact-root/recipe queries, terminal recognition of
-  complete-job and explicit-fragment outcomes, candidate acceptance, and
-  detached accepted output views, and opaque coarse generation/checkpoint
-  ownership with closure-based admission,
-  publication-time history-budget release propagated synchronously to every
-  private checkpoint owner, plus the independently charged frozen JobStart
-  image and its explicit profile/compatibility/job-clock binding. Command fuel
-  consumption is read only when a candidate completes or exits with an error;
-  ordinary executor steps and retained resource suspension keep the singular
-  command ledger without cross-layer consumed-fuel publication. The public
-  candidate view also exposes a serde-safe retained replay-region key and
-  monotonic discarded-work telemetry for host scheduling, never a checkpoint
-  handle. One
-  session reachability store owns the fixed prior/current physical slots across
-  rejection, acceptance, and suspension; the admitted generation owns the
-  singular output chunk pool directly.
-- Candidate driving holds the current generation in an owned aggregate guard;
-  an attached-control guard restores temporarily detached runtime/control
-  owners before unwind rejection, and prepared settlement rejects mode,
-  command, boundary, ledger, state, page, and PDF ownership in dependency
-  order from `Drop` unless Session consumes acceptance explicitly.
+- `src/engine_slot.rs`: two-slot `ReachabilityStore` over
+  `SessionInternerEpoch` and direct `EngineSlot` owning `(Universe,
+  OutputLedger, MainControl, entries, prior_suffix, job_start_anchor)` with
+  forking, suffix rehoming, and whole-slot retirement on `Drop`.
+- `src/lib.rs`: reachability-store constructor (`new_reachability_store`) and
+  owned session/revision APIs, revision/edit model, atomic admitted-input batch
+  registration, host-supplied resolver execution, rendered-source queries,
+  candidate acceptance, and detached accepted output views. Publication-time
+  history-budget release propagates synchronously to checkpoint owners, and
+  the frozen JobStart image is charged independently. Drop-based unwinding of
+  the active candidate `EngineSlot` rejects the candidate wholesale without
+  affecting the accepted prior slot.
 - `src/tests.rs`: synthetic edit, convergence, retention, and cold-parity tests.
   It includes a caught-panic production regression at the exact detached-owner
   interval and proves prior-boundary sibling reuse after aggregate rejection.

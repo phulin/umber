@@ -414,24 +414,6 @@ struct PreparedCheckpointReplay {
     maximum_saved_depth: usize,
 }
 
-/// Small owner coordinates for the earliest surviving live restart root.
-///
-/// JobStart is deliberately not represented here because its exact state lives
-/// in the detached frozen anchor rather than the live command/runtime journals.
-pub(crate) struct CheckpointReleaseFloor {
-    runtime: RuntimeCheckpoint,
-    command: CommandSummary,
-}
-
-impl CheckpointReleaseFloor {
-    pub(crate) fn capture(checkpoint: &EngineCheckpoint) -> Self {
-        Self {
-            runtime: checkpoint.runtime.clone(),
-            command: checkpoint.command.clone(),
-        }
-    }
-}
-
 /// Move-only aggregate release transaction produced by retained-history
 /// pruning while the live command, runtime, and output owners are borrowed.
 ///
@@ -446,15 +428,13 @@ pub struct EngineCheckpointRelease {
 }
 
 impl EngineCheckpointRelease {
-    pub(crate) fn new(
-        released: EngineCheckpoint,
-        oldest_retained: Option<CheckpointReleaseFloor>,
-    ) -> Self {
+    #[doc(hidden)]
+    pub fn new(released: EngineCheckpoint, oldest_retained: Option<&EngineCheckpoint>) -> Self {
         match oldest_retained {
             Some(oldest) => Self {
                 released,
-                oldest_runtime: Some(oldest.runtime),
-                oldest_command: Some(oldest.command),
+                oldest_runtime: Some(oldest.runtime.clone()),
+                oldest_command: Some(oldest.command.clone()),
             },
             None => Self {
                 released,
@@ -487,7 +467,8 @@ impl EngineCheckpointRelease {
 }
 
 impl EngineCheckpoint {
-    pub(crate) fn rehome_command_editor_source(
+    #[doc(hidden)]
+    pub fn rehome_command_editor_source(
         &mut self,
         accepted: &[u8],
         bytes: std::sync::Arc<[u8]>,
@@ -499,7 +480,8 @@ impl EngineCheckpoint {
             .rehome_generated_source(accepted, bytes, old_start, old_end, new_end)
     }
 
-    pub(crate) fn rehome_output_coordinates(
+    #[doc(hidden)]
+    pub fn rehome_output_coordinates(
         &mut self,
         root_anchor: usize,
         effect_prefix: usize,
@@ -518,7 +500,8 @@ impl EngineCheckpoint {
         EngineCheckpointRelease::new(self, None)
     }
 
-    pub(crate) fn fork_state(
+    #[doc(hidden)]
+    pub fn fork_state(
         &self,
         source: &mut Universe,
         command_owner: Option<&CommandState>,
@@ -619,14 +602,10 @@ impl EngineCheckpoint {
         self.output = Some(output);
     }
 
-    pub(crate) fn has_output_ledger(&self) -> bool {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_output_ledger(&self) -> bool {
         self.output.is_some()
-    }
-
-    pub(crate) fn output_ledger_checkpoint(
-        &self,
-    ) -> Option<crate::canonical_step::OutputLedgerCheckpoint> {
-        self.output
     }
 
     #[must_use]

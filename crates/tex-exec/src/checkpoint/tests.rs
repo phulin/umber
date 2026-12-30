@@ -6,19 +6,16 @@ use tex_state::env::AssignmentScope;
 use tex_state::interner::InternerBudget;
 use tex_state::meaning::{Meaning, ResolvedMeaning};
 use tex_state::token::{Catcode, Token, TokenWord};
-use tex_state::{GroupKind, World};
+use tex_state::{GroupKind, SessionInternerEpoch, Universe, World};
 
 use super::{
     CheckpointEligibility, CheckpointOwnerFamily, CheckpointRestoreError, EngineBoundary,
     EngineCheckpoint, ReachableStateRoots,
 };
-use crate::{
-    AdmittedEngineGeneration, ExecutionBudgetCounters, Mode, ModeNest, OutputLedger,
-    ReachabilityStore, RetainedCheckpointKey, RetainedEngineGeneration,
-};
+use crate::{ExecutionBudgetCounters, Mode, ModeNest, OutputLedger};
 
-fn retained_store() -> ReachabilityStore {
-    ReachabilityStore::new(
+fn test_epoch() -> SessionInternerEpoch {
+    SessionInternerEpoch::new(
         InternerBudget::new(65_536, 131_072, 16 * 1024 * 1024)
             .expect("checkpoint test interner budget"),
     )
@@ -34,65 +31,49 @@ impl CommandObserver for ObservationRecorder {
 }
 
 fn capture_mode_checkpoint(
-    mut admitted: AdmittedEngineGeneration<'_>,
+    universe: &mut Universe,
+    ledger: &mut OutputLedger,
     accepted_tail_len: usize,
-) -> RetainedCheckpointKey {
-    let mut control = crate::MainControl::tex82_initex(admitted.universe());
-    let checkpoint = control
+) -> (EngineCheckpoint, CommandState) {
+    let mut control = crate::MainControl::tex82_initex(universe);
+    let mut checkpoint = control
         .capture_checkpoint(
             EngineBoundary::OuterParagraphEnd,
-            admitted.universe(),
+            universe,
             ExecutionBudgetCounters::default(),
         )
         .expect("checkpoint captures");
+    checkpoint.set_output_ledger(ledger.checkpoint());
     for index in 0..accepted_tail_len {
         let penalty = i32::try_from(index).expect("test penalty fits");
-        let context = admitted.universe();
         control
             .mode_nest_mut_for_test()
-            .push_current_node(context, tex_state::node::Node::Penalty(penalty));
-        context.append_page_contribution(tex_state::node::Node::Penalty(penalty));
+            .push_current_node(universe, tex_state::node::Node::Penalty(penalty));
+        universe.append_page_contribution(tex_state::node::Node::Penalty(penalty));
     }
-    admitted
-        .prepare_checkpoint_control(control)
-        .expect("accepted command owner parks");
-    admitted.retain_checkpoint(checkpoint)
+    (checkpoint, control.into_parked_command())
 }
 
 fn inspect_and_reject_mode_fork(
-    mut admitted: AdmittedEngineGeneration<'_>,
+    universe: &mut Universe,
+    control: &mut crate::MainControl,
     append_penalty: Option<i32>,
 ) -> Vec<i32> {
-    let mut control = admitted
-        .take_checkpoint_control()
-        .expect("fork owns typed main control");
     if let Some(penalty) = append_penalty {
-        let context = admitted.universe();
         control
             .mode_nest_mut_for_test()
-            .push_current_node(context, tex_state::node::Node::Penalty(penalty));
+            .push_current_node(universe, tex_state::node::Node::Penalty(penalty));
     }
-    let penalties = {
-        let context = admitted.universe();
-        control
-            .mode_nest_for_test()
-            .current_list()
-            .nodes(context)
-            .iter()
-            .filter_map(|node| match node {
-                tex_state::NodeView::Penalty(penalty) => Some(penalty),
-                _ => None,
-            })
-            .collect()
-    };
-    admitted
-        .prepare_checkpoint_control(control)
-        .expect("rejected control parks");
-    penalties
-}
-
-fn page_contribution_count(mut admitted: AdmittedEngineGeneration<'_>) -> usize {
-    admitted.universe().page_contributions().len()
+    control
+        .mode_nest_for_test()
+        .current_list()
+        .nodes(universe)
+        .iter()
+        .filter_map(|node| match node {
+            tex_state::NodeView::Penalty(penalty) => Some(penalty),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -527,74 +508,69 @@ fn checkpoint_restore_does_not_refund_nest_high_water() {
 
 #[test]
 fn rejected_mode_fork_returns_the_coarse_timeline_without_branch_nodes() {
-    let store = retained_store();
-    let mut accepted =
-        RetainedEngineGeneration::new(&store, World::default()).expect("accepted generation");
-    let checkpoint = accepted
-        .with_admitted(|admitted| capture_mode_checkpoint(admitted, 0))
-        .expect("checkpoint admission");
+    let epoch = test_epoch();
+    let mut accepted = Universe::new_in_epoch(&epoch, World::default()).expect("accepted");
+    let mut ledger = OutputLedger::new();
+    let (checkpoint, parked) =
+        accepted.with_session_epoch(&epoch, |u| capture_mode_checkpoint(u, &mut ledger, 0));
 
-    let (mut rejected, _) = accepted
-        .fork_checkpoint(&checkpoint)
+    let (mut rejected_u, mut rejected_c, _rejected_l) = checkpoint
+        .fork_state(&mut accepted, Some(&parked), &ledger)
         .expect("mode timeline forks");
     assert_eq!(
-        rejected
-            .with_admitted(|admitted| inspect_and_reject_mode_fork(admitted, Some(22)))
-            .expect("candidate admission"),
+        rejected_u.with_session_epoch(&epoch, |u| {
+            inspect_and_reject_mode_fork(u, &mut rejected_c, Some(22))
+        }),
         [22],
         "the candidate sees only its detached branch from the eligible empty root"
     );
-    drop(rejected);
+    drop((rejected_c, rejected_u));
 
-    let (mut retried, _) = accepted
-        .fork_checkpoint(&checkpoint)
+    let (mut retried_u, mut retried_c, _retried_l) = checkpoint
+        .fork_state(&mut accepted, Some(&parked), &ledger)
         .expect("returned mode timeline forks again");
     assert_eq!(
-        retried
-            .with_admitted(|admitted| inspect_and_reject_mode_fork(admitted, None))
-            .expect("retry admission"),
+        retried_u.with_session_epoch(&epoch, |u| {
+            inspect_and_reject_mode_fork(u, &mut retried_c, None)
+        }),
         Vec::<i32>::new(),
         "candidate-only nodes must not escape the rejected coarse owner"
     );
-    drop(retried);
 }
 
 #[test]
 fn early_rootless_fork_rejects_without_losing_the_large_accepted_head() {
-    let store = retained_store();
-    let mut accepted =
-        RetainedEngineGeneration::new(&store, World::default()).expect("accepted generation");
-    let checkpoint = accepted
-        .with_admitted(|admitted| capture_mode_checkpoint(admitted, 512))
-        .expect("early checkpoint admission");
+    let epoch = test_epoch();
+    let mut accepted = Universe::new_in_epoch(&epoch, World::default()).expect("accepted");
+    let mut ledger = OutputLedger::new();
+    let (checkpoint, parked) =
+        accepted.with_session_epoch(&epoch, |u| capture_mode_checkpoint(u, &mut ledger, 512));
 
-    let (mut rejected, _) = accepted
-        .fork_checkpoint(&checkpoint)
+    let (mut rejected_u, mut rejected_c, _rejected_l) = checkpoint
+        .fork_state(&mut accepted, Some(&parked), &ledger)
         .expect("early checkpoint forks");
     assert_eq!(
-        rejected
-            .with_admitted(|admitted| inspect_and_reject_mode_fork(admitted, Some(900)))
-            .expect("candidate admission"),
+        rejected_u.with_session_epoch(&epoch, |u| {
+            inspect_and_reject_mode_fork(u, &mut rejected_c, Some(900))
+        }),
         [900],
         "the early checkpoint begins with a rootless current mode list"
     );
-    drop(rejected);
+    drop((rejected_c, rejected_u));
 
     assert_eq!(
-        accepted
-            .with_admitted(page_contribution_count)
-            .expect("restored source admission"),
+        accepted.with_session_epoch(&epoch, |u| u.page_contributions().len()),
         512,
         "rejection returns the untouched accepted page payload",
     );
-    let (mut retried, _) = accepted
-        .fork_checkpoint(&checkpoint)
+    let (mut retried_u, mut retried_c, _retried_l) = checkpoint
+        .fork_state(&mut accepted, Some(&parked), &ledger)
         .expect("returned early checkpoint forks again");
     assert!(
-        retried
-            .with_admitted(|admitted| inspect_and_reject_mode_fork(admitted, None))
-            .expect("retry admission")
+        retried_u
+            .with_session_epoch(&epoch, |u| {
+                inspect_and_reject_mode_fork(u, &mut retried_c, None)
+            })
             .is_empty()
     );
-    drop(retried);
 }

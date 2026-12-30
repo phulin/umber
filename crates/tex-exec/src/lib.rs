@@ -32,7 +32,6 @@ mod packing_params;
 mod page_builder;
 mod page_output;
 mod paragraph_end;
-mod retained_generation;
 mod retained_resource;
 mod session_api;
 mod shipout;
@@ -83,12 +82,6 @@ pub use mode::{
     ModeNest, ModeNestSummary,
 };
 pub use paragraph_end::cached_pretolerance_plan;
-pub use retained_generation::{
-    AdmittedEngineGeneration, ReachabilityStore, RetainedBoundaryEvidence, RetainedBoundaryFork,
-    RetainedCheckpointKey, RetainedCheckpointStore, RetainedEditorRevisionRehome,
-    RetainedEditorRevisionRehomePlan, RetainedEngineAccessError, RetainedEngineForkError,
-    RetainedEngineGeneration, RetainedEngineRetirement,
-};
 pub use retained_resource::{ResourceHost, ResourceHostProvider, ResourceWorld};
 pub use session_api::{
     Cancellation, ExecutionBudgetCounters, ExecutionBudgets, ExecutionTelemetry, PendingInterrupt,

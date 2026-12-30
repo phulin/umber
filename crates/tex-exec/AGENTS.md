@@ -172,14 +172,6 @@ Command operands are scanned by `tex-command` into typed request and result valu
   `PackDiagnosticContext` line numbers and output-routine state; they do not
   capture or render an input-stack error context.
 - `src/retained_resource.rs` and `src/session_api.rs`: host resource contracts, retained fulfillment, execution budgets, cancellation, and interrupts. PDF image requests are defined by `tex-command` and passed through this host boundary directly.
-- `src/retained_generation.rs`: `ReachabilityStore` (two-slot same-thread
-  session-epoch counter), `RetainedEngineGeneration` (move-only generation
-  owner with direct closure-based `AdmittedEngineGeneration` episodes and
-  independent non-mutating checkpoint forks), host-owned full-checkpoint replay
-  for resource needs, and a `Vec`-backed boundary lane pairing detached
-  evidence with optional checkpoint roots and owner-relative keys. An attached
-  checkpoint-control guard restores `MainControl` without allocation or panic
-  during unwind.
 - `src/typeset_context.rs`: crate-private pure-kernel trait adapter over `&mut Universe`; it owns no state, owner, or arena root.
 - `src/**/tests.rs` and crate-local `#[cfg(test)]` modules: active semantic,
   replay, diagnostic, state, and exact-operand regression coverage selected by
