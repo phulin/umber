@@ -638,7 +638,7 @@ fn font_definition_size_boundaries_use_exact_replacements() {
 
         let size = |stores: &mut Universe, name: &str| {
             let font = font_by_name(stores, name);
-            admitted!(stores, |context| context.font_size(font).raw())
+            admitted!(stores, |context| context.fonts().get(font).size().raw())
         };
         assert_eq!(size(stores, "slo"), 655);
         assert_eq!(size(stores, "shi"), 21_474_836);
@@ -691,9 +691,9 @@ fn font_definition_identity_is_case_sensitive_and_tracks_newest_identifier() {
         let (first_identifier, newest_symbol, upper_identifier, upper_symbol) =
             admitted!(stores, |context| {
                 (
-                    context.font_identifier_symbol(first),
+                    context.fonts().identifier(first).map(tex_state::interner::SymbolId::symbol),
                     context.symbol("newest"),
-                    context.font_identifier_symbol(upper),
+                    context.fonts().identifier(upper).map(tex_state::interner::SymbolId::symbol),
                     context.symbol("upper"),
                 )
             });
@@ -738,7 +738,7 @@ fn initex_late_patterns_absorbs_its_discarded_group() {
     // reads the group's left brace.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = MainControl::tex82_initex(stores);
-        admitted!(stores, |context| context.close_hyphenation_patterns());
+        admitted!(stores, |context| context.hyphenation_mut().close_patterns());
         register_source(
             &mut control,
             br"\nonstopmode\patterns{toolate}\count0=1\end",
@@ -764,7 +764,7 @@ fn initex_late_patterns_prompts_at_the_pre_scan_section_960_context() {
             .push_memory_terminal_line("s")
             .expect("memory terminal accepts the error response");
         let mut control = MainControl::tex82_initex(stores);
-        admitted!(stores, |context| context.close_hyphenation_patterns());
+        admitted!(stores, |context| context.hyphenation_mut().close_patterns());
         register_source(&mut control, b"\\patterns{toolate}\\count0=1\\end");
 
         run_to_end(&mut control, stores);
@@ -846,7 +846,7 @@ fn nonletter_zero_pattern_uses_the_edge_sentinel() {
         let word = "\u{1}\u{1}bbbbc\u{1}c\u{1}";
         assert_eq!(
             admitted!(stores, |context| context
-                .hyphen_positions_for_language(0, word, 2, 3)),
+                .hyphenation().hyphen_positions_for_language(0, word, 2, 3)),
             [2, 3, 6],
             "{}",
             terminal_text(stores)
@@ -1038,7 +1038,7 @@ fn committed_and_pending_pattern_paths_share_replacement_order() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         assert!(
             !admitted!(stores, |context| context
-                .add_hyphenation_pattern_for_language(
+                .hyphenation_mut().add_pattern_for_language(
                     0,
                     PatternSpec {
                         letters: vec!['b', 'b'],

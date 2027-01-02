@@ -5,9 +5,7 @@ use crate::definition_arena::{DefinitionRef, DefinitionView, ResidentMacroBody};
 use crate::durable_arena::{DurableAllocationError, GlueId, TokenListId, TokenListView};
 use crate::env::banks::IntParam;
 use crate::env::{AssignmentScope, CodeTableKind, DurableNodeMetadata, StateError};
-use crate::font::FontStore;
 use crate::glue::GlueSpec;
-use crate::hyphenation::{ExceptionSpec, PatternSpec};
 #[cfg(test)]
 use crate::interner::InternerAccessError;
 use crate::interner::{ControlSequenceKind, Symbol, SymbolId};
@@ -17,9 +15,8 @@ use crate::provenance::OriginRecord;
 use crate::scaled::Scaled;
 use crate::shipout_scratch::ShipoutScratchListId;
 use crate::token::TokenWord;
-use crate::world::{InputDependency, JobClock, WorldError};
+use crate::world::{InputDependency, WorldError};
 
-mod page_builder;
 mod page_material;
 mod pdf_commands;
 #[cfg(test)]
@@ -541,51 +538,45 @@ impl crate::Universe {
         &mut self,
         operation: impl FnOnce(&mut dyn crate::InputReadState) -> T,
     ) -> T {
-        operation(&mut self.command_retained.world.input_open_context())
+        operation(&mut self.world.input_open_context())
     }
 
     /// Records scanner-owned one-word nodes while their owners coexist.
     pub fn observe_transient_token_words(&mut self, words: usize) {
-        self.command_retained
-            .engine_usage
+        self.engine_usage
             .observe_transient_memory(0, words);
     }
 
     /// Detaches the state-owned portion of TeX82's terminal usage report.
     #[must_use]
     pub fn detach_engine_usage_statistics(&self) -> EngineUsageStatistics {
-        let fonts = self.command_retained.fonts.len();
-        let font_parameter_words = self.core_ref().state().font_parameter_words();
+        let fonts = self.fonts.len();
+        let font_parameter_words = self.state.font_parameter_words();
         let font_info_words = self
-            .command_retained
             .fonts
             .font_info_words(font_parameter_words);
-        let hyphenation = self.command_retained.hyphenation.exception_usage();
+        let hyphenation = self.hyphenation.exception_usage();
         EngineUsageStatistics {
-            capacity_profile: self.command_retained.engine_usage.capacity_profile(),
+            capacity_profile: self.engine_usage.capacity_profile(),
             strings: self
-                .command_retained
                 .engine_usage
                 .strings
-                .saturating_sub(self.command_retained.engine_usage.init_str_ptr),
+                .saturating_sub(self.engine_usage.init_str_ptr),
             string_capacity: self
-                .command_retained
                 .engine_usage
                 .max_strings
-                .saturating_sub(self.command_retained.engine_usage.init_str_ptr),
+                .saturating_sub(self.engine_usage.init_str_ptr),
             string_characters: self
-                .command_retained
                 .engine_usage
                 .characters
-                .saturating_sub(self.command_retained.engine_usage.init_pool_ptr),
+                .saturating_sub(self.engine_usage.init_pool_ptr),
             string_character_capacity: self
-                .command_retained
                 .engine_usage
                 .pool_size
-                .saturating_sub(self.command_retained.engine_usage.init_pool_ptr),
-            memory_words: self.command_retained.engine_usage.memory.reported_words(),
-            memory_word_capacity: self.command_retained.engine_usage.memory.capacity,
-            control_sequences: self.command_session.interner().multiletter_len(),
+                .saturating_sub(self.engine_usage.init_pool_ptr),
+            memory_words: self.engine_usage.memory.reported_words(),
+            memory_word_capacity: self.engine_usage.memory.capacity,
+            control_sequences: self.interner().multiletter_len(),
             font_info_words,
             fonts: fonts.saturating_sub(1),
             hyphenation_exceptions: hyphenation.occupied,
@@ -600,7 +591,7 @@ impl crate::Universe {
 
     #[cfg(test)]
     pub(crate) fn resolve_symbol(&self, symbol: SymbolId) -> Result<&str, InternerAccessError> {
-        self.command_session.interner().resolve_id(symbol)
+        self.interner().resolve_id(symbol)
     }
 
     #[inline(always)]
@@ -615,8 +606,7 @@ impl crate::Universe {
     /// acquire an owner only when constructing the final owned command.
     #[inline(always)]
     pub fn compact_control_sequence_meaning_word(&self, symbol: Symbol) -> &MeaningWord {
-        self.core_ref()
-            .state()
+        self.state
             .meaning_word(symbol)
             .expect("command symbols are admitted")
     }
@@ -638,14 +628,12 @@ impl crate::Universe {
                 MeaningWord::macro_definition(flags, definition)
             }
         };
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_meaning(symbol, word, scope)
     }
 
     fn validate_font_root(&self, font: crate::ids::FontId) -> Result<(), StateError> {
-        self.command_retained
-            .fonts
+        self.fonts
             .contains(font)
             .then_some(())
             .ok_or(StateError::ForeignSession)
@@ -654,31 +642,28 @@ impl crate::Universe {
     fn assert_live_node_font_roots(&self, node: &crate::node::Node) {
         node.visit_fonts(|font| {
             assert!(
-                self.command_retained.fonts.contains(font),
+                self.fonts.contains(font),
                 "durable node contains a font outside the admitted timeline"
             );
         });
     }
 
     pub fn resolve(&self, symbol: Symbol) -> &str {
-        self.command_session
-            .interner()
+        self.interner()
             .resolve_local(symbol)
             .expect("command symbols belong to the admitted session")
     }
 
     pub fn control_sequence_kind(&self, symbol: Symbol) -> ControlSequenceKind {
-        self.command_session
-            .interner()
+        self.interner()
             .qualify_local(symbol)
-            .and_then(|id| self.command_session.interner().kind_id(id).ok())
+            .and_then(|id| self.interner().kind_id(id).ok())
             .expect("command symbols belong to the admitted session")
     }
 
     #[must_use]
     pub fn active_character_symbol(&self, ch: char) -> Option<Symbol> {
-        self.command_session
-            .interner()
+        self.interner()
             .active(ch)
             .map(SymbolId::symbol)
     }
@@ -690,7 +675,7 @@ impl crate::Universe {
     /// the cell addressable even when the active character has never had a
     /// meaning before.
     pub fn intern_active_character(&mut self, ch: char) -> Symbol {
-        let id = self.command_session.interner_mut().intern_active(ch);
+        let id = self.interner_mut().intern_active(ch);
         self.intern_symbol(id)
     }
 
@@ -710,42 +695,39 @@ impl crate::Universe {
         let crate::token::Token::Frozen(frozen) = token else {
             return None;
         };
-        self.command_session
-            .primitive_registry
+        self.primitive_registry
             .meanings
             .get(usize::from(frozen.primitive_index()?))
     }
 
     #[must_use]
     pub fn primitive_name(&self, meaning: Meaning) -> Option<&str> {
-        self.command_session.primitive_registry.meanings
+        self.primitive_registry.meanings
             .iter()
             .position(|candidate| {
                 matches!(candidate.resolve(), ResolvedMeaning::Static(value) if value == meaning)
             })
-            .map(|index| self.command_session.primitive_registry.names[index].as_str())
+            .map(|index| self.primitive_registry.names[index].as_str())
     }
 
     #[must_use]
     pub fn primitive_resolved(&self, name: &str) -> Option<ResolvedMeaning> {
-        self.command_session
-            .primitive_registry
+        self.primitive_registry
             .names
             .iter()
             .position(|candidate| candidate == name)
-            .map(|index| self.command_session.primitive_registry.meanings[index].resolve())
+            .map(|index| self.primitive_registry.meanings[index].resolve())
     }
 
     /// Resolves a previously bound immutable primitive by direct indexing.
     #[must_use]
     pub fn resolve_primitive_handle(&self, handle: crate::PrimitiveHandle) -> Option<Meaning> {
-        if handle.session_epoch() != self.command_session.interner().epoch_identity()
-            || handle.registry_len() != self.command_session.primitive_registry.meanings.len()
+        if handle.session_epoch() != self.interner().epoch_identity()
+            || handle.registry_len() != self.primitive_registry.meanings.len()
         {
             return None;
         }
-        self.command_session
-            .primitive_registry
+        self.primitive_registry
             .meanings
             .get(handle.index())?
             .static_meaning()
@@ -753,12 +735,12 @@ impl crate::Universe {
 
     #[inline(always)]
     pub fn definition(&self, id: DefinitionRef) -> DefinitionView {
-        self.core_ref().definition(id)
+        self.generation().definitions().get(id)
     }
 
     #[must_use]
     pub fn definition_contents_equal(&self, left: DefinitionRef, right: DefinitionRef) -> bool {
-        self.core_ref().definition_contents_equal(left, right)
+        self.generation().definitions().contents_equal(left, right)
     }
 
     /// Resolves one opaque definition reference into the exact resident macro
@@ -772,7 +754,7 @@ impl crate::Universe {
         usize,
         ResidentMacroBody,
     )> {
-        self.core_ref().admit_macro_body(id)
+        self.generation().definitions().admit_macro_body(id)
     }
 
     /// Classifies one immutable definition while admitting only the owner an
@@ -782,7 +764,7 @@ impl crate::Universe {
         &self,
         id: DefinitionRef,
     ) -> Option<crate::AdmittedMacroDefinition> {
-        self.core_ref().admit_macro_definition(id)
+        self.generation().definitions().admit_macro_definition(id)
     }
 
     pub fn begin_definition_build(
@@ -790,12 +772,12 @@ impl crate::Universe {
         global: bool,
         origin: crate::token::OriginId,
     ) -> Result<crate::DefinitionBuildKey, crate::DefinitionAllocationError> {
-        let destination = if global || self.core_ref().state().current_level() == 1 {
+        let destination = if global || self.state.current_level() == 1 {
             crate::DefinitionDestination::Global
         } else {
             crate::DefinitionDestination::Local
         };
-        self.core_mut().begin_definition_build(destination, origin)
+        self.generation_mut().definitions_mut().begin_build(destination, origin)
     }
 
     /// Admits one direct definition writer for the current synchronous scan
@@ -806,7 +788,7 @@ impl crate::Universe {
         build: crate::DefinitionBuildKey,
         phase: crate::DefinitionBuildPhase,
     ) -> Result<crate::DefinitionBuildWriter, crate::DefinitionBuildError> {
-        self.core_mut().admit_definition_build_writer(build, phase)
+        self.generation_mut().definitions_mut().admit_build_writer(build, phase)
     }
 
     /// Returns an episode writer to the semantic definition owner, retaining
@@ -815,7 +797,7 @@ impl crate::Universe {
         &mut self,
         writer: crate::DefinitionBuildWriter,
     ) -> Result<crate::DefinitionBuildKey, crate::DefinitionBuildError> {
-        self.core_mut().release_definition_build_writer(writer)
+        self.generation_mut().definitions_mut().release_build_writer(writer)
     }
 
     pub fn push_definition_parameter(
@@ -823,14 +805,14 @@ impl crate::Universe {
         build: crate::DefinitionBuildKey,
         word: TokenWord,
     ) -> Result<(), crate::DefinitionBuildError> {
-        self.core_mut().push_definition_parameter(build, word)
+        self.generation_mut().definitions_mut().push_parameter(build, word)
     }
 
     pub fn finish_definition_parameters(
         &mut self,
         build: crate::DefinitionBuildKey,
     ) -> Result<(), crate::DefinitionBuildError> {
-        self.core_mut().finish_definition_parameters(build)
+        self.generation_mut().definitions_mut().finish_parameters(build)
     }
 
     pub fn push_definition_replacement(
@@ -838,36 +820,35 @@ impl crate::Universe {
         build: crate::DefinitionBuildKey,
         word: TokenWord,
     ) -> Result<(), crate::DefinitionBuildError> {
-        self.core_mut().push_definition_replacement(build, word)
+        self.generation_mut().definitions_mut().push_replacement(build, word)
     }
 
     pub fn seal_definition_build(
         &mut self,
         build: crate::DefinitionBuildKey,
     ) -> Result<DefinitionRef, crate::DefinitionBuildError> {
-        self.core_mut().seal_definition_build(build)
+        self.generation_mut().definitions_mut().seal_build(build)
     }
 
     pub fn abort_definition_build(&mut self, build: crate::DefinitionBuildKey) {
-        self.core_mut().abort_definition_build(build);
+        self.generation_mut().definitions_mut().abort_build(build);
     }
 
     pub fn promote_definition_global(
         &mut self,
         definition: DefinitionRef,
     ) -> Result<DefinitionRef, crate::DefinitionAllocationError> {
-        self.core_mut().promote_definition_global(definition)
+        self.generation_mut().definitions_mut().promote_global(definition)
     }
 
     #[inline(always)]
     pub fn token_list(&self, id: TokenListId) -> TokenListView {
-        self.core_ref().token_list(id)
+        self.generation().token_lists().get(id)
     }
 
     /// Publishes a copy-only coordinate for a final generation-owned node.
     pub fn node_token_list(&self, id: &TokenListId) -> crate::node::NodeTokenKey {
-        self.core_ref()
-            .generation()
+        self.generation()
             .token_lists()
             .node_key(id)
             .expect("stored token list belongs to the admitted generation")
@@ -879,18 +860,17 @@ impl crate::Universe {
         &self,
         key: crate::node::NodeTokenKey,
     ) -> Option<crate::durable_arena::NodeTokenWords> {
-        self.core_ref().node_token_words(key)
+        self.generation().token_lists().node_words_owned(key)
     }
 
     #[inline(always)]
     pub fn glue(&self, id: GlueId) -> GlueSpec {
-        self.core_ref().glue(id)
+        self.generation().glue().get(id)
     }
 
     pub fn allocate_glue(&mut self, value: GlueSpec) -> Result<GlueId, DurableAllocationError> {
-        let id = self.core_mut().allocate_glue(value)?;
-        self.command_retained
-            .engine_usage
+        let id = self.generation_mut().glue_mut().allocate(value)?;
+        self.engine_usage
             .observe_transient_memory(4, 0);
         Ok(id)
     }
@@ -899,9 +879,8 @@ impl crate::Universe {
         &mut self,
         words: &[TokenWord],
     ) -> Result<TokenListId, DurableAllocationError> {
-        let id = self.core_mut().allocate_token_list(words)?;
-        self.command_retained
-            .engine_usage
+        let id = self.generation_mut().token_lists_mut().allocate(words)?;
+        self.engine_usage
             .observe_transient_memory(0, words.len().saturating_add(1));
         Ok(id)
     }
@@ -918,19 +897,15 @@ impl crate::Universe {
 
     fn resolve_origin_record(&self, origin: crate::token::OriginId) -> Option<OriginRecord> {
         match origin.decode() {
-            crate::token::OriginEncoding::Arena(index) => self
-                .core_ref()
-                .provenance_coordinate_at(index)
-                .map(|coordinate| self.core_ref().provenance(coordinate)),
+            crate::token::OriginEncoding::Arena(index) => self.generation().provenance().coordinate_at(index)
+                .map(|coordinate| self.generation().provenance().get(coordinate)),
             crate::token::OriginEncoding::DirectSource(position) => {
                 let region = self
-                    .command_retained
                     .sources
                     .region_for_backed_position(position)?;
                 let end = position.raw().checked_add(1)?.min(region.anchor().raw());
                 Some(OriginRecord::SourceSpan(
-                    self.command_retained
-                        .sources
+                    self.sources
                         .span(
                             position,
                             crate::source_map::SourcePos::from_raw_for_store(end),
@@ -973,14 +948,13 @@ impl crate::Universe {
         let (registration, start, end) = match record {
             OriginRecord::Source(source) => {
                 let registration = self
-                    .command_retained
                     .sources
                     .registration_for_source(source.source())?;
                 let start = source.byte_offset();
                 (registration, start, start.saturating_add(1))
             }
             OriginRecord::SourceSpan(span) => {
-                let registration = self.command_retained.sources.registration_for_span(span)?;
+                let registration = self.sources.registration_for_span(span)?;
                 let region = registration.region();
                 (
                     registration,
@@ -992,7 +966,7 @@ impl crate::Universe {
         };
         let (content, logical_path) = match registration.descriptor() {
             crate::source_map::SourceDescriptor::World { input_record, .. } => {
-                let input = self.command_retained.world.input_record(*input_record)?;
+                let input = self.world.input_record(*input_record)?;
                 (input.hash(), input.path().to_string_lossy().into_owned())
             }
             crate::source_map::SourceDescriptor::Generated(source) => (
@@ -1026,7 +1000,7 @@ impl crate::Universe {
                 source.byte_offset().saturating_add(1),
             )),
             OriginRecord::SourceSpan(span) => {
-                let registration = self.command_retained.sources.registration_for_span(span)?;
+                let registration = self.sources.registration_for_span(span)?;
                 let region = registration.region();
                 Some(crate::provenance::OriginSourceRange::new(
                     region.source,
@@ -1048,7 +1022,7 @@ impl crate::Universe {
     ) {
         let (registration, start, end) = match record {
             OriginRecord::SourceSpan(span) => {
-                let Some(registration) = self.command_retained.sources.registration_for_span(span)
+                let Some(registration) = self.sources.registration_for_span(span)
                 else {
                     return (None, None);
                 };
@@ -1063,7 +1037,6 @@ impl crate::Universe {
             }
             OriginRecord::Source(source) => {
                 let Some(registration) = self
-                    .command_retained
                     .sources
                     .registration_for_source(source.source())
                 else {
@@ -1076,10 +1049,10 @@ impl crate::Universe {
         };
         let (logical_path, bytes, generated) = match registration.descriptor() {
             crate::source_map::SourceDescriptor::World { input_record, .. } => {
-                let Some(record) = self.command_retained.world.input_record(*input_record) else {
+                let Some(record) = self.world.input_record(*input_record) else {
                     return (None, None);
                 };
-                let Some(bytes) = self.command_retained.world.input_content(record.hash()) else {
+                let Some(bytes) = self.world.input_content(record.hash()) else {
                     return (None, None);
                 };
                 (
@@ -1107,7 +1080,7 @@ impl crate::Universe {
 
     #[inline(always)]
     pub fn count(&self, index: u16) -> Result<i32, StateError> {
-        self.core_ref().state().count(index)
+        self.state.count(index)
     }
 
     pub fn assign_count(
@@ -1116,14 +1089,13 @@ impl crate::Universe {
         value: i32,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_count(index, value, scope)
     }
 
     #[inline(always)]
     pub fn dimension(&self, index: u16) -> Result<Scaled, StateError> {
-        self.core_ref().state().dimension(index)
+        self.state.dimension(index)
     }
 
     pub fn assign_dimension(
@@ -1132,15 +1104,13 @@ impl crate::Universe {
         value: Scaled,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_dimension(index, value, scope)
     }
 
     #[inline(always)]
     pub fn int_param(&self, parameter: IntParam) -> i32 {
-        self.core_ref()
-            .state()
+        self.state
             .integer_parameter(parameter)
             .expect("command parameters are admitted")
     }
@@ -1151,14 +1121,13 @@ impl crate::Universe {
         value: i32,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_integer_parameter(parameter, value, scope)
     }
 
     #[inline(always)]
     pub fn token_register(&self, index: u16) -> Result<Option<TokenListId>, StateError> {
-        self.core_ref().state().token_register(index)
+        self.state.token_register(index)
     }
 
     pub fn assign_token_register(
@@ -1167,8 +1136,7 @@ impl crate::Universe {
         value: Option<TokenListId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_token_register(index, value, scope)
     }
 
@@ -1177,7 +1145,7 @@ impl crate::Universe {
         &self,
         parameter: crate::env::banks::TokParam,
     ) -> Result<Option<TokenListId>, StateError> {
-        self.core_ref().state().token_parameter(parameter)
+        self.state.token_parameter(parameter)
     }
 
     pub fn assign_token_parameter(
@@ -1186,14 +1154,13 @@ impl crate::Universe {
         value: Option<TokenListId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_token_parameter(parameter, value, scope)
     }
 
     #[inline(always)]
     pub fn glue_register(&self, index: u16) -> Result<Option<GlueId>, StateError> {
-        self.core_ref().state().glue_register(index)
+        self.state.glue_register(index)
     }
 
     pub fn assign_glue_register(
@@ -1202,8 +1169,7 @@ impl crate::Universe {
         value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_glue_register(index, value, scope)
     }
 
@@ -1213,8 +1179,7 @@ impl crate::Universe {
         value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_mu_glue_register(index, value, scope)
     }
 
@@ -1224,8 +1189,7 @@ impl crate::Universe {
         value: Option<GlueId>,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_glue_parameter(parameter, value, scope)
     }
 
@@ -1240,8 +1204,8 @@ impl crate::Universe {
         value: Option<PageListId>,
         scope: AssignmentScope,
     ) {
-        let current_level = self.core_ref().state().current_level();
-        let group_save_position = self.core_ref().state().save_stack_order_position();
+        let current_level = self.state.current_level();
+        let group_save_position = self.state.save_stack_order_position();
         self.durable_boxes.assign(
             index,
             value,
@@ -1278,7 +1242,7 @@ impl crate::Universe {
 
     #[inline(always)]
     pub fn code(&self, kind: CodeTableKind, scalar: char) -> Result<i64, StateError> {
-        self.core_ref().state().code(kind, scalar)
+        self.state.code(kind, scalar)
     }
 
     pub fn assign_code(
@@ -1288,8 +1252,7 @@ impl crate::Universe {
         value: i64,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_code(kind, scalar, value, scope)
     }
 
@@ -1326,8 +1289,7 @@ impl crate::Universe {
 
     #[must_use]
     pub fn dimen_param(&self, parameter: crate::env::banks::DimenParam) -> Scaled {
-        self.core_ref()
-            .state()
+        self.state
             .dimension_parameter(parameter)
             .unwrap_or_else(|_| Scaled::from_raw(0))
     }
@@ -1338,8 +1300,7 @@ impl crate::Universe {
         value: Scaled,
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_dimension_parameter(parameter, value, scope)
     }
 
@@ -1349,8 +1310,7 @@ impl crate::Universe {
         scope: AssignmentScope,
     ) -> Result<(), StateError> {
         self.validate_font_root(value)?;
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_current_font(value, scope)
     }
 
@@ -1366,14 +1326,13 @@ impl crate::Universe {
             .expect("math font size is bounded")
             .saturating_mul(16)
             .saturating_add(family);
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_math_family_font(index, value, scope)
     }
 
     #[must_use]
     pub fn current_font(&self) -> crate::ids::FontId {
-        self.core_ref().state().current_font()
+        self.state.current_font()
     }
 
     #[must_use]
@@ -1388,16 +1347,14 @@ impl crate::Universe {
             crate::math::MathFontSize::ScriptScript => 2,
         };
         let index = size * 16 + family;
-        self.core_ref()
-            .state()
+        self.state
             .math_family_font(index)
             .unwrap_or(crate::font::NULL_FONT)
     }
 
     #[must_use]
     pub fn group_lineages(&self) -> Vec<u64> {
-        self.core_ref()
-            .state()
+        self.state
             .group_frames()
             .iter()
             .map(|frame| frame.lineage())
@@ -1411,13 +1368,12 @@ impl crate::Universe {
     /// reference into the mutable state bank.
     #[must_use]
     pub fn group_frames(&self) -> &[crate::GroupFrame] {
-        self.core_ref().state().group_frames()
+        self.state.group_frames()
     }
 
     #[must_use]
     pub fn group_frames_from(&self, start: usize) -> Vec<(usize, &'static str, u32)> {
-        self.core_ref()
-            .state()
+        self.state
             .group_frames()
             .iter()
             .copied()
@@ -1429,7 +1385,7 @@ impl crate::Universe {
 
     #[must_use]
     pub fn current_group_values(&self) -> (i32, i32) {
-        let frames = self.core_ref().state().group_frames();
+        let frames = self.state.group_frames();
         let level = i32::try_from(frames.len()).unwrap_or(i32::MAX);
         let kind = frames.last().map_or(0, |frame| frame.kind().etex_code());
         (level, kind)
@@ -1437,7 +1393,7 @@ impl crate::Universe {
 
     #[must_use]
     pub fn execution_group_depth(&self) -> usize {
-        self.core_ref().state().group_frames().len()
+        self.state.group_frames().len()
     }
 
     /// Journal-relative ordering coordinate for a command-owned
@@ -1445,7 +1401,7 @@ impl crate::Universe {
     /// meaningful only while this admitted generation remains live.
     #[must_use]
     pub fn save_stack_order_position(&self) -> u32 {
-        self.core_ref().state().save_stack_order_position()
+        self.state.save_stack_order_position()
     }
 
     /// Returns TeX's checked state/aftergroup save depth for §1334.
@@ -1456,7 +1412,7 @@ impl crate::Universe {
         latest_aftergroup_position: Option<u32>,
         save_group_source_lines: bool,
     ) -> usize {
-        self.core_ref().state().checked_save_stack_words(
+        self.state.checked_save_stack_words(
             aftergroup_words,
             latest_aftergroup_position,
             save_group_source_lines,
@@ -1465,8 +1421,7 @@ impl crate::Universe {
 
     #[must_use]
     pub fn innermost_group_kind(&self) -> Option<crate::GroupKind> {
-        self.core_ref()
-            .state()
+        self.state
             .group_frames()
             .last()
             .map(|frame| frame.kind())
@@ -1477,13 +1432,12 @@ impl crate::Universe {
         kind: crate::GroupKind,
         entered_line: u32,
     ) -> Result<crate::GroupFrame, StateError> {
-        self.core_mut()
-            .begin_definition_group()
+        self.generation_mut().definitions_mut().begin_group()
             .map_err(|_| StateError::GroupDepthExhausted)?;
-        let frame = match self.core_mut().state_mut().begin_group(kind, entered_line) {
+        let frame = match self.state.begin_group(kind, entered_line) {
             Ok(frame) => frame,
             Err(error) => {
-                self.core_mut().end_definition_group();
+                self.generation_mut().definitions_mut().end_group();
                 return Err(error);
             }
         };
@@ -1495,14 +1449,10 @@ impl crate::Universe {
         &mut self,
         kind: crate::GroupKind,
     ) -> Result<crate::GroupRestorations, StateError> {
-        let core = self
-            .core
-            .as_mut()
-            .expect("live Universe has not been retired");
-        let restored = core
-            .state_mut()
+        let restored = self
+            .state
             .end_group_with_boxes(kind, &mut self.durable_boxes)?;
-        core.end_definition_group();
+        self.generation_mut().definitions_mut().end_group();
         Ok(restored)
     }
 
@@ -1519,8 +1469,8 @@ impl crate::Universe {
     ) -> crate::diagnostic::Diagnostic<'effects> {
         crate::diagnostic::Diagnostic::from_parts(
             effects,
-            self.command_retained.interaction_mode,
-            self.command_session.error_context_widths.max_print_line(),
+            self.interaction_mode,
+            self.error_context_widths.max_print_line(),
             trace.tracing_online(),
             trace.newline_char(),
             trace.escape_char(),
@@ -1665,67 +1615,25 @@ impl crate::Universe {
         })
     }
 
-    #[must_use]
-    pub fn font_name(&self, id: crate::ids::FontId) -> String {
-        self.command_retained.fonts.get(id).name().to_owned()
-    }
-
-    /// Detaches the complete artifact-facing metadata for one live font.
-    #[must_use]
-    pub fn font_artifact_recipe(&self, id: crate::ids::FontId) -> crate::FontArtifactRecipe {
-        self.command_retained.fonts.artifact_recipe(id)
-    }
-
     /// Detaches the complete immutable font recipe prefix for one admitted
     /// episode. Callers retain no font ID or generation handle.
     pub fn font_artifact_recipes(&self) -> Vec<crate::FontArtifactRecipe> {
-        (0..self.command_retained.fonts.len())
+        (0..self.fonts.len())
             .map(|slot| {
                 let id = self
-                    .command_retained
                     .fonts
                     .id_at(u32::try_from(slot).expect("font store is bounded by u32"))
                     .expect("immutable font prefix is dense");
-                self.command_retained.fonts.artifact_recipe(id)
+                self.fonts.artifact_recipe(id)
             })
             .collect()
     }
 
     #[must_use]
-    pub fn font_construction(&self, id: crate::ids::FontId) -> tex_fonts::FontConstruction {
-        self.command_retained.fonts.get(id).construction().clone()
-    }
-
-    #[must_use]
-    pub fn font_supports_math(&self, id: crate::ids::FontId) -> bool {
-        self.command_retained.fonts.get(id).supports_math()
-    }
-
-    #[must_use]
     pub fn font_parameter_count(&self, id: crate::ids::FontId) -> usize {
-        self.core_ref()
-            .state()
+        self.state
             .font_parameter_count(id)
             .expect("live font has runtime parameter state") as usize
-    }
-
-    /// Resolves a generated font's semantic source inside this admitted
-    /// episode.  The returned runtime id never enters the detached recipe.
-    #[must_use]
-    pub fn font_id_for_realized_identity(
-        &self,
-        identity: tex_fonts::RealizedFontIdentity,
-    ) -> Option<crate::ids::FontId> {
-        self.command_retained.fonts.by_realized_identity(identity)
-    }
-
-    #[must_use]
-    pub fn font_false_boundary_char(&self, id: crate::ids::FontId) -> Option<u8> {
-        self.command_retained
-            .fonts
-            .get(id)
-            .metrics()
-            .false_boundary_char()
     }
 
     /// Interns one already-validated in-memory font for an admitted executor
@@ -1734,13 +1642,12 @@ impl crate::Universe {
     pub fn intern_font(&mut self, font: tex_fonts::LoadedFont) -> crate::ids::FontId {
         let mut font = Some(font);
         let view = font.as_ref().expect("font publication slot is occupied");
-        let allocates = self.command_retained.fonts.would_allocate(view);
+        let allocates = self.fonts.would_allocate(view);
         assert!(
             !allocates
                 || (self.has_font_slot_capacity()
                     && view.font_info_words()
                         <= self
-                            .command_retained
                             .engine_usage
                             .capacities()
                             .font_info_words
@@ -1750,19 +1657,16 @@ impl crate::Universe {
         let default_hyphen_char = self.int_param(IntParam::DEFAULT_HYPHEN_CHAR);
         let default_skew_char = self.int_param(IntParam::DEFAULT_SKEW_CHAR);
         let prepared = allocates.then(|| {
-            self.core_mut()
-                .state_mut()
+            self.state
                 .prepare_font_runtime(view.parameters(), default_hyphen_char, default_skew_char)
                 .expect("validated font runtime state exceeds memory")
         });
         let id = self
-            .command_retained
             .fonts
             .intern_staged(&mut font)
             .expect("validated font exceeds the live font store capacity");
         if let Some(prepared) = prepared {
-            self.core_mut()
-                .state_mut()
+            self.state
                 .install_font_runtime(id, prepared)
                 .expect("fresh font runtime row follows the font store");
         }
@@ -1776,29 +1680,25 @@ impl crate::Universe {
     ) {
         let symbol = match identifier.into() {
             FontIdentifier::Symbol(symbol) => self
-                .command_session
                 .interner()
                 .qualify_local(symbol)
                 .expect("font identifier belongs to the admitted session"),
             FontIdentifier::Qualified(symbol) => symbol,
         };
         let kind = self
-            .command_session
             .interner()
             .kind_id(symbol)
             .expect("font identifier belongs to the admitted session");
         let name = self
-            .command_session
             .interner()
             .resolve_id(symbol)
             .expect("font identifier belongs to the admitted session")
             .to_owned();
         let complete = crate::font::complete_font_hash_fragment(
-            *self.command_retained.fonts.hash_fragment(font),
+            *self.fonts.hash_fragment(font),
             Some((kind, &name)),
         );
-        self.command_retained
-            .fonts
+        self.fonts
             .set_identifier(font, symbol, complete);
     }
 
@@ -1808,12 +1708,11 @@ impl crate::Universe {
         identifier: impl Into<FontIdentifier>,
     ) -> Result<crate::ids::FontId, crate::font::FontStoreCapacityError> {
         let view = font.as_ref().expect("font publication slot is occupied");
-        let allocates = self.command_retained.fonts.would_allocate(view);
+        let allocates = self.fonts.would_allocate(view);
         if allocates
             && (!self.has_font_slot_capacity()
                 || view.font_info_words()
                     > self
-                        .command_retained
                         .engine_usage
                         .capacities()
                         .font_info_words
@@ -1825,7 +1724,7 @@ impl crate::Universe {
         let default_skew_char = self.int_param(IntParam::DEFAULT_SKEW_CHAR);
         let prepared = allocates
             .then(|| {
-                self.core_mut().state_mut().prepare_font_runtime(
+                self.state.prepare_font_runtime(
                     view.parameters(),
                     default_hyphen_char,
                     default_skew_char,
@@ -1833,10 +1732,9 @@ impl crate::Universe {
             })
             .transpose()
             .map_err(|_| crate::font::FontStoreCapacityError)?;
-        let id = self.command_retained.fonts.intern_staged(font)?;
+        let id = self.fonts.intern_staged(font)?;
         if let Some(prepared) = prepared {
-            self.core_mut()
-                .state_mut()
+            self.state
                 .install_font_runtime(id, prepared)
                 .map_err(|_| crate::font::FontStoreCapacityError)?;
         }
@@ -1852,7 +1750,7 @@ impl crate::Universe {
         let parameters = (1..=self.font_parameter_count(source))
             .map(|number| self.font_dimen(source, number as u32))
             .collect();
-        let font = self.command_retained.fonts.get(source).copied(parameters);
+        let font = self.fonts.get(source).copied(parameters);
         let id = self.try_intern_derived_font(font, source, true, false, false)?;
         self.set_font_identifier_symbol(id, identifier);
         Ok(id)
@@ -1867,7 +1765,6 @@ impl crate::Universe {
     ) -> Result<crate::ids::FontId, crate::font::FontStoreCapacityError> {
         let current_quad = self.font_dimen(source, 6);
         let font = self
-            .command_retained
             .fonts
             .get(source)
             .letterspaced(current_quad, amount, no_ligatures)
@@ -1875,14 +1772,6 @@ impl crate::Universe {
         let id = self.try_intern_derived_font(font, source, false, false, no_ligatures)?;
         self.set_font_identifier_symbol(id, identifier);
         Ok(id)
-    }
-
-    pub fn configure_font_expansion(
-        &mut self,
-        font: crate::ids::FontId,
-        expansion: crate::font::FontExpansion,
-    ) -> Result<bool, crate::font::FontExpansionConfigError> {
-        self.command_retained.fonts.set_expansion(font, expansion)
     }
 
     pub fn try_expanded_font(
@@ -1894,14 +1783,13 @@ impl crate::Universe {
             return Ok(source);
         }
         let identity = self
-            .command_retained
             .fonts
             .get(source)
             .expanded_realized_identity(ratio);
-        if let Some(existing) = self.command_retained.fonts.by_realized_identity(identity) {
+        if let Some(existing) = self.fonts.by_realized_identity(identity) {
             return Ok(existing);
         }
-        let generated = self.command_retained.fonts.get(source).expanded(ratio);
+        let generated = self.fonts.get(source).expanded(ratio);
         self.try_intern_derived_font(generated, source, true, true, false)
     }
 
@@ -1917,12 +1805,11 @@ impl crate::Universe {
         let view = font
             .as_ref()
             .expect("derived font publication slot is occupied");
-        let allocates = self.command_retained.fonts.would_allocate(view);
+        let allocates = self.fonts.would_allocate(view);
         if allocates
             && (!self.has_font_slot_capacity()
                 || view.font_info_words()
                     > self
-                        .command_retained
                         .engine_usage
                         .capacities()
                         .font_info_words
@@ -1934,7 +1821,7 @@ impl crate::Universe {
         let default_skew_char = self.int_param(IntParam::DEFAULT_SKEW_CHAR);
         let prepared = allocates
             .then(|| {
-                self.core_mut().state_mut().prepare_derived_font_runtime(
+                self.state.prepare_derived_font_runtime(
                     crate::env::DerivedFontRuntimeRequest {
                         source,
                         parameters: view.parameters(),
@@ -1948,123 +1835,13 @@ impl crate::Universe {
             })
             .transpose()
             .map_err(|_| crate::font::FontStoreCapacityError)?;
-        let id = self.command_retained.fonts.intern_staged(&mut font)?;
+        let id = self.fonts.intern_staged(&mut font)?;
         if let Some(prepared) = prepared {
-            self.core_mut()
-                .state_mut()
+            self.state
                 .install_font_runtime(id, prepared)
                 .map_err(|_| crate::font::FontStoreCapacityError)?;
         }
         Ok(id)
-    }
-
-    #[must_use]
-    pub fn font_external_name(&self, id: crate::ids::FontId) -> &str {
-        self.command_retained.fonts.get(id).name()
-    }
-
-    #[must_use]
-    pub fn font_size(&self, id: crate::ids::FontId) -> Scaled {
-        self.command_retained.fonts.get(id).size()
-    }
-
-    #[must_use]
-    pub fn tracked_font_size(&self, id: crate::ids::FontId) -> Scaled {
-        self.font_size(id)
-    }
-
-    #[must_use]
-    pub fn font_design_size(&self, id: crate::ids::FontId) -> Scaled {
-        self.command_retained.fonts.get(id).design_size()
-    }
-
-    #[must_use]
-    pub fn font_identifier_symbol(&self, id: crate::ids::FontId) -> Option<Symbol> {
-        self.command_retained
-            .fonts
-            .identifier(id)
-            .map(SymbolId::symbol)
-    }
-
-    #[must_use]
-    pub fn font_char_metrics(
-        &self,
-        id: crate::ids::FontId,
-        code: u8,
-    ) -> Option<crate::font::CharMetrics> {
-        self.command_retained
-            .fonts
-            .get(id)
-            .metrics()
-            .character(code)
-    }
-
-    #[must_use]
-    pub fn font_character_metrics(
-        &self,
-        id: crate::ids::FontId,
-        character: char,
-    ) -> Option<crate::font::CharMetrics> {
-        self.command_retained
-            .fonts
-            .get(id)
-            .character_metrics(character)
-    }
-
-    #[must_use]
-    pub fn font_character_exists(&self, id: crate::ids::FontId, character: char) -> bool {
-        self.command_retained
-            .fonts
-            .get(id)
-            .character_exists(character)
-    }
-
-    #[must_use]
-    pub fn font_is_left_to_right_shaping(&self, id: crate::ids::FontId) -> bool {
-        self.command_retained
-            .fonts
-            .get(id)
-            .opentype()
-            .is_some_and(|font| font.direction == tex_fonts::WritingDirection::LeftToRight)
-    }
-
-    #[must_use]
-    pub fn font_mapped_text(&self, id: crate::ids::FontId, character: char) -> Option<&str> {
-        self.command_retained.fonts.get(id).mapped_text(character)
-    }
-
-    /// Shapes an OpenType run through caller-owned reusable storage. Glyphs
-    /// are visited while rustybuzz's output buffer is borrowed, so no owned
-    /// shaped-run vector crosses the execution boundary.
-    pub fn shape_font_run_with_scratch<F>(
-        &self,
-        id: crate::ids::FontId,
-        request: tex_fonts::ShapingRequest<'_>,
-        scratch: &mut tex_fonts::ShapingScratch,
-        visit: F,
-    ) -> Option<tex_fonts::ShapingMetadata>
-    where
-        F: FnMut(tex_fonts::ShapedGlyph),
-    {
-        self.command_retained
-            .fonts
-            .get(id)
-            .shape_run_with_scratch(request, scratch, visit)
-    }
-
-    #[must_use]
-    pub fn font_uses_tfm_metrics(&self, id: crate::ids::FontId) -> bool {
-        self.command_retained.fonts.get(id).uses_tfm_metrics()
-    }
-
-    #[must_use]
-    pub fn font_widths(&self, id: crate::ids::FontId) -> &[Scaled; 256] {
-        self.command_retained.fonts.get(id).metrics().widths()
-    }
-
-    #[must_use]
-    pub fn font_characters(&self, id: crate::ids::FontId) -> &[Option<crate::font::CharMetrics>] {
-        self.command_retained.fonts.get(id).metrics().characters()
     }
 
     #[must_use]
@@ -2074,8 +1851,7 @@ impl crate::Universe {
 
     #[must_use]
     pub fn classic_math_parameter(&self, id: crate::ids::FontId, number: u16) -> Scaled {
-        self.command_retained
-            .fonts
+        self.fonts
             .get(id)
             .classic_math_parameter_override(number)
             .unwrap_or_else(|| self.font_dimen(id, u32::from(number)))
@@ -2083,20 +1859,10 @@ impl crate::Universe {
 
     #[must_use]
     pub fn classic_math_parameter_count(&self, id: crate::ids::FontId) -> usize {
-        self.command_retained
-            .fonts
+        self.fonts
             .get(id)
             .classic_math_parameter_count_override()
             .unwrap_or_else(|| self.font_parameter_count(id))
-    }
-
-    #[must_use]
-    pub fn font_next_larger(&self, id: crate::ids::FontId, code: u8) -> Option<u8> {
-        self.command_retained
-            .fonts
-            .get(id)
-            .metrics()
-            .next_larger(code)
     }
 
     #[must_use]
@@ -2107,8 +1873,7 @@ impl crate::Universe {
     ) -> Option<crate::font::ExtensibleRecipe> {
         (self.pdf_font_code(crate::PdfFontCode::Tag, id, code) & 4 != 0)
             .then(|| {
-                self.command_retained
-                    .fonts
+                self.fonts
                     .get(id)
                     .metrics()
                     .extensible_recipe(code)
@@ -2129,7 +1894,6 @@ impl crate::Universe {
             return None;
         }
         let command = self
-            .command_retained
             .fonts
             .get(id)
             .metrics()
@@ -2155,8 +1919,7 @@ impl crate::Universe {
         {
             return None;
         }
-        self.command_retained
-            .fonts
+        self.fonts
             .get(id)
             .metrics()
             .lig_kern_start(left)
@@ -2174,7 +1937,6 @@ impl crate::Universe {
         right: crate::font::LigKernChar,
     ) -> Option<crate::font::LigKernCommand> {
         let command = self
-            .command_retained
             .fonts
             .get(id)
             .metrics()
@@ -2187,22 +1949,8 @@ impl crate::Universe {
     }
 
     #[must_use]
-    pub fn font_math_metrics_source(
-        &self,
-        id: crate::ids::FontId,
-    ) -> tex_fonts::MathMetricsSource<'_> {
-        self.command_retained.fonts.get(id).math_metrics_source()
-    }
-
-    #[must_use]
-    pub fn font_expansion(&self, id: crate::ids::FontId) -> Option<crate::font::FontExpansion> {
-        self.command_retained.fonts.expansion(id)
-    }
-
-    #[must_use]
     pub fn font_dimen(&self, id: crate::ids::FontId, number: u32) -> Scaled {
-        self.core_ref()
-            .state()
+        self.state
             .font_dimen(id, number)
             .unwrap_or_else(|_| Scaled::from_raw(0))
     }
@@ -2219,13 +1967,12 @@ impl crate::Universe {
                 && usize::try_from(id.raw())
                     .ok()
                     .and_then(|raw| raw.checked_add(1))
-                    == Some(self.command_retained.fonts.len())
+                    == Some(self.fonts.len())
                 && usize::try_from(number).ok().is_some_and(|number| {
                     let current = self.font_parameter_count(id);
                     let growth = number.saturating_sub(current);
                     growth
                         <= self
-                            .command_retained
                             .engine_usage
                             .capacities()
                             .font_info_words
@@ -2234,28 +1981,25 @@ impl crate::Universe {
     }
 
     fn current_font_info_words(&self) -> usize {
-        self.command_retained
-            .fonts
-            .font_info_words(self.core_ref().state().font_parameter_words())
+        self.fonts
+            .font_info_words(self.state.font_parameter_words())
     }
 
     fn has_font_slot_capacity(&self) -> bool {
-        self.command_retained.fonts.len().saturating_sub(1)
-            < self.command_retained.engine_usage.capacities().fonts
+        self.fonts.len().saturating_sub(1)
+            < self.engine_usage.capacities().fonts
     }
 
     #[must_use]
     pub fn font_hyphen_char(&self, id: crate::ids::FontId) -> i32 {
-        self.core_ref()
-            .state()
+        self.state
             .font_hyphen_char(id)
             .expect("live font has runtime hyphen state")
     }
 
     #[must_use]
     pub fn font_skew_char(&self, id: crate::ids::FontId) -> i32 {
-        self.core_ref()
-            .state()
+        self.state
             .font_skew_char(id)
             .expect("live font has runtime skew state")
     }
@@ -2268,32 +2012,27 @@ impl crate::Universe {
     ) -> Result<(), usize> {
         if !self.font_dimen_writable(id, number) {
             return Err(self
-                .command_retained
                 .engine_usage
                 .capacities()
                 .font_info_words);
         }
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_font_dimen(id, number, value, AssignmentScope::Global)
             .map_err(|_| {
-                self.command_retained
-                    .engine_usage
+                self.engine_usage
                     .capacities()
                     .font_info_words
             })
     }
 
     pub fn set_font_hyphen_char(&mut self, id: crate::ids::FontId, value: i32) {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_font_hyphen_char(id, value, AssignmentScope::Global)
             .expect("live font has runtime hyphen state");
     }
 
     pub fn set_font_skew_char(&mut self, id: crate::ids::FontId, value: i32) {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_font_skew_char(id, value, AssignmentScope::Global)
             .expect("live font has runtime skew state");
     }
@@ -2305,8 +2044,7 @@ impl crate::Universe {
         font: crate::ids::FontId,
         code: u8,
     ) -> i32 {
-        self.core_ref()
-            .state()
+        self.state
             .pdf_font_code(font, table, code)
             .unwrap_or_else(|_| self.default_pdf_font_code(table, font, code))
     }
@@ -2320,8 +2058,7 @@ impl crate::Universe {
     ) {
         let defaults =
             core::array::from_fn(|code| self.default_pdf_font_code(table, font, code as u8));
-        self.core_mut()
-            .state_mut()
+        self.state
             .prepare_pdf_font_code_table(font, table, defaults)
             .expect("live font admits its PDF code table");
         let value = match table {
@@ -2342,23 +2079,20 @@ impl crate::Universe {
                 }
             }
         };
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_pdf_font_code(font, table, code, value, AssignmentScope::Global)
             .expect("prepared PDF font code cell is admitted");
     }
 
     pub fn disable_pdf_font_ligatures(&mut self, font: crate::ids::FontId) {
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_pdf_font_ligatures_disabled(font, true, AssignmentScope::Global)
             .expect("live font has runtime ligature state");
     }
 
     #[must_use]
     pub fn pdf_font_ligatures_disabled(&self, font: crate::ids::FontId) -> bool {
-        self.core_ref()
-            .state()
+        self.state
             .pdf_font_ligatures_disabled(font)
             .expect("live font has runtime ligature state")
     }
@@ -2372,7 +2106,6 @@ impl crate::Universe {
         match table {
             crate::PdfFontCode::Ef => 1000,
             crate::PdfFontCode::Tag => self
-                .command_retained
                 .fonts
                 .get(font)
                 .character_metrics(char::from(code))
@@ -2393,8 +2126,7 @@ impl crate::Universe {
 
     #[must_use]
     pub fn muskip(&self, index: u16) -> Option<GlueId> {
-        self.core_ref()
-            .state()
+        self.state
             .mu_glue_register(index)
             .ok()
             .flatten()
@@ -2402,8 +2134,7 @@ impl crate::Universe {
 
     #[must_use]
     pub fn glue_param(&self, parameter: crate::env::banks::GlueParam) -> Option<GlueId> {
-        self.core_ref()
-            .state()
+        self.state
             .glue_parameter(parameter)
             .ok()
             .flatten()
@@ -2413,13 +2144,11 @@ impl crate::Universe {
         let id = match value.origin {
             crate::node::GlueSpecOrigin::SharedZero => None,
             crate::node::GlueSpecOrigin::Owned => Some(
-                self.core_mut()
-                    .allocate_glue(value.spec)
+                self.generation_mut().glue_mut().allocate(value.spec)
                     .expect("preamble tabskip fits durable glue storage"),
             ),
         };
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_glue_parameter(
                 crate::env::banks::GlueParam::TAB_SKIP,
                 id,
@@ -2435,7 +2164,7 @@ impl crate::Universe {
     /// Validates and freezes TeX82 §288's job-level magnification.
     pub fn prepare_mag(&mut self) -> (i32, Option<PrepareMagDiagnostic>) {
         let attempted = self.int_param(IntParam::MAG);
-        let (effective, diagnostic) = if let Some(retained) = self.command_retained.prepared_mag
+        let (effective, diagnostic) = if let Some(retained) = self.prepared_mag
             && attempted != retained
         {
             (
@@ -2457,7 +2186,7 @@ impl crate::Universe {
             self.assign_int_param(IntParam::MAG, effective, AssignmentScope::Global)
                 .expect("the magnification parameter is admitted");
         }
-        self.command_retained.prepared_mag = Some(effective);
+        self.prepared_mag = Some(effective);
         (effective, diagnostic)
     }
 
@@ -2472,34 +2201,31 @@ impl crate::Universe {
             InternalInteger::InputLineNumber => return None,
             InternalInteger::ETeXVersion => 2,
             InternalInteger::PdfTeXVersion => 140,
-            InternalInteger::PdfElapsedTime => self.command_retained.world.pdf_elapsed_time(),
-            InternalInteger::PdfRandomSeed => self.command_retained.world.pdf_random_seed(),
+            InternalInteger::PdfElapsedTime => self.world.pdf_elapsed_time(),
+            InternalInteger::PdfRandomSeed => self.world.pdf_random_seed(),
             InternalInteger::PdfShellEscape => {
-                match self.command_retained.world.shell_escape_policy() {
+                match self.world.shell_escape_policy() {
                     crate::world::ShellEscapePolicy::Disabled => 0,
                     crate::world::ShellEscapePolicy::Enabled => 1,
                     crate::world::ShellEscapePolicy::Restricted => 2,
                 }
             }
-            InternalInteger::PdfLastObject => self.command_retained.pdf.last_raw_object() as i32,
-            InternalInteger::PdfLastAnnot => self.command_retained.pdf.last_annotation() as i32,
-            InternalInteger::PdfLastLink => self.command_retained.pdf.last_link() as i32,
-            InternalInteger::PdfLastXPos => self.command_retained.pdf.last_position().0.raw(),
-            InternalInteger::PdfLastYPos => self.command_retained.pdf.last_position().1.raw(),
-            InternalInteger::PdfLastXForm => self.command_retained.pdf.last_form() as i32,
+            InternalInteger::PdfLastObject => self.pdf.last_raw_object() as i32,
+            InternalInteger::PdfLastAnnot => self.pdf.last_annotation() as i32,
+            InternalInteger::PdfLastLink => self.pdf.last_link() as i32,
+            InternalInteger::PdfLastXPos => self.pdf.last_position().0.raw(),
+            InternalInteger::PdfLastYPos => self.pdf.last_position().1.raw(),
+            InternalInteger::PdfLastXForm => self.pdf.last_form() as i32,
             InternalInteger::PdfLastXImage => self
-                .command_retained
                 .pdf
                 .last_external_image()
                 .map_or(0, |record| record.id().raw() as i32),
-            InternalInteger::PdfReturnValue => self.command_retained.pdf.return_value(),
+            InternalInteger::PdfReturnValue => self.pdf.return_value(),
             InternalInteger::PdfLastXImagePages => self
-                .command_retained
                 .pdf
                 .last_external_image()
                 .map_or(0, |record| record.metadata().page_count() as i32),
             InternalInteger::PdfLastXImageColorDepth => self
-                .command_retained
                 .pdf
                 .last_external_image()
                 .map_or(0, |record| i32::from(record.metadata().color_depth())),
@@ -2551,7 +2277,7 @@ impl crate::Universe {
         dependencies: &[InputDependency],
     ) -> Result<(), WorldError> {
         for dependency in dependencies {
-            self.command_retained.world.record_input_dependency(
+            self.world.record_input_dependency(
                 dependency.path().to_owned(),
                 dependency.outcome(),
                 dependency.access(),
@@ -2561,21 +2287,16 @@ impl crate::Universe {
     }
 
     #[must_use]
-    pub fn job_clock(&mut self) -> JobClock {
-        self.command_retained.world.job_clock()
-    }
-
-    #[must_use]
     pub fn interaction_permits_terminal_input(&self) -> bool {
         matches!(
-            self.command_retained.interaction_mode,
+            self.interaction_mode,
             InteractionMode::Scroll | InteractionMode::ErrorStop
         )
     }
 
     #[must_use]
     pub fn interaction_mode_value(&self) -> i32 {
-        match self.command_retained.interaction_mode {
+        match self.interaction_mode {
             InteractionMode::Batch => 0,
             InteractionMode::Nonstop => 1,
             InteractionMode::Scroll => 2,
@@ -2584,22 +2305,15 @@ impl crate::Universe {
     }
 
     pub fn clear_error_count(&mut self) {
-        self.command_retained
-            .world
+        self.world
             .error_channel_mut()
             .clear_error_count();
     }
 
     pub fn take_long_help_seen(&mut self, mark: bool) -> bool {
-        self.command_retained
-            .world
+        self.world
             .error_channel_mut()
             .take_long_help_seen(mark)
-    }
-
-    #[must_use]
-    pub fn read_stream_at_eof(&self, slot: crate::world::StreamSlot) -> bool {
-        self.command_retained.world.input_stream_eof(slot)
     }
 
     pub fn input_ln(&mut self, source: CommandLineSource<'_>) -> Option<String> {
@@ -2619,7 +2333,6 @@ impl crate::Universe {
             }
             CommandLineSource::Stream(slot) => {
                 return self
-                    .command_retained
                     .world
                     .read_stream_line(slot)
                     .ok()
@@ -2627,18 +2340,16 @@ impl crate::Universe {
             }
         }
         let line = self
-            .command_retained
             .world
             .read_terminal_line()
             .ok()
             .flatten()?;
-        self.command_retained.world.echo_terminal_input(&line);
+        self.world.echo_terminal_input(&line);
         Some(line)
     }
 
     pub fn record_warning_history(&mut self) {
-        self.command_retained
-            .world
+        self.world
             .error_channel_mut()
             .record_warning_history();
     }
@@ -2652,20 +2363,20 @@ impl crate::Universe {
             printer.print_char(' ');
         }
         printer.print_char('(').print(name);
-        self.command_retained.world.file_framing_mut().open();
+        self.world.file_framing_mut().open();
     }
 
     pub fn print_file_close(&mut self) {
         self.printer().print_char(')');
-        self.command_retained.world.file_framing_mut().close();
+        self.world.file_framing_mut().close();
     }
 
     pub fn make_string_pool_string(&mut self, value: &str) {
-        self.command_retained.engine_usage.make_string(value);
+        self.engine_usage.make_string(value);
     }
 
     pub fn slow_make_string_pool_string(&mut self, value: &str) {
-        self.command_retained.engine_usage.slow_make_string(value);
+        self.engine_usage.slow_make_string(value);
     }
 
     pub fn register_source(
@@ -2673,8 +2384,7 @@ impl crate::Universe {
         source: crate::input::SourceId,
         descriptor: crate::source_map::SourceDescriptor,
     ) -> Result<crate::source_map::SourcePos, crate::source_map::SourceMapError> {
-        self.command_retained
-            .sources
+        self.sources
             .register_without_line_starts(source, descriptor)
     }
 
@@ -2689,7 +2399,6 @@ impl crate::Universe {
     ) -> Result<crate::source_map::RegisteredSource, crate::source_map::SourceMapError> {
         let byte_len = descriptor.byte_len();
         let start = self
-            .command_retained
             .sources
             .register_without_line_starts(source, descriptor)?;
         Ok(crate::source_map::RegisteredSource::new(start, byte_len))
@@ -2702,8 +2411,7 @@ impl crate::Universe {
         start: u64,
         end: u64,
     ) -> crate::token::OriginId {
-        self.command_retained
-            .sources
+        self.sources
             .registered_source(source)
             .and_then(|registered| registered.direct_origin(start, end))
             .unwrap_or(crate::token::OriginId::UNKNOWN)
@@ -2716,16 +2424,13 @@ impl crate::Universe {
         end: u64,
     ) -> crate::token::OriginId {
         let Some(span) = self
-            .command_retained
             .sources
             .registered_source(source)
             .and_then(|registered| registered.span(start, end).ok())
         else {
             return crate::token::OriginId::UNKNOWN;
         };
-        let Ok(coordinate) = self
-            .core_mut()
-            .allocate_provenance(OriginRecord::SourceSpan(span))
+        let Ok(coordinate) = self.generation_mut().provenance_mut().allocate(OriginRecord::SourceSpan(span))
         else {
             // Provenance is diagnostic-only: an exhausted sidecar must not
             // change TeX semantics or make an otherwise valid token fail.
@@ -2733,114 +2438,6 @@ impl crate::Universe {
         };
         crate::token::OriginId::arena(coordinate.format_index())
             .unwrap_or(crate::token::OriginId::UNKNOWN)
-    }
-
-    #[must_use]
-    pub fn hyphenation_patterns_open(&self) -> bool {
-        self.command_retained.hyphenation.patterns_open()
-    }
-
-    #[must_use]
-    pub fn saved_hyphenation_code(&self, language: u8, ch: char) -> Option<Option<char>> {
-        self.command_retained
-            .hyphenation
-            .saved_hyphen_code(language, ch)
-    }
-
-    #[must_use]
-    pub fn contains_hyphenation_pattern_for_language(
-        &self,
-        language: u8,
-        letters: &[char],
-    ) -> bool {
-        self.command_retained
-            .hyphenation
-            .contains_pattern_for_language(language, letters)
-    }
-
-    pub fn close_hyphenation_patterns(&mut self) {
-        self.command_retained.hyphenation.close_patterns();
-    }
-
-    pub fn add_hyphenation_pattern_for_language(
-        &mut self,
-        language: u8,
-        pattern: PatternSpec,
-    ) -> Result<bool, crate::hyphenation::HyphenationCapacityError> {
-        self.command_retained
-            .hyphenation
-            .add_pattern_for_language(language, pattern)
-    }
-
-    pub fn add_hyphenation_exception_for_language(
-        &mut self,
-        language: u8,
-        exception: ExceptionSpec,
-    ) {
-        self.command_retained
-            .hyphenation
-            .add_exception_for_language(language, exception);
-    }
-
-    pub fn save_hyphenation_codes(
-        &mut self,
-        language: u8,
-        codes: impl IntoIterator<Item = (char, char)>,
-    ) {
-        self.command_retained
-            .hyphenation
-            .save_hyphen_codes(language, codes);
-    }
-
-    #[must_use]
-    pub fn hyphen_positions_for_language(
-        &self,
-        language: u8,
-        word: &str,
-        left_min: usize,
-        right_min: usize,
-    ) -> Vec<usize> {
-        self.command_retained
-            .hyphenation
-            .hyphen_positions_for_language(language, word, left_min, right_min)
-    }
-
-    /// Writes language-qualified hyphenation positions into caller-owned
-    /// storage so hot pending-run queries do not construct temporary strings
-    /// or vectors inside the state facade.
-    pub fn hyphen_positions_for_language_into(
-        &self,
-        language: u8,
-        word: &str,
-        left_min: usize,
-        right_min: usize,
-        positions: &mut Vec<usize>,
-        scratch: &mut crate::hyphenation::HyphenationScratch,
-    ) {
-        self.command_retained
-            .hyphenation
-            .hyphen_positions_for_language_into(
-                language, word, left_min, right_min, positions, scratch,
-            );
-    }
-
-    pub fn open_output_stream(&mut self, slot: crate::world::StreamSlot, path: std::path::PathBuf) {
-        self.command_retained.world.open_out(slot, path);
-    }
-
-    pub fn close_output_stream(&mut self, slot: crate::world::StreamSlot) -> bool {
-        self.command_retained.world.close_out(slot)
-    }
-
-    #[must_use]
-    pub fn output_stream_is_open(&self, slot: crate::world::StreamSlot) -> bool {
-        self.command_retained.world.write_stream_is_open(slot)
-    }
-
-    pub fn set_last_stream_open_context(&mut self, context: impl Into<String>) {
-        self.command_retained
-            .world
-            .set_last_stream_open_context(context);
     }
 
     #[must_use]
@@ -3076,7 +2673,7 @@ impl crate::Universe {
 
     #[must_use]
     pub const fn error_context_widths(&self) -> crate::print::ErrorContextWidths {
-        self.command_session.error_context_widths
+        self.error_context_widths
     }
 
     /// Appends one ordinary selector-routed print as an operation-local,
@@ -3088,8 +2685,8 @@ impl crate::Universe {
         text: String,
     ) {
         effects.push_ordinary_rendered(
-            self.command_retained.interaction_mode,
-            self.command_session.error_context_widths.max_print_line(),
+            self.interaction_mode,
+            self.error_context_widths.max_print_line(),
             text,
         );
     }
@@ -3108,8 +2705,7 @@ impl crate::Universe {
         &mut self,
         effects: &mut crate::diagnostic::DiagnosticEffects,
     ) {
-        self.command_retained
-            .world
+        self.world
             .publish_diagnostic_effects_preserving(effects);
     }
 
@@ -3145,8 +2741,7 @@ impl crate::Universe {
         let crate::token::Token::Frozen(frozen) = token else {
             return None;
         };
-        self.command_session
-            .primitive_registry
+        self.primitive_registry
             .names
             .get(usize::from(frozen.primitive_index()?))
             .map(String::as_str)
@@ -3155,7 +2750,6 @@ impl crate::Universe {
     #[must_use]
     pub fn primitive_token(&self, name: &str) -> Option<crate::token::Token> {
         let index = self
-            .command_session
             .primitive_registry
             .names
             .iter()
@@ -3167,8 +2761,7 @@ impl crate::Universe {
 
     #[must_use]
     pub fn symbol(&self, name: &str) -> Option<Symbol> {
-        self.command_session
-            .interner()
+        self.interner()
             .known(name)
             .map(SymbolId::symbol)
     }
@@ -3184,8 +2777,7 @@ impl crate::Universe {
         // boundary. The state bank is physically reserved from the same
         // session capacity, so this direct append/no-op path cannot need a
         // post-intern hot lookup or capacity probe.
-        self.core_mut()
-            .state_mut()
+        self.state
             .admit_symbol(symbol)
             .expect("session-known symbol fits the current meaning bank");
     }
@@ -3198,12 +2790,11 @@ impl crate::Universe {
 
     pub fn intern_control_sequence(&mut self, name: &str) -> Symbol {
         let (id, created) = self
-            .command_session
             .interner_mut()
             .intern_with_status(name)
             .expect("command control-sequence interning stays within session budget");
         if created && name.chars().nth(1).is_some() {
-            self.command_retained.engine_usage.make_string(name);
+            self.engine_usage.make_string(name);
         }
         self.ensure_symbol_admitted(id.symbol());
         id.symbol()
@@ -3214,11 +2805,10 @@ impl crate::Universe {
         name: &str,
     ) -> Result<SymbolId, crate::interner::InternerError> {
         let (id, created) = self
-            .command_session
             .interner_mut()
             .intern_with_status(name)?;
         if created && name.chars().nth(1).is_some() {
-            self.command_retained.engine_usage.make_string(name);
+            self.engine_usage.make_string(name);
         }
         self.ensure_symbol_admitted(id.symbol());
         Ok(id)
@@ -3232,30 +2822,28 @@ impl crate::Universe {
         // strings, not §259 control-sequence hash entries. The interner holds
         // their typed identity only; that representation must not allocate a
         // second canonical pool string.
-        let id = self.command_session.interner_mut().intern(value)?;
-        self.core_mut()
-            .state_mut()
+        let id = self.interner_mut().intern(value)?;
+        self.state
             .admit_symbol(id.symbol())
             .expect("font identifier fits the current meaning bank");
-        self.command_retained.engine_usage.make_string(value);
+        self.engine_usage.make_string(value);
         Ok(id)
     }
 
     pub fn intern_hash_control_sequence(&mut self, name: &str) -> Symbol {
         let (id, created) = self
-            .command_session
             .interner_mut()
             .intern_hash_with_status(name)
             .expect("command control-sequence interning stays within session budget");
         if created && name.chars().nth(1).is_some() {
-            self.command_retained.engine_usage.make_string(name);
+            self.engine_usage.make_string(name);
         }
         self.ensure_symbol_admitted(id.symbol());
         id.symbol()
     }
 
     pub fn intern_internal_control_sequence(&mut self, name: &str) -> Symbol {
-        let id = self.command_session.interner_mut().intern_internal(name);
+        let id = self.interner_mut().intern_internal(name);
         self.intern_symbol(id)
     }
 
@@ -3265,8 +2853,7 @@ impl crate::Universe {
             self.meaning(symbol),
             ResolvedMeaning::Static(Meaning::Undefined)
         ) {
-            self.core_mut()
-                .state_mut()
+            self.state
                 .assign_meaning(
                     symbol,
                     MeaningWord::from_static(Meaning::Relax),
@@ -3282,8 +2869,7 @@ impl crate::Universe {
             self.validate_font_root(font)
                 .expect("provisional font meaning retains a live admitted font");
         }
-        self.core_mut()
-            .state_mut()
+        self.state
             .assign_meaning(
                 symbol,
                 MeaningWord::from_static(meaning),
@@ -3325,13 +2911,11 @@ fn box_glue_setting_text<List>(node: &crate::node::BoxNode<List>) -> String {
 }
 
 fn page_list_semantic_id(
-    fonts: &FontStore,
-    core: &crate::stores::StateCore,
+    universe: &crate::Universe,
     root: &PageListId,
 ) -> crate::state_hash::StateHashFragment {
     struct PageSemanticHasher<'a> {
-        fonts: &'a FontStore,
-        core: &'a crate::stores::StateCore,
+        universe: &'a crate::Universe,
         hasher: crate::state_hash::StateHasher,
     }
 
@@ -3343,11 +2927,11 @@ fn page_list_semantic_id(
         }
 
         fn font(&mut self, font: crate::ids::FontId) {
-            let recipe = self.fonts.artifact_recipe(font);
+            let recipe = self.universe.fonts.artifact_recipe(font);
             self.hasher.str(&format!("{recipe:?}"));
-            self.core
-                .state()
-                .hash_font_runtime(font, self.fonts.get(font), &mut self.hasher)
+            self.universe
+                .state
+                .hash_font_runtime(font, self.universe.fonts.get(font), &mut self.hasher)
                 .expect("live PDF form font has runtime state");
         }
 
@@ -3374,7 +2958,7 @@ fn page_list_semantic_id(
                 _ => {}
             }
             value.erase_diagnostic_sidecars();
-            let generation = self.core.generation();
+            let generation = self.universe.generation();
             let value = value
                 .resolve_token_payloads(|key| generation.token_lists().node_words(key))
                 .expect("PDF form node token key belongs to the admitted generation");
@@ -3383,8 +2967,7 @@ fn page_list_semantic_id(
     }
 
     let mut projection = PageSemanticHasher {
-        fonts,
-        core,
+        universe,
         hasher: crate::state_hash::StateHasher::new_exact(0x7064_665f_666f_726d),
     };
     projection.list(root);

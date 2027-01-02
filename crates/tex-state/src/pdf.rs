@@ -1293,7 +1293,7 @@ impl Default for PdfMatchState {
 
 /// Live PDF allocation state owned by one Universe timeline, with CoW Arc sharing.
 #[derive(Debug)]
-pub(crate) struct PdfState {
+pub struct PdfState {
     enabled: bool,
     next_object: u32,
     pages: PdfRows<PdfPageRecord>,
@@ -1631,7 +1631,7 @@ impl PdfState {
         &self.pages
     }
 
-    pub(crate) fn set_space_font_name(&mut self, name: Vec<u8>) {
+    pub fn set_space_font_name(&mut self, name: Vec<u8>) {
         let id = if let Some(&id) = self.space_font_name_lookup.get(&name) {
             id
         } else {
@@ -1999,7 +1999,7 @@ impl PdfState {
         self.output_parameters
     }
 
-    pub(crate) fn push_font_map(&mut self, operation: PdfFontMapOperation) {
+    pub fn push_font_map(&mut self, operation: PdfFontMapOperation) {
         self.push_font_operation(PdfFontOperation::Map(operation));
     }
 
@@ -2011,7 +2011,7 @@ impl PdfState {
         self.push_font_operation(PdfFontOperation::IncludeChars { font, chars });
     }
 
-    pub(crate) fn set_glyph_to_unicode(&mut self, mapping: PdfGlyphToUnicode) {
+    pub fn set_glyph_to_unicode(&mut self, mapping: PdfGlyphToUnicode) {
         self.push_font_operation(PdfFontOperation::GlyphToUnicode(mapping));
     }
 
@@ -2064,7 +2064,7 @@ impl PdfState {
         Ok(record)
     }
 
-    pub(crate) fn font_resource(&self, font: FontId) -> Option<PdfFontResourceRecord> {
+    pub fn font_resource(&self, font: FontId) -> Option<PdfFontResourceRecord> {
         self.font_resources
             .iter()
             .copied()
@@ -2098,7 +2098,7 @@ impl PdfState {
         self.font_resources.iter().copied()
     }
 
-    pub(crate) fn reserve_annotation(
+    pub fn reserve_annotation(
         &mut self,
     ) -> Result<PdfAnnotationRecord, PdfObjectCapacityError> {
         let object = self.reserve_document_object()?;
@@ -2151,7 +2151,7 @@ impl PdfState {
         self.threads.iter().cloned().collect()
     }
 
-    pub(crate) fn destination(
+    pub fn destination(
         &self,
         identity: &PdfDestinationIdentity,
         structure: bool,
@@ -2174,7 +2174,7 @@ impl PdfState {
         index.get(identity).copied()
     }
 
-    pub(crate) fn reserve_destination(
+    pub fn reserve_destination(
         &mut self,
         identity: PdfDestinationIdentity,
         structure: bool,
@@ -2211,7 +2211,7 @@ impl PdfState {
         Ok(record)
     }
 
-    pub(crate) fn define_destination(
+    pub fn define_destination(
         &mut self,
         identity: PdfDestinationIdentity,
         structure_target: Option<u32>,
@@ -2245,7 +2245,7 @@ impl PdfState {
         })
     }
 
-    pub(crate) fn append_thread_bead(
+    pub fn append_thread_bead(
         &mut self,
         identity: PdfDestinationIdentity,
     ) -> Result<(PdfThreadRecord, PdfThreadBeadRecord), PdfObjectCapacityError> {
@@ -2272,7 +2272,7 @@ impl PdfState {
         Ok((record, bead))
     }
 
-    pub(crate) fn reserve_thread(
+    pub fn reserve_thread(
         &mut self,
         identity: PdfDestinationIdentity,
     ) -> Result<PdfThreadRecord, PdfObjectCapacityError> {
@@ -2294,7 +2294,7 @@ impl PdfState {
 
     /// Detaches unresolved navigation identities in pdfTeX's finalization
     /// order without exposing the checkpointed destination/thread ledgers.
-    pub(crate) fn unresolved_navigation_warnings(&self) -> Vec<PdfNavigationWarning> {
+    pub fn unresolved_navigation_warnings(&self) -> Vec<PdfNavigationWarning> {
         self.destination_records(false)
             .into_iter()
             .filter(|record| !record.defined())
@@ -2384,7 +2384,7 @@ impl PdfState {
         Ok(record)
     }
 
-    pub(crate) fn end_link(&mut self) -> Option<PdfOpenLink> {
+    pub fn end_link(&mut self) -> Option<PdfOpenLink> {
         let open = self.open_links.pop()?;
         self.open_link_fingerprint = open_link_fingerprint(&self.open_links);
         Some(open)
@@ -2425,7 +2425,7 @@ impl PdfState {
     }
 
     #[must_use]
-    pub(crate) fn font_map_duplicate_names(&self) -> Vec<Vec<u8>> {
+    pub fn font_map_duplicate_names(&self) -> Vec<Vec<u8>> {
         self.resolve_font_map_lines().1
     }
 
@@ -2512,7 +2512,7 @@ impl PdfState {
     }
 
     #[must_use]
-    pub(crate) fn external_image(
+    pub fn external_image(
         &self,
         id: PdfExternalImageId,
     ) -> Option<PdfExternalImageMetadata> {
@@ -2524,7 +2524,7 @@ impl PdfState {
     }
 
     #[must_use]
-    pub(crate) fn external_image_record(
+    pub fn external_image_record(
         &self,
         id: PdfExternalImageId,
     ) -> Option<PdfExternalImageRecord> {
@@ -2556,7 +2556,7 @@ impl PdfState {
         }
     }
 
-    pub(crate) fn allocate_external_image(
+    pub fn allocate_external_image(
         &mut self,
         source: PdfExternalImageSource,
         dimensions: PdfExternalImageDimensions,
@@ -2603,7 +2603,7 @@ impl PdfState {
         })
     }
 
-    pub(crate) fn reserve_raw_object(&mut self) -> Result<PdfRawObjectId, PdfObjectCapacityError> {
+    pub fn reserve_raw_object(&mut self) -> Result<PdfRawObjectId, PdfObjectCapacityError> {
         let raw = (self.next_object <= MAX_OBJECT_ID)
             .then_some(self.next_object)
             .ok_or(PdfObjectCapacityError)?;
@@ -2613,7 +2613,7 @@ impl PdfState {
         Ok(id)
     }
 
-    pub(crate) fn reserve_form(&mut self) -> Result<(u32, u32), PdfObjectCapacityError> {
+    pub fn reserve_form(&mut self) -> Result<(u32, u32), PdfObjectCapacityError> {
         let object = (self.next_object < MAX_OBJECT_ID)
             .then_some(self.next_object)
             .ok_or(PdfObjectCapacityError)?;
@@ -2657,7 +2657,23 @@ impl PdfState {
     }
 
     #[must_use]
-    pub(crate) fn form(&self, object: u32) -> Option<PdfFormRecord> {
+    pub fn form_resource(&self, object: u32) -> Option<u32> {
+        self.form(object).map(|form| form.resource())
+    }
+
+    #[must_use]
+    pub fn page_object(&self, page: u32) -> Option<u32> {
+        page.checked_sub(1)
+            .and_then(|index| self.pages().get(index as usize))
+            .map(PdfPageRecord::page_object)
+    }
+
+    #[must_use]
+    pub fn page_count(&self) -> usize {
+        self.pages().len()
+    }
+
+    pub fn form(&self, object: u32) -> Option<PdfFormRecord> {
         self.forms
             .iter()
             .find(|form| form.object == object)
@@ -2669,7 +2685,7 @@ impl PdfState {
         self.forms.last().map_or(0, |form| form.object)
     }
 
-    pub(crate) fn set_form_artifact(&mut self, object: u32, artifact: PdfFormArtifact) {
+    pub fn set_form_artifact(&mut self, object: u32, artifact: PdfFormArtifact) {
         let mut hasher = StateHasher::new_exact(0x7064_665f_666d_6172);
         self.form_artifact_fingerprint.apply(&mut hasher);
         hasher.u32(object);
@@ -2693,7 +2709,7 @@ impl PdfState {
     }
 
     #[must_use]
-    pub(crate) fn form_artifact(&self, object: u32) -> Option<PdfFormArtifact> {
+    pub fn form_artifact(&self, object: u32) -> Option<PdfFormArtifact> {
         let entry = self.form_artifacts.get(&object)?;
         Some(PdfFormArtifact {
             bytes: self.payloads.shared(entry.payload),
@@ -2725,11 +2741,11 @@ impl PdfState {
     }
 
     #[must_use]
-    pub(crate) fn raw_object(&self, id: PdfRawObjectId) -> Option<PdfRawObjectRecord> {
+    pub fn raw_object(&self, id: PdfRawObjectId) -> Option<PdfRawObjectRecord> {
         self.raw_objects.record(id)
     }
 
-    pub(crate) fn reference_raw_object(
+    pub fn reference_raw_object(
         &mut self,
         id: PdfRawObjectId,
     ) -> Result<(), PdfRawObjectInitializeError> {
@@ -2815,7 +2831,7 @@ impl PdfState {
     }
 
     #[must_use]
-    pub(crate) fn catalog_open_action(&self) -> Option<PdfActionRecord> {
+    pub fn catalog_open_action(&self) -> Option<PdfActionRecord> {
         self.catalog_open_action_row
             .and_then(|row| self.catalog_open_actions.get(row))
             .cloned()
@@ -2849,7 +2865,7 @@ impl PdfState {
         *self = snapshot.0.as_ref().clone();
     }
 
-    pub(crate) fn set_match(
+    pub fn set_match(
         &mut self,
         haystack: Vec<u8>,
         captures: Vec<Option<(u32, u32)>>,
@@ -2870,7 +2886,7 @@ impl PdfState {
         &self.match_state
     }
 
-    pub(crate) fn match_capture(&self, index: u32) -> Option<(u32, &[u8])> {
+    pub fn match_capture(&self, index: u32) -> Option<(u32, &[u8])> {
         let state = self.match_state();
         if !state.matched || index >= state.slot_count {
             return None;
@@ -2891,15 +2907,15 @@ impl PdfState {
     }
 
     /// Updates pdfTeX's session-global multi-purpose result value.
-    pub(crate) const fn set_return_value(&mut self, value: i32) {
+    pub const fn set_return_value(&mut self, value: i32) {
         self.return_value = value;
     }
 
-    pub(crate) const fn snap_reference(&self) -> (Scaled, Scaled) {
+    pub const fn snap_reference(&self) -> (Scaled, Scaled) {
         self.snap_reference
     }
 
-    pub(crate) fn publish_traversal_positions(
+    pub fn publish_traversal_positions(
         &mut self,
         last_position: Option<(Scaled, Scaled)>,
         snap_reference: (Scaled, Scaled),
@@ -2910,11 +2926,11 @@ impl PdfState {
         self.snap_reference = snap_reference;
     }
 
-    pub(crate) fn form_color_rollback(&self) -> PdfFormColorRollback {
+    pub fn form_color_rollback(&self) -> PdfFormColorRollback {
         PdfFormColorRollback(self.color_stacks.clone(), self.color_stack_fingerprint)
     }
 
-    pub(crate) fn rollback_form_colors(&mut self, rollback: PdfFormColorRollback) {
+    pub fn rollback_form_colors(&mut self, rollback: PdfFormColorRollback) {
         let PdfFormColorRollback(color_stacks, fingerprint) = rollback;
         self.color_stacks = color_stacks;
         self.color_stack_fingerprint = fingerprint;
@@ -2946,7 +2962,7 @@ impl PdfState {
         );
     }
 
-    pub(crate) fn allocate_color_stack(
+    pub fn allocate_color_stack(
         &mut self,
         mode: PdfColorStackMode,
         restore_at_page_start: bool,
@@ -2979,7 +2995,7 @@ impl PdfState {
         Ok(id)
     }
 
-    pub(crate) fn has_color_stack(&mut self, id: u32) -> bool {
+    pub fn has_color_stack(&mut self, id: u32) -> bool {
         self.ensure_default_color_stack();
         (id as usize) < self.color_stacks.len()
     }
@@ -3032,7 +3048,7 @@ impl PdfState {
         Ok(PdfColorStackEmission { mode, payload })
     }
 
-    pub(crate) fn page_color_stack_restorations(&mut self) -> Vec<PdfColorStackEmission> {
+    pub fn page_color_stack_restorations(&mut self) -> Vec<PdfColorStackEmission> {
         if !self.enabled {
             return Vec::new();
         }

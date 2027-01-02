@@ -1128,12 +1128,12 @@ impl MainControl {
         if crate::page_output::job_is_all_over(env.stores) {
             let incomplete_conditions =
                 self.scan_cmd(env, Some(&command), origin, |p| Ok(p.final_cleanup()))?;
-            env.stores.finish_end_job();
+            env.stores.page_mut().finish_end_job();
             if dump && self.initex && crate::page_output::job_is_all_over(env.stores) {
-                env.stores.start_new_page();
+                env.stores.page_mut().start_new_page();
             }
             for raw in 0..tex_state::world::STREAM_SLOT_COUNT as u8 {
-                env.stores.close_output_stream(StreamSlot::new(raw));
+                env.stores.world_mut().close_out(StreamSlot::new(raw));
             }
             self.publish_named_token_list_pushes(env.stores, env.diagnostic_effects);
             if self.initex && dump {
@@ -1155,7 +1155,7 @@ impl MainControl {
         self.scan_consuming(env, command, origin, |p, cmd| {
             p.back_input(cmd).map_err(command_error)
         })?;
-        let progress = env.stores.begin_end_job_ejection().map_err(|_| {
+        let progress = env.stores.page_mut().begin_end_job_ejection().map_err(|_| {
             TypedOperationError::Application(ExecError::Fatal(FatalError::confusion(
                 "end job page progress",
             )))
@@ -1163,7 +1163,7 @@ impl MainControl {
         crate::page_output::append_end_job_contributions(env.stores);
         crate::page_builder::build_page(env.stores, env.diagnostic_effects, &self.command)
             .map_err(TypedOperationError::Application)?;
-        if !env.stores.complete_end_job_ejection(progress) {
+        if !env.stores.page_mut().complete_end_job_ejection(progress) {
             return Err(TypedOperationError::Application(ExecError::Fatal(
                 FatalError::confusion("end job page progress"),
             )));

@@ -61,7 +61,7 @@ fn pdf_ximage_bbox_uses_the_shared_two_integer_lane() {
             bytes: tex_state::SharedBytes::from(Vec::new()),
         };
         let image = universe
-            .allocate_pdf_external_image(
+            .pdf_mut().allocate_external_image(
                 source,
                 tex_state::PdfExternalImageDimensions {
                     width: tex_state::scaled::Scaled::from_raw(1),

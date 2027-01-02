@@ -923,7 +923,7 @@ fn append_migrated_contributions(
         return;
     }
     if crate::vertical::is_outer_vertical(nest) {
-        stores.append_page_contributions(nodes);
+        stores.page_mut().append_contributions(nodes);
     } else {
         nest.current_list_mutation().append_list(stores, nodes);
     }
@@ -1011,7 +1011,7 @@ fn expanded_line_node(
         _ => None,
     });
     if let Some((font, code)) = expandable {
-        let Some(configured) = stores.font_expansion(font) else {
+        let Some(configured) = stores.fonts().expansion(font) else {
             return Ok(None);
         };
         let spec = tex_typeset::expansion::FontExpansionSpec::new(
@@ -1295,7 +1295,7 @@ fn break_hlist_with_trace(
     tracing: bool,
 ) -> Result<BrokenParagraphPlan, ExecError> {
     if line_params.pretolerance < 0 {
-        stores.close_hyphenation_patterns();
+        stores.hyphenation_mut().close_patterns();
     }
     let tape = ParagraphTape::analyze_arena_id(
         &crate::typeset_context::TypesetContext::new(stores),
@@ -1375,7 +1375,7 @@ fn report_line_break_trace(
             .map(|warning| {
                 (
                     warning.node_index,
-                    stores.font_name(warning.font),
+                    stores.fonts().get(warning.font).name().to_owned(),
                     warning.ch,
                 )
             })

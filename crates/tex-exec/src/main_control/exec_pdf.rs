@@ -185,7 +185,7 @@ impl MainControl {
                 let image = u32::try_from(object)
                     .ok()
                     .and_then(|raw| tex_state::PdfExternalImageId::new(raw).ok())
-                    .and_then(|id| env.stores.pdf_external_image_record(id))
+                    .and_then(|id| env.stores.pdf().external_image_record(id))
                     .ok_or(TypedOperationError::Application(
                         ExecError::PdfReferencedObjectNotFound,
                     ))?;
@@ -243,7 +243,7 @@ impl MainControl {
                 })?;
                 require_pdf_mode(env.stores, primitive)?;
                 let name = pdf_graphics_text(&tokens, env.stores);
-                env.stores.set_pdf_space_font_name(name);
+                env.stores.pdf_mut().set_space_font_name(name);
                 Ok(StepOutcome::done())
             }
             UnexpandablePrimitive::PdfObject => {
@@ -261,7 +261,7 @@ impl MainControl {
                 require_pdf_mode(env.stores, primitive)?;
                 let object = u32::try_from(request.object)
                     .ok()
-                    .filter(|object| env.stores.pdf_raw_object(*object).is_some())
+                    .filter(|object| env.stores.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(*object)).is_some())
                     .ok_or(TypedOperationError::Application(
                         ExecError::PdfReferencedObjectNotFound,
                     ))?;
@@ -312,7 +312,7 @@ impl MainControl {
                 if let Some(action) = &request.open_action {
                     let action = allocate_pdf_action(env.stores, action)
                         .map_err(TypedOperationError::Application)?;
-                    if env.stores.pdf_catalog_open_action().is_some() {
+                    if env.stores.pdf().catalog_open_action().is_some() {
                         return Err(TypedOperationError::Application(
                             ExecError::PdfDuplicateOpenAction,
                         ));
@@ -412,7 +412,7 @@ impl MainControl {
                     Ok((font, spec))
                 })?;
                 env.stores
-                    .configure_font_expansion(
+                    .fonts_mut().set_expansion(
                         font,
                         tex_state::font::FontExpansion {
                             stretch: spec.stretch() as u16,
@@ -462,7 +462,7 @@ impl MainControl {
                         );
                         match parse_glyph_to_unicode(&glyph, &unicode) {
                             GlyphToUnicodeParse::Mapping(mapping) => {
-                                env.stores.set_pdf_glyph_to_unicode(mapping)
+                                env.stores.pdf_mut().set_glyph_to_unicode(mapping)
                             }
                             GlyphToUnicodeParse::Warning(message) => {
                                 env.stores.printer().print_rendered(&format!(
@@ -475,26 +475,26 @@ impl MainControl {
                         let bytes = first.expect("map file scanned text");
                         if bytes.iter().all(u8::is_ascii_whitespace) {
                             env.stores
-                                .push_pdf_font_map(tex_state::PdfFontMapOperation::BlockDefault);
+                                .pdf_mut().push_font_map(tex_state::PdfFontMapOperation::BlockDefault);
                         } else {
                             let parsed = tex_fonts::PdfFontMapFile::parse(&bytes)
                                 .map_err(|error| TypedOperationError::Application(error.into()))?;
                             env.stores
-                                .push_pdf_font_map(tex_state::PdfFontMapOperation::File(parsed));
+                                .pdf_mut().push_font_map(tex_state::PdfFontMapOperation::File(parsed));
                         }
                     }
                     UnexpandablePrimitive::PdfMapLine => {
                         let bytes = first.expect("map line scanned text");
                         if bytes.iter().all(u8::is_ascii_whitespace) {
                             env.stores
-                                .push_pdf_font_map(tex_state::PdfFontMapOperation::BlockDefault);
+                                .pdf_mut().push_font_map(tex_state::PdfFontMapOperation::BlockDefault);
                         } else {
-                            let duplicate_count = env.stores.pdf_font_map_duplicate_names().len();
+                            let duplicate_count = env.stores.pdf().font_map_duplicate_names().len();
                             let parsed = tex_fonts::PdfFontMapEntry::parse(&bytes)
                                 .map_err(|error| TypedOperationError::Application(error.into()))?;
                             env.stores
-                                .push_pdf_font_map(tex_state::PdfFontMapOperation::Line(parsed));
-                            let duplicates = env.stores.pdf_font_map_duplicate_names();
+                                .pdf_mut().push_font_map(tex_state::PdfFontMapOperation::Line(parsed));
+                            let duplicates = env.stores.pdf().font_map_duplicate_names();
                             if duplicates.len() > duplicate_count
                                 && env.stores.int_param(IntParam::PDF_SUPPRESS_WARNING_DUP_MAP) <= 0
                             {
@@ -573,7 +573,7 @@ impl MainControl {
                     ImmediateExtension::OpenOut { stream, file_name } => {
                         let target = replay_openout_target(file_name.packed());
                         env.stores
-                            .open_output_stream(StreamSlot::new(stream), target.clone().into());
+                            .world_mut().open_out(StreamSlot::new(stream), target.clone());
                         self.capabilities
                             .invalidate_input_unavailability_for_output(&target);
                         self.capabilities.invalidate_font_unavailability_for_output(
@@ -620,7 +620,7 @@ impl MainControl {
                     }
                     ImmediateExtension::CloseOut { stream } => {
                         if let Some(stream) = stream.stream_slot() {
-                            env.stores.close_output_stream(stream);
+                            env.stores.world_mut().close_out(stream);
                         }
                     }
                     ImmediateExtension::PdfObject(request) => {
@@ -769,7 +769,7 @@ impl MainControl {
             .map(|tokens| pdf_graphics_text(tokens, stores))
             .unwrap_or_default();
         stores
-            .allocate_pdf_external_image(source, dimensions, request.color_space_object, attributes)
+            .pdf_mut().allocate_external_image(source, dimensions, request.color_space_object, attributes)
             .map_err(|_| TypedOperationError::Application(ExecError::PdfObjectCapacity))?;
         Ok(())
     }

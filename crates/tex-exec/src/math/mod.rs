@@ -51,7 +51,7 @@ pub(super) fn math_font_failure(stores: &mut Universe) -> Option<MathFontFailure
         let font = stores.math_family_font(size, 2);
         stores.classic_math_parameter_count(font) < 22
             && !matches!(
-                stores.font_math_metrics_source(font),
+                stores.fonts().get(font).math_metrics_source(),
                 tex_fonts::MathMetricsSource::OpenType(_)
             )
     }) {
@@ -61,7 +61,7 @@ pub(super) fn math_font_failure(stores: &mut Universe) -> Option<MathFontFailure
         let font = stores.math_family_font(size, 3);
         stores.classic_math_parameter_count(font) < 13
             && !matches!(
-                stores.font_math_metrics_source(font),
+                stores.fonts().get(font).math_metrics_source(),
                 tex_fonts::MathMetricsSource::OpenType(_)
             )
     }) {

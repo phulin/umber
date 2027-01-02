@@ -179,7 +179,7 @@ fn hyphenation_reconstitutes_quote_with_following_letter() {
             ],
             None,
         );
-        stores.add_hyphenation_exception_for_language(
+        stores.hyphenation_mut().add_exception_for_language(
             0,
             ExceptionSpec {
                 word: "automated".into(),
@@ -223,7 +223,7 @@ fn preceding_parenthesis_suppresses_spurious_left_boundary_kern() {
             }],
             Some(0),
         );
-        stores.add_hyphenation_exception_for_language(
+        stores.hyphenation_mut().add_exception_for_language(
             0,
             ExceptionSpec {
                 word: "july".into(),

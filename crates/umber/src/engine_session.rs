@@ -1272,7 +1272,7 @@ mod tests {
     }
 
     fn hyphen_positions(stores: &mut Universe, word: &str) -> Vec<usize> {
-        stores.hyphen_positions_for_language(0, word, 2, 3)
+        stores.hyphenation().hyphen_positions_for_language(0, word, 2, 3)
     }
 
     /// tex.web §82 ends *every* recoverable error with the same 100-error
@@ -2157,7 +2157,7 @@ mod tests {
                         .internal_integer(tex_state::meaning::InternalInteger::PdfLastXImage)
                         .and_then(|raw| u32::try_from(raw).ok())
                         .and_then(|raw| tex_state::PdfExternalImageId::new(raw).ok())
-                        .and_then(|id| context.pdf_external_image_record(id));
+                        .and_then(|id| context.pdf().external_image_record(id));
                     assert_eq!(image.map(|image| image.identity()), Some(image_hash));
                 });
             },

@@ -322,7 +322,7 @@ pub(in crate::main_control) fn capture_replay_alignment_cell(
         Mode::Horizontal | Mode::RestrictedHorizontal
     ) && stores.int_param(IntParam::PRETOLERANCE) < 0
     {
-        stores.close_hyphenation_patterns();
+        stores.hyphenation_mut().close_patterns();
     }
     let mut cell =
         crate::box_runtime::commit_current_list(modes, stores, diagnostic_effects, fuel)?;
@@ -443,7 +443,7 @@ pub(in crate::main_control) fn finish_replay_alignment_row(
     // row, as a plain list splice with no interline glue of its own.
     let migrations = std::mem::take(&mut active.row_migrations);
     if crate::vertical::is_outer_vertical(modes) {
-        stores.append_page_contributions(migrations);
+        stores.page_mut().append_contributions(migrations);
     } else {
         modes
             .current_list_mutation()

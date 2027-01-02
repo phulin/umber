@@ -142,9 +142,9 @@ impl CommandProcessor<'_> {
     /// font, including its invalid-identifier recovery to `nullfont`.
     pub(super) fn expand_fontname(&mut self, opener: OriginId) -> Result<(), CommandError> {
         let font = self.scan_font_selector()?;
-        let mut name = self.state.font_name(font);
-        let size = self.state.font_size(font);
-        if size != self.state.font_design_size(font) {
+        let mut name = self.state.fonts().get(font).name().to_owned();
+        let size = self.state.fonts().get(font).size();
+        if size != self.state.fonts().get(font).design_size() {
             // TeX82 §472 appends `at <size>pt` whenever the selected size
             // differs from the TFM design size. This text is inserted as
             // catcode-12/space tokens by `str_toks`, so it must be complete
@@ -159,7 +159,7 @@ impl CommandProcessor<'_> {
 
     pub(super) fn expand_pdf_font_size(&mut self, opener: OriginId) -> Result<(), CommandError> {
         let font = self.scan_font_selector()?;
-        let size = format_scaled(self.state.tracked_font_size(font));
+        let size = format_scaled(self.state.fonts().get(font).size());
         self.push_rendered_text(&size, opener);
         Ok(())
     }
@@ -169,7 +169,7 @@ impl CommandProcessor<'_> {
     /// reserving any PDF resource identity.
     pub(super) fn expand_pdf_font_name(&mut self, opener: OriginId) -> Result<(), CommandError> {
         let font = self.scan_font_selector()?;
-        let name = self.state.font_name(font);
+        let name = self.state.fonts().get(font).name().to_owned();
         self.push_rendered_text(&name, opener);
         Ok(())
     }
@@ -183,7 +183,7 @@ impl CommandProcessor<'_> {
         let font = self.scan_font_selector()?;
         let object = self
             .state
-            .pdf_font_resource(font)
+            .pdf().font_resource(font)
             .map_or(0, |resource| resource.object_number());
         self.push_rendered_text(&object.to_string(), opener);
         Ok(())
@@ -213,7 +213,7 @@ impl CommandProcessor<'_> {
         &mut self,
         primitive: ExpandablePrimitive,
     ) -> Result<(), CommandError> {
-        if let Some(tokens) = self.state.page_mark_value(page_mark(primitive)).cloned() {
+        if let Some(tokens) = self.state.page().mark_value(page_mark(primitive)).cloned() {
             self.push_mark_text(&tokens);
         }
         Ok(())
@@ -230,7 +230,7 @@ impl CommandProcessor<'_> {
         // TeX82's `cur_mark`, including its null-versus-empty pointer state.
         let tokens = self
             .state
-            .page_mark_class_value(page_mark(primitive), class);
+            .page().mark_class_value(page_mark(primitive), class);
         if let Some(tokens) = tokens.copied() {
             self.push_mark_text(&tokens);
         }

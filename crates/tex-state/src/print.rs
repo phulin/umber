@@ -236,8 +236,8 @@ impl<'a> Printer<'a> {
         let escape_char = universe.int_param(IntParam::ESCAPE_CHAR);
         let max_print_line = universe.error_context_widths().max_print_line();
         Self::from_parts(
-            &mut universe.command_retained.world,
-            &mut universe.command_retained.interaction_mode,
+            &mut universe.world,
+            &mut universe.interaction_mode,
             newline_char,
             escape_char,
             max_print_line,

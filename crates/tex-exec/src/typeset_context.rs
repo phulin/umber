@@ -26,23 +26,23 @@ impl<'a> TypesetContext<'a> {
 
 impl TypesetState for TypesetContext<'_> {
     fn font_char_metrics(&self, font: FontId, code: u8) -> Option<CharMetrics> {
-        self.state.font_char_metrics(font, code)
+        self.state.fonts().get(font).metrics().character(code)
     }
 
     fn font_character_metrics(&self, font: FontId, character: char) -> Option<CharMetrics> {
-        self.state.font_character_metrics(font, character)
+        self.state.fonts().get(font).character_metrics(character)
     }
 
     fn font_uses_tfm_metrics(&self, font: FontId) -> bool {
-        self.state.font_uses_tfm_metrics(font)
+        self.state.fonts().get(font).uses_tfm_metrics()
     }
 
     fn font_widths(&self, font: FontId) -> &[Scaled; 256] {
-        self.state.font_widths(font)
+        self.state.fonts().get(font).metrics().widths()
     }
 
     fn font_characters(&self, font: FontId) -> &[Option<CharMetrics>] {
-        self.state.font_characters(font)
+        self.state.fonts().get(font).metrics().characters()
     }
 
     fn font_parameter_value(&self, font: FontId, number: u32) -> Scaled {
@@ -70,7 +70,7 @@ impl TypesetState for TypesetContext<'_> {
             shrink,
             step,
             auto_expand,
-        } = self.state.font_expansion(font)?;
+        } = self.state.fonts().expansion(font)?;
         Some(
             FontExpansionSpec::new(
                 i32::from(stretch),
@@ -93,7 +93,7 @@ impl MathTypesetState for TypesetContext<'_> {
     }
 
     fn font_next_larger(&self, font: FontId, code: u8) -> Option<u8> {
-        self.state.font_next_larger(font, code)
+        self.state.fonts().get(font).metrics().next_larger(code)
     }
 
     fn font_extensible_recipe(&self, font: FontId, code: u8) -> Option<ExtensibleRecipe> {
@@ -114,11 +114,11 @@ impl MathTypesetState for TypesetContext<'_> {
     }
 
     fn classic_math_char_metrics(&self, font: FontId, code: u8) -> Option<CharMetrics> {
-        self.state.font_char_metrics(font, code)
+        self.state.fonts().get(font).metrics().character(code)
     }
 
     fn math_metrics_source(&self, font: FontId) -> MathMetricsSource<'_> {
-        self.state.font_math_metrics_source(font)
+        self.state.fonts().get(font).math_metrics_source()
     }
 }
 

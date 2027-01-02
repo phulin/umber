@@ -59,10 +59,10 @@ pub(crate) fn select_pending_page_output(
             true,
         );
         let page = take_box255_node(stores)?;
-        stores.clear_page_discards();
+        stores.page_mut().clear_page_discards();
         return Ok(SelectedPageOutput::Default(page));
     }
-    let dead_cycles = stores.page_integer(PageInteger::DeadCycles);
+    let dead_cycles = stores.page().integer(PageInteger::DeadCycles);
     if dead_cycles >= stores.int_param(IntParam::MAX_DEAD_CYCLES) {
         let context = diagnostic_context.output_text(stores);
         report_output_loop(stores, diagnostic_effects, dead_cycles, context)?;
@@ -72,10 +72,10 @@ pub(crate) fn select_pending_page_output(
             true,
         );
         let page = take_box255_node(stores)?;
-        stores.clear_page_discards();
+        stores.page_mut().clear_page_discards();
         return Ok(SelectedPageOutput::Default(page));
     }
-    stores.set_page_integer(PageInteger::DeadCycles, dead_cycles + 1);
+    stores.page_mut().set_integer(PageInteger::DeadCycles, dead_cycles + 1);
     Ok(SelectedPageOutput::UserRoutine)
 }
 
@@ -91,10 +91,10 @@ pub(crate) fn resume_page_builder_after_output(
         let context = diagnostic_context.output_text(stores);
         report_box255_not_emptied(stores, diagnostic_effects, box255, context)?;
     }
-    stores.clear_page_discards();
+    stores.page_mut().clear_page_discards();
     prepend_output_heldover(stores, output_nodes, false);
     assert!(
-        stores.take_page_builder_resume_after_output(),
+        stores.page_mut().take_resume_after_output(),
         "one explicit output completion resumes one page-builder invocation"
     );
     crate::page_builder::build_page_with_diagnostic_context(
@@ -116,8 +116,8 @@ pub(crate) fn prepare_box255(
     }
 
     let split_index = fire_up.best_break().index();
-    let page_max_depth = stores.page_max_depth();
-    let (page_nodes, mut after_break) = stores.take_current_page_prefix(split_index);
+    let page_max_depth = stores.page().page_max_depth();
+    let (page_nodes, mut after_break) = stores.page_mut().take_current_page_prefix(split_index);
     let (output_penalty, rewritten_after_break) =
         output_penalty_and_rewrite_break(stores, after_break, fire_up);
     after_break = rewritten_after_break;
@@ -128,7 +128,7 @@ pub(crate) fn prepare_box255(
             tex_state::AssignmentScope::Global,
         )
         .expect("output penalty assignment targets admitted state");
-    stores.prepend_page_contributions(after_break);
+    stores.page_mut().prepend_contributions(after_break);
     let distributed = distribute_insertions(
         stores,
         diagnostic_effects,
@@ -151,9 +151,9 @@ pub(crate) fn prepare_box255(
     );
     let box255 = stores.construct_page_node(|destination| destination.vlist(packed.node));
     stores.install_page_output_box(box255);
-    stores.start_page_after_output();
-    stores.push_current_page_list(distributed.heldover);
-    stores.set_page_integer(
+    stores.page_mut().start_page_after_output();
+    stores.page_mut().push_current_page_list(distributed.heldover);
+    stores.page_mut().set_integer(
         PageInteger::InsertPenalties,
         i32::try_from(distributed.heldover_count).map_err(|_| ExecError::ArithmeticOverflow)?,
     );
@@ -164,7 +164,7 @@ fn update_page_marks_at_fire_up(
     stores: &mut Universe,
     page_nodes: &tex_state::page_node_arena::PageListId,
 ) {
-    let mut classes = stores.page_mark_classes().collect::<BTreeSet<_>>();
+    let mut classes = stores.page().mark_class_ids().collect::<BTreeSet<_>>();
     classes.insert(0);
     let marks = stores
         .page_node_list(page_nodes)
@@ -185,9 +185,9 @@ fn update_page_marks_at_fire_up(
         // previous top and first marks. The previous bot mark becomes the new
         // top mark unless its token list is empty; an empty bot mark is made
         // null so the sparse mark-class node can eventually disappear.
-        let old_bot = stores.page_mark_class_value(PageMark::Bot, class).copied();
-        stores.clear_page_mark_class(PageMark::Top, class);
-        stores.clear_page_mark_class(PageMark::First, class);
+        let old_bot = stores.page().mark_class_value(PageMark::Bot, class).copied();
+        stores.page_mut().clear_mark_class(PageMark::Top, class);
+        stores.page_mut().clear_mark_class(PageMark::First, class);
         // TeX82 §1012 copies class zero's `bot_mark` pointer even when its
         // token list is empty. e-TeX 2.6 `etex.ch` [26.1396] adds the empty
         // list deletion only for sparse mark-class nodes.
@@ -197,8 +197,8 @@ fn update_page_marks_at_fire_up(
             old_bot.filter(|tokens| !tokens.is_empty())
         };
         match top.as_ref() {
-            Some(top) => stores.set_page_mark_class(PageMark::Top, class, *top),
-            None => stores.clear_page_mark_class(PageMark::Bot, class),
+            Some(top) => stores.page_mut().set_mark_class(PageMark::Top, class, *top),
+            None => stores.page_mut().clear_mark_class(PageMark::Bot, class),
         }
 
         let mut first = None;
@@ -214,17 +214,17 @@ fn update_page_marks_at_fire_up(
 
         match (first, bot) {
             (Some(first), Some(bot)) => {
-                stores.set_page_mark_class(PageMark::First, class, first);
-                stores.set_page_mark_class(PageMark::Bot, class, bot);
+                stores.page_mut().set_mark_class(PageMark::First, class, first);
+                stores.page_mut().set_mark_class(PageMark::Bot, class, bot);
             }
             _ => {
                 if let Some(top) = top.as_ref() {
                     // e-TeX 2.6 `etex.ch` [26.1397] `fire_up_done`.
-                    stores.set_page_mark_class(PageMark::First, class, *top);
-                    stores.set_page_mark_class(PageMark::Bot, class, *top);
+                    stores.page_mut().set_mark_class(PageMark::First, class, *top);
+                    stores.page_mut().set_mark_class(PageMark::Bot, class, *top);
                 } else {
-                    stores.clear_page_mark_class(PageMark::First, class);
-                    stores.clear_page_mark_class(PageMark::Bot, class);
+                    stores.page_mut().clear_mark_class(PageMark::First, class);
+                    stores.page_mut().clear_mark_class(PageMark::Bot, class);
                 }
             }
         }
@@ -269,7 +269,7 @@ fn distribute_insertions(
     }
 
     let mut queues = BTreeMap::new();
-    let insertions = stores.page_insertions().to_vec();
+    let insertions = stores.page().page_insertions().to_vec();
     for insertion in insertions {
         if let Some(best_ins_index) = insertion.best_ins_index() {
             queues.insert(
@@ -473,7 +473,8 @@ pub(crate) fn prepend_output_heldover(
     output_nodes: tex_state::page_node_arena::PageListId,
     discard_rewritten_break: bool,
 ) {
-    let (mut heldover, _) = stores.take_current_page_prefix(stores.current_page_len());
+    let current_page_len = stores.page().current_page_len();
+    let (mut heldover, _) = stores.page_mut().take_current_page_prefix(current_page_len);
     // TeX82 §§994/1012 resume the page builder after `fire_up`; without an
     // output routine that continuation discards the chosen penalty after
     // §1013 rewrites it to `inf_penalty`. Main control defers the
@@ -493,25 +494,25 @@ pub(crate) fn prepend_output_heldover(
                     .first(),
                 Some(tex_state::node_view::NodeView::Penalty(value)) if value == INF_PENALTY
             )
-            && stores.page_contributions().is_empty();
+            && stores.page().contribution().is_empty();
         let contribution_is_rewritten_break = heldover.is_empty()
-            && stores.page_contributions().len() == 1
+            && stores.page().contribution().len() == 1
             && matches!(
-                stores.page_contribution_front(),
+                stores.page().contribution_front(),
                 Some(tex_state::NodeView::Penalty(value)) if value == INF_PENALTY
             );
         if heldover_is_rewritten_break {
             heldover = tex_state::page_node_arena::PageListId::empty();
         } else if contribution_is_rewritten_break
-            && let Some(carrier) = stores.pop_page_contribution_front()
+            && let Some(carrier) = stores.page_mut().pop_contribution_front()
         {
-            stores.discard_page_node(carrier);
+            stores.page_mut().discard_carrier(carrier);
         }
     }
     heldover = stores.compose_page_node_sequences(&[heldover, output_nodes]);
-    stores.start_page_after_output();
-    stores.set_page_integer(PageInteger::InsertPenalties, 0);
-    stores.prepend_page_contributions(heldover);
+    stores.page_mut().start_page_after_output();
+    stores.page_mut().set_integer(PageInteger::InsertPenalties, 0);
+    stores.page_mut().prepend_contributions(heldover);
 }
 
 fn output_penalty_and_rewrite_break(
@@ -539,10 +540,10 @@ fn output_penalty_and_rewrite_break(
     }
 
     if fire_up.trigger() == fire_up.best_break()
-        && let Some(tex_state::NodeView::Penalty(penalty)) = stores.page_contribution_front()
+        && let Some(tex_state::NodeView::Penalty(penalty)) = stores.page().contribution_front()
     {
-        if let Some(carrier) = stores.pop_page_contribution_front() {
-            stores.discard_page_node(carrier);
+        if let Some(carrier) = stores.page_mut().pop_contribution_front() {
+            stores.page_mut().discard_carrier(carrier);
         }
         let replacement =
             stores.construct_page_node(|destination| destination.penalty(INF_PENALTY));
@@ -684,8 +685,9 @@ pub(crate) fn take_box255_node(stores: &mut Universe) -> Result<Node, ExecError>
 /// baselineskip interposition applies and `prev_depth` is left alone.
 pub(crate) fn append_end_job_contributions(stores: &mut Universe) {
     let empty = tex_state::page_node_arena::PageListId::empty();
-    stores.append_page_contribution(Node::HList(BoxNode::new(BoxNodeFields {
-        width: stores.dimen_param(DimenParam::H_SIZE),
+    let hsize = stores.dimen_param(DimenParam::H_SIZE);
+    stores.page_mut().push_contribution(Node::HList(BoxNode::new(BoxNodeFields {
+        width: hsize,
         height: Scaled::from_raw(0),
         depth: Scaled::from_raw(0),
         shift: Scaled::from_raw(0),
@@ -702,13 +704,13 @@ pub(crate) fn append_end_job_contributions(stores: &mut Universe) {
         shrink: Scaled::from_raw(0),
         shrink_order: Order::Normal,
     };
-    stores.append_page_contribution(Node::Glue {
+    stores.page_mut().push_contribution(Node::Glue {
         origin: tex_state::node::GlueSpecOrigin::Owned,
         spec: fill,
         kind: GlueKind::Normal,
         leader: None,
     });
-    stores.append_page_contribution(Node::Penalty(END_JOB_PENALTY));
+    stores.page_mut().push_contribution(Node::Penalty(END_JOB_PENALTY));
 }
 
 /// TeX82 §1054's `its_all_over` test: `(page_head=page_tail) and (head=tail)
@@ -718,9 +720,9 @@ pub(crate) fn append_end_job_contributions(stores: &mut Universe) {
 /// where `head`/`tail` *is* the contribution list, so `head=tail` is exactly
 /// "no contributions are waiting for `build_page`".
 pub(crate) fn job_is_all_over(stores: &Universe) -> bool {
-    stores.current_page_len() == 0
-        && stores.page_contributions().is_empty()
-        && stores.page_integer(PageInteger::DeadCycles) == 0
+    stores.page().current_page_len() == 0
+        && stores.page().contribution().is_empty()
+        && stores.page().integer(PageInteger::DeadCycles) == 0
 }
 
 #[cfg(test)]

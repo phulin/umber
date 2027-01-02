@@ -39,7 +39,7 @@ fn capture_mode_checkpoint(
         control
             .mode_nest_mut_for_test()
             .push_current_node(universe, tex_state::node::Node::Penalty(penalty));
-        universe.append_page_contribution(tex_state::node::Node::Penalty(penalty));
+        universe.page_mut().push_contribution(tex_state::node::Node::Penalty(penalty));
     }
     (checkpoint, control.into_parked_command())
 }
@@ -538,7 +538,7 @@ fn early_rootless_fork_rejects_without_losing_the_large_accepted_head() {
     drop((rejected_c, rejected_u));
 
     assert_eq!(
-        accepted.with_session_epoch(&epoch, |u| u.page_contributions().len()),
+        accepted.with_session_epoch(&epoch, |u| u.page().contribution().len()),
         512,
         "rejection returns the untouched accepted page payload",
     );

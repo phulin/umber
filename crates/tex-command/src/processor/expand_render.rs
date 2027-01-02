@@ -275,9 +275,9 @@ fn append_meaning_text_with_token_selector(
         }
         Meaning::Font(font) => {
             text.push_str("select font ");
-            text.push_str(state.font_external_name(font));
-            let size = state.font_size(font);
-            if size != state.font_design_size(font) {
+            text.push_str(state.fonts().get(font).name());
+            let size = state.fonts().get(font).size();
+            if size != state.fonts().get(font).design_size() {
                 text.push_str(" at ");
                 append_scaled_without_unit(size, text);
             }
@@ -300,7 +300,7 @@ fn append_meaning_text_with_token_selector(
                 text,
             );
             text.push(':');
-            let tokens = state.page_mark(page_mark(primitive));
+            let tokens = state.page().mark(page_mark(primitive));
             append_meaning_token_words(
                 state,
                 state
@@ -482,9 +482,9 @@ pub fn append_print_cmd_chr_text(
         }
         Meaning::Font(font) => {
             text.push_str("select font ");
-            text.push_str(state.font_external_name(font));
-            let size = state.font_size(font);
-            if size != state.font_design_size(font) {
+            text.push_str(state.fonts().get(font).name());
+            let size = state.fonts().get(font).size();
+            if size != state.fonts().get(font).design_size() {
                 text.push_str(" at ");
                 append_scaled_without_unit(size, text);
                 text.push_str("pt");

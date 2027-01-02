@@ -257,11 +257,11 @@ impl HyphenationTable {
     }
 
     #[must_use]
-    pub(crate) const fn patterns_open(&self) -> bool {
+    pub const fn patterns_open(&self) -> bool {
         self.patterns.is_building()
     }
 
-    pub(crate) fn close_patterns(&mut self) {
+    pub fn close_patterns(&mut self) {
         if self.patterns.is_building()
             && let Some(root) = &mut self.reachable_state_identity
         {
@@ -443,7 +443,7 @@ impl HyphenationTable {
     /// current. Canonical scanning uses the read-only query so it can preserve
     /// that error timing while the executor retains ownership of insertion.
     #[must_use]
-    pub(crate) fn contains_pattern_for_language(&self, language: u8, letters: &[char]) -> bool {
+    pub fn contains_pattern_for_language(&self, language: u8, letters: &[char]) -> bool {
         let Some(nodes) = self.patterns.languages().get(&language) else {
             return false;
         };

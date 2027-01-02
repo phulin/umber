@@ -586,8 +586,8 @@ fn post_apply_facts_preserve_character_font_and_page_output_decisions() {
         context
             .assign_current_font(font, tex_state::AssignmentScope::Global)
             .expect("test font assignment");
-        context.record_best_page_break(0, Scaled::from_raw(0), 0);
-        context.record_page_fire_up(0);
+        context.page_mut().record_best_break(0, Scaled::from_raw(0), 0);
+        context.page_mut().record_fire_up(0);
 
         let present_main_loop = MainControlParking {
             character: Some('A'),
@@ -635,13 +635,13 @@ fn outer_vertical_kern_joins_contributions_without_running_page_builder() {
 
         assert!(mode_vec(&control, stores).is_empty());
         assert!(matches!(
-            admitted!(stores, |context| context.page_contributions().to_vec()).as_slice(),
+            admitted!(stores, |context| context.page().contribution().to_vec()).as_slice(),
             [Node::Kern { amount, kind: KernKind::Explicit }]
                 if amount.raw() == -3_276_800
         ));
         assert_eq!(
             admitted!(stores, |context| context
-                .page_dimension(PageDimension::Total)),
+                .page().dimension(PageDimension::Total, false)),
             Scaled::from_raw(0)
         );
     });
@@ -672,7 +672,7 @@ fn etex_marks_scans_extended_classes_and_expanded_text_in_every_mode() {
         let nodes = admitted!(stores, |context| context
             .current_page_nodes()
             .cloned()
-            .chain(context.page_contributions().iter().cloned())
+            .chain(context.page().contribution().iter().cloned())
             .collect::<Vec<_>>());
         assert!(
             nodes

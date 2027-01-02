@@ -51,8 +51,8 @@ fn fire_up_recovers_hbox_insertion_register_before_distribution() {
 
         let mut record = PageInsertion::new(class, Scaled::from_raw(0));
         record.set_last_ins_index(Some(3));
-        stores.upsert_page_insertion(record);
-        stores.record_best_page_break(page_nodes.len(), Scaled::from_raw(0), 0);
+        stores.page_mut().upsert_page_insertion(record);
+        stores.page_mut().record_best_break(page_nodes.len(), Scaled::from_raw(0), 0);
 
         let children = stores.publish_page_nodes(vec![rule(99)]);
         let hbox = BoxNode::new(BoxNodeFields {
@@ -223,7 +223,7 @@ fn fire_up_preserves_void_and_vbox_insertion_queues() {
 fn earlier_break_preserves_unrelated_pending_penalty() {
     crate::test_harness::with_nonstop_universe(|universe| {
         let stores = &mut *universe;
-        stores.append_page_contribution(Node::Penalty(EJECT_PENALTY));
+        stores.page_mut().push_contribution(Node::Penalty(EJECT_PENALTY));
         let glue = GlueSpec {
             width: Scaled::from_raw(0),
             stretch: Scaled::from_raw(0),
@@ -252,9 +252,9 @@ fn earlier_break_preserves_unrelated_pending_penalty() {
                 .map(|node| node.to_owned()),
             Some(chosen_break)
         );
-        assert_eq!(stores.page_contributions().len(), 1);
+        assert_eq!(stores.page().contribution().len(), 1);
         assert_eq!(
-            stores.page_contributions().front(),
+            stores.page().contribution().front(),
             Some(tex_state::NodeView::Penalty(EJECT_PENALTY))
         );
     });
@@ -264,7 +264,7 @@ fn earlier_break_preserves_unrelated_pending_penalty() {
 fn chosen_pending_penalty_is_rewritten() {
     crate::test_harness::with_nonstop_universe(|universe| {
         let stores = &mut *universe;
-        stores.append_page_contribution(Node::Penalty(EJECT_PENALTY));
+        stores.page_mut().push_contribution(Node::Penalty(EJECT_PENALTY));
         let after_break = tex_state::page_node_arena::PageListId::empty();
 
         let (penalty, after_break) =
@@ -279,7 +279,7 @@ fn chosen_pending_penalty_is_rewritten() {
                 .first(),
             Some(tex_state::NodeView::Penalty(INF_PENALTY))
         ));
-        assert!(stores.page_contributions().is_empty());
+        assert!(stores.page().contribution().is_empty());
     });
 }
 
@@ -291,7 +291,7 @@ fn end_cleanup_uses_tex_its_all_over_penalty() {
         append_end_job_contributions(stores);
 
         assert_eq!(
-            stores.page_contributions().back(),
+            stores.page().contribution().back(),
             Some(tex_state::NodeView::Penalty(-1_073_741_824))
         );
     });
@@ -317,10 +317,10 @@ fn job_is_all_over_only_when_page_and_contributions_are_empty() {
             glue_order: Order::Normal,
             children: tex_state::page_node_arena::PageListId::empty(),
         }));
-        stores.append_page_contribution(residual);
+        stores.page_mut().push_contribution(residual);
         assert!(!job_is_all_over(stores));
         let stores = &mut *universe;
-        stores.set_page_integer(PageInteger::DeadCycles, 1);
+        stores.page_mut().set_integer(PageInteger::DeadCycles, 1);
         assert!(!job_is_all_over(stores));
     });
 }

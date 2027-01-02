@@ -10,7 +10,7 @@ fn nullfont_identifier_is_a_distinct_frozen_control_sequence() {
         install_tex82_unexpandable_primitives(universe);
         let context = &mut *universe;
         let frozen = context
-            .font_identifier_symbol(tex_state::font::NULL_FONT)
+            .fonts().identifier(tex_state::font::NULL_FONT).map(tex_state::interner::SymbolId::symbol)
             .expect("TeX82 §553 frozen nullfont identifier");
         let ordinary = context.symbol("nullfont").expect("ordinary primitive");
         assert_ne!(frozen, ordinary);
@@ -43,12 +43,12 @@ fn format_registration_preserves_a_present_nullfont_identifier() {
     crate::test_harness::with_universe(|universe| {
         install_tex82_unexpandable_primitives(universe);
         let frozen = universe
-            .font_identifier_symbol(tex_state::font::NULL_FONT)
+            .fonts().identifier(tex_state::font::NULL_FONT).map(tex_state::interner::SymbolId::symbol)
             .expect("fresh frozen identity");
 
         register_tex82_unexpandable_primitives(universe).expect("valid format activation");
         assert_eq!(
-            universe.font_identifier_symbol(tex_state::font::NULL_FONT),
+            universe.fonts().identifier(tex_state::font::NULL_FONT).map(tex_state::interner::SymbolId::symbol),
             Some(frozen),
             "re-registration keeps the initialized identity"
         );
@@ -61,7 +61,7 @@ fn format_registration_preserves_a_present_nullfont_identifier() {
         };
         register_tex82_unexpandable_primitives(universe).expect("valid format activation");
         assert_eq!(
-            universe.font_identifier_symbol(tex_state::font::NULL_FONT),
+            universe.fonts().identifier(tex_state::font::NULL_FONT).map(tex_state::interner::SymbolId::symbol),
             Some(selected),
             "a nonempty serialized identifier must be preserved"
         );
@@ -86,12 +86,12 @@ fn fresh_nullfont_identifier_survives_format_bytes_and_registration() {
         image,
         |universe| {
             let original = universe
-                .font_identifier_symbol(tex_state::font::NULL_FONT)
+                .fonts().identifier(tex_state::font::NULL_FONT).map(tex_state::interner::SymbolId::symbol)
                 .expect("serialized nullfont identifier");
             register_tex82_unexpandable_primitives(universe).expect("valid format activation");
             let context = &*universe;
             assert_eq!(
-                context.font_identifier_symbol(tex_state::font::NULL_FONT),
+                context.fonts().identifier(tex_state::font::NULL_FONT).map(tex_state::interner::SymbolId::symbol),
                 Some(original)
             );
             assert_eq!(
@@ -113,7 +113,7 @@ fn incomplete_format_is_rejected_before_primitive_registration() {
     // It is not a valid production TeX format until the nullfont id is present.
     let image = crate::test_harness::with_universe(|universe| {
         assert_eq!(
-            universe.font_identifier_symbol(tex_state::font::NULL_FONT),
+            universe.fonts().identifier(tex_state::font::NULL_FONT).map(tex_state::interner::SymbolId::symbol),
             None
         );
         universe
@@ -128,7 +128,7 @@ fn incomplete_format_is_rejected_before_primitive_registration() {
         image,
         |universe| {
             assert_eq!(
-                universe.font_identifier_symbol(tex_state::font::NULL_FONT),
+                universe.fonts().identifier(tex_state::font::NULL_FONT).map(tex_state::interner::SymbolId::symbol),
                 None
             );
             assert_eq!(universe.primitive_meaning("relax"), None);
@@ -138,7 +138,7 @@ fn incomplete_format_is_rejected_before_primitive_registration() {
             assert!(error.to_string().contains("nullfont identifier"));
             let context = &*universe;
             assert_eq!(
-                context.font_identifier_symbol(tex_state::font::NULL_FONT),
+                context.fonts().identifier(tex_state::font::NULL_FONT).map(tex_state::interner::SymbolId::symbol),
                 None,
                 "rejection does not heal the missing identifier"
             );

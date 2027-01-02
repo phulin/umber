@@ -24,7 +24,7 @@ pub(crate) fn split_vbox_register(
     height: Scaled,
     error_context: &str,
 ) -> Result<Option<Node>, ExecError> {
-    stores.clear_split_discards();
+    stores.page_mut().clear_split_discards();
     let split_top_skip = stores
         .glue_param(GlueParam::SPLIT_TOP_SKIP)
         .map_or(GlueSpec::ZERO, |id| stores.glue(id));
@@ -192,7 +192,7 @@ fn replace_split_source(
 ) {
     let (pruned, discarded) = prune_page_top_list_with_discards(stores, remainder, split_top_skip);
     if stores.int_param(tex_state::env::banks::IntParam::SAVING_V_DISCARDS) > 0 {
-        stores.set_split_discards(discarded);
+        stores.page_mut().set_split_discards(discarded);
     }
     if pruned.is_empty() {
         stores.clear_box_preserving_level(index);
@@ -226,18 +226,18 @@ fn update_split_marks(stores: &mut Universe, nodes: &tex_state::page_node_arena:
             }
         });
     for (class, (first, bot)) in classes {
-        stores.set_page_mark_class(PageMark::SplitFirst, class, first.unwrap_or_default());
-        stores.set_page_mark_class(PageMark::SplitBot, class, bot.unwrap_or_default());
+        stores.page_mut().set_mark_class(PageMark::SplitFirst, class, first.unwrap_or_default());
+        stores.page_mut().set_mark_class(PageMark::SplitBot, class, bot.unwrap_or_default());
     }
 }
 
 fn clear_split_marks(stores: &mut Universe) {
-    stores.clear_page_mark(PageMark::SplitFirst);
-    stores.clear_page_mark(PageMark::SplitBot);
-    let classes = stores.page_mark_classes().collect::<Vec<_>>();
+    stores.page_mut().clear_mark(PageMark::SplitFirst);
+    stores.page_mut().clear_mark(PageMark::SplitBot);
+    let classes = stores.page().mark_class_ids().collect::<Vec<_>>();
     for class in classes {
-        stores.clear_page_mark_class(PageMark::SplitFirst, class);
-        stores.clear_page_mark_class(PageMark::SplitBot, class);
+        stores.page_mut().clear_mark_class(PageMark::SplitFirst, class);
+        stores.page_mut().clear_mark_class(PageMark::SplitBot, class);
     }
 }
 

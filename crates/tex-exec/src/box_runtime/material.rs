@@ -103,13 +103,13 @@ pub(crate) fn execute_scanned_saved_vertical_discards(
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
     let nodes = match primitive {
-        UnexpandablePrimitive::PageDiscards => stores.take_page_discards(),
-        UnexpandablePrimitive::SplitDiscards => stores.take_split_discards(),
+        UnexpandablePrimitive::PageDiscards => stores.page_mut().take_page_discards(),
+        UnexpandablePrimitive::SplitDiscards => stores.page_mut().take_split_discards(),
         _ => unreachable!("caller restricts saved vertical-discard primitives"),
     };
     flush_pending_hchars(nest, stores, diagnostic_effects, fuel)?;
     if is_outer_vertical(nest) {
-        stores.append_page_contributions(nodes);
+        stores.page_mut().append_contributions(nodes);
     } else {
         nest.current_list_mutation().append_list(stores, nodes);
     }
@@ -169,7 +169,7 @@ fn execute_delete_last_outer_vertical<F>(
 where
     F: FnOnce(&Universe) -> Result<String, ExecError>,
 {
-    let Some(tail) = crate::effective_tail::EffectiveTail::find(stores.page_contributions().iter())
+    let Some(tail) = crate::effective_tail::EffectiveTail::find(stores.page().contribution().iter())
     else {
         // TeX82 §1105: `(mode=vmode)and(tail=head)` -- the contribution list
         // is empty because `build_page` has already swept every prior item
@@ -181,7 +181,7 @@ where
         // memo (§996) shows the most recently placed page item really was
         // glue; otherwise it is `\unskip` "following non-glue" and silently
         // succeeds, matching the one case tex.web exempts from the apology.
-        if primitive != UnexpandablePrimitive::UnSkip || stores.page_has_last_glue() {
+        if primitive != UnexpandablePrimitive::UnSkip || stores.page().has_last_glue() {
             let error_context = error_context(stores)?;
             report_cannot_delete_from_page(primitive, &error_context, stores, diagnostic_effects)?;
         }
@@ -202,7 +202,7 @@ where
     );
     if matches_target {
         let range = tail.removal_range();
-        let _ = stores.remove_page_contribution_range(range);
+        let _ = stores.page_mut().remove_contribution_range(range);
     }
     Ok(())
 }
@@ -405,7 +405,7 @@ fn append_migration_list(
         return;
     }
     if is_outer_vertical(nest) {
-        stores.append_page_contributions(nodes);
+        stores.page_mut().append_contributions(nodes);
     } else {
         nest.current_list_mutation().append_list(stores, nodes);
     }
@@ -465,7 +465,7 @@ fn append_unboxed(
     // the frozen source list itself must remain immutable for `\unhcopy`.
     let retained = stores.project_unboxed_children(children, true);
     if is_outer_vertical(nest) {
-        stores.append_page_contributions(retained);
+        stores.page_mut().append_contributions(retained);
     } else {
         nest.current_list_mutation().append_list(stores, retained);
     }

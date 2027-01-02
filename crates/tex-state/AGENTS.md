@@ -18,26 +18,21 @@ All production mutation of live TeX state should pass through `Universe` or simi
 - `src/code_tables.rs`: Storage-independent code-table value vocabulary; the
   live cat/lc/uc/sf/math/delcode banks and INITEX virtual defaults are owned by
   `DenseState`.
-- `src/checkpoint.rs` and `src/checkpoint/tests.rs`: Move-only coarse-owner
-  checkpoints, bounded cursor tuples, mutation-free restore planning, and the
-  owner/state/root/truncation/release ordering barrier.
 - `src/command_context.rs` and `src/command_context/tests.rs`: Inherent
   `Universe` methods for direct command and execution work plus focused
   terminal prompt printing tests. Includes compact control-sequence dense-row
   access, destination-directed packed-token command write, typed register
-  mutation, page-list/page-builder access, font metrics and detached artifact
-  recipes, generated-font lookup, grouped box transfer, page marks,
-  hyphenation, detached paragraph-shape and e-TeX penalty-array projections
-  with journaled assignment, bounded assignment-diagnostic rendering, PDF
-  traversal/form/color operations, output-stream normalization, definitions,
-  token/glue allocation, and dependency-aware mutations directly on `Universe`.
-- `src/command_context/pdf_commands.rs`: PDF ledger, form, font-resource,
-  color-stack, and navigation methods on `Universe`.
+  mutation, font interning and detached artifact recipes, grouped box transfer,
+  detached paragraph-shape and e-TeX penalty-array projections with journaled
+  assignment, bounded assignment-diagnostic rendering, definitions, token/glue
+  allocation, and dependency-aware mutations directly on `Universe`. Direct
+  substore operations go through `Universe::pdf()`, `page()`, `fonts()`,
+  `hyphenation()`, `sources()`, and `world()`.
+- `src/command_context/pdf_commands.rs`: Cross-store PDF ledger, form,
+  font-resource, color-stack, and completion methods on `Universe`.
 - `src/command_context/page_material.rs`: Page-material construction,
   range, traversal, shipout-scratch, and generated mode-source removal
   methods on `Universe`.
-- `src/command_context/page_builder.rs`: Page-builder dimensions, contributions,
-  discard lists, insertions, and marks methods on `Universe`.
 - `src/diagnostic.rs`: tex.web §245's shared `begin_diagnostic`/`end_diagnostic` print channel, which every `\tracing*` parameter's text is routed through.
 - `src/diagnostic/tests.rs`: Destination-selection, admitted forced-online
   routing without eqtb assignment, `print_nl` line-break, and scalar-formatting
@@ -216,12 +211,6 @@ All production mutation of live TeX state should pass through `Universe` or simi
 - `src/state_hash.rs`: Deterministic semantic state hasher used by snapshots,
   replay convergence checks, and the Universe-owned executor-boundary builder
   which resolves child/font/value coordinates and erases diagnostic identity.
-- `src/stores.rs`: Coarse generation state owner, immutable/mutable admitted
-  episode views, non-destructive CoW checkpoint fork, typed shared-value
-  publication, cold live-format payload capture, and whole-generation
-  retirement.
-- `src/stores/tests.rs`: Direct arena resolution, generation-id bank
-  installation, and coarse retirement tests.
 - `src/string_pool.rs` and `src/string_pool/tests.rs`: Dense append-only UTF-8
   ownership, compact end-offset/open-addressed recycling index, O(1) nested
   operation marks, cold in-place rollback and format projection, and layout,
@@ -273,14 +262,11 @@ All production mutation of live TeX state should pass through `Universe` or simi
   input cloning, fixed stream-mark capture, repeated candidate settlement,
   detached-buffer and payload-address reuse, snapshot rollback, and
   effect-root tests.
-- `tests/it.rs`: Integration test harness that includes capability-boundary and live-boundary test modules.
+- `tests/it.rs`: Integration test harness that includes capability-boundary and handle-serialization test modules.
 - `tests/structural_node_lifecycle.rs`: Focused success, committed-failure, rollback, retry, rejection, checkpoint, and generation-fork controls for structural node-list ownership.
 - `tests/it/capability_boundaries.rs`: Compile-fail integration tests asserting restricted input and transaction capabilities fail to compile.
 - `tests/it/handle_serialization.rs`: Downstream compile-fail probe proving serde and private constructors cannot mint live handles or handle-bearing nodes.
-- `tests/it/live_boundary.rs`: Downstream compile-fail assertion ensuring private stores and raw environment mutation stay inaccessible.
 - `tests/ui/input_open_context_forbidden.rs`: Compile-fail fixture that attempts forbidden reads, world access, and mutations from `InputOpenContext`.
-- `tests/ui/*-boundary-forbidden.rs`: Independent compile-fail fixtures
-  attempting to bypass private live-state stores or the `Universe` facade.
 - `tests/ui/handle_serialization_forbidden.rs`: Compile-fail fixture attempting to serialize, deserialize, or construct live handles downstream.
 
 ## Runtime-storage Test Contract

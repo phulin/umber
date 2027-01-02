@@ -1,21 +1,17 @@
-//! Session epoch plus one admitted revision-generation state core.
+//! Session epoch plus one admitted revision-generation state owner.
 
-use crate::checkpoint::{BoundedStateMark, GenerationCheckpoint, RestoreTarget, prepare_restore};
 use crate::definition_arena::{DefinitionAllocationError, DefinitionRef};
 #[cfg(test)]
 use crate::durable_arena::ProvenanceId;
 use crate::durable_arena::{DurableAllocationError, GlueId, TokenListId};
 use crate::env::{
-    AssignmentScope, DenseStateCheckpoint, DurableBoxCheckpoint, DurableBoxState, DurableFormState,
-    StateError,
+    AssignmentScope, DenseState, DenseStateCheckpoint, DurableBoxCheckpoint, DurableBoxState,
+    DurableFormState, DynamicMemoryRoot, StateError,
 };
 use crate::font::{FontStore, FontStoreMark};
-use crate::generation::{
-    CheckpointGenerationOwner, GenerationCursor, GenerationOwner, with_generation,
-};
+use crate::generation::{Generation, GenerationCursor, GenerationOwner};
 use crate::glue::GlueSpec;
-use crate::hyphenation::HyphenationCheckpoint;
-use crate::hyphenation::HyphenationTable;
+use crate::hyphenation::{HyphenationCheckpoint, HyphenationTable};
 use crate::interner::{
     Interner, InternerAccessError, InternerBudget, InternerError, InternerRetirement,
     InternerUsage, Symbol, SymbolId,
@@ -32,9 +28,9 @@ use crate::provenance::OriginRecord;
 use crate::session_epoch::{InternerLease, SessionEpochError, SessionInternerEpoch};
 use crate::shipout_scratch::{ShipoutScratchArena, ShipoutScratchMark};
 use crate::source_map::{SourceMap, SourceMapMark};
-use crate::stores::{StateCore, StateCoreRetirement};
 use crate::token::TokenWord;
 use crate::world::World;
+use std::cell::{Ref, RefMut};
 use std::rc::Rc;
 
 enum CheckpointValidation {
@@ -80,8 +76,8 @@ impl EngineBoundaryHasher<'_> {
     }
 
     pub fn token_list(&mut self, id: TokenListId) {
-        let admitted = self.universe.admitted().expect("live boundary generation");
-        let words = admitted.token_list(id);
+        let generation = self.universe.generation();
+        let words = generation.token_lists().get(id);
         self.hasher.usize(words.len());
         for word in words {
             self.hasher.u32(word.raw());
@@ -89,9 +85,10 @@ impl EngineBoundaryHasher<'_> {
     }
 
     pub fn node_token_key(&mut self, key: crate::node::NodeTokenKey) {
-        let admitted = self.universe.admitted().expect("live boundary generation");
-        let words = admitted
-            .node_token_words(key)
+        let generation = self.universe.generation();
+        let words = generation
+            .token_lists()
+            .node_words(key)
             .expect("node token key belongs to the live boundary generation");
         self.hasher.usize(words.len());
         for word in words {
@@ -112,22 +109,11 @@ impl EngineBoundaryHasher<'_> {
     }
 
     pub fn font(&mut self, id: crate::ids::FontId) {
-        let recipe = self.universe.command_retained.fonts.artifact_recipe(id);
-        // The artifact recipe is owned and handle-free. Its Debug vocabulary
-        // is fixed by the executable build, while the surrounding state hash
-        // is explicitly an in-process convergence aid rather than a durable
-        // content identity.
+        let recipe = self.universe.fonts.artifact_recipe(id);
         self.hasher.str(&format!("{recipe:?}"));
         self.universe
-            .core
-            .as_ref()
-            .expect("live boundary generation")
-            .state()
-            .hash_font_runtime(
-                id,
-                self.universe.command_retained.fonts.get(id),
-                &mut self.hasher,
-            )
+            .state
+            .hash_font_runtime(id, self.universe.fonts.get(id), &mut self.hasher)
             .expect("live font has runtime state");
     }
 
@@ -169,9 +155,9 @@ impl EngineBoundaryHasher<'_> {
             _ => {}
         }
         value.erase_diagnostic_sidecars();
-        let admitted = self.universe.admitted().expect("live boundary generation");
+        let generation = self.universe.generation();
         let value = value
-            .resolve_token_payloads(|key| admitted.node_token_words(key))
+            .resolve_token_payloads(|key| generation.token_lists().node_words(key))
             .expect("node token key belongs to the live boundary generation");
         self.hasher.str(&format!("{value:?}"));
     }
@@ -415,21 +401,14 @@ impl Drop for ShipoutTransaction<'_> {
                 .restore_checkpoint(&rollback.page)
                 .expect("shipout page snapshot remains valid");
             let form_count = rollback.pdf.form_count();
-            self.universe.command_retained.pdf.rollback(rollback.pdf);
+            self.universe.pdf.rollback(rollback.pdf);
             self.universe.durable_forms.truncate(form_count);
+            self.universe.world.rollback(&rollback.world);
+            self.universe.prepared_mag = rollback.prepared_mag;
             self.universe
-                .command_retained
-                .world
-                .rollback(&rollback.world);
-            self.universe.command_retained.prepared_mag = rollback.prepared_mag;
-            self.universe
-                .command_retained
                 .engine_usage
                 .restore_checkpoint(&rollback.engine_usage);
-            *self
-                .universe
-                .live_state_mut()
-                .expect("validated shipout rollback remains restorable") = *rollback.state;
+            self.universe.state = *rollback.state;
             self.universe.durable_boxes = rollback.durable_boxes;
         }
         self.universe.shipout_scratch.reset(
@@ -527,13 +506,19 @@ impl From<DurableAllocationError> for PromotionError {
     }
 }
 
-/// Fixed-size tex-state portion of a retained aggregate checkpoint.
-pub type StateCheckpointMark<Input = ()> =
-    BoundedStateMark<DenseStateCheckpoint, DurableBoxCheckpoint, (), Input>;
+/// Coarse generation owner plus copy-on-write dense state and box checkpoints.
+#[derive(Clone)]
+pub struct StateCheckpoint {
+    pub(crate) owner: GenerationOwner,
+    pub(crate) dense: DenseStateCheckpoint,
+    pub(crate) durable: DurableBoxCheckpoint,
+}
 
-/// Coarse generation owner plus bounded state cursors.
-pub type StateCheckpoint<Input = ()> =
-    GenerationCheckpoint<CheckpointGenerationOwner, StateCheckpointMark<Input>>;
+impl std::fmt::Debug for StateCheckpoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("StateCheckpoint(..)")
+    }
+}
 
 impl From<InternerError> for UniverseError {
     fn from(error: InternerError) -> Self {
@@ -571,22 +556,11 @@ impl From<PageListError> for UniverseError {
     }
 }
 
-/// Session-epoch command identity which is shared by every retained generation.
-///
-/// The interner lease moves between the accepted and candidate slots. The
-/// primitive registry is immutable after profile installation and is shared
-/// by both slots while a candidate is live.
-pub(crate) struct CommandSessionState {
+/// Coarse owner of one session interning epoch and current generation.
+pub struct Universe {
     pub(crate) interner: Option<InternerLease>,
     pub(crate) error_context_widths: ErrorContextWidths,
     pub(super) primitive_registry: Rc<PrimitiveRegistry>,
-}
-
-/// Command-visible semantic stores which follow the retained generation.
-///
-/// Durable node closures and operation scratch deliberately are not members:
-/// their reclamation boundaries differ from this checkpoint lineage.
-pub(crate) struct RetainedCommandState {
     pub(crate) fonts: FontStore,
     pub(crate) pdf: Box<PdfState>,
     pub(crate) sources: SourceMap,
@@ -596,9 +570,17 @@ pub(crate) struct RetainedCommandState {
     /// TeX82 §288's job-level `mag_set`; deliberately absent from formats.
     pub(crate) prepared_mag: Option<i32>,
     pub(crate) engine_usage: crate::command_context::EngineUsageRuntime,
+    pub(crate) durable_boxes: DurableBoxState,
+    pub(crate) durable_forms: DurableFormState,
+    pub(crate) shipout_scratch: ShipoutScratchArena,
+    pub(crate) page: PageBuilderState,
+    pub(crate) generation: Option<GenerationOwner>,
+    pub(crate) state: DenseState,
+    pub(crate) provenance_demand: crate::ProvenanceDemand,
+    pub(crate) provenance_budgets: crate::ProvenanceBudgets,
 }
 
-impl CommandSessionState {
+impl Universe {
     #[inline(always)]
     pub(crate) fn interner(&self) -> &Interner {
         self.interner
@@ -607,41 +589,139 @@ impl CommandSessionState {
     }
 
     #[inline(always)]
-    pub(crate) fn interner_mut(&mut self) -> &mut Interner {
-        self.interner
-            .as_mut()
-            .expect("live Universe has an admitted session epoch")
-    }
-}
-
-/// Coarse owner of one session interning epoch and current generation.
-pub struct Universe {
-    pub(crate) command_session: CommandSessionState,
-    pub(crate) command_retained: RetainedCommandState,
-    pub(crate) durable_boxes: DurableBoxState,
-    pub(crate) durable_forms: DurableFormState,
-    pub(crate) shipout_scratch: ShipoutScratchArena,
-    pub(crate) page: PageBuilderState,
-    pub(crate) core: Option<StateCore>,
-    pub(crate) provenance_demand: crate::ProvenanceDemand,
-    pub(crate) provenance_budgets: crate::ProvenanceBudgets,
-    command_generation_owner: Option<GenerationOwner>,
-    restore_owner: Option<GenerationOwner>,
-}
-
-impl Universe {
-    #[inline(always)]
-    pub(crate) fn core_ref(&self) -> &StateCore {
-        self.core
+    pub(crate) fn generation(&self) -> Ref<'_, Generation> {
+        self.generation
             .as_ref()
             .expect("live Universe has not been retired")
+            .generation()
     }
 
     #[inline(always)]
-    pub(crate) fn core_mut(&mut self) -> &mut StateCore {
-        self.core
-            .as_mut()
+    pub(crate) fn generation_mut(&self) -> RefMut<'_, Generation> {
+        self.generation
+            .as_ref()
             .expect("live Universe has not been retired")
+            .generation_mut()
+    }
+
+    /// Direct immutable access to the pdfTeX state ledger.
+    #[must_use]
+    pub fn pdf(&self) -> &PdfState {
+        &self.pdf
+    }
+
+    /// Direct mutable access to the pdfTeX state ledger.
+    pub fn pdf_mut(&mut self) -> &mut PdfState {
+        &mut self.pdf
+    }
+
+    /// Direct immutable access to the page builder state.
+    #[must_use]
+    pub const fn page(&self) -> &PageBuilderState {
+        &self.page
+    }
+
+    /// Direct mutable access to the page builder state.
+    pub const fn page_mut(&mut self) -> &mut PageBuilderState {
+        &mut self.page
+    }
+
+    /// Direct immutable access to the loaded font store.
+    #[must_use]
+    pub const fn fonts(&self) -> &FontStore {
+        &self.fonts
+    }
+
+    /// Direct mutable access to the loaded font store.
+    pub const fn fonts_mut(&mut self) -> &mut FontStore {
+        &mut self.fonts
+    }
+
+    /// Direct immutable access to the hyphenation pattern and exception table.
+    #[must_use]
+    pub const fn hyphenation(&self) -> &HyphenationTable {
+        &self.hyphenation
+    }
+
+    /// Direct mutable access to the hyphenation pattern and exception table.
+    pub const fn hyphenation_mut(&mut self) -> &mut HyphenationTable {
+        &mut self.hyphenation
+    }
+
+    /// Direct immutable access to the source provenance map.
+    #[must_use]
+    pub const fn sources(&self) -> &SourceMap {
+        &self.sources
+    }
+
+    /// Direct mutable access to the source provenance map.
+    pub const fn sources_mut(&mut self) -> &mut SourceMap {
+        &mut self.sources
+    }
+
+    pub(crate) fn capture_node_token_list(
+        &self,
+        key: crate::node::NodeTokenKey,
+    ) -> Option<Vec<u32>> {
+        self.generation()
+            .token_lists()
+            .node_words(key)
+            .map(|words| words.iter().map(|word| word.raw()).collect())
+    }
+
+    pub(crate) fn capture_format_values(
+        &self,
+        extra_roots: impl IntoIterator<Item = DynamicMemoryRoot>,
+    ) -> (
+        Vec<crate::format::schema::FormatDefinition>,
+        Vec<(DefinitionRef, u32)>,
+        Vec<Vec<u32>>,
+        Vec<crate::format::schema::FormatGlue>,
+    ) {
+        let generation = self.generation();
+        let mut definitions = Vec::new();
+        let mut definition_rows = Vec::new();
+        let mut token_lists = vec![None; generation.token_lists().len()];
+        let mut capture_root = |root| match root {
+            DynamicMemoryRoot::Definition(definition) => {
+                if definition_rows
+                    .iter()
+                    .any(|(candidate, _)| *candidate == definition)
+                {
+                    return;
+                }
+                let row = u32::try_from(definitions.len()).expect("format definitions fit u32");
+                definitions.push(generation.definitions().get(definition).capture_format());
+                definition_rows.push((definition, row));
+            }
+            DynamicMemoryRoot::TokenList(tokens) => {
+                token_lists[tokens.format_index() as usize] = Some(tokens.capture_format());
+            }
+        };
+        self.state.visit_dynamic_memory_roots(&mut capture_root);
+        for root in extra_roots {
+            capture_root(root);
+        }
+        (
+            definitions,
+            definition_rows,
+            token_lists
+                .into_iter()
+                .map(|row| row.unwrap_or_default())
+                .collect(),
+            generation.glue().capture_format_rows(),
+        )
+    }
+
+    fn core_retained_bytes(&self) -> usize {
+        let (variable, dynamic) = self.generation().memory_accounting().words(false);
+        std::mem::size_of::<DenseState>()
+            .saturating_add(
+                variable
+                    .saturating_add(dynamic)
+                    .saturating_mul(std::mem::size_of::<usize>()),
+            )
+            .saturating_add(self.state.journal_retained_bytes())
     }
 
     /// Compares only macro-definition-bearing eqtb meanings against one
@@ -649,18 +729,24 @@ impl Universe {
     /// covered by the aggregate identity before this cold path is entered.
     #[doc(hidden)]
     pub fn definitions_match_accepted_checkpoint(&self, prior: &RuntimeCheckpoint) -> bool {
-        let Some(core) = self.core.as_ref() else {
+        let Some(owner) = self.generation.as_ref() else {
             return false;
         };
-        core.owns_generation(prior.state.owner().generation())
-            && core.definition_meanings_match_accepted_checkpoint(prior.state.mark().journal())
+        if !owner.same_generation(&prior.state.owner) {
+            return false;
+        }
+        let generation = owner.generation();
+        self.state
+            .definition_meanings_match_accepted_checkpoint(&prior.state.dense, |current, prior| {
+                generation.definitions().contents_equal(current, prior)
+            })
     }
 
     fn checkpoint_state_is_ready(&self, checkpoint: &RuntimeCheckpoint) -> bool {
         self.checkpoint_state_is_ready_with_durable(
             checkpoint,
             self.durable_boxes
-                .validates_checkpoint(checkpoint.state.mark().durable()),
+                .validates_checkpoint(&checkpoint.state.durable),
             CheckpointValidation::Restore,
         )
     }
@@ -669,7 +755,7 @@ impl Universe {
         self.checkpoint_state_is_ready_with_durable(
             checkpoint,
             self.durable_boxes
-                .validates_checkpoint(checkpoint.state.mark().durable()),
+                .validates_checkpoint(&checkpoint.state.durable),
             CheckpointValidation::ReplayRestore,
         )
     }
@@ -680,25 +766,24 @@ impl Universe {
         durable_ready: bool,
         validation: CheckpointValidation,
     ) -> bool {
-        let mark = checkpoint.state.mark();
-        let Some(core) = self.core.as_ref() else {
+        let Some(owner) = self.generation.as_ref() else {
             return false;
         };
-        core.owns_generation(checkpoint.state.owner().generation())
+        owner.same_generation(&checkpoint.state.owner)
             && match validation {
                 CheckpointValidation::Restore => {
-                    core.state().validate_restore(mark.journal()).is_ok()
+                    self.state.validate_restore(&checkpoint.state.dense).is_ok()
                 }
-                CheckpointValidation::ReplayRestore => core
-                    .state()
-                    .validate_restore_after_replay(mark.journal())
+                CheckpointValidation::ReplayRestore => self
+                    .state
+                    .validate_restore_after_replay(&checkpoint.state.dense)
                     .is_ok(),
-                CheckpointValidation::Release => {
-                    core.state().validate_checkpoint_release(mark.journal())
-                }
+                CheckpointValidation::Release => self
+                    .state
+                    .validate_checkpoint_release(&checkpoint.state.dense),
             }
             && durable_ready
-            && core.validates_generation_cursor(checkpoint.generation)
+            && owner.generation().validates_cursor(checkpoint.generation)
             && self.page.validates_checkpoint(&checkpoint.page)
     }
 
@@ -707,17 +792,14 @@ impl Universe {
         checkpoint: &RuntimeCheckpoint,
         after_direct_replay_discard: bool,
     ) -> Result<(), UniverseError> {
-        let mark = checkpoint.state.mark();
-        {
-            let core = self.core.as_mut().ok_or(UniverseError::Retired)?;
-            if after_direct_replay_discard {
-                core.state_mut().restore_after_replay(mark.journal())?;
-            } else {
-                core.state_mut().restore(mark.journal())?;
-            }
-            core.close_open_definition_groups();
+        let owner = self.generation.as_ref().ok_or(UniverseError::Retired)?;
+        if after_direct_replay_discard {
+            self.state.restore_after_replay(&checkpoint.state.dense)?;
+        } else {
+            self.state.restore(&checkpoint.state.dense)?;
         }
-        self.durable_boxes.restore(mark.durable());
+        owner.generation_mut().close_open_definition_groups();
+        self.durable_boxes.restore(&checkpoint.state.durable);
         Ok(())
     }
 
@@ -731,74 +813,55 @@ impl Universe {
         if !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
-        let mark = checkpoint.state.mark();
-        if !self
-            .command_retained
-            .world
-            .snapshot_is_forkable(&checkpoint.world)
-            || !self
-                .command_retained
-                .pdf
-                .snapshot_is_retained(&checkpoint.pdf)
-            || !self.command_retained.fonts.validates(checkpoint.fonts)
-            || !self.command_retained.sources.validates(checkpoint.sources)
+        if !self.world.snapshot_is_forkable(&checkpoint.world)
+            || !self.pdf.snapshot_is_retained(&checkpoint.pdf)
+            || !self.fonts.validates(checkpoint.fonts)
+            || !self.sources.validates(checkpoint.sources)
             || !self.page.validates_checkpoint(&checkpoint.page)
             || !self.checkpoint_state_is_ready(checkpoint)
         {
             return Err(UniverseError::State(StateError::InvalidCursor));
         }
 
-        let core = self
-            .core
-            .as_ref()
-            .ok_or(UniverseError::Retired)?
-            .fork_checkpoint(mark.journal(), checkpoint.generation)?;
-        let durable_boxes = self.durable_boxes.fork_checkpoint(mark.durable());
+        let owner = self.generation.as_ref().ok_or(UniverseError::Retired)?;
+        let state = self.state.fork_checkpoint(&checkpoint.state.dense)?;
+        if !owner.generation().validates_cursor(checkpoint.generation) {
+            return Err(UniverseError::State(StateError::InvalidCursor));
+        }
+        let durable_boxes = self.durable_boxes.fork_checkpoint(&checkpoint.state.durable);
         let mut durable_forms = self.durable_forms.clone();
         durable_forms.truncate(checkpoint.pdf.form_count());
         let page = self
             .page
             .fork_checkpoint(&checkpoint.page)
             .expect("prevalidated page checkpoint can fork");
-        let world = self
-            .command_retained
-            .world
-            .fork_for_candidate(&checkpoint.world);
-        let sources = self.command_retained.sources.fork_at(checkpoint.sources);
-        let fonts = self.command_retained.fonts.fork_at(checkpoint.fonts);
-        let hyphenation = self
-            .command_retained
-            .hyphenation
-            .fork_checkpoint(&checkpoint.hyphenation);
+        let world = self.world.fork_for_candidate(&checkpoint.world);
+        let sources = self.sources.fork_at(checkpoint.sources);
+        let fonts = self.fonts.fork_at(checkpoint.fonts);
+        let hyphenation = self.hyphenation.fork_checkpoint(&checkpoint.hyphenation);
         let engine_usage =
             crate::command_context::EngineUsageRuntime::fork_checkpoint(&checkpoint.engine_usage);
-        let destination_owner = core.generation_owner();
         let pdf = PdfState::fork_checkpoint(&checkpoint.pdf);
         let fork = Self {
-            command_session: CommandSessionState {
-                interner: None,
-                error_context_widths: self.command_session.error_context_widths,
-                primitive_registry: Rc::clone(&self.command_session.primitive_registry),
-            },
-            command_retained: RetainedCommandState {
-                fonts,
-                pdf,
-                sources,
-                hyphenation,
-                world,
-                interaction_mode: checkpoint.interaction_mode,
-                prepared_mag: checkpoint.prepared_mag,
-                engine_usage,
-            },
+            interner: None,
+            error_context_widths: self.error_context_widths,
+            primitive_registry: Rc::clone(&self.primitive_registry),
+            fonts,
+            pdf,
+            sources,
+            hyphenation,
+            world,
+            interaction_mode: checkpoint.interaction_mode,
+            prepared_mag: checkpoint.prepared_mag,
+            engine_usage,
             durable_boxes,
             durable_forms,
             shipout_scratch: ShipoutScratchArena::default(),
             page,
-            core: Some(core),
+            generation: Some(owner.clone()),
+            state,
             provenance_demand: self.provenance_demand,
             provenance_budgets: self.provenance_budgets,
-            command_generation_owner: Some(destination_owner),
-            restore_owner: None,
         };
         Ok(fork)
     }
@@ -811,10 +874,9 @@ impl Universe {
         let interner = epoch.lease()?;
         let meaning_capacity = usize::try_from(interner.physical_slot_capacity())
             .expect("interner Symbol capacity fits native usize");
-        let generation = crate::generation::Generation::new();
-        let core = StateCore::new_with_meaning_capacity(generation, meaning_capacity)
+        let state = DenseState::new_with_meaning_capacity(meaning_capacity)
             .map_err(|_| SessionEpochError::Retired)?;
-        let mut universe = Self::new(interner, core);
+        let mut universe = Self::new(interner, Generation::new(), state);
         *universe.world_mut() = world;
         drop(universe.release_session_epoch());
         Ok(universe)
@@ -830,10 +892,9 @@ impl Universe {
         let interner = epoch.lease().map_err(|error| {
             crate::FormatError::InvalidState(format!("session epoch is not available: {error:?}"))
         })?;
-        let generation = crate::generation::Generation::new();
         let mut universe = crate::format::materialize_retained_format(
             interner,
-            generation,
+            Generation::new(),
             world,
             image,
             wants_page_node_semantic_identity,
@@ -872,63 +933,57 @@ impl Universe {
         let retired = match self.retire_generation() {
             Ok(retired) => Ok(retired),
             Err(UniverseError::State(StateError::GenerationInUse)) => {
-                self.command_generation_owner = None;
                 self.durable_boxes = DurableBoxState::new();
                 self.durable_forms = DurableFormState::new();
-                self.core = None;
-                Ok(StateCoreRetirement::transferred())
+                self.generation = None;
+                Ok(RetainedStateRetirement {
+                    definitions: 0,
+                    token_lists: 0,
+                    glue_values: 0,
+                    provenance_records: 0,
+                    journal_entries: 0,
+                    allocated_overflow_pages: 0,
+                })
             }
             Err(error) => Err(error),
         };
         drop(self.release_session_epoch());
-        let retired = retired?;
-        Ok(RetainedStateRetirement {
-            definitions: retired.generation.definitions,
-            token_lists: retired.generation.token_lists,
-            glue_values: retired.generation.glue_values,
-            provenance_records: retired.generation.provenance_records,
-            journal_entries: retired.journal_entries,
-            allocated_overflow_pages: retired.allocated_overflow_pages,
-        })
+        retired
     }
 
     pub(crate) fn interner_mut(&mut self) -> &mut Interner {
-        self.command_session
-            .interner
+        self.interner
             .as_deref_mut()
             .expect("live Universe has an admitted session epoch")
     }
 
     pub(crate) fn release_session_epoch(&mut self) -> InternerLease {
-        self.command_session
-            .interner
+        self.interner
             .take()
             .expect("retained generation releases one admitted session epoch")
     }
 
     pub(crate) fn admit_session_epoch(&mut self, interner: InternerLease) {
         assert!(
-            self.command_session.interner.replace(interner).is_none(),
+            self.interner.replace(interner).is_none(),
             "retained generation admits its session epoch exactly once"
         );
     }
 
     /// Atomically installs one canonical fresh profile layer in dense state.
-    /// Restored-format construction uses primitive registration instead and
-    /// must not call this method.
     pub fn install_fresh_parameter_profile(
         &mut self,
         profile: crate::FreshParameterProfile,
         defaults: &[crate::FreshParameterDefault],
     ) -> Result<crate::FreshParameterInstallation, crate::FreshParameterInstallError> {
+        if self.generation.is_none() {
+            return Err(crate::FreshParameterInstallError::Retired);
+        }
         let installation = self
-            .core
-            .as_mut()
-            .ok_or(crate::FreshParameterInstallError::Retired)?
-            .state_mut()
+            .state
             .install_fresh_parameter_profile(profile, defaults)?;
         if profile == crate::FreshParameterProfile::Etex26 {
-            self.command_retained.engine_usage.select_etex26_profile();
+            self.engine_usage.select_etex26_profile();
         }
         Ok(installation)
     }
@@ -936,18 +991,14 @@ impl Universe {
     /// Refreshes tex.web §241's four volatile clock parameters from the
     /// current host world without changing any restored format-owned cell.
     pub fn refresh_job_clock_parameters(&mut self) -> Result<(), UniverseError> {
-        let clock = self.command_retained.world.job_clock();
-        self.core
-            .as_mut()
-            .ok_or(UniverseError::Retired)?
-            .state_mut()
-            .refresh_job_clock(clock);
+        if self.generation.is_none() {
+            return Err(UniverseError::Retired);
+        }
+        let clock = self.world.job_clock();
+        self.state.refresh_job_clock(clock);
         Ok(())
     }
 
-    /// Installs the explicit provenance consumer policy before an admitted
-    /// job begins. Unlike the builder form, this works inside an HRTB fresh or
-    /// format-materialization callback without moving the branded universe.
     pub fn set_provenance_config(
         &mut self,
         demand: crate::ProvenanceDemand,
@@ -973,83 +1024,65 @@ impl Universe {
         self.provenance_budgets
     }
 
-    pub(crate) fn new(interner: InternerLease, mut core: StateCore) -> Self {
+    pub(crate) fn new(
+        interner: InternerLease,
+        generation: Generation,
+        mut state: DenseState,
+    ) -> Self {
         let fonts = FontStore::new();
         let null_font = fonts.get(crate::font::NULL_FONT);
-        let prepared = core
-            .state_mut()
+        let prepared = state
             .prepare_font_runtime(null_font.parameters(), i32::from(b'-'), -1)
             .expect("null-font runtime row fits state storage");
-        core.admit_mut()
-            .expect("fresh generation admits null-font runtime state")
-            .state()
+        state
             .install_font_runtime(crate::font::NULL_FONT, prepared)
             .expect("null-font runtime row is first");
-        // A session epoch can outlive one revision generation. Admit the
-        // complete existing Symbol prefix before publishing this Universe so
-        // read-only identity getters (including active-character lookup) can
-        // never expose a row that the new dense meaning bank has not created.
         if let Some(last) = interner.len().checked_sub(1) {
             let last = u32::try_from(last).expect("interner Symbol rows fit u32");
-            core.state_mut()
+            state
                 .admit_symbol(Symbol::from_packed_slot(last))
                 .expect("session Symbol prefix fits the reserved meaning bank");
         }
-        let page = PageBuilderState::default();
-        let command_generation_owner = core.generation_owner();
         Self {
-            command_session: CommandSessionState {
-                interner: Some(interner),
-                error_context_widths: ErrorContextWidths::default(),
-                primitive_registry: Rc::new(PrimitiveRegistry::default()),
-            },
-            command_retained: RetainedCommandState {
-                fonts,
-                pdf: Box::default(),
-                sources: SourceMap::default(),
-                hyphenation: HyphenationTable::new(),
-                world: World::default(),
-                interaction_mode: InteractionMode::default(),
-                prepared_mag: None,
-                engine_usage: crate::command_context::EngineUsageRuntime::default(),
-            },
+            interner: Some(interner),
+            error_context_widths: ErrorContextWidths::default(),
+            primitive_registry: Rc::new(PrimitiveRegistry::default()),
+            fonts,
+            pdf: Box::default(),
+            sources: SourceMap::default(),
+            hyphenation: HyphenationTable::new(),
+            world: World::default(),
+            interaction_mode: InteractionMode::default(),
+            prepared_mag: None,
+            engine_usage: crate::command_context::EngineUsageRuntime::default(),
             durable_boxes: DurableBoxState::new(),
             durable_forms: DurableFormState::new(),
             shipout_scratch: ShipoutScratchArena::default(),
-            page,
-            core: Some(core),
+            page: PageBuilderState::default(),
+            generation: Some(GenerationOwner::new(generation)),
+            state,
             provenance_demand: crate::ProvenanceDemand::default(),
             provenance_budgets: crate::ProvenanceBudgets::default(),
-            command_generation_owner: Some(command_generation_owner),
-            restore_owner: None,
         }
     }
 
     /// Observes one TeX82 §259 lookup outside every group and rollback cursor,
     /// then admits the issued compact slot into the dense meaning bank.
     pub fn intern(&mut self, name: &str) -> Result<SymbolId, UniverseError> {
-        if self.core.is_none() {
+        if self.generation.is_none() {
             return Err(UniverseError::Retired);
         }
-        let (symbol, created) = self
-            .command_session
-            .interner_mut()
-            .intern_hash_with_status(name)?;
+        let (symbol, created) = self.interner_mut().intern_hash_with_status(name)?;
         if created && name.chars().nth(1).is_some() {
-            self.command_retained.engine_usage.make_string(name);
+            self.engine_usage.make_string(name);
         }
-        self.core
-            .as_mut()
-            .ok_or(UniverseError::Retired)?
-            .admit_mut()?
-            .state()
-            .admit_symbol(symbol.symbol())?;
+        self.state.admit_symbol(symbol.symbol())?;
         Ok(symbol)
     }
 
     #[must_use]
     pub fn qualify_symbol(&self, symbol: Symbol) -> Option<SymbolId> {
-        self.command_session.interner().qualify_local(symbol)
+        self.interner().qualify_local(symbol)
     }
 
     /// Records one immutable primitive-table row without changing eqtb.
@@ -1061,24 +1094,20 @@ impl Universe {
     pub fn register_primitive_word(&mut self, name: &str, meaning: MeaningWord) {
         if let Some(font) = meaning.font() {
             assert!(
-                self.command_retained.fonts.contains(font),
+                self.fonts.contains(font),
                 "frozen font meaning retains a live Universe font"
             );
         }
         if let Some(index) = self
-            .command_session
             .primitive_registry
             .names
             .iter()
             .position(|candidate| candidate == name)
         {
-            assert_eq!(
-                self.command_session.primitive_registry.meanings[index],
-                meaning
-            );
+            assert_eq!(self.primitive_registry.meanings[index], meaning);
             return;
         }
-        let registry = Rc::get_mut(&mut self.command_session.primitive_registry)
+        let registry = Rc::get_mut(&mut self.primitive_registry)
             .expect("primitive registration completes before a checkpoint shares the registry");
         let index = registry.names.len();
         assert!(
@@ -1105,118 +1134,90 @@ impl Universe {
 
     #[must_use]
     pub fn primitive_meaning(&self, name: &str) -> Option<Meaning> {
-        self.command_session
-            .primitive_registry
+        self.primitive_registry
             .names
             .iter()
             .position(|candidate| candidate == name)
-            .and_then(|index| {
-                match self.command_session.primitive_registry.meanings[index].resolve() {
-                    crate::ResolvedMeaning::Static(meaning) => Some(meaning),
-                    crate::ResolvedMeaning::Macro { .. } => None,
-                }
+            .and_then(|index| match self.primitive_registry.meanings[index].resolve() {
+                crate::ResolvedMeaning::Static(meaning) => Some(meaning),
+                crate::ResolvedMeaning::Macro { .. } => None,
             })
     }
 
-    /// Resolves one immutable primitive row once into a packed direct handle.
-    ///
-    /// The handle names the frozen registry, not the mutable control-sequence
-    /// cell bearing the same spelling.  It therefore cannot bypass `\def`,
-    /// `\let`, or another assignment to that control sequence.
     #[must_use]
     pub fn primitive_handle(&self, name: &str) -> Option<crate::PrimitiveHandle> {
         let index = self
-            .command_session
             .primitive_registry
             .names
             .iter()
             .position(|candidate| candidate == name)?;
-        self.command_session.primitive_registry.meanings[index].static_meaning()?;
+        self.primitive_registry.meanings[index].static_meaning()?;
         Some(crate::PrimitiveHandle::new(
-            self.command_session.interner().epoch_identity(),
+            self.interner().epoch_identity(),
             u16::try_from(index).ok()?,
-            u16::try_from(self.command_session.primitive_registry.meanings.len()).ok()?,
+            u16::try_from(self.primitive_registry.meanings.len()).ok()?,
         ))
     }
 
-    /// Returns the current append-only primitive-registry extent.
     #[doc(hidden)]
     #[must_use]
     pub fn primitive_registry_len(&self) -> usize {
-        self.command_session.primitive_registry.meanings.len()
+        self.primitive_registry.meanings.len()
     }
 
     #[must_use]
     pub const fn world(&self) -> &World {
-        &self.command_retained.world
+        &self.world
     }
 
     pub const fn world_mut(&mut self) -> &mut World {
-        &mut self.command_retained.world
+        &mut self.world
     }
 
-    /// Captures an opaque cursor into this job's retained terminal input.
     #[must_use]
     pub fn capture_terminal_input_position(&self) -> crate::TerminalInputPosition {
-        self.command_retained.world.terminal_input_position()
+        self.world.terminal_input_position()
     }
 
-    /// Restores a cursor only when it belongs to this exact caller World.
-    /// Foreign and stale positions are rejected before the live cursor moves.
     pub fn restore_terminal_input_position(
         &mut self,
         position: crate::TerminalInputPosition,
     ) -> Result<(), crate::WorldError> {
-        self.command_retained
-            .world
-            .restore_terminal_input_position(position)
+        self.world.restore_terminal_input_position(position)
     }
 
     #[must_use]
     pub const fn interaction_mode(&self) -> InteractionMode {
-        self.command_retained.interaction_mode
+        self.interaction_mode
     }
 
     pub const fn set_interaction_mode(&mut self, mode: InteractionMode) {
-        self.command_retained.interaction_mode = mode;
+        self.interaction_mode = mode;
     }
 
-    /// Opens a rollback-capable execution timeline whose effects are detached
-    /// at an outer completion barrier instead of touching the host eagerly.
     pub fn begin_retained_session(&mut self) -> Result<(), crate::WorldError> {
-        self.command_retained.world.begin_retained_session()
+        self.world.begin_retained_session()
     }
 
-    /// Restores the sole fresh-INITEX distinction erased by portable format
-    /// encoding: an entirely empty pattern table is still open before the
-    /// root job starts. Nonempty format-owned hyphenation is never reopened.
     #[doc(hidden)]
     pub fn reopen_empty_hyphenation_patterns_for_initex_job_start(&mut self) -> bool {
-        self.command_retained
-            .hyphenation
+        self.hyphenation
             .reopen_empty_patterns_for_initex_job_start()
     }
 
-    /// Materializes a retained destination after its detached completion has
-    /// been accepted. The effect cursor remains solely World-owned.
     pub fn export_retained_effects(&mut self) -> Result<(), crate::WorldError> {
-        self.command_retained.world.export_retained_effects()
+        self.world.export_retained_effects()
     }
 
-    /// Enables the pdfTeX document ledger for a PDF-producing engine binary.
-    /// Output mode remains controlled by the ordinary `\pdfoutput` parameter.
     pub fn enable_pdf_output(&mut self) {
-        self.command_retained.pdf.enable();
+        self.pdf.enable();
     }
 
-    /// Returns the PDF controls frozen by the first committed page.
     #[must_use]
     pub fn fixed_pdf_output_parameters(&self) -> Option<crate::PdfOutputParameters> {
-        self.command_retained.pdf.output_parameters()
+        self.pdf.output_parameters()
     }
 
-    /// Projects executor-owned semantic roots into one deterministic,
-    /// allocation-independent in-process convergence fingerprint.
     #[must_use]
     pub fn engine_boundary_hash(
         &self,
@@ -1253,8 +1254,8 @@ impl Universe {
     }
 
     pub(crate) fn pdf_token_parameter(&self, tokens: TokenListId) -> crate::pdf::PdfTokenParameter {
-        let admitted = self.admitted().expect("live shipout generation");
-        let words = admitted.token_list(tokens.clone());
+        let generation = self.generation();
+        let words = generation.token_lists().get(tokens.clone());
         let semantic_id = crate::state_hash::StateHashFragment::from_exact_builder(
             0x7064_665f_746f_6b70,
             |hasher| {
@@ -1291,21 +1292,18 @@ impl Universe {
             page_attr: token_parameter(TokParam::PDF_PAGE_ATTR),
             resources: token_parameter(TokParam::PDF_PAGE_RESOURCES),
             omit_procset: self.int_param(IntParam::PDF_OMIT_PROCSET),
-            space_font_name: self.command_retained.pdf.current_space_font_name_id(),
+            space_font_name: self.pdf.current_space_font_name_id(),
         }
     }
 
-    /// Replaces operational error-display widths outside semantic state.
     pub const fn set_error_context_widths(&mut self, widths: ErrorContextWidths) {
-        self.command_session.error_context_widths = widths;
+        self.error_context_widths = widths;
     }
 
-    /// Reads one admitted math-glue-register root.
     pub fn mu_glue_register(&self, index: u16) -> Result<Option<GlueId>, UniverseError> {
         Ok(self.live_state()?.mu_glue_register(index)?)
     }
 
-    /// Reads one admitted glue-parameter root.
     pub fn glue_parameter(
         &self,
         parameter: crate::env::banks::GlueParam,
@@ -1319,12 +1317,13 @@ impl Universe {
         replacement_text: &[TokenWord],
     ) -> Result<DefinitionRef, UniverseError> {
         let id = self
-            .core
-            .as_mut()
+            .generation
+            .as_ref()
             .ok_or(UniverseError::Retired)?
-            .admit_mut()?
-            .allocate_definition(parameter_text, replacement_text)?;
-        self.command_retained.engine_usage.observe_transient_memory(
+            .generation_mut()
+            .definitions_mut()
+            .allocate(parameter_text, replacement_text)?;
+        self.engine_usage.observe_transient_memory(
             0,
             parameter_text
                 .len()
@@ -1335,20 +1334,12 @@ impl Universe {
     }
 
     pub(crate) fn glue_value(&self, id: GlueId) -> GlueSpec {
-        self.core.as_ref().expect("live universe").admit().glue(id)
+        self.generation().glue().get(id)
     }
 
     #[cfg(test)]
     pub(crate) fn provenance_record(&self, id: ProvenanceId) -> OriginRecord {
-        self.core
-            .as_ref()
-            .expect("live universe")
-            .admit()
-            .provenance(id)
-    }
-
-    pub(crate) fn admitted(&self) -> Result<crate::stores::AdmittedState<'_>, UniverseError> {
-        Ok(self.core.as_ref().ok_or(UniverseError::Retired)?.admit())
+        self.generation().provenance().get(id)
     }
 
     #[cfg(test)]
@@ -1357,11 +1348,12 @@ impl Universe {
         value: OriginRecord,
     ) -> Result<ProvenanceId, UniverseError> {
         Ok(self
-            .core
-            .as_mut()
+            .generation
+            .as_ref()
             .ok_or(UniverseError::Retired)?
-            .admit_mut()?
-            .allocate_provenance(value)?)
+            .generation_mut()
+            .provenance_mut()
+            .allocate(value)?)
     }
 
     pub(crate) fn promote_format_values(
@@ -1371,18 +1363,64 @@ impl Universe {
         token_lists: Vec<Vec<u32>>,
         glue_values: Vec<GlueSpec>,
     ) -> Result<FormatPromotionReceipt, PromotionError> {
-        self.core
-            .as_mut()
+        let mut generation = self
+            .generation
+            .as_ref()
             .ok_or(PromotionError::Retired)?
-            .admit_mut()
-            .map_err(|error| match error {
-                StateError::GenerationInUse => PromotionError::GenerationInUse,
-                _ => PromotionError::AllocationFailed,
-            })?
-            .promote_format_values(definitions, live_definitions, token_lists, glue_values)
+            .generation_mut();
+        if definitions.len() != live_definitions.len() {
+            return Err(PromotionError::CapacityOverflow);
+        }
+        let definition_rows = live_definitions.iter().filter(|&&live| live).count();
+        let definition_words = definitions
+            .iter()
+            .zip(&live_definitions)
+            .filter(|(_, live)| **live)
+            .try_fold(0usize, |total, (definition, _)| {
+                total
+                    .checked_add(definition.parameter_text.len())
+                    .and_then(|total| total.checked_add(definition.replacement_text.len()))
+            })
+            .ok_or(PromotionError::CapacityOverflow)?;
+        generation
+            .definitions_mut()
+            .reserve_format_batch(definition_rows, definition_words)?;
+        generation.glue_mut().reserve_batch(glue_values.len())?;
+
+        let mut promoted_definitions = Vec::new();
+        promoted_definitions
+            .try_reserve_exact(definitions.len())
+            .map_err(|_| PromotionError::AllocationFailed)?;
+        promoted_definitions.resize(definitions.len(), None);
+        let mut promoted_glue = Vec::new();
+        promoted_glue
+            .try_reserve_exact(glue_values.len())
+            .map_err(|_| PromotionError::AllocationFailed)?;
+
+        for (row, definition) in definitions.iter().enumerate() {
+            if !live_definitions[row] {
+                continue;
+            }
+            let id = generation.definitions_mut().publish_format_row(definition)?;
+            promoted_definitions[row] = Some(id);
+        }
+        let promoted_token_lists = generation.token_lists_mut().install_format_rows(token_lists)?;
+        for glue in glue_values {
+            promoted_glue.push(
+                generation
+                    .glue_mut()
+                    .allocate(glue)
+                    .expect("the complete format glue batch was reserved"),
+            );
+        }
+
+        Ok(FormatPromotionReceipt {
+            definitions: promoted_definitions,
+            token_lists: promoted_token_lists,
+            glue: promoted_glue,
+        })
     }
 
-    /// Publishes a ref-counted node list by moving the caller's buffer.
     pub fn publish_page_nodes_owned(&mut self, nodes: Vec<Node>) -> PageListId {
         self.publish_page_nodes(nodes)
     }
@@ -1398,18 +1436,14 @@ impl Universe {
         value: MeaningWord,
         scope: AssignmentScope,
     ) -> Result<(), UniverseError> {
-        self.command_session.interner().resolve_id(symbol)?;
-        if value
-            .font()
-            .is_some_and(|font| !self.command_retained.fonts.contains(font))
-        {
+        self.interner().resolve_id(symbol)?;
+        if value.font().is_some_and(|font| !self.fonts.contains(font)) {
             return Err(UniverseError::State(StateError::ForeignSession));
         }
-        self.core
-            .as_mut()
-            .ok_or(UniverseError::Retired)?
-            .admit_mut()?
-            .assign_meaning(symbol.symbol(), value, scope)?;
+        if self.generation.is_none() {
+            return Err(UniverseError::Retired);
+        }
+        self.state.assign_meaning(symbol.symbol(), value, scope)?;
         Ok(())
     }
 
@@ -1417,7 +1451,6 @@ impl Universe {
         self.assign_page_box(index, Some(value), AssignmentScope::Local);
     }
 
-    /// Resolves a child coordinate borrowed from a box or page root.
     pub fn durable_child_node_list<'a>(
         &self,
         id: &'a PageListId,
@@ -1429,22 +1462,11 @@ impl Universe {
         if !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
-        Ok(self.live_state_mut()?.journal_cursor()?)
+        Ok(self.live_state()?.journal_cursor()?)
     }
 
-    /// Current bytes retained by split group, checkpoint, and operation undo.
-    ///
-    /// This detached scalar exposes no journal entries or restoration cursor;
-    /// outer execution hosts use it solely to enforce configured admission
-    /// budgets.
     pub fn state_journal_bytes(&self) -> Result<usize, UniverseError> {
-        Ok(self
-            .core
-            .as_ref()
-            .ok_or(UniverseError::Retired)?
-            .admit()
-            .state()
-            .journal_retained_bytes())
+        Ok(self.live_state()?.journal_retained_bytes())
     }
 
     /// Retains one coarse generation beside bounded state cursors.
@@ -1452,56 +1474,39 @@ impl Universe {
         if !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
-        let core = self.core.as_mut().ok_or(UniverseError::Retired)?;
-        if !core.state().checkpoint_eligible() {
-            return Err(UniverseError::State(StateError::CheckpointIneligible));
-        }
-        let owner = core.checkpoint_generation_owner();
-        let dense = core.state().capture_checkpoint()?;
-        Ok(GenerationCheckpoint::new(
+        let owner = self
+            .generation
+            .as_ref()
+            .ok_or(UniverseError::Retired)?
+            .clone();
+        let dense = self.state.capture_checkpoint()?;
+        Ok(StateCheckpoint {
             owner,
-            BoundedStateMark::new(dense, self.durable_boxes.capture_checkpoint(), (), ()),
-        ))
+            dense,
+            durable: self.durable_boxes.capture_checkpoint(),
+        })
     }
 
-    /// Captures the complete state-facing portion of an executor checkpoint.
-    /// Runtime ids remain reachable only through the single retained state
-    /// generation and opaque subsystem roots.
     pub fn runtime_checkpoint(&mut self) -> Result<RuntimeCheckpoint, UniverseError> {
         self.runtime_checkpoint_with_page_roots(false)
     }
 
-    /// Selects maintained mode/page convergence identity before page material
-    /// is published for an incremental session.
     #[doc(hidden)]
     pub fn enable_reachable_state_identity(&mut self) -> bool {
-        let core = self
-            .core
-            .as_mut()
-            .is_some_and(StateCore::enable_reachable_state_identity);
+        let Some(owner) = self.generation.as_ref() else {
+            return false;
+        };
+        let core = owner.generation_mut().enable_semantic_identity()
+            && self.state.enable_reachable_state_identity();
         let boxes = self.durable_boxes.enable_semantic_identity();
-        let world = self
-            .command_retained
-            .world
-            .enable_reachable_state_identity();
-        let hyphenation = self
-            .command_retained
-            .hyphenation
-            .enable_reachable_state_identity();
-        let sources = self
-            .command_retained
-            .sources
-            .enable_reachable_state_identity();
-        let fonts = self
-            .command_retained
-            .fonts
-            .enable_reachable_state_identity();
+        let world = self.world.enable_reachable_state_identity();
+        let hyphenation = self.hyphenation.enable_reachable_state_identity();
+        let sources = self.sources.enable_reachable_state_identity();
+        let fonts = self.fonts.enable_reachable_state_identity();
         self.page.enable_reachable_state_identity();
         core && boxes && world && hyphenation && sources && fonts
     }
 
-    /// Captures runtime roots while incorporating executor-owned page
-    /// carriers into the generation's monotonic retained prefix.
     #[doc(hidden)]
     pub fn runtime_checkpoint_with_page_roots(
         &mut self,
@@ -1510,8 +1515,6 @@ impl Universe {
         self.runtime_checkpoint_with_page_roots_and_identity(external_page_roots, false)
     }
 
-    /// Captures runtime roots and, only when explicitly requested, asks each
-    /// authoritative component owner for its maintained semantic root.
     #[doc(hidden)]
     pub fn runtime_checkpoint_with_page_roots_and_identity(
         &mut self,
@@ -1523,119 +1526,101 @@ impl Universe {
         }
         let page = self.page.capture_checkpoint();
         let live_state = self.state_checkpoint()?;
-        let live_mark = live_state.mark().clone();
-        let font_mark = self.command_retained.fonts.watermark();
-        let live_core = self.core.as_ref().ok_or(UniverseError::Retired)?;
-        let core_retained_bytes = live_core
-            .checkpoint_retained_bytes()
+        let font_mark = self.fonts.watermark();
+        let core_retained_bytes = self
+            .core_retained_bytes()
             .saturating_add(
-                self.command_session
-                    .primitive_registry
+                self.primitive_registry
                     .names
                     .len()
                     .saturating_mul(std::mem::size_of::<String>()),
             )
             .saturating_add(
-                self.command_session
-                    .primitive_registry
+                self.primitive_registry
                     .meanings
                     .len()
                     .saturating_mul(std::mem::size_of::<MeaningWord>()),
             );
-        let owner = live_core.checkpoint_generation_owner();
-        let core_owner = owner.checkpoint_owner_id();
-        let generation = live_core.generation_cursor();
-        let source_mark = self.command_retained.sources.watermark();
+        let core_owner = live_state.owner.checkpoint_owner_id();
+        let generation = self.generation().cursor();
+        let source_mark = self.sources.watermark();
         let retention = RuntimeCheckpointRetention {
             core_owner,
             page_owner: self.page.owner_id(),
-            world_owner: crate::CheckpointOwnerId::from_owner(&self.command_retained.world),
-            hyphenation_owner: crate::CheckpointOwnerId::from_owner(
-                &self.command_retained.hyphenation,
-            ),
-            pdf_owner: crate::CheckpointOwnerId::from_owner(&self.command_retained.pdf),
-            source_font_owner: crate::CheckpointOwnerId::from_owner(&self.command_retained.sources),
+            world_owner: crate::CheckpointOwnerId::from_owner(&self.world),
+            hyphenation_owner: crate::CheckpointOwnerId::from_owner(&self.hyphenation),
+            pdf_owner: crate::CheckpointOwnerId::from_owner(&self.pdf),
+            source_font_owner: crate::CheckpointOwnerId::from_owner(&self.sources),
             core: core_retained_bytes,
             page: self.page.retained_bytes(),
-            world: self.command_retained.world.checkpoint_retained_bytes(),
-            hyphenation: self
-                .command_retained
-                .hyphenation
-                .checkpoint_retained_bytes(),
-            pdf: self.command_retained.pdf.checkpoint_retained_bytes(),
-            source_font: source_mark.checkpoint_retained_bytes().saturating_add(
-                self.command_retained
-                    .fonts
-                    .checkpoint_retained_bytes(font_mark),
-            ),
+            world: self.world.checkpoint_retained_bytes(),
+            hyphenation: self.hyphenation.checkpoint_retained_bytes(),
+            pdf: self.pdf.checkpoint_retained_bytes(),
+            source_font: source_mark
+                .checkpoint_retained_bytes()
+                .saturating_add(self.fonts.checkpoint_retained_bytes(font_mark)),
         };
-        let pdf = self.command_retained.pdf.snapshot();
-        let core_identity = live_core
-            .reachable_state_identity_root()
-            .zip(self.durable_boxes.semantic_identity_root())
-            .map(|(core, boxes)| {
-                crate::state_hash::semantic_scalar_root(0x636f_7265_5f61_6767, |hasher| {
-                    hasher.u64(core);
-                    hasher.u64(boxes);
-                    hasher.u8(self.command_retained.interaction_mode as u8);
-                    match self.command_retained.prepared_mag {
-                        Some(mag) => {
-                            hasher.bool(true);
-                            hasher.i32(mag);
-                        }
-                        None => hasher.bool(false),
-                    }
+        let pdf = self.pdf.snapshot();
+        let core_identity = {
+            let gen_ref = self.generation();
+            self.state
+                .reachable_state_identity_root(|definition| {
+                    gen_ref.definitions().get(definition).semantic_identity()
                 })
-            });
+                .zip(self.durable_boxes.semantic_identity_root())
+                .map(|(core, boxes)| {
+                    crate::state_hash::semantic_scalar_root(0x636f_7265_5f61_6767, |hasher| {
+                        hasher.u64(core);
+                        hasher.u64(boxes);
+                        hasher.u8(self.interaction_mode as u8);
+                        match self.prepared_mag {
+                            Some(mag) => {
+                                hasher.bool(true);
+                                hasher.i32(mag);
+                            }
+                            None => hasher.bool(false),
+                        }
+                    })
+                })
+        };
         let identity_roots = RuntimeCheckpointIdentityRoots {
             page: wants_reachable_state_identity
                 .then(|| page.reachable_state_identity_root())
                 .flatten(),
             pdf: wants_reachable_state_identity.then(|| pdf.reachable_state_identity_root()),
             world: wants_reachable_state_identity
-                .then(|| self.command_retained.world.reachable_state_identity_root())
+                .then(|| self.world.reachable_state_identity_root())
                 .flatten(),
             hyphenation: wants_reachable_state_identity
-                .then(|| {
-                    self.command_retained
-                        .hyphenation
-                        .reachable_state_identity_root()
-                })
+                .then(|| self.hyphenation.reachable_state_identity_root())
                 .flatten(),
             source: wants_reachable_state_identity
-                .then(|| {
-                    self.command_retained
-                        .sources
-                        .reachable_state_identity_root()
-                })
+                .then(|| self.sources.reachable_state_identity_root())
                 .flatten(),
             font: wants_reachable_state_identity
-                .then(|| self.command_retained.fonts.reachable_state_identity_root())
+                .then(|| self.fonts.reachable_state_identity_root())
                 .flatten(),
             core: wants_reachable_state_identity
                 .then_some(core_identity)
                 .flatten(),
         };
-        let checkpoint = RuntimeCheckpoint {
-            state: GenerationCheckpoint::new(owner, live_mark),
+        Ok(RuntimeCheckpoint {
+            state: live_state,
             generation,
             page,
             pdf,
-            world: self.command_retained.world.snapshot(),
+            world: self.world.snapshot(),
             fonts: font_mark,
             sources: source_mark,
-            hyphenation: self.command_retained.hyphenation.checkpoint(),
-            interaction_mode: self.command_retained.interaction_mode,
-            prepared_mag: self.command_retained.prepared_mag,
-            engine_usage: self.command_retained.engine_usage.checkpoint(),
+            hyphenation: self.hyphenation.checkpoint(),
+            interaction_mode: self.interaction_mode,
+            prepared_mag: self.prepared_mag,
+            engine_usage: self.engine_usage.checkpoint(),
             identity_roots,
             retention,
-        };
-        Ok(checkpoint)
+        })
     }
 
-    /// Validates that a released checkpoint and optional floor belong to this
-    /// live generation.
     #[doc(hidden)]
     pub fn validate_runtime_checkpoint_release(
         &self,
@@ -1645,16 +1630,11 @@ impl Universe {
         let retained = |checkpoint: &RuntimeCheckpoint| {
             let durable_ready = self
                 .durable_boxes
-                .validates_checkpoint(checkpoint.state.mark().durable());
-            self.command_retained
-                .world
-                .snapshot_is_retained(&checkpoint.world)
-                && self
-                    .command_retained
-                    .pdf
-                    .snapshot_is_retained(&checkpoint.pdf)
-                && self.command_retained.fonts.validates(checkpoint.fonts)
-                && self.command_retained.sources.validates(checkpoint.sources)
+                .validates_checkpoint(&checkpoint.state.durable);
+            self.world.snapshot_is_retained(&checkpoint.world)
+                && self.pdf.snapshot_is_retained(&checkpoint.pdf)
+                && self.fonts.validates(checkpoint.fonts)
+                && self.sources.validates(checkpoint.sources)
                 && self.checkpoint_state_is_ready_with_durable(
                     checkpoint,
                     durable_ready,
@@ -1677,9 +1657,6 @@ impl Universe {
         Ok(())
     }
 
-    /// Validates and restores a complete runtime checkpoint while allowing
-    /// the executor to transfer command and mode roots before any state,
-    /// source, or font arena suffix is truncated.
     pub fn restore_runtime_checkpoint_with_roots(
         &mut self,
         checkpoint: &RuntimeCheckpoint,
@@ -1693,9 +1670,6 @@ impl Universe {
         )
     }
 
-    /// Preflights a retained runtime checkpoint against the current candidate
-    /// lineage without changing any owner. The returned capability is consumed
-    /// by [`Self::apply_prepared_runtime_checkpoint_after_replay`].
     pub fn prepare_runtime_checkpoint_after_replay(
         &self,
         checkpoint: &RuntimeCheckpoint,
@@ -1709,10 +1683,6 @@ impl Universe {
         })
     }
 
-    /// Applies a previously prepared current-candidate runtime restore.
-    /// Validation remains inside the owner method as a defensive constant-time
-    /// check; the aggregate replay boundary performs this only after every
-    /// other owner has passed its own preflight.
     pub fn apply_prepared_runtime_checkpoint_after_replay(
         &mut self,
         checkpoint: &RuntimeCheckpoint,
@@ -1739,12 +1709,10 @@ impl Universe {
         generation_fork: bool,
         after_direct_replay_discard: bool,
     ) -> Result<(), UniverseError> {
-        if self.core.is_none() {
+        if self.generation.is_none() {
             return Err(UniverseError::Retired);
         }
-        if self.restore_owner.is_some()
-            || (!after_direct_replay_discard && !self.checkpoint_eligible())
-        {
+        if !after_direct_replay_discard && !self.checkpoint_eligible() {
             return Err(UniverseError::State(StateError::CheckpointIneligible));
         }
         let roots_ready = self.runtime_checkpoint_roots_ready(
@@ -1761,27 +1729,18 @@ impl Universe {
             .expect("runtime restore prevalidated the page checkpoint");
         if !generation_fork {
             let form_count = checkpoint.pdf.form_count();
-            self.command_retained.pdf.rollback(checkpoint.pdf.clone());
+            self.pdf.rollback(checkpoint.pdf.clone());
             self.durable_forms.truncate(form_count);
+            self.world.rollback(&checkpoint.world);
+            self.hyphenation.restore_checkpoint(&checkpoint.hyphenation);
         }
-        if !generation_fork {
-            self.command_retained.world.rollback(&checkpoint.world);
-        }
-        if !generation_fork {
-            self.command_retained
-                .hyphenation
-                .restore_checkpoint(&checkpoint.hyphenation);
-        }
-        self.command_retained.interaction_mode = checkpoint.interaction_mode;
-        self.command_retained.prepared_mag = checkpoint.prepared_mag;
-        self.command_retained
-            .engine_usage
+        self.interaction_mode = checkpoint.interaction_mode;
+        self.prepared_mag = checkpoint.prepared_mag;
+        self.engine_usage
             .restore_checkpoint(&checkpoint.engine_usage);
         transfer_external_roots();
-        self.command_retained.fonts.truncate_to(checkpoint.fonts);
-        self.command_retained
-            .sources
-            .truncate_to(checkpoint.sources);
+        self.fonts.truncate_to(checkpoint.fonts);
+        self.sources.truncate_to(checkpoint.sources);
         Ok(())
     }
 
@@ -1792,19 +1751,12 @@ impl Universe {
         after_direct_replay_discard: bool,
     ) -> bool {
         (if generation_fork {
-            self.command_retained
-                .world
-                .snapshot_is_forkable(&checkpoint.world)
+            self.world.snapshot_is_forkable(&checkpoint.world)
         } else {
-            self.command_retained
-                .world
-                .snapshot_is_retained(&checkpoint.world)
-        }) && self
-            .command_retained
-            .pdf
-            .snapshot_is_retained(&checkpoint.pdf)
-            && self.command_retained.fonts.validates(checkpoint.fonts)
-            && self.command_retained.sources.validates(checkpoint.sources)
+            self.world.snapshot_is_retained(&checkpoint.world)
+        }) && self.pdf.snapshot_is_retained(&checkpoint.pdf)
+            && self.fonts.validates(checkpoint.fonts)
+            && self.sources.validates(checkpoint.sources)
             && if after_direct_replay_discard {
                 self.checkpoint_state_is_ready_after_replay(checkpoint)
             } else {
@@ -1813,22 +1765,17 @@ impl Universe {
             && self.page.validates_checkpoint(&checkpoint.page)
     }
 
-    /// Begins one exclusive, rollback-capable artifact publication.
     #[must_use]
     pub fn begin_shipout(&mut self) -> ShipoutTransaction<'_> {
-        let state = Box::new(
-            self.live_state()
-                .expect("live Universe can begin shipout")
-                .clone(),
-        );
+        let state = Box::new(self.state.clone());
         let rollback = ShipoutRollback {
             state,
             durable_boxes: self.durable_boxes.clone(),
             page: self.page.capture_checkpoint(),
-            pdf: self.command_retained.pdf.snapshot(),
-            world: self.command_retained.world.snapshot(),
-            prepared_mag: self.command_retained.prepared_mag,
-            engine_usage: self.command_retained.engine_usage.checkpoint(),
+            pdf: self.pdf.snapshot(),
+            world: self.world.snapshot(),
+            prepared_mag: self.prepared_mag,
+            engine_usage: self.engine_usage.checkpoint(),
         };
         let empty_tokens = self
             .allocate_token_list(&[])
@@ -1841,167 +1788,126 @@ impl Universe {
         }
     }
 
-    /// Publishes the already-committed effect prefix after command admission
-    /// has been released. This remains an aggregate outer barrier because a
-    /// partial host publication cannot be rolled back as a state mutation.
     pub fn publish_effect_prefix(
         &mut self,
         effect_pos: crate::EffectPos,
     ) -> Result<(), crate::WorldError> {
-        if self.command_retained.world.commit_mode() == crate::WorldCommitMode::Retained {
+        if self.world.commit_mode() == crate::WorldCommitMode::Retained {
             return Ok(());
         }
-        self.command_retained.world.commit_effects(effect_pos)
+        self.world.commit_effects(effect_pos)
     }
 
-    /// Restores the state-owned portion of a retained checkpoint atomically.
-    ///
-    /// Validation is complete before the first mutation. The retained owner is
-    /// installed before dense words can expose restored coordinates, and both
-    /// durable and page suffixes truncate only after root-bearing dense state
-    /// has been restored.
     pub fn restore_state_checkpoint(
         &mut self,
         checkpoint: &StateCheckpoint,
     ) -> Result<(), UniverseError> {
-        let plan = prepare_restore(self, checkpoint.clone())?;
-        plan.apply(self);
+        let owner = self.generation.as_ref().ok_or(UniverseError::Retired)?;
+        if !owner.same_generation(&checkpoint.owner) {
+            return Err(UniverseError::State(StateError::InvalidCursor));
+        }
+        if !self.checkpoint_eligible() {
+            return Err(UniverseError::State(StateError::CheckpointIneligible));
+        }
+        self.state.validate_restore(&checkpoint.dense)?;
+        if !self.durable_boxes.validates_checkpoint(&checkpoint.durable) {
+            return Err(UniverseError::State(StateError::InvalidCursor));
+        }
+        self.state
+            .restore(&checkpoint.dense)
+            .expect("prevalidated dense state");
+        self.durable_boxes.restore(&checkpoint.durable);
         Ok(())
     }
 
-    /// Selects every capacity owned by the executable process profile.
-    ///
-    /// The format boundary identifies its producer profile through the
-    /// retained string-pool coordinates. Executable framing may retain that
-    /// profile or expand it to the pdfTeX process before the first command.
     pub fn set_engine_capacity_profile(&mut self, profile: crate::EngineCapacityProfile) {
-        self.command_session
-            .interner_mut()
+        self.interner_mut()
             .select_capacity_profile(profile)
             .expect("executable interner profile cannot shrink live session usage");
-        self.command_retained
-            .engine_usage
-            .select_capacity_profile(profile);
-        self.command_retained
-            .hyphenation
+        self.engine_usage.select_capacity_profile(profile);
+        self.hyphenation
             .set_trie_capacity(profile.configuration().trie_nodes);
-        self.command_retained
-            .hyphenation
+        self.hyphenation
             .select_process_exception_capacity(profile.configuration().hyphenation_exceptions);
     }
 
-    /// Selects the executable-process `hyph_size` bound.
-    ///
-    /// TeX82 §934 uses this value for the exception table, §1308 retains it
-    /// as a format compatibility constant, and §1334 reports the selected
-    /// value. Web2C `tex.ch` [51.1332] makes the bound process-configurable.
     pub fn set_hyphenation_exception_capacity(&mut self, capacity: usize) {
-        self.command_retained
-            .hyphenation
-            .set_exception_capacity(capacity);
+        self.hyphenation.set_exception_capacity(capacity);
     }
 
-    /// Retains the complete immutable generation across an in-process
-    /// resource suspension. No individual runtime value acquires an owner.
     pub fn generation_owner(&self) -> Result<GenerationOwner, UniverseError> {
-        self.command_generation_owner
-            .clone()
-            .ok_or(UniverseError::Retired)
+        self.generation.clone().ok_or(UniverseError::Retired)
     }
 
-    /// Validates a returned continuation owner before its attempt is resumed.
     #[must_use]
     pub fn owns_generation(&self, owner: &GenerationOwner) -> bool {
-        self.core.is_some()
-            && self
-                .command_generation_owner
-                .as_ref()
-                .is_some_and(|current| current.same_generation(owner))
-    }
-
-    fn live_state_mut(&mut self) -> Result<&mut crate::env::DenseState, UniverseError> {
-        Ok(self
-            .core
-            .as_mut()
-            .ok_or(UniverseError::Retired)?
-            .state_mut())
-    }
-
-    pub(crate) fn live_state(&self) -> Result<&crate::env::DenseState, StateError> {
-        self.core
+        self.generation
             .as_ref()
-            .ok_or(StateError::InvalidCursor)
-            .map(StateCore::state)
+            .is_some_and(|current| current.same_generation(owner))
     }
 
-    /// Reports whether a checkpoint may be admitted without retaining an open
-    /// TeX group, group-save record, operation undo journal, or candidate
-    /// lineage. All state-facing checkpoint entry points use this same barrier
-    /// before sealing any page or coarse-owner suffix.
+    pub(crate) fn live_state(&self) -> Result<&DenseState, StateError> {
+        if self.generation.is_none() {
+            return Err(StateError::InvalidCursor);
+        }
+        Ok(&self.state)
+    }
+
     #[must_use]
     pub fn checkpoint_eligible(&self) -> bool {
-        self.restore_owner.is_none()
-            && self
-                .core
-                .as_ref()
-                .is_some_and(|core| core.state().checkpoint_eligible())
+        self.generation.is_some()
+            && self.state.checkpoint_eligible()
             && self.durable_boxes.checkpoint_eligible()
     }
 
-    /// Retires the session epoch and revision generation together. The
-    /// aggregate remains only as a typed retired shell which rejects reuse.
     pub fn retire(&mut self) -> Result<UniverseRetirement, UniverseError> {
         if !self
-            .command_session
             .interner
             .as_ref()
             .expect("live Universe has an admitted session epoch")
             .is_last_owner()
-            || self.core.as_ref().is_some_and(|core| {
-                !core.can_retire_after_dropping(
-                    self.command_generation_owner
-                        .as_ref()
-                        .expect("live generation has command authority"),
-                )
-            })
+            || self
+                .generation
+                .as_ref()
+                .is_some_and(|owner| !owner.is_unique())
         {
             return Err(UniverseError::State(StateError::GenerationInUse));
         }
-        let interner = self.command_session.interner_mut().retire()?;
+        let interner = self.interner_mut().retire()?;
         Ok(UniverseRetirement {
             interner,
             state: self.retire_generation()?,
         })
     }
 
-    pub(crate) fn retire_generation(&mut self) -> Result<StateCoreRetirement, UniverseError> {
-        let command_owner = self
-            .command_generation_owner
-            .as_ref()
-            .ok_or(UniverseError::Retired)?;
-        if self
-            .core
-            .as_ref()
-            .is_some_and(|core| !core.can_retire_after_dropping(command_owner))
-        {
+    pub(crate) fn retire_generation(&mut self) -> Result<RetainedStateRetirement, UniverseError> {
+        let Some(owner) = self.generation.as_ref() else {
+            return Err(UniverseError::Retired);
+        };
+        if !owner.is_unique() {
             return Err(UniverseError::State(StateError::GenerationInUse));
         }
-        drop(
-            self.command_generation_owner
-                .take()
-                .expect("live generation has one command authority"),
-        );
+        let owner = self.generation.take().expect("checked above");
+        let journal_entries = self.state.journal_len();
+        let allocated_overflow_pages = self.state.allocated_overflow_pages();
         self.durable_boxes = DurableBoxState::new();
         self.durable_forms = DurableFormState::new();
-        self.core.take().map_or_else(
-            || Ok(StateCoreRetirement::transferred()),
-            |core| core.retire().map_err(UniverseError::State),
-        )
+        let generation = owner
+            .retire()
+            .map_err(|_| UniverseError::State(StateError::GenerationInUse))?;
+        Ok(RetainedStateRetirement {
+            definitions: generation.definitions,
+            token_lists: generation.token_lists,
+            glue_values: generation.glue_values,
+            provenance_records: generation.provenance_records,
+            journal_entries,
+            allocated_overflow_pages,
+        })
     }
 
     #[must_use]
     pub const fn is_retired(&self) -> bool {
-        self.core.is_none()
+        self.generation.is_none()
     }
 }
 
@@ -2017,9 +1923,6 @@ impl ShipoutTransaction<'_> {
         self.commit_state_operation();
     }
 
-    /// Atomically commits the staged artifact, effect prefix, and fixed PDF
-    /// page record. Dropping before this point restores aggregate roots before
-    /// it truncates the state/page suffixes they address.
     pub fn commit(
         mut self,
         artifact: crate::VerifiedArtifact,
@@ -2032,29 +1935,22 @@ impl ShipoutTransaction<'_> {
                 .expect("PDF token parameter is admitted")
                 .unwrap_or_else(|| self.empty_tokens.clone()),
         );
-        self.command_retained
-            .pdf
+        self.pdf
             .ensure_page_capacity(output_parameters)
             .map_err(|()| crate::WorldError::pdf_object_ids_exhausted())?;
-        let hash = self
-            .command_retained
-            .world
-            .store_verified_artifact(&artifact)?;
-        if self.command_retained.world.commit_mode() != crate::WorldCommitMode::Retained
-            && let Err(error) = self.command_retained.world.commit_effects(effect_pos)
+        let hash = self.world.store_verified_artifact(&artifact)?;
+        if self.world.commit_mode() != crate::WorldCommitMode::Retained
+            && let Err(error) = self.world.commit_effects(effect_pos)
         {
-            // A partially materialized effect prefix is irreversible. Preserve
-            // that canonical state and prevent Drop from pretending rollback
-            // remained possible.
             self.commit_state_operation();
             return Err(error);
         }
         self.universe
             .page
             .set_integer(crate::page::PageInteger::DeadCycles, 0);
-        let font_watermark = u32::try_from(self.command_retained.fonts.len().saturating_sub(1))
+        let font_watermark = u32::try_from(self.fonts.len().saturating_sub(1))
             .expect("font store capacity is bounded by u32");
-        self.command_retained.pdf.commit_page(
+        self.pdf.commit_page(
             hash,
             output_parameters,
             page_parameters,
@@ -2062,78 +1958,22 @@ impl ShipoutTransaction<'_> {
             font_watermark,
         );
         let (bytes, render_provenance, open_out_occurrences) = artifact.into_parts();
-        self.command_retained.world.record_artifact_commit(
+        self.world.record_artifact_commit(
             hash,
             bytes,
             render_provenance,
             open_out_occurrences,
         );
-        self.command_retained.world.finish_page_effect_interval();
+        self.world.finish_page_effect_interval();
         self.commit_state_operation();
         Ok(hash)
-    }
-}
-
-impl RestoreTarget<CheckpointGenerationOwner, StateCheckpointMark> for Universe {
-    type Error = UniverseError;
-    type Output = ();
-
-    fn validate_restore(
-        &self,
-        owner: &CheckpointGenerationOwner,
-        mark: &StateCheckpointMark,
-    ) -> Result<(), Self::Error> {
-        let core = self.core.as_ref().ok_or(UniverseError::Retired)?;
-        if !core.owns_generation(owner.generation()) || self.restore_owner.is_some() {
-            return Err(UniverseError::State(StateError::InvalidCursor));
-        }
-        if !self.checkpoint_eligible() {
-            return Err(UniverseError::State(StateError::CheckpointIneligible));
-        }
-        core.state().validate_restore(mark.journal())?;
-        if !self.durable_boxes.validates_checkpoint(mark.durable()) {
-            return Err(UniverseError::State(StateError::InvalidCursor));
-        }
-        Ok(())
-    }
-
-    fn acquire_target_owner(&mut self, owner: CheckpointGenerationOwner) {
-        debug_assert!(self.restore_owner.is_none());
-        self.restore_owner = Some(owner.into_generation());
-    }
-
-    fn restore_dense_state(&mut self, mark: &StateCheckpointMark) {
-        self.core
-            .as_mut()
-            .expect("restore plan validated a live state core")
-            .state_mut()
-            .restore(mark.journal())
-            .expect("restore plan prevalidated dense state");
-    }
-
-    fn transfer_roots(&mut self, _mark: &StateCheckpointMark) {
-        // Dense state owns every state-layer root. Command, mode, source,
-        // effect, and output roots are transferred by the aggregate plan
-        // composed in later migration stages.
-    }
-
-    fn truncate_suffixes(&mut self, mark: &StateCheckpointMark) {
-        self.durable_boxes.restore(mark.durable());
-    }
-
-    fn release_replaced_owners(&mut self) {
-        drop(
-            self.restore_owner
-                .take()
-                .expect("restore acquired its target generation owner"),
-        );
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UniverseRetirement {
     interner: InternerRetirement,
-    state: StateCoreRetirement,
+    state: RetainedStateRetirement,
 }
 
 impl UniverseRetirement {
@@ -2144,22 +1984,22 @@ impl UniverseRetirement {
 
     #[must_use]
     pub const fn definition_rows(self) -> usize {
-        self.state.generation.definitions
+        self.state.definitions
     }
 
     #[must_use]
     pub const fn token_list_rows(self) -> usize {
-        self.state.generation.token_lists
+        self.state.token_lists
     }
 
     #[must_use]
     pub const fn glue_rows(self) -> usize {
-        self.state.generation.glue_values
+        self.state.glue_values
     }
 
     #[must_use]
     pub const fn provenance_rows(self) -> usize {
-        self.state.generation.provenance_records
+        self.state.provenance_records
     }
 
     #[must_use]
@@ -2178,11 +2018,9 @@ pub fn with_universe<R>(
     let meaning_capacity = usize::try_from(interner.physical_slot_capacity())
         .expect("interner Symbol capacity fits native usize");
     drop(epoch);
-    with_generation(|generation| {
-        let core = StateCore::new_with_meaning_capacity(generation, meaning_capacity)?;
-        let mut universe = Universe::new(interner, core);
-        Ok(use_universe(&mut universe))
-    })
+    let state = DenseState::new_with_meaning_capacity(meaning_capacity)?;
+    let mut universe = Universe::new(interner, Generation::new(), state);
+    Ok(use_universe(&mut universe))
 }
 
 /// Introduces one fresh generation with storage reserved from an executable
@@ -2196,16 +2034,9 @@ pub fn with_universe_for_profile<R>(
     let meaning_capacity = usize::try_from(interner.physical_slot_capacity())
         .expect("interner Symbol capacity fits native usize");
     drop(epoch);
-    with_generation(|generation| {
-        let core = StateCore::new_with_meaning_capacity(generation, meaning_capacity)?;
-        // The profile selects the physical interner reservation. The command
-        // runtime remains at its conservative TeX82 defaults until startup
-        // identifies the executable binary; selecting a TeX82 binary must be
-        // able to narrow the active limit without first shrinking its string
-        // pool from a TL2026 default.
-        let mut universe = Universe::new(interner, core);
-        Ok(use_universe(&mut universe))
-    })
+    let state = DenseState::new_with_meaning_capacity(meaning_capacity)?;
+    let mut universe = Universe::new(interner, Generation::new(), state);
+    Ok(use_universe(&mut universe))
 }
 
 /// Introduces one fresh revision generation under an existing session epoch.
@@ -2216,10 +2047,8 @@ pub fn with_universe_in_epoch<R>(
     let interner = epoch.lease()?;
     let meaning_capacity = usize::try_from(interner.physical_slot_capacity())
         .expect("interner Symbol capacity fits native usize");
-    with_generation(|generation| {
-        let core = StateCore::new_with_meaning_capacity(generation, meaning_capacity)
-            .map_err(|_| SessionEpochError::Retired)?;
-        let mut universe = Universe::new(interner, core);
-        Ok(use_universe(&mut universe))
-    })
+    let state = DenseState::new_with_meaning_capacity(meaning_capacity)
+        .map_err(|_| SessionEpochError::Retired)?;
+    let mut universe = Universe::new(interner, Generation::new(), state);
+    Ok(use_universe(&mut universe))
 }

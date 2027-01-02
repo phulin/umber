@@ -239,7 +239,7 @@ fn prepare_candidate_positions_for_chars(
     }
     for entry in chars {
         let Some(mapped) = stores
-            .saved_hyphenation_code(language, entry.ch)
+            .hyphenation().saved_hyphen_code(language, entry.ch)
             .unwrap_or_else(|| {
                 char::from_u32(stores.lccode(entry.ch)).filter(|&mapped| mapped != '\0')
             })
@@ -251,7 +251,7 @@ fn prepare_candidate_positions_for_chars(
     if !scratch.hyphenation_text.starts_with(first.ch) && stores.int_param(IntParam::UC_HYPH) <= 0 {
         return;
     }
-    stores.hyphen_positions_for_language_into(
+    stores.hyphenation().hyphen_positions_for_language_into(
         language,
         &scratch.hyphenation_text,
         left,
@@ -352,11 +352,11 @@ pub(crate) fn append_hchar_with_fuel(
     let mode = nest.current_mode();
     fix_hyphen_language_with_fuel(nest, stores, diagnostic_effects, mode, fuel)?;
     let font = stores.current_font();
-    let character_exists = stores.font_character_exists(font, ch);
-    let font_is_ltr_shaping = stores.font_is_left_to_right_shaping(font);
+    let character_exists = stores.fonts().get(font).character_exists(ch);
+    let font_is_ltr_shaping = stores.fonts().get(font).opentype().is_some_and(|font| font.direction == tex_fonts::WritingDirection::LeftToRight);
     let false_boundary_character = font_code(ch)
         .ok()
-        .is_some_and(|code| stores.font_false_boundary_char(font) == Some(code));
+        .is_some_and(|code| stores.fonts().get(font).metrics().false_boundary_char() == Some(code));
     if character_exists || false_boundary_character {
         let flush_incompatible_run = nest.current_list().pending_hchars().is_some_and(|pending| {
             (font_is_ltr_shaping
@@ -567,7 +567,7 @@ pub(crate) fn is_supported_script(script: tex_fonts::Script) -> bool {
 }
 
 pub(crate) fn is_ltr_shaping_font(stores: &Universe, font: FontId) -> bool {
-    stores.font_is_left_to_right_shaping(font)
+    stores.fonts().get(font).opentype().is_some_and(|font| font.direction == tex_fonts::WritingDirection::LeftToRight)
 }
 
 /// Final nodes emitted by shaping and reconstitution.
@@ -816,14 +816,14 @@ fn plan_open_type_adjustments(
             candidate_index += 1;
         }
         scratch.byte_starts.push(scratch.text.len());
-        if let Some(mapped) = stores.font_mapped_text(entry.font, entry.ch) {
+        if let Some(mapped) = stores.fonts().get(entry.font).mapped_text(entry.ch) {
             scratch.text.push_str(mapped);
         } else {
             scratch.text.push(entry.ch);
         }
         scratch.nominal_widths.push(i64::from(
             stores
-                .font_character_metrics(entry.font, entry.ch)
+                .fonts().get(entry.font).character_metrics(entry.ch)
                 .map_or(0, |metrics| metrics.width.raw()),
         ));
     }
@@ -841,11 +841,7 @@ fn plan_open_type_adjustments(
     let cluster_seen = &mut scratch.cluster_seen;
     let cluster_advances = &mut scratch.cluster_advances;
     let _metadata = stores
-        .shape_font_run_with_scratch(
-            first.font,
-            tex_fonts::ShapingRequest::with_breaks(&scratch.text, &scratch.break_bytes),
-            &mut scratch.shaping,
-            |glyph| {
+        .fonts().get(first.font).shape_run_with_scratch(tex_fonts::ShapingRequest::with_breaks(&scratch.text, &scratch.break_bytes), &mut scratch.shaping, |glyph| {
                 let cluster_byte = glyph.cluster as usize;
                 if !fallback {
                     if last_cluster.is_some_and(|previous| cluster_byte < previous) {
@@ -872,8 +868,7 @@ fn plan_open_type_adjustments(
                     .partition_point(|&start| start <= cluster_byte)
                     .saturating_sub(1);
                 cluster_advances.push((source_index, i64::from(glyph.x_advance.raw())));
-            },
-        )
+            })
         .expect("OpenType run font");
     if fallback {
         scratch
@@ -1162,7 +1157,7 @@ impl LigatureGlyphCell {
         right_hit: bool,
     ) -> Self {
         let code = font_code(ch).ok();
-        let metric = code.and_then(|code| stores.font_char_metrics(font, code));
+        let metric = code.and_then(|code| stores.fonts().get(font).metrics().character(code));
         let lig_kern_start = code
             .filter(|&code| stores.pdf_font_code(tex_state::PdfFontCode::Tag, font, code) & 1 != 0)
             .and(metric)
@@ -1183,7 +1178,7 @@ impl LigatureGlyphCell {
             ligature_present,
             left_hit,
             right_hit,
-            character_exists: stores.font_character_exists(font, ch),
+            character_exists: stores.fonts().get(font).character_exists(ch),
         }
     }
 
@@ -1649,7 +1644,7 @@ fn run_tfm_ligature_machine_with_work_mode(
         return Ok(());
     };
     let font = first.font;
-    let false_bchar = stores.font_false_boundary_char(font);
+    let false_bchar = stores.fonts().get(font).metrics().false_boundary_char();
     let left_boundary_start = stores.font_lig_kern_start(font, LigKernChar::Boundary);
     if !no_left_boundary {
         work.push_back(LigatureWorkCell::Boundary(LigatureBoundaryCell {
@@ -2146,7 +2141,7 @@ pub(crate) fn append_italic_correction_with_fuel(
     let Ok(code) = font_code(ch) else {
         return Ok(());
     };
-    let Some(metrics) = stores.font_char_metrics(font, code) else {
+    let Some(metrics) = stores.fonts().get(font).metrics().character(code) else {
         return Ok(());
     };
     nest.current_list_mutation().push(

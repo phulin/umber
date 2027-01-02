@@ -216,7 +216,7 @@ struct ExpansionWrite {
 
 /// Immutable `Arc<LoadedFont>` contexts plus rollback-coupled logical font state.
 #[derive(Debug)]
-pub(crate) struct FontStore {
+pub struct FontStore {
     fonts: Vec<Arc<LoadedFont>>,
     /// TeX82's immutable `font_info` words other than mutable parameters.
     non_parameter_font_info_words: usize,
@@ -703,7 +703,7 @@ impl FontStore {
     }
 
     #[must_use]
-    pub(crate) fn identifier(&self, id: FontId) -> Option<SymbolId> {
+    pub fn identifier(&self, id: FontId) -> Option<SymbolId> {
         assert!(
             self.contains(id),
             "font id is not live in this Universe timeline"
@@ -712,7 +712,7 @@ impl FontStore {
     }
 
     #[must_use]
-    pub(crate) fn get(&self, id: FontId) -> &LoadedFont {
+    pub fn get(&self, id: FontId) -> &LoadedFont {
         assert!(
             self.contains(id),
             "font id is not live in this Universe timeline"
@@ -720,7 +720,7 @@ impl FontStore {
         &self.fonts[id.raw() as usize]
     }
 
-    pub(crate) fn artifact_recipe(&self, id: FontId) -> FontArtifactRecipe {
+    pub fn artifact_recipe(&self, id: FontId) -> FontArtifactRecipe {
         let font = self.get(id);
         let construction = match font.construction() {
             FontConstruction::Loaded => FontArtifactConstructionRecipe::Loaded,
@@ -776,7 +776,7 @@ impl FontStore {
         }
     }
 
-    pub(crate) fn expansion(&self, id: FontId) -> Option<FontExpansion> {
+    pub fn expansion(&self, id: FontId) -> Option<FontExpansion> {
         assert!(
             self.contains(id),
             "font id is not live in this Universe timeline"
@@ -784,7 +784,7 @@ impl FontStore {
         self.expansion_specs[id.raw() as usize]
     }
 
-    pub(crate) fn set_expansion(
+    pub fn set_expansion(
         &mut self,
         id: FontId,
         expansion: FontExpansion,
@@ -830,7 +830,7 @@ impl FontStore {
     }
 
     #[must_use]
-    pub(crate) fn by_realized_identity(&self, identity: RealizedFontIdentity) -> Option<FontId> {
+    pub fn by_realized_identity(&self, identity: RealizedFontIdentity) -> Option<FontId> {
         self.by_realized_identity.get(&identity).copied()
     }
 
@@ -848,7 +848,7 @@ impl FontStore {
     }
 
     #[must_use]
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.fonts.len()
     }
 
@@ -861,7 +861,7 @@ impl FontStore {
 
     /// Resolves a validated dense format coordinate to this timeline's fresh
     /// live font identity.
-    pub(crate) fn id_at(&self, slot: u32) -> Option<FontId> {
+    pub fn id_at(&self, slot: u32) -> Option<FontId> {
         self.identities.identity_at(slot).map(FontId::from_identity)
     }
 

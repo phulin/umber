@@ -77,7 +77,7 @@ impl MeaningDisplayState for Universe {
     }
 
     fn display_font_name(&self, font: crate::ids::FontId) -> String {
-        self.font_name(font)
+        self.fonts().get(font).name().to_owned()
     }
 
     fn display_primitive_name(&self, meaning: Meaning) -> Option<&str> {

@@ -6,7 +6,7 @@ use crate::page_node_arena::{PageListError, PageMaterialActiveListBuilder};
 impl crate::Universe {
     /// Publishes one complete page-lifetime list inside this admitted episode.
     pub fn publish_page_nodes(&mut self, nodes: Vec<crate::node::Node>) -> PageListId {
-        let etex_node_sizes = self.command_retained.engine_usage.uses_etex_node_sizes();
+        let etex_node_sizes = self.engine_usage.uses_etex_node_sizes();
         let words = nodes.iter().fold((0_usize, 0_usize), |words, node| {
             let node_words = node.tex_memory_words(etex_node_sizes);
             (
@@ -18,8 +18,7 @@ impl crate::Universe {
             self.assert_live_node_font_roots(node);
         }
         let list = PageListId::from_vec(nodes, self.page.identity_enabled());
-        self.command_retained
-            .engine_usage
+        self.engine_usage
             .observe_transient_memory(words.0, words.1);
         list
     }
@@ -49,10 +48,9 @@ impl crate::Universe {
         node: crate::node::Node,
     ) {
         self.assert_live_node_font_roots(&node);
-        let etex_node_sizes = self.command_retained.engine_usage.uses_etex_node_sizes();
+        let etex_node_sizes = self.engine_usage.uses_etex_node_sizes();
         let words = node.tex_memory_words(etex_node_sizes);
-        self.command_retained
-            .engine_usage
+        self.engine_usage
             .observe_transient_memory(words.0, words.1);
         builder.push(node);
     }
@@ -261,8 +259,7 @@ impl crate::Universe {
                 let key = identifier(tokens.clone(), source.field)
                     .or_else(|| payload(tokens, source.field))
                     .expect("shipout token field belongs to its page source");
-                self.core_ref()
-                    .node_token_words(key)
+                self.generation().token_lists().node_words_owned(key)
                     .expect("page shipout token key belongs to the admitted generation")
                     .iter()
                     .copied()
@@ -278,8 +275,7 @@ impl crate::Universe {
                 let key = identifier(node.clone(), source.field)
                     .or_else(|| payload(node, source.field))
                     .expect("shipout token field belongs to its scratch source");
-                self.core_ref()
-                    .node_token_words(key)
+                self.generation().token_lists().node_words_owned(key)
                     .expect("scratch shipout token key belongs to the admitted generation")
                     .iter()
                     .copied()
@@ -336,10 +332,9 @@ impl crate::Universe {
                 source.field,
             ),
         };
-        let id = self.core_mut().allocate_token_list_from_node_key(tokens)?;
-        let words = self.core_ref().token_list(id.clone()).len();
-        self.command_retained
-            .engine_usage
+        let id = self.generation_mut().token_lists_mut().allocate_from_node_key(tokens)?;
+        let words = self.generation().token_lists().get(id.clone()).len();
+        self.engine_usage
             .observe_transient_memory(0, words.saturating_add(1));
         Ok(id)
     }

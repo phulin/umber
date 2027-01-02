@@ -1646,11 +1646,11 @@ impl MainControl {
             if !self.command_profile().capabilities().supports_pdftex()
                 || context.int_param(IntParam::PDF_OUTPUT) <= 0
                 || context.int_param(IntParam::PDF_DRAFT_MODE) != 0
-                || context.pdf_page_count() == 0
+                || context.pdf().page_count() == 0
             {
                 return;
             }
-            context.detach_pdf_navigation_warnings()
+            context.pdf().unresolved_navigation_warnings()
         };
         if missing.is_empty() {
             return;
@@ -2614,7 +2614,7 @@ impl MainControl {
         // §1123's `p:=new_character(f,cur_val); if p<>null then`: a missing
         // accent character skips `do_assignments` and the base lookahead
         // entirely, so nothing after this point runs.
-        let Some(accent_metrics) = context.font_char_metrics(accent_font, accent) else {
+        let Some(accent_metrics) = context.fonts().get(accent_font).metrics().character(accent) else {
             crate::diagnostics::report_missing_character_warning(
                 context,
                 diagnostic_effects,
@@ -2727,11 +2727,11 @@ impl MainControl {
             let context = &mut *stores;
             if pending.resume_after_output {
                 assert!(
-                    context.take_page_builder_resume_after_output(),
+                    context.page_mut().take_resume_after_output(),
                     "captured page-builder continuation remains authoritative until selection"
                 );
                 crate::page_builder::build_page(context, diagnostic_effects, &self.command)?;
-                pending.fire_up = context.page_fire_up();
+                pending.fire_up = context.page().fire_up();
                 pending.resume_after_output = false;
             }
             let selected = {
@@ -5673,7 +5673,7 @@ impl MainControlParking {
             matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal)
                 && u8::try_from(u32::from(character)).ok().is_some_and(|code| {
                     context
-                        .font_char_metrics(context.current_font(), code)
+                        .fonts().get(context.current_font()).metrics().character(code)
                         .is_some()
                 })
         }))
@@ -5691,8 +5691,8 @@ struct PendingPageOutputFacts {
 impl PendingPageOutputFacts {
     fn capture(context: &Universe) -> Self {
         Self {
-            fire_up: context.page_fire_up(),
-            resume_after_output: context.page_builder_resume_after_output_pending(),
+            fire_up: context.page().fire_up(),
+            resume_after_output: context.page().resume_after_output_pending(),
         }
     }
 

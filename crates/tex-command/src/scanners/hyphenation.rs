@@ -83,7 +83,7 @@ impl CommandProcessor<'_> {
     /// hyphenation trie.
     #[must_use]
     pub fn hyphenation_patterns_open(&mut self) -> bool {
-        self.state.hyphenation_patterns_open()
+        self.state.hyphenation().patterns_open()
     }
 
     /// Runs TeX82 §934/§960's hyphenation-data scan to its closing brace.
@@ -263,10 +263,10 @@ impl CommandProcessor<'_> {
         if ch == '-' {
             return Ok(Some('-'));
         }
-        let normalized = if self.state.hyphenation_patterns_open() {
+        let normalized = if self.state.hyphenation().patterns_open() {
             char::from_u32(self.state.lccode(ch)).filter(|&mapped| mapped != '\0')
         } else {
-            match self.state.saved_hyphenation_code(language, ch) {
+            match self.state.hyphenation().saved_hyphen_code(language, ch) {
                 Some(saved) => saved,
                 None => char::from_u32(self.state.lccode(ch)).filter(|&mapped| mapped != '\0'),
             }
@@ -307,7 +307,7 @@ impl CommandProcessor<'_> {
         // replacement, not whether any historical occurrence had an op.
         let current = pending.entry(pattern.letters.clone()).or_insert_with(|| {
             self.state
-                .contains_hyphenation_pattern_for_language(language, &pattern.letters)
+                .hyphenation().contains_pattern_for_language(language, &pattern.letters)
         });
         let duplicate = *current;
         *current = pattern.has_trie_operation();

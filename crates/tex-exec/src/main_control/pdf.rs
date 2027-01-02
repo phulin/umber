@@ -188,7 +188,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
             match request {
                 tex_command::PdfAnnotationRequest::Reserve => {
                     stores
-                        .reserve_pdf_annotation()
+                        .pdf_mut().reserve_annotation()
                         .map_err(|_| ExecError::PdfObjectCapacity)?;
                 }
                 tex_command::PdfAnnotationRequest::Define {
@@ -279,7 +279,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 return Err(ExecError::PdfExtensionInDviMode("pdfendlink"));
             }
             let open = stores
-                .end_pdf_link()
+                .pdf_mut().end_link()
                 .ok_or(ExecError::PdfEndLinkWithoutStart)?;
             if usize::try_from(open.nesting_depth).ok() != Some(stores.execution_group_depth()) {
                 stores.printer().print_rendered("\npdfTeX warning: \\pdfendlink ended up in different nesting level than \\pdfstartlink\n");
@@ -331,7 +331,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
             let identifier = allocate_pdf_identifier(stores, identifier)?;
             let identity = pdf_navigation_identity(stores, &identifier);
             if stores
-                .pdf_destination(&identity, structure.is_some())
+                .pdf().destination(&identity, structure.is_some())
                 .is_some_and(|record| record.defined())
             {
                 if let Some((_, text)) = warn_pdf_destination_duplicate(stores, &identity) {
@@ -408,17 +408,17 @@ pub(in crate::main_control) fn reserve_navigation_action_targets(
     let (destination, structure, thread) = pdf_action_target_identities(stores, action);
     if let Some(identity) = thread {
         stores
-            .reserve_pdf_thread(identity)
+            .pdf_mut().reserve_thread(identity)
             .map_err(|_| ExecError::PdfObjectCapacity)?;
     }
     if let Some(identity) = destination {
         stores
-            .reserve_pdf_destination(identity, false)
+            .pdf_mut().reserve_destination(identity, false)
             .map_err(|_| ExecError::PdfObjectCapacity)?;
     }
     if let Some(identity) = structure {
         stores
-            .reserve_pdf_destination(identity, true)
+            .pdf_mut().reserve_destination(identity, true)
             .map_err(|_| ExecError::PdfObjectCapacity)?;
     }
     Ok(())
@@ -535,7 +535,7 @@ pub(in crate::main_control) fn apply_pdf_graphics_request(
                     context,
                 )?;
                 0
-            } else if !stores.has_pdf_color_stack(*id as u32) {
+            } else if !stores.pdf_mut().has_color_stack(*id as u32) {
                 let context = command.output_open_context(stores);
                 crate::error_report::report_error(
                     stores,
@@ -596,7 +596,7 @@ pub(in crate::main_control) fn apply_pdf_object_request(
     match request {
         tex_command::PdfObjectRequest::Reserve => {
             stores
-                .reserve_pdf_raw_object()
+                .pdf_mut().reserve_raw_object()
                 .map_err(|_| ExecError::PdfObjectCapacity)?;
         }
         tex_command::PdfObjectRequest::Define {
@@ -609,7 +609,7 @@ pub(in crate::main_control) fn apply_pdf_object_request(
             let requested = use_object.and_then(|raw| {
                 u32::try_from(raw).ok().and_then(|raw| {
                     stores
-                        .pdf_raw_object(raw)
+                        .pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(raw))
                         .filter(|record| record.data().is_none())
                         .map(|r| r.id())
                 })
@@ -620,13 +620,13 @@ pub(in crate::main_control) fn apply_pdf_object_request(
                     if use_object.is_some() {
                         // pdftex.web §1542 publishes the sticky recovery
                         // sentinel before allocating the fallback object.
-                        stores.set_pdf_return_value(-1);
+                        stores.pdf_mut().set_return_value(-1);
                         stores.printer().print_rendered(
                             "\npdfTeX warning (\\pdfobj): invalid object number being ignored\n",
                         );
                     }
                     stores
-                        .reserve_pdf_raw_object()
+                        .pdf_mut().reserve_raw_object()
                         .map_err(|_| ExecError::PdfObjectCapacity)?
                 }
             };
@@ -668,7 +668,7 @@ impl MainControl {
             tex_command::PdfFormRequest::Reference { object } => {
                 let form = u32::try_from(*object)
                     .ok()
-                    .and_then(|object| stores.pdf_form(object))
+                    .and_then(|object| stores.pdf().form(object))
                     .ok_or(ExecError::PdfReferencedObjectNotFound)?;
                 crate::box_runtime::append_whatsit(
                     &mut self.modes,
@@ -691,7 +691,7 @@ impl MainControl {
             } => {
                 // pdfTeX allocates the form identity before it consumes the box.
                 let identity = stores
-                    .reserve_pdf_form()
+                    .pdf_mut().reserve_form()
                     .map_err(|_| ExecError::PdfObjectCapacity)?;
                 let Some(list) = stores.take_box_to_page(*box_register) else {
                     return Err(ExecError::PdfXFormVoidBox);
@@ -779,8 +779,8 @@ impl MainControl {
         for effect in shipout_diagnostics.drain() {
             diag.push(effect);
         }
-        stores.publish_pdf_traversal_positions(artifact.last_position(), artifact.snap_reference());
-        stores.set_pdf_form_artifact(object, artifact);
+        stores.pdf_mut().publish_traversal_positions(artifact.last_position(), artifact.snap_reference());
+        stores.pdf_mut().set_form_artifact(object, artifact);
         Ok(())
     }
 
@@ -965,7 +965,7 @@ pub(in crate::main_control) fn immediate_write_sink(
         tex_command::WriteStreamSelector::Stream(slot) => {
             let slot = StreamSlot::new(slot);
             stores
-                .output_stream_is_open(slot)
+                .world().write_stream_is_open(slot)
                 .then_some(PrintSink::Stream(slot))
                 .or_else(|| selector.sink())
         }
@@ -1529,7 +1529,7 @@ impl MainControl {
         }
         stores.world_mut().finish_page_effect_interval();
         stores.publish_effect_prefix(stores.world().effect_pos())?;
-        stores.set_page_integer(tex_state::page::PageInteger::DeadCycles, 0);
+        stores.page_mut().set_integer(tex_state::page::PageInteger::DeadCycles, 0);
         Ok(receipt)
     }
 }

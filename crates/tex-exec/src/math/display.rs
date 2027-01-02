@@ -491,7 +491,7 @@ fn append_display_list(
     nodes: tex_state::page_node_arena::PageListId,
 ) {
     if crate::vertical::is_outer_vertical(nest) {
-        stores.append_page_contributions(nodes);
+        stores.page_mut().append_contributions(nodes);
     } else {
         nest.current_list_mutation().append_list(stores, nodes);
     }
@@ -534,7 +534,7 @@ fn pre_display_node_width(
         | tex_state::node_view::NodeView::Lig { font, ch, .. } => {
             let width = u8::try_from(ch as u32)
                 .ok()
-                .and_then(|code| stores.font_char_metrics(font, code))
+                .and_then(|code| stores.fonts().get(font).metrics().character(code))
                 .map_or(Scaled::from_raw(0), |metrics| metrics.width);
             (width, true, false)
         }

@@ -295,7 +295,7 @@ fn font_identifier_text(
     font: tex_state::ids::FontId,
     escape_char: i32,
 ) -> String {
-    stores.font_identifier_symbol(font).map_or_else(
+    stores.fonts().identifier(font).map(tex_state::interner::SymbolId::symbol).map_or_else(
         || escaped_at(escape_char, "nullfont"),
         |symbol| restoration_control_sequence_text(stores, escape_char, symbol),
     )
@@ -1030,7 +1030,7 @@ fn meaning_value_text_at(stores: &Universe, meaning: ResolvedMeaning, escape_cha
             text
         }
         ResolvedMeaning::Static(Meaning::Font(font)) => {
-            let name = stores.font_name(font);
+            let name = stores.fonts().get(font).name().to_owned();
             format!("select font {name}")
         }
         ResolvedMeaning::Static(

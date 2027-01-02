@@ -28,7 +28,7 @@ pub fn install_tex82_unexpandable_primitives(universe: &mut Universe) {
 pub fn register_tex82_unexpandable_primitives(
     universe: &mut Universe,
 ) -> Result<(), tex_state::FormatError> {
-    let nullfont_identifier = universe.font_identifier_symbol(tex_state::font::NULL_FONT);
+    let nullfont_identifier = universe.fonts().identifier(tex_state::font::NULL_FONT).map(tex_state::interner::SymbolId::symbol);
     if nullfont_identifier.is_none() {
         return Err(tex_state::FormatError::InvalidState(
             "loaded TeX format has no nullfont identifier".to_owned(),
@@ -231,7 +231,7 @@ fn configure_nullfont(universe: &mut Universe, install: bool, meaning: Meaning) 
     if install {
         let context = universe;
         if context
-            .font_identifier_symbol(tex_state::font::NULL_FONT)
+            .fonts().identifier(tex_state::font::NULL_FONT).map(tex_state::interner::SymbolId::symbol)
             .is_some()
         {
             return;

@@ -367,7 +367,7 @@ impl SourceMapMark {
 }
 
 #[derive(Debug)]
-pub(crate) struct SourceMap {
+pub struct SourceMap {
     regions: Vec<SourceRegion>,
     registration_roots: Vec<SourceRegistrationRef>,
     region_by_source: AHashMap<SourceId, usize>,

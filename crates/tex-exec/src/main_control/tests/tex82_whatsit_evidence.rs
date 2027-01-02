@@ -253,7 +253,7 @@ fn extension_dispatch_executes_every_selector_in_every_tex82_mode() {
             }
             let live_nodes = if mode == "outer vertical" {
                 crate::test_harness::with_admitted(universe, |context| {
-                    context.page_contributions().iter().cloned().collect()
+                    context.page().contribution().iter().cloned().collect()
                 })
             } else {
                 mode_vec(&control, universe)
@@ -462,12 +462,12 @@ fn base_whatsits_are_passive_for_page_and_vertical_break_visits() {
         crate::test_harness::with_admitted(universe, |context| {
             let whatsits = base_whatsits(context);
             for node in &whatsits {
-                context.append_page_contribution(node.clone());
+                context.page_mut().push_contribution(node.clone());
             }
             crate::page_builder::build_page_without_error_context(context)
                 .expect("contentless whatsit page visits");
             assert_eq!(
-                context.page_contents(),
+                context.page().contents(),
                 tex_state::page::PageContents::Empty
             );
             assert_eq!(

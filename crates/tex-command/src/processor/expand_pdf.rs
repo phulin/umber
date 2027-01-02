@@ -38,7 +38,7 @@ impl CommandProcessor<'_> {
         let initial = self.token_word_slice_bytes(&initial);
         let id = match self
             .state
-            .allocate_pdf_color_stack(mode, restore_at_page_start, initial)
+            .pdf_mut().allocate_color_stack(mode, restore_at_page_start, initial)
         {
             Ok(id) => id,
             Err(_) => {
@@ -62,7 +62,7 @@ impl CommandProcessor<'_> {
         opener: OriginId,
     ) -> Result<(), CommandError> {
         let bound = self.scan_integer()?.value;
-        let value = self.state.pdf_uniform_deviate(bound);
+        let value = self.state.world_mut().pdf_uniform_deviate(bound);
         self.push_rendered_text(&value.to_string(), opener);
         Ok(())
     }
@@ -70,7 +70,7 @@ impl CommandProcessor<'_> {
     pub(super) fn expand_pdf_ximage_bbox(&mut self, opener: OriginId) -> Result<(), CommandError> {
         let object = u32::try_from(self.scan_integer()?.value).ok();
         let id = object.and_then(|raw| tex_state::PdfExternalImageId::new(raw).ok());
-        let Some(id) = id.filter(|id| self.state.pdf_external_image(*id).is_some()) else {
+        let Some(id) = id.filter(|id| self.state.pdf().external_image(*id).is_some()) else {
             return Err(CommandError::PdfNavigation(
                 "pdfTeX error (ext1): cannot find referenced object.",
             ));
@@ -78,7 +78,7 @@ impl CommandProcessor<'_> {
         let index = self.scan_integer()?.value;
         let metadata = self
             .state
-            .pdf_external_image(id)
+            .pdf().external_image(id)
             .expect("validated external image remains present");
         let Some(coordinate) = u8::try_from(index)
             .ok()
@@ -96,7 +96,7 @@ impl CommandProcessor<'_> {
         let object = self.scan_integer()?.value;
         let resource = u32::try_from(object)
             .ok()
-            .and_then(|object| self.state.pdf_form_resource(object))
+            .and_then(|object| self.state.pdf().form_resource(object))
             .unwrap_or(0);
         self.push_rendered_text(&resource.to_string(), opener);
         Ok(())
@@ -111,7 +111,7 @@ impl CommandProcessor<'_> {
         }
         let object = u32::try_from(page)
             .ok()
-            .and_then(|page| self.state.pdf_page_object(page))
+            .and_then(|page| self.state.pdf().page_object(page))
             .unwrap_or(0);
         self.push_rendered_text(&object.to_string(), opener);
         Ok(())
@@ -125,7 +125,7 @@ impl CommandProcessor<'_> {
         }
         let capture = u32::try_from(index)
             .ok()
-            .and_then(|index| self.state.pdf_match_capture(index))
+            .and_then(|index| self.state.pdf().match_capture(index))
             .map(|(offset, bytes)| (offset, bytes.to_vec()));
         let mut rendered = match capture {
             Some((offset, _)) => format!("{offset}->"),
@@ -149,7 +149,7 @@ impl CommandProcessor<'_> {
         let class = self.scan_extended_register_index()?;
         let rendered = self
             .state
-            .page_insertion(class)
+            .page().page_insertion(class)
             .map(|insertion| insertion.height())
             .map_or_else(|| "0pt".to_owned(), format_scaled);
         self.push_rendered_text(&rendered, opener);

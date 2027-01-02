@@ -1345,11 +1345,11 @@ fn frozen_page_scalar_rejection_is_checkpoint_atomic() {
            \advance\pagegoal by 3pt \edef\snapshot{\the\pagegoal/\the\insertpenalties}",
         );
         while admitted!(stores, |context| context
-            .page_dimension(PageDimension::Goal))
+            .page().dimension(PageDimension::Goal, false))
         .raw()
             != 12 * Scaled::UNITY
             || admitted!(stores, |context| context
-                .page_integer(PageInteger::InsertPenalties))
+                .page().integer(PageInteger::InsertPenalties))
                 != 4
         {
             assert_eq!(
@@ -1370,7 +1370,7 @@ fn frozen_page_scalar_rejection_is_checkpoint_atomic() {
         let first_snapshot = macro_semantic_tokens(stores, "snapshot").to_vec();
         assert_eq!(
             admitted!(stores, |context| context
-                .page_dimension(PageDimension::Goal))
+                .page().dimension(PageDimension::Goal, false))
             .raw(),
             12 * Scaled::UNITY
         );
@@ -1382,13 +1382,13 @@ fn frozen_page_scalar_rejection_is_checkpoint_atomic() {
         run_to_end(&mut control, stores);
         assert_eq!(
             admitted!(stores, |context| context
-                .page_dimension(PageDimension::Goal))
+                .page().dimension(PageDimension::Goal, false))
             .raw(),
             12 * Scaled::UNITY
         );
         assert_eq!(
             admitted!(stores, |context| context
-                .page_integer(PageInteger::InsertPenalties)),
+                .page().integer(PageInteger::InsertPenalties)),
             4
         );
         assert_eq!(macro_semantic_tokens(stores, "snapshot"), first_snapshot);

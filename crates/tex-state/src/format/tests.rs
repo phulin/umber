@@ -134,9 +134,9 @@ fn materialized_empty_format_can_rearm_fresh_initex_patterns() {
         validated_copy(&image),
         |universe| {
             let context = &*universe;
-            assert!(!context.hyphenation_patterns_open());
+            assert!(!context.hyphenation().patterns_open());
             assert!(universe.reopen_empty_hyphenation_patterns_for_initex_job_start());
-            assert!(universe.hyphenation_patterns_open());
+            assert!(universe.hyphenation().patterns_open());
         },
     )
     .expect("materialized format");
@@ -545,7 +545,7 @@ fn hash_font_trie_and_pdf_coordinates_use_the_same_recorded_profile() {
     let trie_image = with_universe(budget(), |universe| {
         universe.set_engine_capacity_profile(crate::EngineCapacityProfile::Texlive2026);
         universe
-            .add_hyphenation_pattern_for_language(
+            .hyphenation_mut().add_pattern_for_language(
                 0,
                 crate::hyphenation::PatternSpec {
                     letters: vec!['a'; 8_000],
@@ -870,7 +870,7 @@ fn logical_rows_roundtrip_aliases_values_codes_and_hyphenation() {
         {
             let context = &mut *universe;
             context
-                .add_hyphenation_pattern_for_language(
+                .hyphenation_mut().add_pattern_for_language(
                     3,
                     crate::hyphenation::PatternSpec {
                         letters: vec!['a', 'b'],
@@ -878,7 +878,7 @@ fn logical_rows_roundtrip_aliases_values_codes_and_hyphenation() {
                     },
                 )
                 .expect("pattern");
-            context.close_hyphenation_patterns();
+            context.hyphenation_mut().close_patterns();
         }
         universe.capture_format_image().expect("logical capture")
     })
@@ -899,13 +899,7 @@ fn logical_rows_roundtrip_aliases_values_codes_and_hyphenation() {
             };
             assert_eq!(flags, MeaningFlags::LONG);
             assert_eq!(
-                universe
-                    .core
-                    .as_ref()
-                    .expect("core")
-                    .admit()
-                    .definition(definition)
-                    .replacement_text(),
+                universe.definition(definition).replacement_text(),
                 [TokenWord::pack(Token::Cs(alpha.symbol()))]
             );
             assert_eq!(universe.count(42).expect("count"), 8_675_309);
@@ -914,14 +908,7 @@ fn logical_rows_roundtrip_aliases_values_codes_and_hyphenation() {
                 .expect("token register")
                 .expect("token root");
             assert_eq!(
-                universe
-                    .core
-                    .as_ref()
-                    .expect("core")
-                    .admit()
-                    .token_list(tokens)
-                    .iter()
-                    .collect::<Vec<_>>(),
+                universe.token_list(tokens).iter().collect::<Vec<_>>(),
                 [TokenWord::pack(Token::Cs(alpha.symbol()))]
             );
             let glue = universe
@@ -930,7 +917,7 @@ fn logical_rows_roundtrip_aliases_values_codes_and_hyphenation() {
                 .expect("glue root");
             assert_eq!(universe.glue_value(glue).width, Scaled::from_raw(123));
             assert_eq!(universe.catcode('@'), Catcode::Letter);
-            assert!(universe.contains_hyphenation_pattern_for_language(3, &['a', 'b']));
+            assert!(universe.hyphenation().contains_pattern_for_language(3, &['a', 'b']));
             assert_eq!(
                 universe.capture_format_image().expect("redump").as_bytes(),
                 image.as_bytes()
@@ -1183,7 +1170,7 @@ fn texlive_exception_capacity_survives_a_large_format_and_loaded_job_start() {
     let image = with_universe(budget(), |universe| {
         universe.set_engine_capacity_profile(crate::EngineCapacityProfile::Texlive2026);
         for index in 0..400 {
-            universe.add_hyphenation_exception_for_language(
+            universe.hyphenation_mut().add_exception_for_language(
                 0,
                 crate::hyphenation::ExceptionSpec {
                     word: format!("word{index}"),
@@ -1212,7 +1199,7 @@ fn texlive_exception_capacity_survives_a_large_format_and_loaded_job_start() {
             assert_eq!(usage.hyphenation_exceptions, 400);
             assert_eq!(usage.hyphenation_exception_capacity, 8_191);
             assert_eq!(
-                context.hyphen_positions_for_language(0, "word399", 1, 1),
+                context.hyphenation().hyphen_positions_for_language(0, "word399", 1, 1),
                 [2]
             );
         },
@@ -1250,11 +1237,11 @@ fn logical_roundtrip_preserves_font_node_box_and_pdf_roots() {
             .expect("PDF token root");
         let (raw_object, form_object) = {
             let context = &mut *universe;
-            let raw = context.reserve_pdf_raw_object().expect("raw object");
+            let raw = context.pdf_mut().reserve_raw_object().expect("raw object");
             context
                 .initialize_pdf_raw_object(raw, false, None, false, tokens.clone(), false)
                 .expect("raw object data");
-            let form = context.reserve_pdf_form().expect("form reservation");
+            let form = context.pdf_mut().reserve_form().expect("form reservation");
             context
                 .initialize_pdf_form(
                     form,
@@ -1292,7 +1279,7 @@ fn logical_roundtrip_preserves_font_node_box_and_pdf_roots() {
                 panic!("restored font selector")
             };
             assert_eq!(font.raw(), 1);
-            assert_eq!(universe.font_name(font), "formatfont");
+            assert_eq!(universe.fonts().get(font).name().to_owned(), "formatfont");
             let root = universe.copy_box_to_page(12).expect("box root");
             let context = &*universe;
             let nodes = context.page_node_list(&root).expect("node list").nodes();
@@ -1302,8 +1289,8 @@ fn logical_roundtrip_preserves_font_node_box_and_pdf_roots() {
                     if node_font == font && nodes.len() == 1
             ));
             let context = &*universe;
-            assert!(context.pdf_raw_object(raw_object).is_some());
-            assert!(context.pdf_form(form_object).is_some());
+            assert!(context.pdf().raw_object(crate::PdfRawObjectId::from_allocated(raw_object)).is_some());
+            assert!(context.pdf().form(form_object).is_some());
             assert_eq!(
                 universe.capture_format_image().expect("redump").as_bytes(),
                 image.as_bytes()

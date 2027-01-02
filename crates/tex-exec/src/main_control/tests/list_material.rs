@@ -101,7 +101,7 @@ fn vsplit_kernel_separates_result_remainder_and_split_marks() {
         ));
         for mark in [PageMark::SplitFirst, PageMark::SplitBot] {
             let tokens = admitted!(stores, |context| {
-                let key = context.page_mark(mark);
+                let key = context.page().mark(mark);
                 context
                     .node_token_words(key)
                     .expect("live page mark")
@@ -419,7 +419,7 @@ fn end_inside_unterminated_box_reaches_outer_cleanup() {
             .is_empty()
         );
         assert!(admitted!(stores, |context| context
-            .page_contributions()
+            .page().contribution()
             .is_empty()));
         assert_eq!(
             admitted!(stores, |context| context.execution_group_depth()),

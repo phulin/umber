@@ -235,7 +235,7 @@ pub(crate) fn report_missing_character_warning(
     // TeX82 §581's `char_warning` prints `font_name[f]` directly.  Unlike
     // `\fontname`, that stored external name never gains an `at <size>pt`
     // suffix when the font was loaded away from its design size.
-    let font_name = stores.font_external_name(font).to_owned();
+    let font_name = stores.fonts().get(font).name().to_owned();
     let force_online =
         etex_extended && stores.int_param(tex_state::env::banks::IntParam::TRACING_LOST_CHARS) > 1;
     let mut diagnostic = if force_online {
@@ -712,9 +712,9 @@ fn page_activity_snapshot(
     output_routine_active: bool,
 ) -> Result<PageActivitySnapshot, ExecError> {
     let dimension =
-        |dimension| stores.page_dimension_with_output_routine(dimension, output_routine_active);
+        |dimension| stores.page().dimension(dimension, output_routine_active);
     let insertions = stores
-        .page_insertions()
+        .page().page_insertions()
         .iter()
         .map(|insertion| {
             let count = stores
@@ -729,12 +729,12 @@ fn page_activity_snapshot(
             .map(|node| node.to_owned())
             .collect(),
         contributions: stores
-            .page_contributions()
+            .page().contribution()
             .iter()
             .map(|node| node.to_owned())
             .collect(),
         insertions,
-        contents: stores.page_contents(),
+        contents: stores.page().contents(),
         goal: dimension(PageDimension::Goal),
         total: dimension(PageDimension::Total),
         stretch: [

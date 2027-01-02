@@ -2045,10 +2045,10 @@ impl CommandProcessor<'_> {
     ) -> Result<(String, bool, crate::input::SourceNameClass), CommandError> {
         // §483: `if read_open[m]=closed then <terminal> else <the file>`.
         if let Some(slot) = slot
-            && !self.state.read_stream_at_eof(slot)
+            && !self.state.world().input_stream_eof(slot)
             && let Some(line) = self.state.input_ln(CommandLineSource::Stream(slot))
         {
-            let ended = self.state.read_stream_at_eof(slot);
+            let ended = self.state.world().input_stream_eof(slot);
             return Ok((
                 line,
                 ended,

@@ -2718,7 +2718,7 @@ impl CommandProcessor<'_> {
                     .int_param(tex_state::env::banks::IntParam::new(index)),
             ),
             Meaning::PageInteger(integer) => {
-                InternalValue::Integer(self.state.page_integer(integer))
+                InternalValue::Integer(self.state.page().integer(integer))
             }
             Meaning::DimenRegister(index) => InternalValue::Dimension(self.state.dimen(index)),
             Meaning::DimenParam(index) => {
@@ -2726,7 +2726,7 @@ impl CommandProcessor<'_> {
             }
             Meaning::PageDimension(dimension) => InternalValue::Dimension(
                 self.state
-                    .page_dimension_with_output_routine(dimension, self.output_routine_active),
+                    .page().dimension(dimension, self.output_routine_active),
             ),
             Meaning::SkipRegister(index) => {
                 let identity = self.state.glue_register(index).ok().flatten();
@@ -2952,7 +2952,7 @@ impl CommandProcessor<'_> {
     ) -> InternalValue {
         let metrics = u8::try_from(u32::from(character))
             .ok()
-            .and_then(|code| self.state.font_char_metrics(font, code));
+            .and_then(|code| self.state.fonts().get(font).metrics().character(code));
         let dimension = metrics.map_or_else(
             || Scaled::from_raw(0),
             |metrics| match primitive {
@@ -2983,7 +2983,7 @@ impl CommandProcessor<'_> {
     fn font_identity(&mut self, font: FontId) -> InternalValue {
         InternalValue::Font(
             self.state
-                .font_identifier_symbol(font)
+                .fonts().identifier(font).map(tex_state::interner::SymbolId::symbol)
                 .expect("TeX font identifiers have a control-sequence identity"),
         )
     }

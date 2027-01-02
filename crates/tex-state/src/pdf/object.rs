@@ -12,7 +12,7 @@ pub struct PdfRawObjectId(u32);
 
 impl PdfRawObjectId {
     #[must_use]
-    pub(crate) const fn from_allocated(raw: u32) -> Self {
+    pub const fn from_allocated(raw: u32) -> Self {
         Self(raw)
     }
 

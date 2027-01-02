@@ -8,11 +8,11 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::generation::with_generation;
+use crate::env::DenseState;
+use crate::generation::Generation;
 use crate::interner::InternerBudget;
 use crate::pdf::PdfState;
 use crate::session_epoch::SessionInternerEpoch;
-use crate::stores::StateCore;
 use crate::{InteractionMode, ProvenanceBudgets, ProvenanceDemand, Universe, World};
 
 pub(crate) mod schema;
@@ -144,7 +144,7 @@ struct DecodedFormat {
 }
 
 struct FormatNodeCollector<'a> {
-    core: &'a crate::stores::StateCore,
+    universe: &'a Universe,
     token_lists: &'a mut Vec<Vec<u32>>,
     glue: &'a mut Vec<FormatGlue>,
     rows: Vec<FormatNodeList>,
@@ -153,12 +153,12 @@ struct FormatNodeCollector<'a> {
 
 impl<'a> FormatNodeCollector<'a> {
     fn new(
-        core: &'a crate::stores::StateCore,
+        universe: &'a Universe,
         token_lists: &'a mut Vec<Vec<u32>>,
         glue: &'a mut Vec<FormatGlue>,
     ) -> Self {
         Self {
-            core,
+            universe,
             token_lists,
             glue,
             rows: Vec::new(),
@@ -215,7 +215,7 @@ impl<'a> FormatNodeCollector<'a> {
                         |tokens| {
                             let row = self.token_lists.len() as u32;
                             self.token_lists.push(
-                                self.core.capture_node_token_list(tokens).expect(
+                                self.universe.capture_node_token_list(tokens).expect(
                                     "format node token key belongs to the admitted generation",
                                 ),
                             );
@@ -273,7 +273,7 @@ impl DetachedFormatImage {
     }
 
     pub(crate) fn capture(universe: &Universe) -> Result<Self, FormatError> {
-        let captured_names = universe.command_session.interner().capture_format_names();
+        let captured_names = universe.interner().capture_format_names();
         let names = encode_rows(captured_names.clone())?;
         let names_lookup =
             crate::frozen_lookup::encode(captured_names.iter().enumerate().map(|(slot, name)| {
@@ -283,15 +283,13 @@ impl DetachedFormatImage {
                 (key, slot as u32)
             }))
             .map_err(|message| FormatError::InvalidState(message.to_owned()))?;
-        let core = universe
-            .core
-            .as_ref()
-            .ok_or_else(|| FormatError::InvalidState("retired Universe".to_owned()))?;
+        if universe.generation.is_none() {
+            return Err(FormatError::InvalidState("retired Universe".to_owned()));
+        }
         universe.validate_format_capture_state()?;
         let mut pdf_token_roots = Vec::new();
         let mut pdf_node_roots = Vec::new();
         let pdf_is_capturable = universe
-            .command_retained
             .pdf
             .capture_format(
                 |tokens| {
@@ -313,15 +311,13 @@ impl DetachedFormatImage {
             .map(crate::env::DynamicMemoryRoot::TokenList);
         drop(pdf_node_roots);
         let (definitions, definition_rows, mut token_lists, mut glue) =
-            core.capture_format_values(pdf_roots);
+            universe.capture_format_values(pdf_roots);
         let fonts = universe
-            .command_retained
             .fonts
-            .capture_format_fonts(|font| core.state().capture_format_font_runtime(font))
+            .capture_format_fonts(|font| universe.state.capture_format_font_runtime(font))
             .map_err(|message| FormatError::InvalidState(message.to_owned()))?;
-        let mut node_lists = FormatNodeCollector::new(core, &mut token_lists, &mut glue);
+        let mut node_lists = FormatNodeCollector::new(universe, &mut token_lists, &mut glue);
         let pdf = universe
-            .command_retained
             .pdf
             .capture_format_bytes(
                 |tokens| {
@@ -340,8 +336,8 @@ impl DetachedFormatImage {
             )
             .map_err(FormatError::InvalidState)?
             .ok_or(FormatError::NonEmptyPdfDocument)?;
-        let mut cells = core
-            .state()
+        let mut cells = universe
+            .state
             .capture_format_cells(
                 |definition| {
                     definition_rows
@@ -424,15 +420,13 @@ impl DetachedFormatImage {
             &node_lists,
             &cells,
             universe
-                .command_retained
                 .engine_usage
                 .uses_etex_node_sizes(),
         )?;
         let metadata = bincode::serialize(&FormatMetadata {
             version: SECTION_VERSION,
-            interaction_mode: encode_interaction_mode(universe.command_retained.interaction_mode),
+            interaction_mode: encode_interaction_mode(universe.interaction_mode),
             string_pool: universe
-                .command_retained
                 .engine_usage
                 .capture_format_state(variable_memory_words, dynamic_memory_words),
             pdf,
@@ -443,7 +437,7 @@ impl DetachedFormatImage {
         let glue = encode_rows(glue)?;
         let fonts = encode_rows(fonts)?;
         let codes = encode_rows(codes)?;
-        let hyphenation = encode_rows(universe.command_retained.hyphenation.clone())?;
+        let hyphenation = encode_rows(universe.hyphenation.clone())?;
         let node_lists = encode_rows(node_lists)?;
         let cells = encode_rows(cells)?;
         let empty = empty_section();
@@ -1342,17 +1336,14 @@ impl FormatDestination {
             .ok_or(FormatError::DestinationConsumed)?;
         let meaning_capacity = usize::try_from(interner.physical_slot_capacity())
             .expect("interner Symbol capacity fits native usize");
-        let core = StateCore::new_format_with_meaning_capacity(
-            generation,
-            decoded.names.len(),
-            meaning_capacity,
-        )
-        .map_err(|_| FormatError::AllocationFailed)?;
-        let mut universe = Universe::new_format_candidate(interner, core);
+        let state =
+            DenseState::new_format_with_meaning_capacity(decoded.names.len(), meaning_capacity)
+                .map_err(|_| FormatError::AllocationFailed)?;
+        let mut universe = Universe::new_format_candidate(interner, generation, state);
         drop(bytes);
         let interaction_mode = decode_interaction_mode(decoded.metadata.interaction_mode)?;
         universe.install_format_logical_rows(decoded)?;
-        universe.command_retained.interaction_mode = interaction_mode;
+        universe.interaction_mode = interaction_mode;
         universe.set_format_provenance(self.provenance);
         Ok(FormatStaging {
             destination: self.identity,
@@ -1370,7 +1361,7 @@ impl FormatDestination {
             return Err(FormatPublicationError::ForeignDestination);
         }
         let mut universe = staging.universe;
-        universe.command_retained.world = self
+        universe.world = self
             .world
             .take()
             .expect("matching destination publishes its caller World once");
@@ -1399,24 +1390,22 @@ pub fn with_format_destination<R>(
     world: World,
     use_destination: impl FnOnce(&mut FormatDestination) -> Result<R, FormatError>,
 ) -> Result<R, FormatError> {
-    with_generation(|generation| {
-        let identity = NEXT_DESTINATION
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                next.checked_add(1)
-            })
-            .expect("format destination identity space exhausted");
-        let mut destination = FormatDestination {
-            identity,
-            budget,
-            generation: Some(generation),
-            world: Some(world),
-            provenance: FormatMaterializationConfig {
-                provenance_demand: ProvenanceDemand::default(),
-                provenance_budgets: ProvenanceBudgets::default(),
-            },
-        };
-        use_destination(&mut destination)
-    })
+    let identity = NEXT_DESTINATION
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            next.checked_add(1)
+        })
+        .expect("format destination identity space exhausted");
+    let mut destination = FormatDestination {
+        identity,
+        budget,
+        generation: Some(Generation::new()),
+        world: Some(world),
+        provenance: FormatMaterializationConfig {
+            provenance_demand: ProvenanceDemand::default(),
+            provenance_budgets: ProvenanceBudgets::default(),
+        },
+    };
+    use_destination(&mut destination)
 }
 
 /// Consumes and materializes one image entirely inside a fresh HRTB scope.
@@ -1463,20 +1452,12 @@ pub(crate) fn materialize_retained_format(
     prepare_format_interner(&mut interner, &decoded)?;
     let meaning_capacity = usize::try_from(interner.physical_slot_capacity())
         .expect("interner Symbol capacity fits native usize");
-    let core = StateCore::new_format_with_meaning_capacity(
-        generation,
-        decoded.names.len(),
-        meaning_capacity,
-    )
-    .map_err(|_| FormatError::AllocationFailed)?;
-    let mut universe = Universe::new_format_candidate(interner, core);
+    let state =
+        DenseState::new_format_with_meaning_capacity(decoded.names.len(), meaning_capacity)
+            .map_err(|_| FormatError::AllocationFailed)?;
+    let mut universe = Universe::new_format_candidate(interner, generation, state);
     if wants_page_node_semantic_identity {
-        if !universe
-            .core
-            .as_mut()
-            .expect("format candidate retains core")
-            .prepare_format_reachable_state_identity()
-        {
+        if !universe.generation_mut().enable_semantic_identity() {
             return Err(FormatError::InvalidState(
                 "format semantic-identity destination is not empty".to_owned(),
             ));
@@ -1486,8 +1467,8 @@ pub(crate) fn materialize_retained_format(
     drop(bytes);
     let interaction_mode = decode_interaction_mode(decoded.metadata.interaction_mode)?;
     universe.install_format_logical_rows(decoded)?;
-    universe.command_retained.interaction_mode = interaction_mode;
-    universe.command_retained.world = world;
+    universe.interaction_mode = interaction_mode;
+    universe.world = world;
     universe.refresh_job_clock_parameters().map_err(|error| {
         FormatError::InvalidState(format!("retained format clock refresh failed: {error:?}"))
     })?;
@@ -1501,11 +1482,10 @@ pub(crate) fn materialize_retained_format(
 
 impl Universe {
     fn validate_format_capture_state(&self) -> Result<(), FormatError> {
-        let core = self
-            .core
-            .as_ref()
-            .ok_or_else(|| FormatError::InvalidState("retired Universe".to_owned()))?;
-        let depth = u32::try_from(core.state().group_depth())
+        if self.generation.is_none() {
+            return Err(FormatError::InvalidState("retired Universe".to_owned()));
+        }
+        let depth = u32::try_from(self.state.group_depth())
             .map_err(|_| FormatError::InvalidState("group depth exceeds u32".to_owned()))?;
         if depth != 0 {
             return Err(FormatError::OpenGroups(depth));
@@ -1518,9 +1498,10 @@ impl Universe {
 
     pub(crate) fn new_format_candidate(
         interner: crate::session_epoch::InternerLease,
-        core: StateCore,
+        generation: Generation,
+        state: DenseState,
     ) -> Self {
-        Self::new(interner, core)
+        Self::new(interner, generation, state)
     }
 
     fn install_format_pdf(
@@ -1532,7 +1513,7 @@ impl Universe {
         let mut owners = Vec::new();
         let pdf = PdfState::restore_format_bytes(
             bytes,
-            self.command_retained.engine_usage.capacities().pdf,
+            self.engine_usage.capacities().pdf,
             |recipe| {
                 let row: u32 = bincode::deserialize(recipe)
                     .map_err(|error| format!("invalid PDF token root: {error}"))?;
@@ -1540,12 +1521,8 @@ impl Universe {
                     .get(row as usize)
                     .ok_or_else(|| "PDF token root is out of range".to_owned())?
                     .clone();
-                let admitted = self
-                    .core
-                    .as_ref()
-                    .expect("format candidate retains core")
-                    .admit();
-                let words = admitted.token_list(tokens.clone());
+                let generation = self.generation();
+                let words = generation.token_lists().get(tokens.clone());
                 Ok(crate::pdf::PdfTokenParameter {
                     tokens,
                     semantic_id: crate::state_hash::StateHashFragment::from_exact_builder(
@@ -1575,7 +1552,7 @@ impl Universe {
             },
         )
         .map_err(FormatError::InvalidState)?;
-        *self.command_retained.pdf = pdf;
+        *self.pdf = pdf;
         for (object, owner) in owners {
             self.durable_forms.insert(object, owner);
         }
@@ -1594,7 +1571,7 @@ impl Universe {
             node_lists: format_node_lists,
             cells,
         } = format;
-        self.command_retained.engine_usage =
+        self.engine_usage =
             crate::command_context::EngineUsageRuntime::restore_format_state(&metadata.string_pool)
                 .map_err(FormatError::InvalidState)?;
         for (slot, row) in names.iter().enumerate() {
@@ -1603,10 +1580,7 @@ impl Universe {
                 .install_format_name(slot as u32, row)
                 .map_err(|message| FormatError::InvalidState(message.to_owned()))?
             {
-                self.core
-                    .as_mut()
-                    .expect("format candidate retains core")
-                    .state_mut()
+                self.state
                     .admit_symbol(symbol)
                     .map_err(|_| FormatError::AllocationFailed)?;
             }
@@ -1614,22 +1588,18 @@ impl Universe {
         drop(names);
         let (fonts, font_runtimes) = crate::font::FontStore::restore_format_fonts(
             format_fonts,
-            self.command_session.interner(),
+            self.interner(),
         )
         .map_err(|message| FormatError::InvalidState(message.to_owned()))?;
-        self.command_retained.fonts = fonts;
-        let fonts = (0..self.command_retained.fonts.len())
+        self.fonts = fonts;
+        let fonts = (0..self.fonts.len())
             .map(|slot| {
-                self.command_retained
-                    .fonts
+                self.fonts
                     .id_at(slot as u32)
                     .expect("restored format font prefix is dense")
             })
             .collect::<Vec<_>>();
-        self.core
-            .as_mut()
-            .expect("format candidate retains core")
-            .state_mut()
+        self.state
             .install_format_font_runtimes(&font_runtimes)
             .map_err(|message| FormatError::InvalidState(message.to_owned()))?;
         drop(font_runtimes);
@@ -1660,10 +1630,7 @@ impl Universe {
             &promoted.glue,
             &fonts,
         )?;
-        self.core
-            .as_mut()
-            .expect("format candidate retains core")
-            .state_mut()
+        self.state
             .install_format_cells(
                 &cells,
                 &promoted.definitions,
@@ -1685,7 +1652,7 @@ impl Universe {
                 .assign(index, Some(root), true, crate::env::banks::LEVEL_ONE, 0);
         }
         drop(cells);
-        self.command_retained.hyphenation = hyphenation;
+        self.hyphenation = hyphenation;
         self.install_format_pdf(&metadata.pdf, &promoted.token_lists, &node_lists)?;
         Ok(())
     }
@@ -1700,11 +1667,7 @@ impl Universe {
         let mut installed: Vec<crate::page_node_arena::PageListId> = Vec::with_capacity(rows.len());
         for row in rows {
             let nodes = {
-                let admitted = self
-                    .core
-                    .as_ref()
-                    .expect("format candidate retains core")
-                    .admit();
+                let generation = self.generation();
                 row.nodes
                     .into_iter()
                     .map(|bytes| {
@@ -1720,10 +1683,11 @@ impl Universe {
                                 }
                             })
                             .map_payloads(
-                                |value| admitted.glue(glue[value as usize]),
+                                |value| generation.glue().get(glue[value as usize]),
                                 |value| {
-                                    admitted
-                                        .node_token_key(&token_lists[value as usize])
+                                    generation
+                                        .token_lists()
+                                        .node_key(&token_lists[value as usize])
                                         .expect("format token list is live")
                                 },
                             )

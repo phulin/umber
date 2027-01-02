@@ -35,7 +35,7 @@ where
             Ok(None)
         }
         Mode::Vertical
-            if nest.current_list().is_empty() && stores.page_contributions().is_empty() =>
+            if nest.current_list().is_empty() && stores.page().contribution().is_empty() =>
         {
             let error_context = error_context(stores)?;
             report_cannot_take_last_box(
@@ -52,7 +52,7 @@ where
         }
         Mode::Vertical => {
             let Some(tail) =
-                crate::effective_tail::EffectiveTail::find(stores.page_contributions().iter())
+                crate::effective_tail::EffectiveTail::find(stores.page().contribution().iter())
             else {
                 return Ok(None);
             };
@@ -62,9 +62,10 @@ where
             ) {
                 return Ok(None);
             }
-            let removed = stores.remove_page_contribution_range(tail.removal_range());
-            let result = reset_removed_box_shift(stores.page_carrier_node(&removed));
-            stores.discard_page_node(removed);
+            let removal_range = tail.removal_range();
+            let removed = stores.page_mut().remove_contribution_range(removal_range);
+            let result = reset_removed_box_shift(removed.node());
+            stores.page_mut().discard_carrier(removed);
             Ok(result)
         }
         Mode::InternalVertical | Mode::Horizontal | Mode::RestrictedHorizontal => {

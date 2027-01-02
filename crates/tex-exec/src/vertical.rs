@@ -110,7 +110,7 @@ pub(crate) fn append_vertical_node_after_baseline(
 
 pub(crate) fn append_vertical_contribution(nest: &mut ModeNest, stores: &mut Universe, node: Node) {
     if is_outer_vertical(nest) {
-        stores.append_page_contribution(node);
+        stores.page_mut().push_contribution(node);
     } else {
         nest.current_list_mutation().push(stores, node);
     }

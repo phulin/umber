@@ -51,7 +51,6 @@ pub const CHECKPOINT_STATE_HASH_SCHEMA_VERSION: u32 = 31;
 
 mod capacity;
 pub mod cell;
-mod checkpoint;
 pub mod code_tables;
 mod command_context;
 pub(crate) mod definition_arena;
@@ -86,7 +85,7 @@ pub mod node_view;
 pub mod packed_input;
 pub mod page;
 pub mod page_node_arena;
-mod pdf;
+pub mod pdf;
 mod primitive;
 pub mod print;
 pub mod provenance;
@@ -96,7 +95,6 @@ pub mod scaled;
 mod shipout_scratch;
 pub mod source_map;
 pub(crate) mod state_hash;
-mod stores;
 mod string_pool;
 pub mod token;
 pub mod token_show;
@@ -121,14 +119,15 @@ pub use pdf::{
     PdfOpenLink, PdfOutlineRecord, PdfOutputParameters, PdfPageBox, PdfPageGroupInclusion,
     PdfPageGroupSelector, PdfPageGroupWarning, PdfPageRecord, PdfPageRotation, PdfRasterColorSpace,
     PdfRasterFormat, PdfRasterImageMetadata, PdfRawObjectData, PdfRawObjectId,
-    PdfRawObjectInitializeError, PdfRawObjectRecord, PdfThreadBeadRecord, PdfThreadRecord,
+    PdfRawObjectInitializeError, PdfRawObjectRecord, PdfState, PdfThreadBeadRecord,
+    PdfThreadRecord,
 };
 mod session_epoch;
 pub mod world;
 
 pub use expansion_diagnostic::RecoverableExpansionDiagnostic;
 pub use font::{
-    FontArtifactConstructionRecipe, FontArtifactRecipe, FontStoreCapacityError,
+    FontArtifactConstructionRecipe, FontArtifactRecipe, FontStore, FontStoreCapacityError,
     OpenTypeArtifactRecipe,
 };
 pub use format::{
@@ -138,8 +137,10 @@ pub use format::{
     with_materialized_format_in_epoch,
 };
 pub use generation::{CheckpointOwnerId, GenerationOwner};
+pub use hyphenation::HyphenationTable;
 pub use resource::{InputOpenContext, InputOpenState, InputReadState};
 pub use session_epoch::{SessionEpochError, SessionInternerEpoch};
+pub use source_map::SourceMap;
 
 pub use capacity::{EngineCapacityConfiguration, EngineCapacityProfile, PdfEngineCapacities};
 pub use command_context::{
@@ -172,7 +173,7 @@ pub use node_destination::NodeDestination;
 pub use node_view::NodeView;
 pub use page::{
     AWFUL_BAD, DEPLORABLE, EJECT_PENALTY, INF_PENALTY, PageBreak, PageBuilderProgressToken,
-    PageContents, PageDimension, PageFireUp, PageInteger,
+    PageBuilderState, PageContents, PageDimension, PageFireUp, PageInteger,
 };
 pub use primitive::PrimitiveHandle;
 pub use provenance::{ProvenanceBudgets, ProvenanceDemand};
@@ -187,9 +188,8 @@ pub use shipout_scratch::{
 pub use universe::{
     EngineBoundaryHasher, InteractionMode, PreparedRuntimeCheckpointReplay, PromotionError,
     RetainedStateRetirement, RuntimeCheckpoint, RuntimeCheckpointIdentityRoots,
-    RuntimeCheckpointRetention, ShipoutTransaction, StateCheckpoint, StateCheckpointMark, Universe,
-    UniverseError, UniverseRetirement, with_universe, with_universe_for_profile,
-    with_universe_in_epoch,
+    RuntimeCheckpointRetention, ShipoutTransaction, StateCheckpoint, Universe, UniverseError,
+    UniverseRetirement, with_universe, with_universe_for_profile, with_universe_in_epoch,
 };
 pub use world::{
     ArtifactOrigin, CommittedArtifact, ContentDomain, ContentHash, ContentIdentity,

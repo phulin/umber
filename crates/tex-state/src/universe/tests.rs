@@ -245,7 +245,7 @@ fn maintained_runtime_roots_change_at_each_owner_mutation_barrier() {
             .reachable_state_identity_roots();
         assert_ne!(after_world.world(), baseline.world());
 
-        universe.add_hyphenation_exception_for_language(
+        universe.hyphenation_mut().add_exception_for_language(
             3,
             ExceptionSpec {
                 word: "semantic".to_owned(),
@@ -423,7 +423,7 @@ fn runtime_checkpoint_hyphenation_restore_and_fork_isolate_mutable_state() {
         {
             let context = &mut *universe;
             context
-                .add_hyphenation_pattern_for_language(
+                .hyphenation_mut().add_pattern_for_language(
                     7,
                     PatternSpec {
                         letters: "hyphen".chars().collect(),
@@ -431,28 +431,28 @@ fn runtime_checkpoint_hyphenation_restore_and_fork_isolate_mutable_state() {
                     },
                 )
                 .expect("pattern fits");
-            context.add_hyphenation_exception_for_language(
+            context.hyphenation_mut().add_exception_for_language(
                 7,
                 ExceptionSpec {
                     word: "baseline".to_owned(),
                     positions: vec![4],
                 },
             );
-            context.save_hyphenation_codes(7, [('A', 'a')]);
-            context.close_hyphenation_patterns();
+            context.hyphenation_mut().save_hyphen_codes(7, [('A', 'a')]);
+            context.hyphenation_mut().close_patterns();
         }
         let checkpoint = universe.runtime_checkpoint().expect("hyphen checkpoint");
 
         {
             let context = &mut *universe;
-            context.add_hyphenation_exception_for_language(
+            context.hyphenation_mut().add_exception_for_language(
                 7,
                 ExceptionSpec {
                     word: "hyphen".to_owned(),
                     positions: vec![4],
                 },
             );
-            context.save_hyphenation_codes(7, [('A', 'z')]);
+            context.hyphenation_mut().save_hyphen_codes(7, [('A', 'z')]);
         }
         universe
             .restore_runtime_checkpoint_with_roots(&checkpoint, || {})
@@ -460,24 +460,23 @@ fn runtime_checkpoint_hyphenation_restore_and_fork_isolate_mutable_state() {
         {
             let context = &*universe;
             assert_eq!(
-                context.hyphen_positions_for_language(7, "hyphen", 0, 0),
+                context.hyphenation().hyphen_positions_for_language(7, "hyphen", 0, 0),
                 vec![3],
                 "the initialized trie survives restore"
             );
             assert_eq!(
-                context.hyphen_positions_for_language(7, "baseline", 0, 0),
+                context.hyphenation().hyphen_positions_for_language(7, "baseline", 0, 0),
                 vec![4],
                 "the checkpointed exception survives restore"
             );
-            assert_eq!(context.saved_hyphenation_code(7, 'A'), Some(Some('a')));
+            assert_eq!(context.hyphenation().saved_hyphen_code(7, 'A'), Some(Some('a')));
         }
 
         let mut fork = universe
             .fork_runtime_checkpoint(&checkpoint)
             .expect("fork hyphen checkpoint");
         {
-            fork.command_retained
-                .hyphenation
+            fork.hyphenation
                 .add_exception_for_language(
                     7,
                     ExceptionSpec {
@@ -485,12 +484,10 @@ fn runtime_checkpoint_hyphenation_restore_and_fork_isolate_mutable_state() {
                         positions: vec![2],
                     },
                 );
-            fork.command_retained
-                .hyphenation
+            fork.hyphenation
                 .save_hyphen_codes(7, [('A', 'f')]);
             assert_eq!(
-                fork.command_retained
-                    .hyphenation
+                fork.hyphenation
                     .hyphen_positions_for_language(7, "hyphen", 0, 0),
                 vec![2]
             );
@@ -498,7 +495,6 @@ fn runtime_checkpoint_hyphenation_restore_and_fork_isolate_mutable_state() {
         drop(fork);
         assert_eq!(
             universe
-                .command_retained
                 .hyphenation
                 .hyphen_positions_for_language(7, "hyphen", 0, 0),
             vec![3],
@@ -506,7 +502,6 @@ fn runtime_checkpoint_hyphenation_restore_and_fork_isolate_mutable_state() {
         );
         assert_eq!(
             universe
-                .command_retained
                 .hyphenation
                 .saved_hyphen_code(7, 'A'),
             Some(Some('a'))
@@ -863,7 +858,7 @@ fn font_meaning_retains_the_exact_live_timeline_coordinate() {
     with_universe(budget(), |universe| {
         let symbol = universe.intern("bodyfont").expect("intern font selector");
         let font = universe.intern_font(test_font("bodyfont"));
-        assert_eq!(universe.font_name(font), "bodyfont");
+        assert_eq!(universe.fonts().get(font).name().to_owned(), "bodyfont");
 
         universe
             .assign_meaning(
@@ -877,7 +872,7 @@ fn font_meaning_retains_the_exact_live_timeline_coordinate() {
             context.meaning(symbol.symbol()),
             ResolvedMeaning::Static(Meaning::Font(font))
         );
-        assert_eq!(context.font_name(font), "bodyfont");
+        assert_eq!(context.fonts().get(font).name().to_owned(), "bodyfont");
     })
     .expect("universe allocation");
 }
@@ -1003,9 +998,9 @@ fn retained_state_checkpoint_restores_dense_roots() {
 #[test]
 fn page_checkpoint_fork_isolates_candidate_and_rejection_preserves_source_head() {
     with_universe(budget(), |universe| {
-        universe.append_page_contribution(Node::Penalty(1));
+        universe.page_mut().push_contribution(Node::Penalty(1));
         let first = universe.runtime_checkpoint().expect("first page mark");
-        universe.append_page_contribution(Node::Penalty(2));
+        universe.page_mut().push_contribution(Node::Penalty(2));
         let _head = universe.runtime_checkpoint().expect("source head mark");
 
         let mut candidate = universe
@@ -1018,7 +1013,7 @@ fn page_checkpoint_fork_isolates_candidate_and_rejection_preserves_source_head()
 
         assert_eq!(
             universe
-                .page_contributions()
+                .page().contribution()
                 .iter()
                 .map(|node| node.to_owned())
                 .collect::<Vec<_>>(),
@@ -1218,7 +1213,7 @@ fn runtime_checkpoint_preserves_exact_font_roots_across_every_state_owner() {
             context
                 .assign_current_font(font, AssignmentScope::Global)
                 .expect("current font");
-            context.append_page_contribution(Node::Char {
+            context.page_mut().push_contribution(Node::Char {
                 font,
                 ch: 'A',
                 origin: crate::token::OriginId::UNKNOWN,
@@ -1241,9 +1236,9 @@ fn runtime_checkpoint_preserves_exact_font_roots_across_every_state_owner() {
             context.meaning(selector.symbol()),
             ResolvedMeaning::Static(Meaning::Font(font))
         );
-        assert_eq!(context.font_name(font), "checkpointfont");
+        assert_eq!(context.fonts().get(font).name().to_owned(), "checkpointfont");
         assert!(matches!(
-            context.page_contribution_front(),
+            context.page().contribution_front(),
             Some(crate::NodeView::Char { font: retained, .. }) if retained == font
         ));
     })
@@ -1275,11 +1270,10 @@ fn checkpoint_capture_and_restore_do_not_scan_font_bearing_roots() {
 
         let first = fonts[0];
         let source_identity = universe
-            .command_retained
             .fonts
             .get(first)
             .realized_identity();
-        let font_address = std::ptr::from_ref(universe.command_retained.fonts.get(first));
+        let font_address = std::ptr::from_ref(universe.fonts.get(first));
         let mut children = universe.publish_page_nodes(vec![Node::Char {
             font: first,
             ch: 'A',
@@ -1299,7 +1293,7 @@ fn checkpoint_capture_and_restore_do_not_scan_font_bearing_roots() {
                     children,
                 }))]);
         }
-        universe.append_page_contribution(Node::HList(BoxNode::new(BoxNodeFields {
+        universe.page_mut().push_contribution(Node::HList(BoxNode::new(BoxNodeFields {
             width: Scaled::from_raw(0),
             height: Scaled::from_raw(0),
             depth: Scaled::from_raw(0),
@@ -1318,12 +1312,12 @@ fn checkpoint_capture_and_restore_do_not_scan_font_bearing_roots() {
             .expect("same-generation restore");
 
         assert_eq!(
-            std::ptr::from_ref(universe.command_retained.fonts.get(first)),
+            std::ptr::from_ref(universe.fonts.get(first)),
             font_address
         );
-        assert!(!universe.command_retained.fonts.contains(stale));
+        assert!(!universe.fonts.contains(stale));
         assert_eq!(
-            universe.font_id_for_realized_identity(source_identity),
+            universe.fonts().by_realized_identity(source_identity),
             Some(first),
             "generated-source lookup remains available from the retained prefix"
         );
@@ -1527,7 +1521,7 @@ fn dropped_shipout_restores_aggregate_roots() {
             .assign_count(0, 7, AssignmentScope::Global)
             .expect("baseline count");
         let retained_root = universe.publish_page_nodes(vec![Node::Penalty(3)]);
-        universe.append_page_contribution(Node::HList(BoxNode::new(BoxNodeFields {
+        universe.page_mut().push_contribution(Node::HList(BoxNode::new(BoxNodeFields {
             width: Scaled::from_raw(0),
             height: Scaled::from_raw(0),
             depth: Scaled::from_raw(0),
@@ -1548,7 +1542,7 @@ fn dropped_shipout_restores_aggregate_roots() {
                 .write_text(crate::PrintSink::Terminal, "speculative");
             let context = &mut *transaction;
             let children = context.publish_page_nodes(vec![Node::Penalty(17)]);
-            context.append_page_contribution(Node::HList(BoxNode::new(BoxNodeFields {
+            context.page_mut().push_contribution(Node::HList(BoxNode::new(BoxNodeFields {
                 width: Scaled::from_raw(0),
                 height: Scaled::from_raw(0),
                 depth: Scaled::from_raw(0),
@@ -1564,7 +1558,7 @@ fn dropped_shipout_restores_aggregate_roots() {
         assert_eq!(universe.count(0).expect("count"), 7);
         assert!(universe.world().effect_records().is_empty());
         assert!(universe.page_node_list(&retained_root).is_ok());
-        assert_eq!(universe.page_contributions().len(), 1);
+        assert_eq!(universe.page().contribution().len(), 1);
     })
     .expect("universe allocation");
 }

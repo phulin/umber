@@ -86,7 +86,7 @@ pub(crate) fn stage_form(
     write_expander: &mut WriteExpander<'_>,
     replay_expander: &mut ReplayTextExpander<'_>,
 ) -> Result<tex_state::PdfFormArtifact, ExecError> {
-    let color_rollback = stores.pdf_form_color_rollback();
+    let color_rollback = stores.pdf().form_color_rollback();
     let result = stage_form_inner(
         form,
         stores,
@@ -95,7 +95,7 @@ pub(crate) fn stage_form(
         replay_expander,
     );
     if result.is_err() {
-        stores.rollback_pdf_form_colors(color_rollback);
+        stores.pdf_mut().rollback_form_colors(color_rollback);
     }
     result
 }
@@ -357,7 +357,7 @@ pub(crate) fn stage_shipout(
             .last_saved_position
             .map(|position| saved_position(stores, &root, position))
             .transpose()?;
-        stores.publish_pdf_traversal_positions(last_position, positioned.snap_reference);
+        stores.pdf_mut().publish_traversal_positions(last_position, positioned.snap_reference);
     }
 
     let retained_diagnostics = std::mem::take(&mut overlay.diagnostics);
@@ -421,7 +421,7 @@ fn needs_positioned_shipout(effects: &[PageEffect]) -> bool {
 
 fn ensure_pdf_font_resources(stores: &mut Universe, fonts: &[FontId]) -> Result<(), ExecError> {
     for &font in fonts {
-        let first_use = stores.pdf_font_resource(font).is_none();
+        let first_use = stores.pdf().font_resource(font).is_none();
         stores
             .ensure_pdf_font_resource(font)
             .map_err(|_| ExecError::ArithmeticOverflow)?;
@@ -826,7 +826,7 @@ fn emit_direct_character(
     {
         (font_id, letterspaced)
     } else {
-        let construction = stores.font_artifact_recipe(font).construction;
+        let construction = stores.fonts().artifact_recipe(font).construction;
         let letterspaced = matches!(
             construction,
             FontArtifactConstructionRecipe::Letterspaced { .. }
@@ -842,7 +842,7 @@ fn emit_direct_character(
         width
     } else {
         let width = stores
-            .font_character_metrics(font, char::from(code))
+            .fonts().get(font).character_metrics(char::from(code))
             .map(|metrics| metrics.width)
             .ok_or(ExecError::UnsupportedShipoutNode {
                 node: "missing character metrics",
@@ -1414,7 +1414,7 @@ fn omitted_whatsit(overlay: &PageOverlay, list: &ShipoutListId, index: usize) ->
 
 fn font_resource_id(stores: &Universe, font: FontId, emission: &mut EmissionState<'_>) -> u32 {
     let logical_id = register_font_resource(stores, font, emission);
-    match stores.font_artifact_recipe(font).construction {
+    match stores.fonts().artifact_recipe(font).construction {
         FontArtifactConstructionRecipe::Loaded
         | FontArtifactConstructionRecipe::Copied { .. }
         | FontArtifactConstructionRecipe::Expanded { .. } => logical_id,
@@ -1422,7 +1422,7 @@ fn font_resource_id(stores: &Universe, font: FontId, emission: &mut EmissionStat
             source_identity, ..
         } => {
             let source = stores
-                .font_id_for_realized_identity(source_identity)
+                .fonts().by_realized_identity(source_identity)
                 .expect("validated generated font source is live");
             font_resource_id(stores, source, emission)
         }
@@ -1449,7 +1449,7 @@ fn glyph_projection(
         source_identity,
         amount,
         ..
-    } = stores.font_artifact_recipe(font).construction
+    } = stores.fonts().artifact_recipe(font).construction
     else {
         return Ok(GlyphProjection {
             font_id,
@@ -1459,13 +1459,13 @@ fn glyph_projection(
         });
     };
     let source_font = stores
-        .font_id_for_realized_identity(source_identity)
+        .fonts().by_realized_identity(source_identity)
         .expect("validated letterspaced font source is live");
     let code = u8::try_from(ch).map_err(|_| ExecError::UnsupportedShipoutNode {
         node: "non-byte generated font character",
     })?;
     let source_width = stores
-        .font_char_metrics(source_font, code)
+        .fonts().get(source_font).metrics().character(code)
         .map(|metrics| metrics.width)
         .ok_or(ExecError::UnsupportedShipoutNode {
             node: "missing letterspace source character metrics",
@@ -1577,12 +1577,12 @@ fn register_font_resource(
         return id;
     }
     let id = font.raw().checked_sub(1).expect("FontId is one-based");
-    let recipe = stores.font_artifact_recipe(font);
+    let recipe = stores.fonts().artifact_recipe(font);
     let construction = match recipe.construction {
         FontArtifactConstructionRecipe::Loaded => FontResourceConstruction::Loaded,
         FontArtifactConstructionRecipe::Copied { source_identity } => {
             let source_font = stores
-                .font_id_for_realized_identity(source_identity)
+                .fonts().by_realized_identity(source_identity)
                 .expect("validated copied font source is live");
             FontResourceConstruction::Copied {
                 source_font_id: register_font_resource(stores, source_font, emission),
@@ -1595,7 +1595,7 @@ fn register_font_resource(
             no_ligatures,
         } => {
             let source_font = stores
-                .font_id_for_realized_identity(source_identity)
+                .fonts().by_realized_identity(source_identity)
                 .expect("validated letterspaced font source is live");
             FontResourceConstruction::Letterspaced {
                 source_font_id: register_font_resource(stores, source_font, emission),
@@ -1609,7 +1609,7 @@ fn register_font_resource(
             ratio,
         } => {
             let source_font = stores
-                .font_id_for_realized_identity(source_identity)
+                .fonts().by_realized_identity(source_identity)
                 .expect("validated expanded font source is live");
             FontResourceConstruction::Expanded {
                 source_font_id: register_font_resource(stores, source_font, emission),
@@ -1656,7 +1656,7 @@ fn glyph(
     ch: char,
 ) -> Result<(u32, tex_state::scaled::Scaled), ExecError> {
     let width = stores
-        .font_character_metrics(font, ch)
+        .fonts().get(font).character_metrics(ch)
         .map(|metrics| metrics.width)
         .ok_or(ExecError::UnsupportedShipoutNode {
             node: "missing character metrics",

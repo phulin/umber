@@ -460,7 +460,7 @@ fn vertical_par_resets_normal_paragraph_parameters_without_material() {
                 .is_empty()
             );
             assert!(admitted!(stores, |context| context
-                .page_contributions()
+                .page().contribution()
                 .is_empty()));
         },
     );

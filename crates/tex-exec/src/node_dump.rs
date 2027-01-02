@@ -1039,21 +1039,21 @@ pub(crate) fn font_identifier(stores: &Universe, font: tex_state::ids::FontId) -
 /// Unrendered §267 font identifier for a caller whose enclosing diagnostic
 /// will still send the completed message through `print`.
 pub(crate) fn font_identifier_raw(stores: &Universe, font: tex_state::ids::FontId) -> String {
-    let recipe = stores.font_artifact_recipe(font);
+    let recipe = stores.fonts().artifact_recipe(font);
     let (identifier_font, expansion_ratio) = match recipe.construction {
         tex_state::FontArtifactConstructionRecipe::Expanded {
             source_identity,
             ratio,
         } => (
             stores
-                .font_id_for_realized_identity(source_identity)
+                .fonts().by_realized_identity(source_identity)
                 .unwrap_or(font),
             Some(ratio),
         ),
         _ => (font, None),
     };
-    let identifier = stores.font_identifier_symbol(identifier_font).map_or_else(
-        || format!("\\{}", stores.font_name(font)),
+    let identifier = stores.fonts().identifier(identifier_font).map(tex_state::interner::SymbolId::symbol).map_or_else(
+        || format!("\\{}", stores.fonts().get(font).name().to_owned()),
         |symbol| tex_state::token_show::token_text(stores, Token::Cs(symbol)),
     );
     if !stores.pdf_font_configuration().traces_fonts() {

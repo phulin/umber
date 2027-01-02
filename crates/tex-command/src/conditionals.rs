@@ -618,7 +618,7 @@ impl CommandProcessor<'_> {
         }
         Ok(self
             .state
-            .read_stream_at_eof(tex_state::world::StreamSlot::new(scanned.value as u8)))
+            .world().input_stream_eof(tex_state::world::StreamSlot::new(scanned.value as u8)))
     }
 
     #[inline(never)]
@@ -629,7 +629,7 @@ impl CommandProcessor<'_> {
             .value;
         Ok(u8::try_from(character)
             .ok()
-            .is_some_and(|code| self.state.font_char_metrics(font, code).is_some()))
+            .is_some_and(|code| self.state.fonts().get(font).metrics().character(code).is_some()))
     }
 
     #[inline(never)]

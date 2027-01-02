@@ -133,19 +133,23 @@ mod tests {
         }
 
         fn pdf_form(&mut self, object: u32) -> Option<tex_state::PdfFormRecord> {
-            self.context(|context| context.pdf_form(object))
+            self.context(|context| context.pdf().form(object))
         }
 
         fn pdf_form_artifact(&mut self, object: u32) -> Option<tex_state::PdfFormArtifact> {
-            self.context(|context| context.pdf_form_artifact(object))
+            self.context(|context| context.pdf().form_artifact(object))
         }
 
         fn pdf_raw_object(&mut self, object: u32) -> Option<tex_state::PdfRawObjectRecord> {
-            self.context(|context| context.pdf_raw_object(object))
+            self.context(|context| {
+                context
+                    .pdf()
+                    .raw_object(tex_state::PdfRawObjectId::from_allocated(object))
+            })
         }
 
         fn pdf_catalog_open_action(&mut self) -> Option<tex_state::PdfActionRecord> {
-            self.context(|context| context.pdf_catalog_open_action())
+            self.context(|context| context.pdf().catalog_open_action())
         }
 
         fn pdf_destination(
@@ -153,11 +157,11 @@ mod tests {
             identity: &tex_state::PdfDestinationIdentity,
             structure: bool,
         ) -> Option<tex_state::PdfDestinationRecord> {
-            self.context(|context| context.pdf_destination(identity, structure))
+            self.context(|context| context.pdf().destination(identity, structure))
         }
 
         fn set_pdf_return_value(&mut self, value: i32) {
-            self.context(|context| context.set_pdf_return_value(value));
+            self.context(|context| context.pdf_mut().set_return_value(value));
         }
 
         fn pdf_internal(&mut self, integer: InternalInteger) -> i32 {
@@ -202,7 +206,7 @@ mod tests {
             color_space_object: i32,
         ) -> Result<tex_state::PdfExternalImageRecord, tex_state::PdfObjectCapacityError> {
             self.context(|context| {
-                context.allocate_pdf_external_image(
+                context.pdf_mut().allocate_external_image(
                     source,
                     dimensions,
                     color_space_object,
@@ -273,7 +277,7 @@ mod tests {
         }
 
         fn page_insertion_height(&mut self, class: u16) -> Option<Scaled> {
-            self.context(|context| context.page_insertion(class).map(|row| row.height()))
+            self.context(|context| context.page().page_insertion(class).map(|row| row.height()))
         }
 
         fn pdf_font_configuration(&mut self) -> tex_state::PdfFontConfiguration {

@@ -53,7 +53,7 @@ pub(super) fn normalize_page(
     } = pending;
     let mut effects = effects;
     let snap_reference = if color_target == tex_state::PdfColorStackTarget::Page {
-        stores.pdf_snap_reference()
+        stores.pdf().snap_reference()
     } else {
         (
             tex_state::scaled::Scaled::from_raw(0),
@@ -72,7 +72,7 @@ pub(super) fn normalize_page(
         });
     }
     if color_target == tex_state::PdfColorStackTarget::Page {
-        let restorations = stores.pdf_page_color_stack_restorations();
+        let restorations = stores.pdf_mut().page_color_stack_restorations();
         for restoration in restorations {
             effects.push(PageEffect::PdfColorStack {
                 mode: lower_color_stack_mode(restoration.mode),
@@ -735,7 +735,7 @@ fn append_prepared_pdf_thread(
     }
     let identity = render_prepared_pdf_identity(stores, identifier);
     let (thread, bead) = stores
-        .append_pdf_thread_bead(identity.clone())
+        .pdf_mut().append_thread_bead(identity.clone())
         .map_err(|_| ExecError::PdfObjectCapacity)?;
     let identifier = match identity {
         tex_state::PdfDestinationIdentity::Name(name) => {
@@ -818,7 +818,7 @@ fn append_prepared_pdf_destination(
     }
     let identity = render_prepared_pdf_identity(stores, identifier);
     let definition = stores
-        .define_pdf_destination(identity.clone(), structure)
+        .pdf_mut().define_destination(identity.clone(), structure)
         .map_err(|_| ExecError::PdfObjectCapacity)?;
     if definition.duplicate {
         if stores.int_param(IntParam::PDF_SUPPRESS_WARNING_DUP_DEST) <= 0 {
@@ -983,10 +983,10 @@ fn append_whatsit_effect(
             let output_open_context = overlay.output_open_context.clone();
             // TeX82 §1374 closes the old stream before it attempts the
             // replacement, even when every subsequent open attempt fails.
-            stores.close_output_stream(slot);
+            stores.world_mut().close_out(slot);
             let path = retry_openout_target(stores, path, &output_open_context)?;
-            stores.open_output_stream(slot, path.clone().into());
-            stores.set_last_stream_open_context(output_open_context);
+            stores.world_mut().open_out(slot, path.clone());
+            stores.world_mut().set_last_stream_open_context(output_open_context);
             let effect_ordinal =
                 u32::try_from(stores.world().effect_records().len()).map_err(|_| {
                     ExecError::InvalidShipoutArtifact(
@@ -1017,7 +1017,7 @@ fn append_whatsit_effect(
         }
         Whatsit::CloseOut { slot } if !suppress_deferred_streams => {
             if let Some(slot) = slot {
-                stores.close_output_stream(slot);
+                stores.world_mut().close_out(slot);
                 effects.push(PageEffect::CloseOut { stream: slot.raw() });
             }
         }
@@ -1068,7 +1068,7 @@ fn append_whatsit_effect(
         }
         Whatsit::PdfReferenceObject { object } => {
             stores
-                .reference_pdf_raw_object(object)
+                .pdf_mut().reference_raw_object(tex_state::PdfRawObjectId::from_allocated(object))
                 .map_err(|_| ExecError::PdfReferencedObjectNotFound)?;
         }
         Whatsit::PdfAccessibility(control) => {
@@ -1141,10 +1141,10 @@ fn append_whatsit_effect(
             height,
             depth,
         } => {
-            let artifact = stores.pdf_form_artifact(object);
+            let artifact = stores.pdf().form_artifact(object);
             if artifact.is_none() {
                 let form = stores
-                    .pdf_form(object)
+                    .pdf().form(object)
                     .ok_or(ExecError::PdfReferencedObjectNotFound)?;
                 let artifact = super::stage_form(
                     form,
@@ -1153,11 +1153,11 @@ fn append_whatsit_effect(
                     expansion.write_expander,
                     expansion.replay_expander,
                 )?;
-                stores.publish_pdf_traversal_positions(
+                stores.pdf_mut().publish_traversal_positions(
                     artifact.last_position(),
                     artifact.snap_reference(),
                 );
-                stores.set_pdf_form_artifact(object, artifact);
+                stores.pdf_mut().set_form_artifact(object, artifact);
             }
             effects.push(PageEffect::PdfRefXForm {
                 object,
@@ -1209,7 +1209,7 @@ pub(super) fn deferred_write_sink(
     sink: tex_state::PrintSink,
 ) -> Option<tex_state::PrintSink> {
     let selector = tex_state::print::Selector::for_interaction(stores.interaction_mode());
-    let stream_is_open = |slot| stores.output_stream_is_open(slot);
+    let stream_is_open = |slot| stores.world().write_stream_is_open(slot);
     match sink {
         tex_state::PrintSink::Stream(slot) if stream_is_open(slot) => Some(sink),
         tex_state::PrintSink::Stream(_) | tex_state::PrintSink::TerminalAndLog => selector.sink(),

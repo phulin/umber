@@ -404,7 +404,7 @@ impl PageCheckpoint {
 
 /// Snapshot-owned state for TeX.web's page builder.
 #[derive(Clone, Debug)]
-pub(crate) struct PageBuilderState {
+pub struct PageBuilderState {
     owner: u64,
     contribution: PageListId,
     current_page: PageListId,
@@ -565,7 +565,7 @@ impl PageBuilderState {
         self.progress.0 = self.progress.0.wrapping_add(1);
     }
 
-    pub(crate) fn begin_end_job_ejection(
+    pub fn begin_end_job_ejection(
         &mut self,
     ) -> Result<PageBuilderProgressToken, PageBuilderProgressToken> {
         let position = self.progress;
@@ -576,20 +576,20 @@ impl PageBuilderState {
         Ok(position)
     }
 
-    pub(crate) fn complete_end_job_ejection(&mut self, started: PageBuilderProgressToken) -> bool {
+    pub fn complete_end_job_ejection(&mut self, started: PageBuilderProgressToken) -> bool {
         self.progress.0 != started.0
     }
 
-    pub(crate) fn finish_end_job(&mut self) {
+    pub fn finish_end_job(&mut self) {
         self.end_job_ejection = None;
         self.resume_after_output = false;
     }
 
-    pub(crate) const fn resume_after_output_pending(&self) -> bool {
+    pub const fn resume_after_output_pending(&self) -> bool {
         self.resume_after_output
     }
 
-    pub(crate) fn take_resume_after_output(&mut self) -> bool {
+    pub fn take_resume_after_output(&mut self) -> bool {
         if !self.resume_after_output {
             return false;
         }
@@ -776,7 +776,7 @@ impl PageBuilderState {
             && self.mark_class_positions.is_empty()
     }
 
-    pub(crate) fn dimension(
+    pub fn dimension(
         &self,
         dimension: PageDimension,
         output_routine_active: bool,
@@ -803,7 +803,7 @@ impl PageBuilderState {
         }
     }
 
-    pub(crate) fn set_dimension(&mut self, dimension: PageDimension, value: Scaled) {
+    pub fn set_dimension(&mut self, dimension: PageDimension, value: Scaled) {
         match dimension {
             PageDimension::Goal => self.page_goal = value,
             PageDimension::Total => self.page_total = value,
@@ -816,25 +816,25 @@ impl PageBuilderState {
         }
     }
 
-    pub(crate) const fn integer(&self, integer: PageInteger) -> i32 {
+    pub const fn integer(&self, integer: PageInteger) -> i32 {
         match integer {
             PageInteger::DeadCycles => self.dead_cycles,
             PageInteger::InsertPenalties => self.insert_penalties,
         }
     }
 
-    pub(crate) fn set_integer(&mut self, integer: PageInteger, value: i32) {
+    pub fn set_integer(&mut self, integer: PageInteger, value: i32) {
         match integer {
             PageInteger::DeadCycles => self.dead_cycles = value,
             PageInteger::InsertPenalties => self.insert_penalties = value,
         }
     }
 
-    pub(crate) fn mark(&self, mark: PageMark) -> NodeTokenKey {
+    pub fn mark(&self, mark: PageMark) -> NodeTokenKey {
         self.mark_root(mark).copied().unwrap_or_default()
     }
 
-    pub(crate) fn mark_value(&self, mark: PageMark) -> Option<&NodeTokenKey> {
+    pub fn mark_value(&self, mark: PageMark) -> Option<&NodeTokenKey> {
         self.mark_root(mark)
     }
 
@@ -864,7 +864,7 @@ impl PageBuilderState {
         } = Some(value);
     }
 
-    pub(crate) fn clear_mark(&mut self, mark: PageMark) {
+    pub fn clear_mark(&mut self, mark: PageMark) {
         if self.identity_enabled
             && let Some(old) = self.mark_value(mark)
         {
@@ -879,7 +879,7 @@ impl PageBuilderState {
         } = None;
     }
 
-    pub(crate) fn mark_class_value(&self, mark: PageMark, class: u16) -> Option<&NodeTokenKey> {
+    pub fn mark_class_value(&self, mark: PageMark, class: u16) -> Option<&NodeTokenKey> {
         if class == 0 {
             return self.mark_value(mark);
         }
@@ -887,7 +887,7 @@ impl PageBuilderState {
             .and_then(|position| self.mark_classes[position].1.get(mark))
     }
 
-    pub(crate) fn set_mark_class(&mut self, mark: PageMark, class: u16, value: NodeTokenKey) {
+    pub fn set_mark_class(&mut self, mark: PageMark, class: u16, value: NodeTokenKey) {
         if class == 0 {
             self.set_mark(mark, value);
             return;
@@ -901,7 +901,7 @@ impl PageBuilderState {
         self.ensure_mark_class(class).set(mark, value);
     }
 
-    pub(crate) fn clear_mark_class(&mut self, mark: PageMark, class: u16) {
+    pub fn clear_mark_class(&mut self, mark: PageMark, class: u16) {
         if class == 0 {
             self.clear_mark(mark);
             return;
@@ -920,7 +920,7 @@ impl PageBuilderState {
         }
     }
 
-    pub(crate) fn mark_class_ids(&self) -> impl Iterator<Item = u16> + '_ {
+    pub fn mark_class_ids(&self) -> impl Iterator<Item = u16> + '_ {
         self.mark_classes.iter().map(|(class, _)| *class)
     }
 
@@ -970,7 +970,7 @@ impl PageBuilderState {
         }
     }
 
-    pub(crate) fn freeze_specs(
+    pub fn freeze_specs(
         &mut self,
         contents: PageContents,
         vsize: Scaled,
@@ -994,7 +994,7 @@ impl PageBuilderState {
         self.best_size = Scaled::from_raw(0);
     }
 
-    pub(crate) fn start_new_page(&mut self) {
+    pub fn start_new_page(&mut self) {
         self.start_page_after_output();
         self.resume_after_output = false;
         self.page_goal = Scaled::from_raw(0);
@@ -1006,7 +1006,7 @@ impl PageBuilderState {
         self.page_shrink = Scaled::from_raw(0);
     }
 
-    pub(crate) fn start_page_after_output(&mut self) {
+    pub fn start_page_after_output(&mut self) {
         self.advance_progress();
         self.resume_after_output = true;
         let released = list_dynamic_words(self.current_page.cursor());
@@ -1029,27 +1029,27 @@ impl PageBuilderState {
         self.fire_up = None;
     }
 
-    pub(crate) const fn contents(&self) -> PageContents {
+    pub const fn contents(&self) -> PageContents {
         self.contents
     }
 
-    pub(crate) fn set_contents(&mut self, contents: PageContents) {
+    pub fn set_contents(&mut self, contents: PageContents) {
         self.contents = contents;
     }
 
-    pub(crate) const fn page_max_depth(&self) -> Scaled {
+    pub const fn page_max_depth(&self) -> Scaled {
         self.page_max_depth
     }
 
-    pub(crate) const fn insert_penalties(&self) -> i32 {
+    pub const fn insert_penalties(&self) -> i32 {
         self.insert_penalties
     }
 
-    pub(crate) const fn least_page_cost(&self) -> i32 {
+    pub const fn least_page_cost(&self) -> i32 {
         self.least_page_cost
     }
 
-    pub(crate) fn record_best_break(&mut self, break_index: usize, best_size: Scaled, cost: i32) {
+    pub fn record_best_break(&mut self, break_index: usize, best_size: Scaled, cost: i32) {
         self.best_page_break = Some(PageBreak::new(break_index));
         self.best_size = best_size;
         self.least_page_cost = cost;
@@ -1064,7 +1064,7 @@ impl PageBuilderState {
         }
     }
 
-    pub(crate) fn record_fire_up(&mut self, trigger_index: usize) {
+    pub fn record_fire_up(&mut self, trigger_index: usize) {
         self.advance_progress();
         let best_break = self
             .best_page_break
@@ -1076,18 +1076,18 @@ impl PageBuilderState {
         ));
     }
 
-    pub(crate) const fn fire_up(&self) -> Option<PageFireUp> {
+    pub const fn fire_up(&self) -> Option<PageFireUp> {
         self.fire_up
     }
 
-    pub(crate) fn push_contribution(&mut self, node: Node) {
+    pub fn push_contribution(&mut self, node: Node) {
         self.allocate_dynamic_node(&node);
         let suffix = PageListId::from_vec(vec![node], self.identity_enabled);
         let prev = core::mem::take(&mut self.contribution);
         self.contribution = PageListId::append(prev, suffix, self.identity_enabled);
     }
 
-    pub(crate) fn remove_contribution_range(
+    pub fn remove_contribution_range(
         &mut self,
         range: std::ops::RangeInclusive<usize>,
     ) -> PageNodeCarrier {
@@ -1112,28 +1112,28 @@ impl PageBuilderState {
         PageNodeCarrier { list: removed }
     }
 
-    pub(crate) fn prepend_contribution(&mut self, node: Node) {
+    pub fn prepend_contribution(&mut self, node: Node) {
         self.allocate_dynamic_node(&node);
         let prefix = PageListId::from_vec(vec![node], self.identity_enabled);
         let prev = core::mem::take(&mut self.contribution);
         self.contribution = PageListId::compose(&[prefix, prev], self.identity_enabled);
     }
 
-    pub(crate) fn contribution(&self) -> PageContributionView<'_> {
+    pub fn contribution(&self) -> PageContributionView<'_> {
         PageContributionView {
             nodes: self.contribution.cursor(),
         }
     }
 
-    pub(crate) fn contribution_front(&self) -> Option<crate::NodeView<'_>> {
+    pub fn contribution_front(&self) -> Option<crate::NodeView<'_>> {
         self.contribution().front()
     }
 
-    pub(crate) fn contribution_second(&self) -> Option<crate::NodeView<'_>> {
+    pub fn contribution_second(&self) -> Option<crate::NodeView<'_>> {
         self.contribution().get(1)
     }
 
-    pub(crate) fn pop_contribution_front(&mut self) -> Option<PageNodeCarrier> {
+    pub fn pop_contribution_front(&mut self) -> Option<PageNodeCarrier> {
         if self.contribution.is_empty() {
             return None;
         }
@@ -1152,7 +1152,7 @@ impl PageBuilderState {
         Some(PageNodeCarrier { list: removed })
     }
 
-    pub(crate) fn prepend_contributions(&mut self, nodes: PageListId) {
+    pub fn prepend_contributions(&mut self, nodes: PageListId) {
         if nodes.is_empty() {
             return;
         }
@@ -1162,7 +1162,7 @@ impl PageBuilderState {
         self.contribution = PageListId::compose(&[nodes, prev], self.identity_enabled);
     }
 
-    pub(crate) fn append_contributions(&mut self, nodes: PageListId) {
+    pub fn append_contributions(&mut self, nodes: PageListId) {
         if nodes.is_empty() {
             return;
         }
@@ -1176,27 +1176,27 @@ impl PageBuilderState {
         self.current_page.cursor().iter()
     }
 
-    pub(crate) fn push_page_discard_carrier(&mut self, carrier: PageNodeCarrier) {
+    pub fn push_page_discard_carrier(&mut self, carrier: PageNodeCarrier) {
         let words = list_dynamic_words(carrier.list.cursor());
         self.allocate_dynamic_word_totals(words);
         let prev = core::mem::take(&mut self.page_discards);
         self.page_discards = PageListId::append(prev, carrier.list, self.identity_enabled);
     }
 
-    pub(crate) fn take_page_discards(&mut self) -> PageListId {
+    pub fn take_page_discards(&mut self) -> PageListId {
         let nodes = core::mem::take(&mut self.page_discards);
         let words = list_dynamic_words(nodes.cursor());
         self.release_dynamic_word_totals(words);
         nodes
     }
 
-    pub(crate) fn clear_page_discards(&mut self) {
+    pub fn clear_page_discards(&mut self) {
         let nodes = core::mem::take(&mut self.page_discards);
         let words = list_dynamic_words(nodes.cursor());
         self.release_dynamic_word_totals(words);
     }
 
-    pub(crate) fn set_split_discards(&mut self, nodes: PageListId) {
+    pub fn set_split_discards(&mut self, nodes: PageListId) {
         let old = core::mem::take(&mut self.split_discards);
         self.release_dynamic_word_totals(list_dynamic_words(old.cursor()));
         self.allocate_dynamic_word_totals(list_dynamic_words(nodes.cursor()));
@@ -1207,39 +1207,39 @@ impl PageBuilderState {
         };
     }
 
-    pub(crate) fn take_split_discards(&mut self) -> PageListId {
+    pub fn take_split_discards(&mut self) -> PageListId {
         let nodes = core::mem::take(&mut self.split_discards);
         self.release_dynamic_word_totals(list_dynamic_words(nodes.cursor()));
         nodes
     }
 
-    pub(crate) fn clear_split_discards(&mut self) {
+    pub fn clear_split_discards(&mut self) {
         let nodes = core::mem::take(&mut self.split_discards);
         self.release_dynamic_word_totals(list_dynamic_words(nodes.cursor()));
     }
 
-    pub(crate) fn current_page_tail(&self) -> Option<crate::node_view::NodeView<'_>> {
+    pub fn current_page_tail(&self) -> Option<crate::node_view::NodeView<'_>> {
         self.current_page.cursor().last()
     }
 
-    pub(crate) fn current_page_len(&self) -> usize {
+    pub fn current_page_len(&self) -> usize {
         self.current_page.len()
     }
 
-    pub(crate) fn push_current_page(&mut self, node: Node) {
+    pub fn push_current_page(&mut self, node: Node) {
         self.allocate_dynamic_node(&node);
         let suffix = PageListId::from_vec(vec![node], self.identity_enabled);
         let prev = core::mem::take(&mut self.current_page);
         self.current_page = PageListId::append(prev, suffix, self.identity_enabled);
     }
 
-    pub(crate) fn push_current_page_carrier(&mut self, carrier: PageNodeCarrier) {
+    pub fn push_current_page_carrier(&mut self, carrier: PageNodeCarrier) {
         self.allocate_dynamic_word_totals(list_dynamic_words(carrier.list.cursor()));
         let prev = core::mem::take(&mut self.current_page);
         self.current_page = PageListId::append(prev, carrier.list, self.identity_enabled);
     }
 
-    pub(crate) fn push_current_page_list(&mut self, list: PageListId) {
+    pub fn push_current_page_list(&mut self, list: PageListId) {
         if list.is_empty() {
             return;
         }
@@ -1248,7 +1248,7 @@ impl PageBuilderState {
         self.current_page = PageListId::append(prev, list, self.identity_enabled);
     }
 
-    pub(crate) fn push_current_page_replacement(
+    pub fn push_current_page_replacement(
         &mut self,
         carrier: PageNodeCarrier,
         replacement: Node,
@@ -1257,15 +1257,15 @@ impl PageBuilderState {
         self.push_current_page(replacement);
     }
 
-    pub(crate) fn discard_carrier(&mut self, _carrier: PageNodeCarrier) {}
+    pub fn discard_carrier(&mut self, _carrier: PageNodeCarrier) {}
 
-    pub(crate) fn page_insertions(&self) -> PageInsertionView<'_> {
+    pub fn page_insertions(&self) -> PageInsertionView<'_> {
         PageInsertionView {
             insertions: &self.insertions,
         }
     }
 
-    pub(crate) fn page_insertion(&self, class: u16) -> Option<PageInsertion> {
+    pub fn page_insertion(&self, class: u16) -> Option<PageInsertion> {
         self.insertion_positions
             .get(usize::from(class))
             .copied()
@@ -1273,7 +1273,7 @@ impl PageBuilderState {
             .map(|index| self.insertions[usize::from(index)])
     }
 
-    pub(crate) fn upsert_page_insertion(&mut self, insertion: PageInsertion) {
+    pub fn upsert_page_insertion(&mut self, insertion: PageInsertion) {
         let class = insertion.class();
         if self.identity_enabled {
             if let Some(old) = self.page_insertion(class) {
@@ -1307,7 +1307,7 @@ impl PageBuilderState {
         );
     }
 
-    pub(crate) fn take_current_page_prefix(
+    pub fn take_current_page_prefix(
         &mut self,
         split_index: usize,
     ) -> (PageListId, PageListId) {
@@ -1355,7 +1355,7 @@ impl PageBuilderState {
             .expect("released more page dynamic memory than was live");
     }
 
-    pub(crate) fn update_last_from_node(&mut self, node: &Node) {
+    pub fn update_last_from_node(&mut self, node: &Node) {
         self.last_glue = None;
         self.last_penalty = 0;
         self.last_kern = Scaled::from_raw(0);
@@ -1368,24 +1368,34 @@ impl PageBuilderState {
         }
     }
 
-    pub(crate) fn last_skip_ref(&self) -> Option<(GlueSpec, GlueSpecOrigin)> {
+    #[must_use]
+    pub fn last_skip(&self) -> Option<GlueSpec> {
+        self.last_skip_ref().map(|(spec, _)| spec)
+    }
+
+    #[must_use]
+    pub fn last_skip_origin(&self) -> Option<GlueSpecOrigin> {
+        self.last_skip_ref().map(|(_, origin)| origin)
+    }
+
+    pub fn last_skip_ref(&self) -> Option<(GlueSpec, GlueSpecOrigin)> {
         self.last_glue
     }
 
-    pub(crate) const fn last_penalty(&self) -> i32 {
+    pub const fn last_penalty(&self) -> i32 {
         self.last_penalty
     }
 
-    pub(crate) const fn last_kern(&self) -> Scaled {
+    pub const fn last_kern(&self) -> Scaled {
         self.last_kern
     }
 
-    pub(crate) const fn last_node_type(&self) -> i32 {
+    pub const fn last_node_type(&self) -> i32 {
         self.last_node_type
     }
 
     #[must_use]
-    pub(crate) const fn has_last_glue(&self) -> bool {
+    pub const fn has_last_glue(&self) -> bool {
         self.last_glue.is_some()
     }
 }

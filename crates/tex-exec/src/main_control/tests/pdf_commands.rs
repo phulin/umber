@@ -362,7 +362,7 @@ fn pdftex_font_actions_route_through_command_expansion_and_font_state() {
         });
 
         assert_eq!(
-            admitted!(stores, |context| context.font_expansion(base)),
+            admitted!(stores, |context| context.fonts().expansion(base)),
             Some(tex_state::font::FontExpansion {
                 stretch: 100,
                 shrink: 50,
@@ -406,7 +406,7 @@ fn pdftex_font_actions_preserve_exact_dvi_mode_gate_and_tounicode_exceptions() {
         run_to_end(&mut control, stores);
         assert_eq!(
             admitted!(stores, |context| context
-                .font_expansion(tex_state::font::NULL_FONT)),
+                .fonts().expansion(tex_state::font::NULL_FONT)),
             Some(tex_state::font::FontExpansion {
                 stretch: 10,
                 shrink: 5,
@@ -597,7 +597,7 @@ fn pdf_object_rejects_dvi_before_every_option_operand_and_allocation() {
             Err(ExecError::Captured { error, .. })
                 if matches!(*error, ExecError::PdfExtensionInDviMode("pdfobj"))
         ));
-        assert!(admitted!(reserve_stores, |context| context.pdf_raw_object(1)).is_none());
+        assert!(admitted!(reserve_stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1))).is_none());
         assert_eq!(
             admitted!(reserve_stores, |context| context
                 .internal_integer(tex_state::meaning::InternalInteger::PdfLastObject)
@@ -619,11 +619,11 @@ fn pdf_object_rejects_dvi_before_every_option_operand_and_allocation() {
             StepResult::Progress(MainControlStep::Continue)
         );
         assert_eq!(
-            usize::from(admitted!(reserve_stores, |context| context.pdf_raw_object(1)).is_some()),
+            usize::from(admitted!(reserve_stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1))).is_some()),
             1
         );
         assert!(
-            admitted!(reserve_stores, |context| context.pdf_raw_object(1))
+            admitted!(reserve_stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1)))
                 .expect("PDF object 1")
                 .data()
                 .is_none()
@@ -636,7 +636,7 @@ fn pdf_object_rejects_dvi_before_every_option_operand_and_allocation() {
                 ordinary_control.advance(ordinary_stores),
                 Err(ExecError::Captured { error, .. }) if matches!(*error, ExecError::PdfExtensionInDviMode("pdfobj"))
             ));
-            assert!(admitted!(ordinary_stores, |context| context.pdf_raw_object(1)).is_none());
+            assert!(admitted!(ordinary_stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1))).is_none());
 
             crate::test_harness::assign_int_param(
                 ordinary_stores,
@@ -651,7 +651,7 @@ fn pdf_object_rejects_dvi_before_every_option_operand_and_allocation() {
                     .expect("ordinary-object retry preserves its body"),
                 StepResult::Progress(MainControlStep::Continue)
             );
-            let ordinary = admitted!(ordinary_stores, |context| context.pdf_raw_object(1))
+            let ordinary = admitted!(ordinary_stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1)))
                 .expect("PDF object 1")
                 .data()
                 .expect("ordinary object is initialized");
@@ -672,7 +672,7 @@ fn pdf_object_rejects_dvi_before_every_option_operand_and_allocation() {
                     define_control.advance(define_stores),
                     Err(ExecError::Captured { error, .. }) if matches!(*error, ExecError::PdfExtensionInDviMode("pdfobj"))
                 ));
-                assert!(admitted!(define_stores, |context| context.pdf_raw_object(1)).is_none());
+                assert!(admitted!(define_stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1))).is_none());
                 assert_eq!(
                     admitted!(define_stores, |context| context
                         .internal_integer(tex_state::meaning::InternalInteger::PdfReturnValue)
@@ -703,7 +703,7 @@ fn pdf_object_rejects_dvi_before_every_option_operand_and_allocation() {
                 assert!(
                     terminal_text(define_stores).contains("invalid object number being ignored")
                 );
-                let record = &admitted!(define_stores, |context| context.pdf_raw_object(1))
+                let record = &admitted!(define_stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1)))
                     .expect("PDF object 1");
                 let data = record.data().expect("retried object is initialized");
                 assert!(data.is_stream());
@@ -732,7 +732,7 @@ fn immediate_pdf_object_rejects_dvi_after_lookahead_before_operand_scan() {
             reserve_control.advance(reserve_stores),
             Err(ExecError::PdfExtensionInDviMode("pdfobj"))
         ));
-        assert!(admitted!(reserve_stores, |context| context.pdf_raw_object(1)).is_none());
+        assert!(admitted!(reserve_stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1))).is_none());
 
         crate::test_harness::assign_int_param(
             reserve_stores,
@@ -745,7 +745,7 @@ fn immediate_pdf_object_rejects_dvi_after_lookahead_before_operand_scan() {
             reserve_control.advance(reserve_stores),
             Err(ExecError::PdfImmediateReservedObject)
         ));
-        assert!(admitted!(reserve_stores, |context| context.pdf_raw_object(1)).is_none());
+        assert!(admitted!(reserve_stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1))).is_none());
 
         crate::test_harness::with_nonstop_plain_universe(|define_stores| {
             let mut define_control = pdftex_object_control(define_stores);
@@ -757,7 +757,7 @@ fn immediate_pdf_object_rejects_dvi_after_lookahead_before_operand_scan() {
                 define_control.advance(define_stores),
                 Err(ExecError::PdfExtensionInDviMode("pdfobj"))
             ));
-            assert!(admitted!(define_stores, |context| context.pdf_raw_object(1)).is_none());
+            assert!(admitted!(define_stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1))).is_none());
             assert_eq!(
                 admitted!(define_stores, |context| context
                     .internal_integer(tex_state::meaning::InternalInteger::PdfReturnValue)
@@ -784,7 +784,7 @@ fn immediate_pdf_object_rejects_dvi_after_lookahead_before_operand_scan() {
                     .expect("PDF integer")),
                 -1
             );
-            let record = &admitted!(define_stores, |context| context.pdf_raw_object(1))
+            let record = &admitted!(define_stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1)))
                 .expect("PDF object 1");
             assert!(record.is_immediate());
             let data = record.data().expect("immediate object is initialized");
@@ -810,7 +810,7 @@ fn immediate_pdf_object_rejects_dvi_after_lookahead_before_operand_scan() {
                     .expect("following command remains after immediate retry"),
                 StepResult::Progress(MainControlStep::Continue)
             );
-            assert!(admitted!(define_stores, |context| context.pdf_raw_object(2)).is_some());
+            assert!(admitted!(define_stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(2))).is_some());
         });
     });
 }
@@ -821,7 +821,7 @@ fn pdf_reference_object_rejects_dvi_before_scan_validation_or_list_mutation() {
     // failure must therefore preserve the integer and every aggregate owner
     // for transactional retry under the pdfTeX profile.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let object = admitted!(stores, |context| context.reserve_pdf_raw_object())
+        let object = admitted!(stores, |context| context.pdf_mut().reserve_raw_object())
             .expect("reserve reference target");
         assert_eq!(object.raw(), 1);
         let mut control = pdftex_object_control(stores);
@@ -834,7 +834,7 @@ fn pdf_reference_object_rejects_dvi_before_scan_validation_or_list_mutation() {
         ));
         assert_eq!(stores.journal_cursor().expect("state cursor"), state_before);
         assert_eq!(
-            usize::from(admitted!(stores, |context| context.pdf_raw_object(1)).is_some()),
+            usize::from(admitted!(stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1))).is_some()),
             1
         );
         assert!(mode_vec(&control, stores).is_empty());
@@ -854,7 +854,7 @@ fn pdf_reference_object_rejects_dvi_before_scan_validation_or_list_mutation() {
         );
         assert!(mode_vec(&control, stores).is_empty());
         assert!(matches!(
-            admitted!(stores, |context| context.page_contributions().to_vec()).as_slice(),
+            admitted!(stores, |context| context.page().contribution().to_vec()).as_slice(),
             [Node::Whatsit(Whatsit::PdfReferenceObject { object: 1 })]
         ));
     });
@@ -874,7 +874,7 @@ fn pdf_reference_object_dvi_error_precedes_invalid_object_validation() {
             Err(ExecError::Captured { error, .. }) if matches!(*error, ExecError::PdfExtensionInDviMode("pdfrefobj"))
         ));
         assert_eq!(stores.journal_cursor().expect("state cursor"), state_before);
-        assert!(admitted!(stores, |context| context.pdf_raw_object(1)).is_none());
+        assert!(admitted!(stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1))).is_none());
         assert!(mode_vec(&control, stores).is_empty());
 
         crate::test_harness::assign_int_param(
@@ -888,7 +888,7 @@ fn pdf_reference_object_dvi_error_precedes_invalid_object_validation() {
             control.advance(stores),
             Err(ExecError::PdfReferencedObjectNotFound)
         ));
-        assert!(admitted!(stores, |context| context.pdf_raw_object(1)).is_none());
+        assert!(admitted!(stores, |context| context.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(1))).is_none());
         assert!(mode_vec(&control, stores).is_empty());
     });
 }
@@ -916,7 +916,7 @@ fn pdf_form_family_rejects_dvi_before_operands_allocation_and_list_mutation() {
             state_before
         );
         assert!(create_stores.copy_box_to_page(7).is_some());
-        assert!(admitted!(create_stores, |context| context.pdf_form(1)).is_none());
+        assert!(admitted!(create_stores, |context| context.pdf().form(1)).is_none());
         assert_eq!(
             admitted!(create_stores, |context| context
                 .internal_integer(tex_state::meaning::InternalInteger::PdfLastXForm)
@@ -939,7 +939,7 @@ fn pdf_form_family_rejects_dvi_before_operands_allocation_and_list_mutation() {
             StepResult::Progress(MainControlStep::Continue)
         );
         assert!(create_stores.copy_box_to_page(7).is_none());
-        let form = admitted!(create_stores, |context| context.pdf_form(1))
+        let form = admitted!(create_stores, |context| context.pdf().form(1))
             .expect("retried form is allocated");
         assert_eq!(form.width(), Scaled::from_raw(17));
         assert_eq!(
@@ -1013,7 +1013,7 @@ fn immediate_pdf_form_rejects_dvi_before_options_or_allocation() {
         ));
         assert_eq!(stores.journal_cursor().expect("state cursor"), state_before);
         assert!(stores.copy_box_to_page(9).is_some());
-        assert!(admitted!(stores, |context| context.pdf_form(1)).is_none());
+        assert!(admitted!(stores, |context| context.pdf().form(1)).is_none());
 
         crate::test_harness::assign_int_param(
             stores,
@@ -1030,7 +1030,7 @@ fn immediate_pdf_form_rejects_dvi_before_options_or_allocation() {
         );
         assert!(stores.copy_box_to_page(9).is_none());
         let form =
-            admitted!(stores, |context| context.pdf_form(1)).expect("immediate form is allocated");
+            admitted!(stores, |context| context.pdf().form(1)).expect("immediate form is allocated");
         assert!(form.immediate());
         assert_eq!(form.width(), Scaled::from_raw(19));
     });
@@ -1059,7 +1059,7 @@ fn pdf_form_dvi_error_precedes_invalid_register_void_box_and_missing_object() {
             state_before
         );
         assert!(terminal_text(invalid_register_stores).is_empty());
-        assert!(admitted!(invalid_register_stores, |context| context.pdf_form(1)).is_none());
+        assert!(admitted!(invalid_register_stores, |context| context.pdf().form(1)).is_none());
 
         crate::test_harness::assign_int_param(
             invalid_register_stores,
@@ -1072,7 +1072,7 @@ fn pdf_form_dvi_error_precedes_invalid_register_void_box_and_missing_object() {
             invalid_register.advance(invalid_register_stores),
             Err(ExecError::PdfXFormVoidBox)
         ));
-        assert!(admitted!(invalid_register_stores, |context| context.pdf_form(1)).is_none());
+        assert!(admitted!(invalid_register_stores, |context| context.pdf().form(1)).is_none());
 
         crate::test_harness::with_nonstop_plain_universe(|void_stores| {
             let mut void = pdftex_form_control(void_stores);
@@ -1340,7 +1340,7 @@ fn pdf_image_reference_preflights_all_modes_before_scan_lookup_or_list_mutation(
 
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let source = test_pdf_image_source();
-        let image = admitted!(stores, |context| context.allocate_pdf_external_image(
+        let image = admitted!(stores, |context| context.pdf_mut().allocate_external_image(
             source,
             tex_state::PdfExternalImageDimensions {
                 width: Scaled::from_raw(11),
@@ -1679,7 +1679,7 @@ fn pdf_destination_is_any_mode_ordered_typed_material() {
                 );
             } else {
                 assert!(
-                    admitted!(stores, |context| context.page_contributions().is_empty()),
+                    admitted!(stores, |context| context.page().contribution().is_empty()),
                     "mode {mode:?} retains its own current-list owner"
                 );
             }
@@ -2843,7 +2843,7 @@ fn outer_vertical_pdf_whatsits_cross_page_successors_before_final_end() {
             assert_eq!(stores.world().committed_artifacts().len(), 2, "{name}");
             assert!(mode_vec(&control, stores).is_empty(), "{name}");
             assert!(admitted!(stores, |context| context
-                .page_contributions()
+                .page().contribution()
                 .is_empty()));
             assert!(admitted!(stores, |context| context
                 .current_page_nodes()
@@ -2851,9 +2851,9 @@ fn outer_vertical_pdf_whatsits_cross_page_successors_before_final_end() {
                 .is_none()));
             assert!(!control.boxes.output_routine_active, "{name}");
             admitted!(stores, |context| {
-                assert!(context.page_fire_up().is_none(), "{name}");
+                assert!(context.page().fire_up().is_none(), "{name}");
                 assert!(
-                    !context.page_builder_resume_after_output_pending(),
+                    !context.page().resume_after_output_pending(),
                     "{name}"
                 );
             });

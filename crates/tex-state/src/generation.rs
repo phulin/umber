@@ -1,4 +1,4 @@
-//! Coarse owners for one revision generation.
+//! Coarse arena bundle shared across checkpoint forks of one generation.
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
@@ -7,15 +7,7 @@ use crate::definition_arena::DefinitionArena;
 use crate::durable_arena::{GlueArena, ProvenanceArena, TokenListArena};
 use crate::memory_accounting::MemoryAccounting;
 
-#[cfg(test)]
-#[path = "generation/tests.rs"]
-mod tests;
-
 /// Coarse owner of the publishers and inline arenas in one revision generation.
-///
-/// Macro definitions remain in structurally owned regions behind compact keys.
-/// Durable token lists leave their publisher through shared owners. Glue and
-/// provenance remain compact direct values owned by this bundle.
 pub(crate) struct Generation {
     accounting: MemoryAccounting,
     definitions: DefinitionArena,
@@ -38,34 +30,9 @@ pub struct GenerationOwner {
     generation: Rc<RefCell<Generation>>,
 }
 
-/// Coarse generation owner retained by one state checkpoint.
-#[doc(hidden)]
-#[derive(Clone)]
-pub struct CheckpointGenerationOwner {
-    generation: GenerationOwner,
-}
-
-impl CheckpointGenerationOwner {
-    #[must_use]
-    pub(crate) const fn generation(&self) -> &GenerationOwner {
-        &self.generation
-    }
-
-    pub(crate) fn into_generation(self) -> GenerationOwner {
-        self.generation
-    }
-
-    #[must_use]
-    pub(crate) fn checkpoint_owner_id(&self) -> CheckpointOwnerId {
-        self.generation.checkpoint_owner_id()
-    }
-}
-
 /// Process-local identity of one coarse retained-generation owner.
 ///
-/// This value exists solely for checkpoint retention accounting. It is never
-/// semantic identity, never serialized, and never used to admit a runtime
-/// handle.
+/// Used solely for checkpoint retention accounting.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CheckpointOwnerId(usize);
 
@@ -87,37 +54,24 @@ impl GenerationOwner {
         Rc::ptr_eq(&self.generation, &other.generation)
     }
 
-    /// Returns the opaque process-local accounting identity of this owner.
     #[must_use]
     pub fn checkpoint_owner_id(&self) -> CheckpointOwnerId {
         CheckpointOwnerId(Rc::as_ptr(&self.generation) as usize)
     }
 
+    #[inline(always)]
     pub(crate) fn generation(&self) -> Ref<'_, Generation> {
         self.generation.borrow()
     }
 
+    #[inline(always)]
     pub(crate) fn generation_mut(&self) -> RefMut<'_, Generation> {
         self.generation.borrow_mut()
     }
 
-    pub(crate) fn checkpoint_owner(&self) -> CheckpointGenerationOwner {
-        CheckpointGenerationOwner {
-            generation: self.clone(),
-        }
-    }
-
-    /// Returns whether this is the only coarse owner of the generation.
-    ///
-    /// This is a cold lifecycle check, never a per-value access path.
     #[must_use]
     pub(crate) fn is_unique(&self) -> bool {
         Rc::strong_count(&self.generation) == 1
-    }
-
-    #[must_use]
-    pub(crate) fn is_owned_only_by(&self, other: &Self) -> bool {
-        self.same_generation(other) && Rc::strong_count(&self.generation) == 2
     }
 
     pub(crate) fn retire(self) -> Result<GenerationRetirement, Self> {
@@ -135,7 +89,7 @@ impl CheckpointOwnerId {
 }
 
 /// Published coordinates and inline rows observed at coarse retirement.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct GenerationRetirement {
     pub(crate) definitions: usize,
     pub(crate) token_lists: usize,
@@ -175,9 +129,6 @@ impl Generation {
         self.definitions.close_open_groups();
     }
 
-    /// Enables canonical immutable-value roots before this generation
-    /// publishes semantic payload. A late request fails closed instead of
-    /// walking already-published values or hashing their coordinates.
     pub(crate) fn enable_semantic_identity(&mut self) -> bool {
         let token_lists = self.token_lists.enable_semantic_identity();
         let glue = self.glue.enable_semantic_identity();
@@ -225,7 +176,6 @@ impl Generation {
         &mut self.provenance
     }
 
-    /// Retires every immutable arena in this generation together.
     #[must_use]
     pub(crate) fn retire(self) -> GenerationRetirement {
         GenerationRetirement {
@@ -237,7 +187,7 @@ impl Generation {
     }
 }
 
-/// Admits one fresh generation for the duration of `use_generation`.
+#[cfg(test)]
 pub(crate) fn with_generation<R>(use_generation: impl FnOnce(Generation) -> R) -> R {
     use_generation(Generation::new())
 }

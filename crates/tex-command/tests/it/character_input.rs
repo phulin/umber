@@ -32,7 +32,6 @@ fn external_command_boundary_delivers_registered_source_characters() {
             context,
             &mut capabilities,
             fuel.fuel_mut(),
-            None,
             &mut diagnostic_effects,
         );
 

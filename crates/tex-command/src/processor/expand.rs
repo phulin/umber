@@ -1624,12 +1624,12 @@ impl CommandProcessor<'_> {
             }
             ExpandablePrimitive::PdfUniformDeviate => self.expand_pdf_uniform_deviate(origin),
             ExpandablePrimitive::PdfNormalDeviate => {
-                let value = self.state.pdf_normal_deviate();
+                let value = self.state.world_mut().pdf_normal_deviate();
                 self.push_rendered_text(&value.to_string(), origin);
                 Ok(())
             }
             ExpandablePrimitive::CreationDate => {
-                let clock = self.state.job_clock();
+                let clock = self.state.world_mut().job_clock();
                 self.push_rendered_text(&format_pdf_date(clock, 0), origin);
                 Ok(())
             }

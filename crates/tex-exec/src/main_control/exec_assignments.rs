@@ -289,7 +289,7 @@ impl MainControl {
                     Ok(p.scan_dimension()?.value)
                 })?;
                 AssignmentCommitter::new(env.stores, env.diagnostic_effects)
-                    .unscoped(|stores| stores.set_page_dimension(dimension, value));
+                    .unscoped(|stores| stores.page_mut().set_dimension(dimension, value));
                 Ok(StepOutcome::assignment())
             }
             Meaning::PageInteger(integer) => {
@@ -298,7 +298,7 @@ impl MainControl {
                     Ok(p.scan_integer()?.value)
                 })?;
                 AssignmentCommitter::new(env.stores, env.diagnostic_effects)
-                    .unscoped(|stores| stores.set_page_integer(integer, value));
+                    .unscoped(|stores| stores.page_mut().set_integer(integer, value));
                 Ok(StepOutcome::assignment())
             }
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PrevDepth) => {
@@ -527,12 +527,12 @@ impl MainControl {
                 })?;
                 if definition.kind == GeneratedFontKind::Copy
                     && matches!(
-                        env.stores.font_construction(definition.source),
+                        env.stores.fonts().get(definition.source).construction().clone(),
                         tex_fonts::FontConstruction::Letterspaced { .. }
                             | tex_fonts::FontConstruction::Expanded { .. }
                     )
                 {
-                    let reason = match env.stores.font_construction(definition.source) {
+                    let reason = match env.stores.fonts().get(definition.source).construction().clone() {
                         tex_fonts::FontConstruction::Expanded { .. } => {
                             "cannot copy an expanded font"
                         }

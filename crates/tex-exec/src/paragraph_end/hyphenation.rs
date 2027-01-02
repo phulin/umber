@@ -153,17 +153,19 @@ pub(crate) fn apply_scanned_patterns(
     let language = current_language(stores);
     for pattern in patterns {
         stores
-            .add_hyphenation_pattern_for_language(language, pattern)
+            .hyphenation_mut().add_pattern_for_language(language, pattern)
             .map_err(pattern_capacity_error)?;
     }
     if stores.int_param(IntParam::SAVING_HYPH_CODES) > 0 {
-        let codes = (0u8..=u8::MAX).filter_map(|code| {
-            let ch = char::from(code);
-            char::from_u32(stores.lccode(ch))
-                .filter(|&mapped| mapped != '\0')
-                .map(|mapped| (ch, mapped))
-        });
-        stores.save_hyphenation_codes(language, codes.collect::<Vec<_>>());
+        let codes: Vec<_> = (0u8..=u8::MAX)
+            .filter_map(|code| {
+                let ch = char::from(code);
+                char::from_u32(stores.lccode(ch))
+                    .filter(|&mapped| mapped != '\0')
+                    .map(|mapped| (ch, mapped))
+            })
+            .collect();
+        stores.hyphenation_mut().save_hyphen_codes(language, codes);
     }
     Ok(())
 }
@@ -186,7 +188,7 @@ pub(crate) fn apply_scanned_hyphenation_exceptions(stores: &mut Universe, words:
         let (exception, not_letters) = parse_exception_word(stores, language, &word, false);
         debug_assert_eq!(not_letters, 0);
         if let Some(exception) = exception {
-            stores.add_hyphenation_exception_for_language(language, exception);
+            stores.hyphenation_mut().add_exception_for_language(language, exception);
         }
     }
 }
@@ -202,7 +204,7 @@ fn hyphenated_hlist_with_projections(
 ) -> Result<(tex_state::page_node_arena::PageListId, HyphenationContext), ExecError> {
     // TeX82 §919 initializes the trie on entry to the first hyphenation pass,
     // even when this particular paragraph ultimately supplies no candidate.
-    stores.close_hyphenation_patterns();
+    stores.hyphenation_mut().close_patterns();
     let mut out = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
     stores.open_page_active_list(&mut out);
     let (retained_start, language, left, right) = {
@@ -517,7 +519,7 @@ fn hyphenate_candidate_after_glue(
     } = candidate;
 
     let lowercase: String = word.iter().map(|ch| ch.lower).collect();
-    let positions = stores.hyphen_positions_for_language(language, &lowercase, left, right);
+    let positions = stores.hyphenation().hyphen_positions_for_language(language, &lowercase, left, right);
     if positions.is_empty() {
         stores.append_page_active_list_range(out, source, start..index);
         *output_len += index - start;
@@ -875,7 +877,7 @@ fn normalized_lccode(stores: &Universe, ch: char) -> Option<char> {
 
 fn normalized_hyphen_code(stores: &Universe, language: u8, ch: char) -> Option<char> {
     stores
-        .saved_hyphenation_code(language, ch)
+        .hyphenation().saved_hyphen_code(language, ch)
         .unwrap_or_else(|| normalized_lccode(stores, ch))
 }
 
@@ -1862,7 +1864,7 @@ fn append_hyphenated_word(
 fn usable_hyphen_char(stores: &Universe, font: tex_state::ids::FontId) -> Option<char> {
     let code = u8::try_from(stores.font_hyphen_char(font)).ok()?;
     stores
-        .font_character_exists(font, char::from(code))
+        .fonts().get(font).character_exists(char::from(code))
         .then(|| char::from(code))
 }
 
@@ -1876,7 +1878,7 @@ fn automatic_hyphen_char(
     missing_hyphens: &mut Vec<MissingHyphenDiagnostic>,
 ) -> Option<char> {
     let code = u8::try_from(stores.font_hyphen_char(font)).ok()?;
-    if stores.font_character_exists(font, char::from(code)) {
+    if stores.fonts().get(font).character_exists(char::from(code)) {
         return Some(char::from(code));
     }
     missing_hyphens.push(MissingHyphenDiagnostic {
@@ -2055,7 +2057,7 @@ mod tests {
                 tex_state::font::FontMetrics::new(characters, program, None, None, Vec::new()),
             ));
             stores.set_font_hyphen_char(font, i32::from(b'-'));
-            stores.add_hyphenation_exception_for_language(
+            stores.hyphenation_mut().add_exception_for_language(
                 0,
                 ExceptionSpec {
                     word: "abcd".into(),
@@ -2188,7 +2190,7 @@ mod tests {
             let stores = &mut *universe;
             let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
-            stores.add_hyphenation_exception_for_language(
+            stores.hyphenation_mut().add_exception_for_language(
                 0,
                 ExceptionSpec {
                     word: "abcd".to_owned(),
@@ -2259,7 +2261,7 @@ mod tests {
             let stores = &mut *universe;
             let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
-            stores.add_hyphenation_exception_for_language(
+            stores.hyphenation_mut().add_exception_for_language(
                 0,
                 ExceptionSpec {
                     word: "abcd".to_owned(),
@@ -2378,7 +2380,7 @@ mod tests {
                 tex_state::font::FontMetrics::new(characters, program, None, None, Vec::new()),
             ));
             stores.set_font_hyphen_char(font, i32::from(b'-'));
-            stores.add_hyphenation_exception_for_language(
+            stores.hyphenation_mut().add_exception_for_language(
                 0,
                 ExceptionSpec {
                     word: "bbbb".into(),
@@ -2483,7 +2485,7 @@ mod tests {
                     tex_state::font::FontMetrics::new(characters, program, None, None, Vec::new()),
                 ));
                 stores.set_font_hyphen_char(font, i32::from(hyphen));
-                stores.add_hyphenation_exception_for_language(
+                stores.hyphenation_mut().add_exception_for_language(
                     0,
                     ExceptionSpec {
                         word: "abcd".into(),
@@ -2587,7 +2589,7 @@ mod tests {
                 tex_state::font::FontMetrics::new(characters, program, None, None, Vec::new()),
             ));
             stores.set_font_hyphen_char(font, i32::from(b'-'));
-            stores.add_hyphenation_exception_for_language(
+            stores.hyphenation_mut().add_exception_for_language(
                 0,
                 ExceptionSpec {
                     word: "effect".into(),
@@ -2650,7 +2652,7 @@ mod tests {
             let stores = &mut *universe;
             let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
-            stores.add_hyphenation_exception_for_language(
+            stores.hyphenation_mut().add_exception_for_language(
                 0,
                 ExceptionSpec {
                     word: "abcd".to_owned(),
@@ -2699,7 +2701,7 @@ mod tests {
             let stores = &mut *universe;
             let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
-            stores.add_hyphenation_exception_for_language(
+            stores.hyphenation_mut().add_exception_for_language(
                 0,
                 ExceptionSpec {
                     word: "abcd".to_owned(),
@@ -2859,7 +2861,7 @@ mod tests {
             let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
             for language in [0, 7] {
-                stores.add_hyphenation_exception_for_language(
+                stores.hyphenation_mut().add_exception_for_language(
                     language,
                     ExceptionSpec {
                         word: "abcd".into(),
@@ -2936,7 +2938,7 @@ mod tests {
             let stores = &mut *universe;
             let font = hyphenation_font(stores);
             stores.set_font_hyphen_char(font, i32::from(b'-'));
-            stores.add_hyphenation_exception_for_language(
+            stores.hyphenation_mut().add_exception_for_language(
                 0,
                 ExceptionSpec {
                     word: "abcd".into(),
@@ -3013,7 +3015,7 @@ mod tests {
                 let font = hyphenation_font(stores);
                 stores.set_font_hyphen_char(font, i32::from(b'-'));
                 if with_position {
-                    stores.add_hyphenation_exception_for_language(
+                    stores.hyphenation_mut().add_exception_for_language(
                         0,
                         ExceptionSpec {
                             word: "abcd".to_owned(),

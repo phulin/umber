@@ -983,7 +983,7 @@ pub(in crate::main_control) fn apply_accent_nodes(
     // character is set in whatever font those assignments left selected.
     let base_font = stores.current_font();
     let base = base.and_then(|(character, origin)| {
-        let Some(metrics) = stores.font_char_metrics(base_font, character) else {
+        let Some(metrics) = stores.fonts().get(base_font).metrics().character(character) else {
             crate::diagnostics::report_missing_character_warning(
                 stores,
                 diagnostic_effects,
@@ -1070,7 +1070,7 @@ pub(in crate::main_control) fn assign_math_family_font(
     // MATH metrics. Keep this check before the environment mutation so a
     // captured error can restore/retry the command without changing its
     // checkpoint identity.
-    if !stores.font_supports_math(font) {
+    if !stores.fonts().get(font).supports_math() {
         return Err(ExecError::OpenTypeMathUnsupported);
     }
     stores
@@ -1688,8 +1688,8 @@ pub(in crate::main_control) fn report_font_parameter_recovery(
     // TeX82 §579 prints `font_id_text(f)`, which §1257 replaces whenever
     // a font definition (even a failed one naming `null_font`) reaches
     // `common_ending`. The physical TFM name is not the diagnostic identity.
-    let name = stores.font_identifier_symbol(font).map_or_else(
-        || stores.font_name(font),
+    let name = stores.fonts().identifier(font).map(tex_state::interner::SymbolId::symbol).map_or_else(
+        || stores.fonts().get(font).name().to_owned(),
         |symbol| stores.resolve(symbol).to_owned(),
     );
     let count = i32::try_from(stores.font_parameter_count(font)).unwrap_or(i32::MAX);

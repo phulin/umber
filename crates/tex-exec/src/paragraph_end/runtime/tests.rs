@@ -190,7 +190,7 @@ fn final_font_expansion_includes_the_preceding_margin_kern_width() {
             tex_fonts::FontMetrics::new(characters, Vec::new(), None, None, Vec::new()),
         ));
         stores
-            .configure_font_expansion(
+            .fonts_mut().set_expansion(
                 font,
                 tex_state::font::FontExpansion {
                     stretch: 20,
@@ -235,7 +235,7 @@ fn final_font_expansion_includes_the_preceding_margin_kern_width() {
             node => panic!("expected a character, got {node:?}"),
         };
         assert!(matches!(
-            stores.font_construction(without_font),
+            stores.fonts().get(without_font).construction().clone(),
             tex_fonts::FontConstruction::Expanded { ratio: 1, .. }
         ));
 
@@ -255,7 +255,7 @@ fn final_font_expansion_includes_the_preceding_margin_kern_width() {
                 node => panic!("expected character or margin kern, got {node:?}"),
             };
             assert!(matches!(
-                stores.font_construction(expanded),
+                stores.fonts().get(expanded).construction().clone(),
                 tex_fonts::FontConstruction::Expanded { ratio: 2, .. }
             ));
         }

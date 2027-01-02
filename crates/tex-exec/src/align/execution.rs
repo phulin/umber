@@ -28,7 +28,7 @@ pub(crate) fn append_finished_alignment(
         nest.current_list_mutation().set_space_factor(space_factor);
     }
     if crate::vertical::is_outer_vertical(nest) {
-        stores.append_page_contributions(finished.nodes);
+        stores.page_mut().append_contributions(finished.nodes);
     } else {
         nest.current_list_mutation()
             .append_list(stores, finished.nodes);

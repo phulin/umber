@@ -761,12 +761,6 @@ impl TokenListArena {
     pub(crate) const fn len(&self) -> usize {
         self.next_serial as usize
     }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn is_empty(&self) -> bool {
-        self.next_serial == 0
-    }
 }
 
 /// Durable immutable glue specifications.
@@ -849,12 +843,6 @@ impl GlueArena {
         self.rows.len()
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
     pub(crate) fn capture_format_rows(&self) -> Vec<crate::format::schema::FormatGlue> {
         self.rows
             .iter()
@@ -914,11 +902,5 @@ impl ProvenanceArena {
     #[must_use]
     pub(crate) const fn len(&self) -> usize {
         self.rows.len()
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn is_empty(&self) -> bool {
-        self.rows.is_empty()
     }
 }

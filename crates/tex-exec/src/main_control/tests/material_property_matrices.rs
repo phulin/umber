@@ -236,12 +236,12 @@ fn macro_text(universe: &mut Universe, name: &str) -> String {
 
 fn page_mark_text(universe: &mut Universe, mark: PageMark) -> String {
     crate::test_harness::with_admitted(universe, |context| {
-        rooted_text(context, context.page_mark(mark))
+        rooted_text(context, context.page().mark(mark))
     })
 }
 
 fn page_mark_is_none(universe: &mut Universe, mark: PageMark) -> bool {
-    crate::test_harness::with_admitted(universe, |context| context.page_mark_value(mark).is_none())
+    crate::test_harness::with_admitted(universe, |context| context.page().mark_value(mark).is_none())
 }
 
 fn page_vec_context(context: &Universe, root: tex_state::page_node_arena::PageListId) -> Vec<Node> {
@@ -484,14 +484,14 @@ struct DetachedPageProbe {
 
 fn detach_page_probe(universe: &mut Universe) -> DetachedPageProbe {
     crate::test_harness::with_admitted(universe, |context| DetachedPageProbe {
-        contents: context.page_contents(),
-        contributions: context.page_contributions().iter().cloned().collect(),
-        depth: context.page_dimension(PageDimension::Depth),
+        contents: context.page().contents(),
+        contributions: context.page().contribution().iter().cloned().collect(),
+        depth: context.page().dimension(PageDimension::Depth, false),
     })
 }
 
 fn page_last_penalty(universe: &mut Universe) -> i32 {
-    crate::test_harness::with_admitted(universe, |context| context.page_last_penalty())
+    crate::test_harness::with_admitted(universe, |context| context.page().last_penalty())
 }
 
 fn outer_vertical_shapes(universe: &mut Universe) -> Vec<Shape> {
@@ -499,7 +499,7 @@ fn outer_vertical_shapes(universe: &mut Universe) -> Vec<Shape> {
         let nodes = context
             .current_page_nodes()
             .cloned()
-            .chain(context.page_contributions().iter().cloned())
+            .chain(context.page().contribution().iter().cloned())
             .collect::<Vec<_>>();
         shapes_context(context, &nodes)
     })

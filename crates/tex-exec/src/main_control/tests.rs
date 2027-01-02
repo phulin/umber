@@ -94,7 +94,7 @@ fn mode_vec(control: &MainControl, stores: &mut Universe) -> Vec<Node> {
 
 fn current_list_owner_vec(control: &MainControl, stores: &mut Universe) -> Vec<Node> {
     if crate::vertical::is_outer_vertical(&control.modes) {
-        admitted!(stores, |context| context.page_contributions().to_vec())
+        admitted!(stores, |context| context.page().contribution().to_vec())
     } else {
         mode_vec(control, stores)
     }
@@ -1194,7 +1194,7 @@ fn install_test_form(stores: &mut Universe) {
     install_test_hbox(stores, 0, Scaled::from_raw(11));
     let list = stores.take_box_to_page(0).expect("test form box");
     admitted!(stores, |context| {
-        let identity = context.reserve_pdf_form().expect("reserve test form");
+        let identity = context.pdf_mut().reserve_form().expect("reserve test form");
         context
             .initialize_pdf_form(
                 identity,

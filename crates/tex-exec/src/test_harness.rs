@@ -232,7 +232,7 @@ mod tests {
                 AssignmentScope::Global,
             )
             .expect("integer fixture assignment");
-            with_pdf_setup(universe, |context| context.set_pdf_return_value(19));
+            with_pdf_setup(universe, |context| context.pdf_mut().set_return_value(19));
             begin_group(universe, GroupKind::Simple, 23).expect("group fixture setup");
 
             with_admitted(universe, |context| {

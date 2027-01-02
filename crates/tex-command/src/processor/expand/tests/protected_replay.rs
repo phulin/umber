@@ -241,7 +241,7 @@ fn pdf_insert_height_queries_live_state_and_distinguishes_missing_from_zero() {
         );
         assert_eq!(collect_expanded_characters(universe, &mut missing), "0pt");
 
-        universe.upsert_page_insertion(tex_state::page::PageInsertion::new(
+        universe.page_mut().upsert_page_insertion(tex_state::page::PageInsertion::new(
             7,
             tex_state::scaled::Scaled::from_raw(0),
         ));

@@ -93,7 +93,7 @@ impl tex_command::CommandHostFacts for ExecutorHostFacts<'_> {
 /// authoritative source.
 fn effective_tail_facts(modes: &ModeNest, context: &Universe) -> EffectiveTailFacts {
     if is_outer_vertical(modes) {
-        let contributions = context.page_contributions();
+        let contributions = context.page().contribution();
         let mut nodes = contributions.iter();
         let tail = crate::effective_tail::EffectiveTail::find(&mut nodes);
         return match tail {
@@ -103,15 +103,15 @@ fn effective_tail_facts(modes: &ModeNest, context: &Universe) -> EffectiveTailFa
                 traversed: true,
             },
             None => {
-                let last_node_type = context.page_last_node_type();
+                let last_node_type = context.page().last_node_type();
                 let last_node = match last_node_type {
                     11 => context
-                        .page_last_skip()
-                        .zip(context.page_last_skip_origin())
+                        .page().last_skip()
+                        .zip(context.page().last_skip_origin())
                         .map(|(spec, origin)| tex_command::LastNodeItem::Glue(spec, origin)),
-                    12 => Some(tex_command::LastNodeItem::Kern(context.page_last_kern())),
+                    12 => Some(tex_command::LastNodeItem::Kern(context.page().last_kern())),
                     13 => Some(tex_command::LastNodeItem::Penalty(
-                        context.page_last_penalty(),
+                        context.page().last_penalty(),
                     )),
                     _ => None,
                 };

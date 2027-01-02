@@ -184,7 +184,7 @@ impl CommandProcessor<'_> {
             })
             .collect();
         self.state
-            .set_pdf_match_state(haystack, captures, subcount, matched);
+            .pdf_mut().set_match(haystack, captures, subcount, matched);
         self.push_rendered_text(if matched { "1" } else { "0" }, opener);
         Ok(())
     }

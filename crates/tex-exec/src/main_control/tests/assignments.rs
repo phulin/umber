@@ -1651,7 +1651,7 @@ fn fontdimen_reports_an_unusable_parameter_number_and_leaves_the_font_alone() {
         assert_eq!(stores.count(0).expect("count register"), 1);
         assert_eq!(
             admitted!(stores, |context| context
-                .hyphen_positions_for_language(0, "ab", 0, 0)),
+                .hyphenation().hyphen_positions_for_language(0, "ab", 0, 0)),
             Vec::<usize>::new(),
             "§963 diagnoses the duplicate before replacing it with a2b"
         );

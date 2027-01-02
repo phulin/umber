@@ -530,15 +530,15 @@ impl<'a> LoweredMathSink<'a> {
 
 impl TypesetState for LoweredMathSink<'_> {
     fn font_char_metrics(&self, font: FontId, code: u8) -> Option<tex_fonts::CharMetrics> {
-        self.stores.font_character_metrics(font, char::from(code))
+        self.stores.fonts().get(font).character_metrics(char::from(code))
     }
 
     fn font_widths(&self, font: FontId) -> &[Scaled; 256] {
-        self.stores.font_widths(font)
+        self.stores.fonts().get(font).metrics().widths()
     }
 
     fn font_characters(&self, font: FontId) -> &[Option<tex_fonts::CharMetrics>] {
-        self.stores.font_characters(font)
+        self.stores.fonts().get(font).metrics().characters()
     }
 }
 
@@ -555,7 +555,7 @@ impl MathTypesetState for LoweredMathSink<'_> {
     }
 
     fn font_next_larger(&self, font: FontId, code: u8) -> Option<u8> {
-        self.stores.font_next_larger(font, code)
+        self.stores.fonts().get(font).metrics().next_larger(code)
     }
 
     fn font_extensible_recipe(
@@ -580,7 +580,7 @@ impl MathTypesetState for LoweredMathSink<'_> {
     }
 
     fn math_metrics_source(&self, font: FontId) -> tex_fonts::MathMetricsSource<'_> {
-        self.stores.font_math_metrics_source(font)
+        self.stores.fonts().get(font).math_metrics_source()
     }
 }
 
@@ -606,7 +606,7 @@ impl LoweredMathSink<'_> {
             match *event {
                 MathConversionEvent::MissingCharacter { font, character } => {
                     if self.stores.int_param(IntParam::TRACING_LOST_CHARS) > 0 {
-                        let font_name = self.stores.font_name(font);
+                        let font_name = self.stores.fonts().get(font).name().to_owned();
                         let mut diagnostic = self.stores.begin_diagnostic(self.diagnostic_effects);
                         diagnostic
                             .print_nl("Missing character: There is no ")
@@ -668,7 +668,7 @@ impl LoweredMathSink<'_> {
                         // TeX82 §581's `char_warning` prints the stored
                         // external name, not `\fontname`'s size-qualified
                         // rendering.
-                        let font_name = self.stores.font_name(font);
+                        let font_name = self.stores.fonts().get(font).name().to_owned();
                         let mut diagnostic = self.stores.begin_diagnostic(self.diagnostic_effects);
                         diagnostic
                             .print_nl("Missing character: There is no ")
