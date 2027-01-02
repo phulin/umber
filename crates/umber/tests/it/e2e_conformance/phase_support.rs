@@ -8,8 +8,6 @@ pub(super) fn compare_trip_phase(
     fixture_name: &str,
     phase: &str,
     run: &InProcessRun,
-    expected_identity: &str,
-    actual_identity: &str,
     comparison: PhaseComparison<'_>,
 ) {
     let PhaseComparison {
@@ -22,38 +20,15 @@ pub(super) fn compare_trip_phase(
         .join("conformance-artifacts")
         .join(fixture_name);
     fs::create_dir_all(&artifact_root).expect("create event artifact directory");
-    let expected_command =
-        fs::read(oracle_root.join(format!("{phase}-command.jsonl"))).expect("command oracle");
-    let expected_geometry =
-        fs::read(oracle_root.join(format!("{phase}-geometry.jsonl"))).expect("geometry oracle");
     let expected_terminal =
         fs::read(oracle_root.join(format!("{phase}-terminal.txt"))).expect("terminal oracle");
     let expected_log = fs::read(oracle_root.join(format!("{phase}.log"))).expect("log oracle");
-    let expected_initialization = (phase == "format-loaded").then(|| {
-        fs::read(oracle_root.join("initex-command.jsonl")).expect("INITEX command oracle")
-    });
-    let actual_initialization = (phase == "format-loaded").then(|| {
-        fs::read(artifact_root.join("initex-command.jsonl")).expect("INITEX command artifact")
-    });
-    let actual_command = run.capture.command(fixture_name, phase, &expected_command);
-    let actual_geometry = run.capture.geometry(&expected_geometry);
-    fs::write(
-        artifact_root.join(format!("{phase}-command.jsonl")),
-        &actual_command,
-    )
-    .expect("write command events");
-    fs::write(
-        artifact_root.join(format!("{phase}-geometry.jsonl")),
-        &actual_geometry,
-    )
-    .expect("write geometry events");
     fs::write(
         artifact_root.join(format!("{phase}-terminal.txt")),
         &run.terminal,
     )
     .expect("write terminal artifact");
     fs::write(artifact_root.join(format!("{phase}.log")), &run.log).expect("write log artifact");
-    let label = format!("{fixture_name}-{phase}");
     let (expected_terminal, actual_terminal) =
         phase_contract.text_channel(&expected_terminal, &run.terminal);
     let (expected_log, actual_log) = phase_contract.text_channel(&expected_log, &run.log);
@@ -69,50 +44,28 @@ pub(super) fn compare_trip_phase(
             (&expected_log_projection[..], &actual_log_projection[..])
         }
     };
-    let verdict = write_trip_triage_artifact(
-        &target_dir(root).join("conformance-triage"),
-        TripTriageInput {
-            label: &label,
-            phase,
-            expected_source: TripTriageSource {
-                name: &format!("target/trip-oracles/{fixture_name}/{phase}"),
-                identity: expected_identity,
-            },
-            actual_source: TripTriageSource {
-                name: "umber in-process canonical run",
-                identity: actual_identity,
-            },
-            expected: TripTriageChannels {
-                initialization_events: expected_initialization.as_deref(),
-                command_events: Some(&expected_command),
-                geometry_events: Some(&expected_geometry),
-                transcript: expected_terminal,
-                log: expected_log,
-                dvi: dvi_pair.map(|(expected, _)| expected),
-            },
-            actual: TripTriageChannels {
-                initialization_events: actual_initialization.as_deref(),
-                command_events: Some(&actual_command),
-                geometry_events: Some(&actual_geometry),
-                transcript: actual_terminal,
-                log: actual_log,
-                dvi: dvi_pair.map(|(_, actual)| actual),
-            },
-        },
-    )
-    .expect("write bounded TRIP triage artifact");
-    assert_trip_channels_match(&verdict);
+    assert_eq!(
+        actual_terminal, expected_terminal,
+        "{fixture_name}-{phase} terminal output mismatch"
+    );
+    assert_eq!(
+        actual_log, expected_log,
+        "{fixture_name}-{phase} log output mismatch"
+    );
+    if let Some((expected_dvi, actual_dvi)) = dvi_pair {
+        let expected_norm =
+            normalized_dvi_for_comparison(expected_dvi).expect("normalize expected DVI");
+        let actual_norm = normalized_dvi_for_comparison(actual_dvi).expect("normalize actual DVI");
+        assert_eq!(
+            actual_norm, expected_norm,
+            "{fixture_name}-{phase} DVI mismatch"
+        );
+    }
 }
 
 /// Phase-level parity policy for canonical format fixtures.
-///
-/// A recipe construction that successfully publishes through its own `\dump`
-/// compares structured semantic channels, but its allocator, string-pool, and
-/// serialization diagnostics are deliberately outside output parity. Every
-/// other phase retains byte-exact terminal and log comparison.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PhaseParityContract {
-    DumpConstruction,
     OutputProducing,
 }
 
@@ -139,26 +92,8 @@ impl PhaseParityContract {
         actual: &'a [u8],
     ) -> (&'a [u8], &'a [u8]) {
         match self {
-            Self::DumpConstruction => (&[], &[]),
             Self::OutputProducing => (expected, actual),
         }
-    }
-}
-
-#[allow(clippy::disallowed_methods)] // Failure reporting reads the bounded triage artifact.
-pub(super) fn assert_trip_channels_match(verdict: &parity_harness::TripTriageVerdict) {
-    if verdict.gating_mismatch {
-        let path = verdict
-            .artifact
-            .as_ref()
-            .expect("a gating mismatch writes a bounded report");
-        let content = fs::read_to_string(path)
-            .unwrap_or_else(|error| format!("unable to read triage report: {error}"));
-        panic!(
-            "TRIP compared-channel mismatch; report: {}\n{}",
-            path.display(),
-            content
-        );
     }
 }
 
@@ -242,26 +177,6 @@ pub(super) fn run_two_phase_fixture(
         .prepare(&recipe)
         .unwrap_or_else(|error| panic!("{fixture_name} format preparation failed: {error}"));
     let format = prepared.image().to_vec();
-    let initex_identity = format!("sha256:{:x}", Sha256::digest(&format));
-    let initial = InProcessRun {
-        dvi: None,
-        terminal: Vec::new(),
-        log: Vec::new(),
-        capture: PhaseCapture::Detached(prepared.construction_evidence().clone()),
-    };
-    compare_trip_phase(
-        root,
-        fixture_name,
-        "initex",
-        &initial,
-        &initex_identity,
-        &initex_identity,
-        PhaseComparison {
-            dvi_pair: None,
-            contract: PhaseParityContract::DumpConstruction,
-            log_contract: PhaseLogContract::Exact,
-        },
-    );
     assert_format_image_contract(&format, engine);
     let resources = vec![
         LoadedFormatResource::Input {
@@ -275,7 +190,6 @@ pub(super) fn run_two_phase_fixture(
             bytes: tfm,
         },
     ];
-    let mut observers = CapturedObservations::default();
     let loaded_run = provider
         .run(
             &prepared,
@@ -295,14 +209,13 @@ pub(super) fn run_two_phase_fixture(
                 ),
                 source_name: source_identity.canonical_name().to_owned(),
                 source_kind: RegisteredSourceKind::Generated,
-                source: source_bytes.clone(),
+                source: source_bytes,
                 resources,
                 terminal_input: Vec::new(),
                 projection: LoadedFormatProjectionDemand {
                     channels: true,
                     ..LoadedFormatProjectionDemand::default()
                 },
-                observer: &mut observers,
             },
         )
         .unwrap_or_else(|error| panic!("{fixture_name} format-loaded run failed: {error}"));
@@ -330,15 +243,6 @@ pub(super) fn run_two_phase_fixture(
         dvi,
         terminal: terminal.clone(),
         log: log.clone(),
-        capture: PhaseCapture::Live(LiveCapture {
-            root: LiveSource {
-                name: source_identity.canonical_name().to_owned(),
-                source: tex_state::SourceId::new(0),
-                bytes: Arc::<[u8]>::from(source_bytes).into(),
-            },
-            observations: observers.into_captured(),
-            outcome: LiveSessionOutcome::Completed,
-        }),
     };
     let dvi = loaded
         .dvi
@@ -377,17 +281,11 @@ pub(super) fn run_two_phase_fixture(
         )
         .unwrap_or_else(|error| panic!("official e-TRIP artifact parity failed: {error}"));
     }
-    let expected_normalized =
-        normalized_dvi_for_comparison(&expected_dvi).expect("normalize conformance DVI oracle");
-    let expected_identity = format!("sha256:{:x}", Sha256::digest(&expected_normalized));
-    let actual_identity = format!("sha256:{:x}", Sha256::digest(&format));
     compare_trip_phase(
         root,
         fixture_name,
         "format-loaded",
         &loaded,
-        &expected_identity,
-        &actual_identity,
         PhaseComparison {
             dvi_pair: Some((&expected_dvi, &actual_dvi)),
             contract: PhaseParityContract::OutputProducing,

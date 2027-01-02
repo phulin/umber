@@ -1,4 +1,4 @@
-//! PDF, effect, shipout, and observation helpers.
+//! PDF, effect, and shipout helpers.
 //!
 //! These routines run only after typed command scanning or at a publication
 //! barrier; none owns command delivery.
@@ -748,7 +748,6 @@ impl MainControl {
             .ok_or(ExecError::PdfXFormVoidBox)?;
         let source_resolver =
             DetachedArtifactSourceResolver::capture_page_list(form_page, stores, provenance_demand);
-        let mut geometry = DetachedShipoutGeometry::default();
         let state_cell = std::cell::RefCell::new((self, diagnostic_effects, resource_provider));
         let mut write = |stores: &mut Universe,
                          _: &mut DiagnosticEffects,
@@ -771,24 +770,17 @@ impl MainControl {
             &source_resolver,
             provenance_demand,
             provenance_budget_bytes,
-            &mut geometry,
         );
         let object = form.object();
         let artifact = transaction.stage_form(form, stores)?;
         let mut shipout_diagnostics = transaction.take_diagnostic_effects();
         drop(transaction);
-        let (this, diag, _) = state_cell.into_inner();
+        let (_this, diag, _) = state_cell.into_inner();
         for effect in shipout_diagnostics.drain() {
             diag.push(effect);
         }
         stores.publish_pdf_traversal_positions(artifact.last_position(), artifact.snap_reference());
         stores.set_pdf_form_artifact(object, artifact);
-        if let Some(geometry) = geometry.0 {
-            crate::shipout::ShipoutGeometrySink::committed_shipout_geometry(
-                &mut this.shipout_geometry_sink(),
-                geometry,
-            );
-        }
         Ok(())
     }
 
@@ -1134,106 +1126,6 @@ pub(in crate::main_control) fn pdf_image_page_box(
     }
 }
 
-/// TeX82 §640's `dvi_out(eop); incr(total_pages)` is the one place a page
-/// reaches the `.dvi` file, and §638's `ship_out` is the one routine that
-/// reaches it.  The shipout effect therefore belongs to the page commit, not
-/// to any command: §1075's `box_end` reaches `ship_out` for an explicit
-/// `\shipout`, and §1012's `fire_up` reaches it again through §1025 for every
-/// page the page builder ejects with a null `\output`.  Deriving the
-/// observation from the committed-artifact delta covers both entry points --
-/// and any later one -- by construction, so no command needs to know that it
-/// happened to ship a page.
-///
-/// `total_pages` is incremented before the trace, so the published number is
-/// the one-based ordinal of the page just committed.
-pub(in crate::main_control) fn committed_shipout_observations(
-    before: usize,
-    stores: &Universe,
-) -> Vec<EffectRecord> {
-    (before..stores.world().committed_artifacts().len())
-        .map(|committed| EffectRecord {
-            kind: ObservationEffectKind::Shipout,
-            channel: "dvi".into(),
-            value: ObservationValue::Integer(
-                i64::try_from(committed.saturating_add(1))
-                    .expect("the committed page count fits the oracle integer domain"),
-            ),
-            source: None,
-        })
-        .collect()
-}
-
-/// TeX82 §1374 performs open/close effects in `out_what`, whether §1375
-/// reached it immediately or a whatsit reached it during later shipout.
-/// Observe the committed `tex_state::EffectRecord` delta, not the command
-/// spelling, so both entry paths publish the same ordered event exactly once.
-pub(in crate::main_control) fn committed_stream_effect_observations(
-    before: usize,
-    prepared_before: usize,
-    stores: &Universe,
-    prepared_pages: &[crate::dispatch::PreparedDviPage],
-) -> Vec<EffectRecord> {
-    let shipped = &prepared_pages[prepared_before..];
-    let direct = stores
-        .world()
-        .effect_records()
-        .get(before..)
-        .unwrap_or_default();
-    if shipped.is_empty() {
-        direct
-            .iter()
-            .filter_map(stream_effect_observation)
-            .collect()
-    } else {
-        shipped
-            .iter()
-            .flat_map(|page| page.committed_effects.iter())
-            .filter_map(stream_effect_observation)
-            .collect()
-    }
-}
-
-pub(in crate::main_control) fn stream_effect_observation(
-    record: &tex_state::EffectRecord,
-) -> Option<EffectRecord> {
-    match record {
-        tex_state::EffectRecord::StreamOpen { slot, target } => Some(EffectRecord {
-            kind: ObservationEffectKind::Open,
-            channel: format!("stream:{}", slot.raw()),
-            value: ObservationValue::Name(target.path().to_string_lossy().into_owned()),
-            source: None,
-        }),
-        tex_state::EffectRecord::StreamClose { slot } => Some(EffectRecord {
-            kind: ObservationEffectKind::Close,
-            channel: format!("stream:{}", slot.raw()),
-            value: ObservationValue::None,
-            source: None,
-        }),
-        _ => None,
-    }
-}
-
-pub(in crate::main_control) fn write_effect_channel(sink: PrintSink) -> String {
-    let stream = match sink {
-        PrintSink::Stream(slot) => i32::from(slot.raw()),
-        // TeX82 §§1342/1370 reserve selector 16 for writes above the stream
-        // range and 17 for negative writes. `replay_write_sink` lowers those
-        // selectors to their terminal/log routing before shipout.
-        PrintSink::Terminal | PrintSink::TerminalAndLog => 16,
-        PrintSink::Log => 17,
-    };
-    format!("stream:{stream}")
-}
-
-pub(in crate::main_control) fn engine_termination_effect() -> EffectRecord {
-    EffectRecord {
-        kind: ObservationEffectKind::Terminate,
-        channel: "engine".into(),
-        value: ObservationValue::None,
-        source: None,
-    }
-}
-
 /// TeX82 §1075 completes `box_end` synchronously: a `\shipout` box is
 /// published while its command-owned terminator backup is still live.  The
 /// artifact kernel receives only an already-published detached input summary;
@@ -1446,17 +1338,6 @@ impl DetachedArtifactSourceResolver {
     }
 }
 
-#[derive(Default)]
-pub(in crate::main_control) struct DetachedShipoutGeometry(
-    pub(in crate::main_control) Option<crate::shipout::ShipoutGeometry>,
-);
-
-impl crate::shipout::ShipoutGeometrySink for DetachedShipoutGeometry {
-    fn committed_shipout_geometry(&mut self, geometry: crate::shipout::ShipoutGeometry) {
-        self.0 = Some(geometry);
-    }
-}
-
 impl MainControl {
     pub(in crate::main_control) fn shipout_node_now(
         &mut self,
@@ -1534,8 +1415,6 @@ impl MainControl {
         stores
             .world_mut()
             .publish_diagnostic_effects_preserving(diagnostic_effects);
-        let effect_start = stores.world().effect_records().len();
-        let effect_cursor = std::cell::Cell::new(effect_start);
         let replay_diagnostics = std::cell::RefCell::new(Vec::new());
         let supports_pdftex_profile = self.command.profile().capabilities().supports_pdftex();
         let uses_pdftex_semantics = self.command.engine_semantics().supports_pdftex();
@@ -1544,18 +1423,9 @@ impl MainControl {
         let mut expand_write =
             |stores: &mut Universe,
              shipout_diag: &mut DiagnosticEffects,
-             sink: PrintSink,
+             _sink: PrintSink,
              tokens: tex_state::ShipoutTokenSource| {
                 let (this, provider) = &mut *state_cell.borrow_mut();
-                if let Some(observations) = this.operation_observations.as_mut() {
-                    observations.extend(
-                        stores.world().effect_records()[effect_cursor.get()..]
-                            .iter()
-                            .filter_map(stream_effect_observation)
-                            .map(CommandObservation::Effect),
-                    );
-                }
-                effect_cursor.set(stores.world().effect_records().len());
                 let detached = (|| {
                     let expanded = {
                         let mode_prefix = this.shown_mode.is_some().then(|| "no mode".to_owned());
@@ -1587,15 +1457,7 @@ impl MainControl {
                         unbalanced,
                         error_context,
                     } = expanded;
-                    let observing = this.operation_observations.is_some();
                     let context = &*stores;
-                    let observed_tokens = observing.then(|| {
-                        tokens
-                            .iter()
-                            .copied()
-                            .map(|word| observed_macro_token(word.semantic_token(), context))
-                            .collect()
-                    });
                     let mut text = String::new();
                     for word in tokens {
                         tex_state::token_show::append_token_string_text(
@@ -1605,19 +1467,9 @@ impl MainControl {
                         );
                     }
                     let text = crate::diagnostics::print_text_with_newlinechar(context, &text);
-                    Ok::<_, ExecError>((observed_tokens, unbalanced, error_context, text))
+                    Ok::<_, ExecError>((unbalanced, error_context, text))
                 })();
-                let (observed_tokens, unbalanced, error_context, mut text) = detached?;
-                if let (Some(observations), Some(observed_tokens)) =
-                    (this.operation_observations.as_mut(), observed_tokens)
-                {
-                    observations.committed(CommandObservation::Effect(EffectRecord {
-                        kind: ObservationEffectKind::Write,
-                        channel: write_effect_channel(sink),
-                        value: ObservationValue::Tokens(observed_tokens),
-                        source: None,
-                    }));
-                }
+                let (unbalanced, error_context, mut text) = detached?;
                 if unbalanced {
                     stores
                         .world_mut()
@@ -1659,17 +1511,15 @@ impl MainControl {
                 replay_diagnostics.borrow_mut().extend(diagnostics);
                 result
             };
-        let mut geometry = DetachedShipoutGeometry::default();
         let mut transaction = crate::shipout::ShipoutTransaction::new(
             &mut expand_write,
             &mut expand_replay,
             &source_resolver,
             provenance_demand,
             provenance_budget_bytes,
-            &mut geometry,
         );
         let source = crate::shipout::direct::ShipoutRoot::Page(node);
-        let mut receipt = transaction.stage_page(
+        let receipt = transaction.stage_page(
             source,
             crate::shipout::ShipoutOrigin {
                 output_open_context,
@@ -1685,21 +1535,6 @@ impl MainControl {
         for effect in shipout_diagnostics.drain() {
             diagnostic_effects.push(effect);
         }
-        if let Some(geometry) = geometry.0 {
-            crate::shipout::ShipoutGeometrySink::committed_shipout_geometry(
-                &mut this.shipout_geometry_sink(),
-                geometry,
-            );
-        }
-        if let Some(receipt) = receipt
-            .as_mut()
-            .and_then(|publication| publication.dvi.as_mut())
-        {
-            receipt.committed_effects = receipt.committed_effects
-                [effect_cursor.get() - effect_start..]
-                .to_vec()
-                .into_boxed_slice();
-        }
         report_pending_diagnostics(stores, diagnostic_effects, replay_diagnostics.into_inner())?;
         stores
             .world_mut()
@@ -1714,140 +1549,5 @@ impl MainControl {
         stores.publish_effect_prefix(stores.world().effect_pos())?;
         stores.set_page_integer(tex_state::page::PageInteger::DeadCycles, 0);
         Ok(receipt)
-    }
-}
-
-/// Renders a committed meaning the way the reference instrumentation's
-/// `umber_trace_meaning_value` does.
-///
-/// tex.web stores a meaning as an `(eq_type, equiv)` pair and names it by its
-/// command code, so the canonical rendering is a three-way split on the
-/// command, never on how the meaning was reached:
-///
-/// - a macro (`eq_type >= call`) is its whole §294 body -- parameter text,
-///   the `end_match` that separates the two halves, then replacement text;
-/// - §208's `char_given` and `math_given` carry the shorthand code stored by
-///   §1224 as a typed scalar;
-/// - everything else is §207/§208's command name for the `eq_type`.
-///
-/// It must never fall back to a spelling (the source control sequence of a
-/// `\let`) or to a Rust `Debug` rendering: both name where the meaning came
-/// from rather than what it is (`umber2-johp.141`).
-pub(in crate::main_control) fn meaning_mutation_value(
-    meaning: tex_state::meaning::ResolvedMeaning,
-    stores: &tex_state::Universe,
-) -> ObservationValue {
-    match meaning {
-        tex_state::meaning::ResolvedMeaning::Macro { definition, flags } => {
-            let macro_meaning = stores.definition(definition);
-            ObservationValue::Tokens(observed_stored_macro_body(
-                flags,
-                macro_meaning.parameter_text(),
-                macro_meaning.replacement_text(),
-                stores,
-            ))
-        }
-        tex_state::meaning::ResolvedMeaning::Static(Meaning::CharGiven(character)) => {
-            ObservationValue::Character(u32::from(character))
-        }
-        tex_state::meaning::ResolvedMeaning::Static(Meaning::MathCharGiven(code)) => {
-            ObservationValue::Integer(i64::from(code))
-        }
-        tex_state::meaning::ResolvedMeaning::Static(meaning) => {
-            ObservationValue::Name(tex_command::canonical_names::meaning_command_name(meaning))
-        }
-    }
-}
-
-/// The macro body as stored by TeX82 §294 and e-TeX change section [49].
-pub(in crate::main_control) fn observed_stored_macro_body(
-    flags: MeaningFlags,
-    parameter_text: tex_state::DefinitionWords<'_>,
-    replacement_text: tex_state::DefinitionWords<'_>,
-    stores: &tex_state::Universe,
-) -> Vec<ObservedToken> {
-    let mut tokens = observed_macro_body(parameter_text, replacement_text, stores);
-    if flags.contains(MeaningFlags::PROTECTED) {
-        // e-TeX's `protected_token` is `other_token + "1"` where
-        // `other_token` is command/category 14 (`comment`) times 256.
-        tokens.insert(
-            0,
-            ObservedToken::Character {
-                character: '\u{1}',
-                catcode: tex_state::token::Catcode::Comment,
-            },
-        );
-    }
-    tokens
-}
-
-/// §294's stored macro body: parameter text, the separating `end_match`, then
-/// replacement text, as one token sequence.
-pub(in crate::main_control) fn observed_macro_body(
-    parameter_text: tex_state::DefinitionWords<'_>,
-    replacement_text: tex_state::DefinitionWords<'_>,
-    stores: &tex_state::Universe,
-) -> Vec<ObservedToken> {
-    let mut tokens = parameter_text
-        .iter()
-        .map(|word| match word.semantic_token() {
-            Token::Param(_) => ObservedToken::MacroMatch,
-            token => observed_macro_token(token, stores),
-        })
-        .collect::<Vec<_>>();
-    tokens.push(ObservedToken::MacroEndMatch);
-    tokens.extend(
-        replacement_text
-            .iter()
-            .map(|word| observed_macro_token(word.semantic_token(), stores)),
-    );
-    tokens
-}
-
-/// §482 constructs a parameterless macro body for §1225's `define`.
-pub(in crate::main_control) fn observed_read_body(
-    definition: &tex_state::DefinitionRef,
-    stores: &tex_state::Universe,
-) -> Vec<ObservedToken> {
-    let mut tokens = vec![ObservedToken::MacroEndMatch];
-    tokens.extend(
-        stores
-            .definition(*definition)
-            .replacement_text()
-            .iter()
-            .map(|word| observed_macro_token(word.semantic_token(), stores)),
-    );
-    tokens
-}
-
-pub(in crate::main_control) fn observed_macro_token(
-    token: Token,
-    stores: &tex_state::Universe,
-) -> ObservedToken {
-    match token {
-        // §353 gives an active character the control sequence
-        // `active_base + c`, so §365's `cur_tok` stores it as
-        // `cs_token_flag + cur_cs` and its §289 spelling is the single
-        // character, never a character token with command code 13.
-        Token::Char {
-            ch,
-            cat: tex_state::token::Catcode::Active,
-        } => ObservedToken::ControlSequence(ch.to_string()),
-        Token::Char { ch, cat } => ObservedToken::Character {
-            character: ch,
-            catcode: cat,
-        },
-        Token::Cs(symbol) => ObservedToken::ControlSequence(stores.resolve(symbol).to_owned()),
-        Token::Param(slot) => ObservedToken::Parameter(slot),
-        Token::Frozen(_) if token.is_frozen_end_template() => ObservedToken::FrozenEndTemplate,
-        Token::Frozen(_) if token.is_frozen_endv() => ObservedToken::FrozenEndV,
-        // A frozen primitive is one of tex.web's frozen control sequences, so
-        // it is observed by the spelling tex.web assigns its `text`, never by
-        // an engine-local slot index a transport would have to render.
-        Token::Frozen(_) => stores
-            .frozen_primitive_meaning(token)
-            .and_then(|meaning| stores.primitive_name(meaning))
-            .map(str::to_owned)
-            .map_or(ObservedToken::FrozenOther, ObservedToken::FrozenPrimitive),
     }
 }

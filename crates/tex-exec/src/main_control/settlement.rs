@@ -18,20 +18,10 @@ impl TypedOperationError {
     }
 }
 
-/// Where one command-processor episode publishes its committed records.
-///
-/// An episode with no observer carries `None`. The slot is still a parameter
-/// of [`command_processor`] so that no episode can be constructed without
-/// stating which commit buffer it belongs to.
-pub(super) type ObservationSlot = Option<ObservationBuffer>;
-
 #[derive(Clone, Copy)]
 pub(super) struct OperationOutputStart {
     pub(super) outer_paragraph_was_active: bool,
     pub(super) source_role: Option<tex_command::SourceRole>,
-    pub(super) artifact_count: usize,
-    pub(super) effect_count: usize,
-    pub(super) prepared_page_count: usize,
 }
 
 pub(super) struct DirectFailureContext {
@@ -92,7 +82,7 @@ impl MainControl {
         ) = match candidate.site {
             Some(site) => (
                 site.origin,
-                site.observed_token.map(observed_token_from_site),
+                site.observed_token,
                 site.command,
                 site.command_operand,
                 site.context.map(|context| crate::FrozenDiagnosticContext {
@@ -116,22 +106,10 @@ impl MainControl {
         };
         let frozen_origin =
             origin.and_then(|origin| crate::error::freeze_diagnostic_origin(context, origin));
-        let arguments = candidate
-            .arguments
-            .into_iter()
-            .map(|argument| match argument {
-                tex_state::diagnostic::RecoverableDiagnosticArgument::Name(value) => {
-                    tex_command::DiagnosticArgument::Name(value)
-                }
-                tex_state::diagnostic::RecoverableDiagnosticArgument::Token(value) => {
-                    tex_command::DiagnosticArgument::Token(observed_token_from_site(value))
-                }
-            })
-            .collect();
         self.first_recoverable_diagnostic = Some(Box::new(crate::FirstRecoverableDiagnostic {
             kind: candidate.kind,
             message: candidate.message,
-            arguments,
+            arguments: candidate.arguments,
             command,
             command_operand,
             observed_token,
@@ -194,82 +172,6 @@ impl MainControl {
                 self.command.diagnostic_input_context(8),
                 "command-error",
             ));
-        }
-    }
-
-    pub(super) fn operation_evidence_limit_error(&self) -> Option<ExecError> {
-        self.operation_observations
-            .as_ref()
-            .and_then(ObservationBuffer::limit_error)
-            .or_else(|| self.page_output_observations.limit_error())
-    }
-
-    /// Closes every live receipt category and performs the append-bound check
-    /// that must precede any operation commit.
-    pub(super) fn admit_observed_receipt(
-        &mut self,
-        stores: &Universe,
-        termination: OperationTermination,
-    ) -> Option<ExecError> {
-        let (Some(start), Some(pending)) = (
-            self.operation_receipt_start,
-            self.operation_observations.as_mut(),
-        ) else {
-            return self.operation_evidence_limit_error();
-        };
-        let live_effects = stores.world().effect_records();
-        let effect_base = stores
-            .world()
-            .effect_pos()
-            .raw()
-            .saturating_sub(live_effects.len().try_into().unwrap_or(u64::MAX));
-        let effect_start = start
-            .effect
-            .saturating_sub(effect_base)
-            .try_into()
-            .unwrap_or(usize::MAX)
-            .min(live_effects.len());
-        for effect in &live_effects[effect_start..] {
-            pending.record_world_effect(effect.clone());
-        }
-        for artifact in &stores.world().committed_artifacts()[start.artifact..] {
-            pending.record_artifact(artifact.hash());
-        }
-        pending.receipt.set_termination(termination);
-        self.operation_evidence_limit_error()
-    }
-}
-
-fn observed_token_from_site(
-    token: tex_state::diagnostic::DiagnosticToken,
-) -> tex_command::ObservedToken {
-    match token {
-        tex_state::diagnostic::DiagnosticToken::Character { character, catcode } => {
-            tex_command::ObservedToken::Character { character, catcode }
-        }
-        tex_state::diagnostic::DiagnosticToken::ControlSequence(value) => {
-            tex_command::ObservedToken::ControlSequence(value)
-        }
-        tex_state::diagnostic::DiagnosticToken::MacroMatch => {
-            tex_command::ObservedToken::MacroMatch
-        }
-        tex_state::diagnostic::DiagnosticToken::MacroEndMatch => {
-            tex_command::ObservedToken::MacroEndMatch
-        }
-        tex_state::diagnostic::DiagnosticToken::Parameter(value) => {
-            tex_command::ObservedToken::Parameter(value)
-        }
-        tex_state::diagnostic::DiagnosticToken::FrozenEndTemplate => {
-            tex_command::ObservedToken::FrozenEndTemplate
-        }
-        tex_state::diagnostic::DiagnosticToken::FrozenEndV => {
-            tex_command::ObservedToken::FrozenEndV
-        }
-        tex_state::diagnostic::DiagnosticToken::FrozenPrimitive(value) => {
-            tex_command::ObservedToken::FrozenPrimitive(value)
-        }
-        tex_state::diagnostic::DiagnosticToken::FrozenOther => {
-            tex_command::ObservedToken::FrozenOther
         }
     }
 }
@@ -337,11 +239,6 @@ impl MainControl {
         if stores.world().effect_pos() != initial_effect_pos {
             return Some(crate::EpisodeCommitBoundary::Semantic(
                 crate::SemanticEpisodeBarrier::Effect,
-            ));
-        }
-        if self.operation_observations.is_some() {
-            return Some(crate::EpisodeCommitBoundary::Semantic(
-                crate::SemanticEpisodeBarrier::Observer,
             ));
         }
         (operations >= max_operations).then_some(crate::EpisodeCommitBoundary::SliceLimit)
@@ -426,38 +323,14 @@ impl MainControl {
         stores: &mut Universe,
         mark: DirectOperationMark,
     ) {
-        self.pending_mutations.clear();
         stores
             .restore_state(mark.state)
             .expect("direct operation state cursor belongs to the live generation");
         self.modes
             .rollback_journal(mark.mode)
             .expect("direct operation owns the top mode journal frame");
-        // ReplayBoxes is deliberately outside Universe and ModeNest. Any box
-        // construction opened inside the rejected operation belongs to the
-        // same retryable suffix as those transactional roots, so discard its
-        // move-only owner before replay. BoxEndGroup retains pre-existing
-        // owners until its own fallible completion has succeeded, hence a
-        // rollback never needs to recreate an entry below this cursor.
         self.boxes.active_boxes.truncate(mark.active_box_len);
         self.command.rollback_scratch_to(mark.scratch_macro_depth);
-    }
-
-    /// Closes the observed receipt before committing a direct operation that
-    /// will return an error. The caller has already settled any terminal
-    /// diagnostic effects; this seam records the operation's committed status
-    /// without classifying the typed error for an outer observer.
-    pub(super) fn commit_direct_operation_after_error(
-        &mut self,
-        stores: &mut Universe,
-        operation_mark: DirectOperationMark,
-        diagnostic_effects: &mut DiagnosticEffects,
-        termination: OperationTermination,
-    ) -> Option<ExecError> {
-        let evidence_error = self.admit_observed_receipt(stores, termination);
-        self.error_operation_committed = true;
-        self.commit_direct_operation(stores, operation_mark, diagnostic_effects);
-        evidence_error
     }
 
     fn record_and_report_fatal(
@@ -486,21 +359,6 @@ impl MainControl {
             }
             _ => None,
         };
-        let mut records = Vec::with_capacity(3);
-        if let Some(location) = self.command.last_diagnostic_location() {
-            records.push(CommandObservation::DiagnosticLifecycle(
-                tex_command::DiagnosticLifecycleRecord::Report {
-                    class: tex_command::DiagnosticClass::Fatal,
-                    severity: "fatal",
-                    diagnostic: fatal.diagnostic(),
-                    arguments: fatal.record().arguments,
-                    location,
-                },
-            ));
-        }
-        records.push(CommandObservation::Diagnostic(fatal.record()));
-        records.push(CommandObservation::Effect(engine_termination_effect()));
-        self.observe_committed(records);
     }
 
     pub(super) fn finish_direct_failure(
@@ -518,23 +376,11 @@ impl MainControl {
         } = context;
         let error =
             { error.freeze_diagnostic_origin(stores, self.command.diagnostic_input_context(8)) };
-        // pdftex.web §32b's `pdf_error` calls TeX82 §93 `succumb`; §53's
-        // shipout traversal can report that fatal after BoxEndGroup has
-        // already popped the enclosing operation's pre-existing group. The
-        // same state cursor is also not a retry point for an invalid output
-        // artifact. Settle these output failures by commit after the nested
-        // shipout has rolled back its own speculative suffix.
         if error.requires_terminal_settlement() {
             if error.is_pdftex_output_fatal() {
                 Self::publish_pdf_fatal_error(stores, &error)?;
-                self.observe_committed([CommandObservation::Effect(engine_termination_effect())]);
             }
-            let evidence_error = self.commit_direct_operation_after_error(
-                stores,
-                operation_mark,
-                &mut diagnostic_effects,
-                OperationTermination::Failed,
-            );
+            self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
             self.record_direct_episode_commit(
                 stores,
                 operations,
@@ -542,7 +388,7 @@ impl MainControl {
                 initial_artifacts,
                 initial_effect_pos,
             );
-            return evidence_error.map_or(Err(error), Err);
+            return Err(error);
         }
         let Some(fatal) = error.as_fatal() else {
             self.discard_direct_operation(stores, operation_mark);
@@ -552,12 +398,7 @@ impl MainControl {
         stores
             .world_mut()
             .publish_diagnostic_effects_preserving(&mut diagnostic_effects);
-        let evidence_error = self.commit_direct_operation_after_error(
-            stores,
-            operation_mark,
-            &mut diagnostic_effects,
-            OperationTermination::Fatal(fatal),
-        );
+        self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
         self.record_direct_episode_commit(
             stores,
             operations,
@@ -566,7 +407,7 @@ impl MainControl {
             initial_effect_pos,
         );
         let terminal = self.succumb(fatal);
-        evidence_error.map_or(Ok(StepResult::Progress(terminal)), Err)
+        Ok(StepResult::Progress(terminal))
     }
 }
 
@@ -583,8 +424,6 @@ pub(super) struct StepOutcome {
     pub(super) step: ReplayStep,
     pub(super) main_loop_active: Option<bool>,
     pub(super) fires_afterassignment: bool,
-    pub(super) emit_termination_effect: bool,
-    pub(super) extra_observations: Vec<CommandObservation>,
 }
 
 impl StepOutcome {
@@ -593,8 +432,6 @@ impl StepOutcome {
             step: ReplayStep::Continue,
             main_loop_active: Some(false),
             fires_afterassignment: false,
-            emit_termination_effect: false,
-            extra_observations: Vec::new(),
         }
     }
 
@@ -603,8 +440,6 @@ impl StepOutcome {
             step: ReplayStep::Continue,
             main_loop_active: Some(false),
             fires_afterassignment: true,
-            emit_termination_effect: false,
-            extra_observations: Vec::new(),
         }
     }
 
@@ -613,8 +448,6 @@ impl StepOutcome {
             step,
             main_loop_active: Some(false),
             fires_afterassignment: false,
-            emit_termination_effect: false,
-            extra_observations: Vec::new(),
         }
     }
 
@@ -623,8 +456,6 @@ impl StepOutcome {
             step: ReplayStep::Continue,
             main_loop_active: None,
             fires_afterassignment: false,
-            emit_termination_effect: false,
-            extra_observations: Vec::new(),
         }
     }
 }
@@ -635,8 +466,6 @@ pub(super) struct StepSettlement {
     pub(super) main_loop_active: Option<bool>,
     pub(super) pending_page_output: PendingPageOutputFacts,
     pub(super) fires_afterassignment: bool,
-    pub(super) emit_termination_effect: bool,
-    pub(super) extra_observations: Vec<CommandObservation>,
 }
 
 impl MainControl {
@@ -695,7 +524,6 @@ impl MainControl {
                 &mut host_facts,
                 resource_provider.as_deref_mut(),
                 &mut self.declined_resource_attempt,
-                &mut self.operation_observations,
                 diagnostic_effects,
                 stores,
             );
@@ -828,7 +656,6 @@ impl MainControl {
         let action = self.scan_consuming(env, command, origin, |processor, command| {
             let Some(kind) = innermost_group else {
                 let token = command.spelling().semantic_token();
-                processor.report_off_save_bottom_drop(&command);
                 return Ok(OffSaveAction::Drop(token));
             };
             match kind {
@@ -995,8 +822,6 @@ impl MainControl {
                     main_loop_active: outcome.main_loop_active,
                     pending_page_output,
                     fires_afterassignment: outcome.fires_afterassignment,
-                    emit_termination_effect: outcome.emit_termination_effect,
-                    extra_observations: outcome.extra_observations,
                 },
                 stores,
                 diagnostic_effects,
@@ -1020,52 +845,13 @@ impl MainControl {
             main_loop_active,
             pending_page_output,
             fires_afterassignment,
-            emit_termination_effect,
-            mut extra_observations,
         } = settlement;
-        let applied = match result {
-            Ok(applied) => applied,
-            Err(error) => {
-                self.pending_mutations.clear();
-                self.page_output_observations.clear();
-                return Err(error);
-            }
-        };
+        let applied = result?;
         if let Some(main_loop_active) = main_loop_active {
             self.main_loop_active = main_loop_active;
         }
         self.fire_pending_page_output(stores, diagnostic_effects, pending_page_output)?;
-        publish_named_token_list_pushes(
-            &mut self.command,
-            stores,
-            diagnostic_effects,
-            &mut self.operation_observations,
-        );
-        if self.operation_observations.is_some() {
-            let mut records = std::mem::take(&mut extra_observations);
-            records.extend(
-                self.pending_mutations
-                    .drain(..)
-                    .map(CommandObservation::Mutation),
-            );
-            let effects = committed_stream_effect_observations(
-                output_start.effect_count,
-                output_start.prepared_page_count,
-                stores,
-                &self.prepared_dvi_pages,
-            );
-            records.extend(effects.into_iter().map(CommandObservation::Effect));
-            if emit_termination_effect {
-                records.push(CommandObservation::Effect(engine_termination_effect()));
-            }
-            for shipout in committed_shipout_observations(output_start.artifact_count, stores) {
-                records.push(CommandObservation::Effect(shipout));
-            }
-            self.page_output_observations.append_to(&mut records);
-            self.observe_committed(records);
-        } else {
-            self.pending_mutations.clear();
-        }
+        publish_named_token_list_pushes(&mut self.command, stores, diagnostic_effects);
         if fires_afterassignment {
             let mut host_facts = ExecutorHostFacts {
                 modes: &self.modes,
@@ -1077,12 +863,10 @@ impl MainControl {
                 self.fuel.fuel_mut(),
                 &mut self.capabilities,
                 &mut host_facts,
-                &mut self.operation_observations,
                 diagnostic_effects,
                 stores,
             )?;
         }
-        self.page_output_observations.clear();
         self.finish_paragraph_boundary(
             output_start.outer_paragraph_was_active,
             output_start.source_role,
@@ -1119,17 +903,6 @@ impl MainControl {
 }
 
 impl MainControl {
-    pub(super) fn observe_committed(
-        &mut self,
-        records: impl IntoIterator<Item = CommandObservation>,
-    ) {
-        if let Some(buffer) = self.operation_observations.as_mut() {
-            buffer.extend(records);
-        }
-    }
-}
-
-impl MainControl {
     pub(super) fn publish_pdf_fatal_error(
         stores: &mut Universe,
         error: &ExecError,
@@ -1161,10 +934,8 @@ impl MainControl {
                 ));
             }
             self.record_and_report_fatal(stores, diagnostic_effects, fatal, &error);
-            let evidence_error =
-                self.admit_observed_receipt(stores, OperationTermination::Fatal(fatal));
             let terminal = self.succumb(fatal);
-            return evidence_error.map_or(Ok(StepResult::Progress(terminal)), Err);
+            return Ok(StepResult::Progress(terminal));
         }
         // A provider decline is surfaced by the scanner as the ordinary
         // missing-capability error so that all transient command state can
@@ -1202,12 +973,6 @@ impl MainControl {
         // the outer candidate, but it cannot revive this MainControl object;
         // only full checkpoint replay clears the latch.
         self.resource_replay_required = true;
-        if let Some(pending) = self.operation_observations.as_mut() {
-            pending.record_resource(need.clone());
-            pending
-                .receipt
-                .set_termination(OperationTermination::Suspended);
-        }
         StepResult::Suspended(need)
     }
 }
@@ -1225,225 +990,5 @@ fn missing_resource_need(error: ExecError) -> Result<ResourceNeed, ExecError> {
         ExecError::MissingFont { request } => Ok(ResourceNeed::Font { request }),
         ExecError::MissingPdfImage { request } => Ok(ResourceNeed::PdfImage { request }),
         error => Err(error),
-    }
-}
-
-pub(super) const MAX_OPERATION_EVIDENCE_RECORDS: usize = 1_000_000;
-
-#[derive(Debug)]
-pub(super) struct ObservationBuffer {
-    pub(super) records: Vec<CommandObservation>,
-    pub(super) attempted: usize,
-    pub(super) overflowed: bool,
-    pub(super) receipt_attempted: usize,
-    pub(super) receipt_overflowed: bool,
-    pub(super) receipt: ExecutionReceipt,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct OperationReceiptStart {
-    pub(super) effect: u64,
-    pub(super) artifact: usize,
-}
-
-/// Explicit live-observer boundary for detached shipout geometry.
-pub(super) struct MainControlShipoutGeometrySink<'a> {
-    pub(super) command: &'a CommandState,
-    pub(super) observations: &'a mut ObservationSlot,
-}
-
-/// Explicit operation-local boundary for TeX82 §§649--676 packing geometry.
-///
-/// The command cursor supplies detached source coordinates while the
-/// observation slot remains the sole rollback/publication owner. The sink
-/// cannot outlive this command operation and owns no engine-state handle.
-pub(super) struct MainControlPackGeometrySink<'a> {
-    pub(super) line: u32,
-    pub(super) source: Option<tex_command::SourceId>,
-    pub(super) observations: &'a mut ObservationSlot,
-}
-
-pub(super) fn pack_geometry_sink<'a>(
-    command: &CommandState,
-    observations: &'a mut ObservationSlot,
-) -> MainControlPackGeometrySink<'a> {
-    MainControlPackGeometrySink {
-        line: command.current_file_line_number(),
-        source: command.current_file_source_id(),
-        observations,
-    }
-}
-
-impl crate::geometry::PackGeometrySink for MainControlPackGeometrySink<'_> {
-    fn committed_hpack(&mut self, width: Scaled, height: Scaled, depth: Scaled) {
-        let Some(observations) = self.observations.as_mut() else {
-            return;
-        };
-        observations.committed(CommandObservation::Geometry(GeometryRecord::Hpack {
-            width_sp: i64::from(width.raw()),
-            height_sp: i64::from(height.raw()),
-            depth_sp: i64::from(depth.raw()),
-            line: self.line,
-            source: self.source,
-        }));
-    }
-
-    fn committed_vpack(&mut self, width: Scaled, height: Scaled, depth: Scaled) {
-        let Some(observations) = self.observations.as_mut() else {
-            return;
-        };
-        observations.committed(CommandObservation::Geometry(GeometryRecord::Vpack {
-            width_sp: i64::from(width.raw()),
-            height_sp: i64::from(height.raw()),
-            depth_sp: i64::from(depth.raw()),
-            line: self.line,
-            source: self.source,
-        }));
-    }
-}
-
-impl crate::shipout::ShipoutGeometrySink for MainControlShipoutGeometrySink<'_> {
-    fn committed_shipout_geometry(&mut self, geometry: crate::shipout::ShipoutGeometry) {
-        let Some(observations) = self.observations.as_mut() else {
-            return;
-        };
-        observations.committed(CommandObservation::Geometry(GeometryRecord::Shipout {
-            page_width_sp: geometry.page_width_sp,
-            page_height_sp: geometry.page_height_sp,
-            counts: geometry.counts,
-            line: self.command.current_file_line_number(),
-            source: self.command.current_file_source_id(),
-        }));
-    }
-}
-
-impl Default for ObservationBuffer {
-    fn default() -> Self {
-        Self {
-            records: Vec::new(),
-            attempted: 0,
-            overflowed: false,
-            receipt_attempted: 1,
-            receipt_overflowed: false,
-            receipt: ExecutionReceipt::default(),
-        }
-    }
-}
-
-impl ObservationBuffer {
-    pub(super) fn consume_into(
-        self,
-        observer: Option<&mut dyn CommandObserver>,
-    ) -> ConsumedExecutionReceipt {
-        if let Some(observer) = observer {
-            for observation in self.records {
-                observer.committed(observation);
-            }
-        }
-        self.receipt.consume()
-    }
-
-    pub(super) fn extend(&mut self, records: impl IntoIterator<Item = CommandObservation>) {
-        for record in records {
-            self.committed(record);
-        }
-    }
-
-    pub(super) fn append(&mut self, other: &mut Self) {
-        let omitted = other.attempted.saturating_sub(other.records.len());
-        self.overflowed |= other.overflowed;
-        self.receipt_overflowed |= other.receipt_overflowed;
-        for record in other.records.drain(..) {
-            self.committed(record);
-        }
-        let consumed = other.receipt.reset_for_next_operation();
-        debug_assert!(consumed.records <= MAX_EXECUTION_RECEIPT_RECORDS);
-        self.attempted = self.attempted.saturating_add(omitted);
-        self.receipt_attempted = self.receipt_attempted.saturating_add(
-            other
-                .receipt_attempted
-                .saturating_sub(other.receipt.record_count()),
-        );
-        self.overflowed |= self.attempted > MAX_OPERATION_EVIDENCE_RECORDS;
-        self.receipt_overflowed |= self.receipt_attempted > MAX_EXECUTION_RECEIPT_RECORDS;
-    }
-
-    pub(super) fn append_to(&mut self, records: &mut Vec<CommandObservation>) {
-        records.append(&mut self.records);
-        let consumed = self.receipt.reset_for_next_operation();
-        debug_assert!(consumed.records <= MAX_EXECUTION_RECEIPT_RECORDS);
-        self.attempted = 0;
-        self.overflowed = false;
-        self.receipt_attempted = 1;
-        self.receipt_overflowed = false;
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.records.clear();
-        let consumed = self.receipt.reset_for_next_operation();
-        debug_assert!(consumed.records <= MAX_EXECUTION_RECEIPT_RECORDS);
-        self.attempted = 0;
-        self.overflowed = false;
-        self.receipt_attempted = 1;
-        self.receipt_overflowed = false;
-    }
-
-    pub(super) fn limit_error(&self) -> Option<ExecError> {
-        if self.overflowed {
-            Some(ExecError::ResourceBudgetExceeded {
-                resource: "operation evidence records",
-                limit: MAX_OPERATION_EVIDENCE_RECORDS as u64,
-                attempted: self.attempted.try_into().unwrap_or(u64::MAX),
-            })
-        } else if self.receipt_overflowed {
-            Some(ExecError::ResourceBudgetExceeded {
-                resource: "operation receipt records",
-                limit: self.receipt.limit().try_into().unwrap_or(u64::MAX),
-                attempted: self.receipt_attempted.try_into().unwrap_or(u64::MAX),
-            })
-        } else {
-            None
-        }
-    }
-
-    pub(super) fn record_receipt(&mut self, append: impl FnOnce(&mut ExecutionReceipt) -> bool) {
-        self.receipt_attempted = self.receipt_attempted.saturating_add(1);
-        if !append(&mut self.receipt) {
-            self.receipt_overflowed = true;
-        }
-    }
-
-    pub(super) fn record_world_effect(&mut self, effect: tex_state::EffectRecord) {
-        self.record_receipt(|receipt| receipt.record_world_effect(effect));
-    }
-
-    pub(super) fn record_artifact(&mut self, artifact: tex_state::ContentHash) {
-        self.record_receipt(|receipt| receipt.record_artifact(artifact));
-    }
-
-    pub(super) fn record_resource(&mut self, resource: ResourceNeed) {
-        self.record_receipt(|receipt| receipt.record_resource(resource));
-    }
-}
-
-impl CommandObserver for ObservationBuffer {
-    fn committed(&mut self, observation: CommandObservation) {
-        self.attempted = self.attempted.saturating_add(1);
-        if self.records.len() < MAX_OPERATION_EVIDENCE_RECORDS {
-            if matches!(
-                observation,
-                CommandObservation::Mutation(_)
-                    | CommandObservation::Diagnostic(_)
-                    | CommandObservation::Effect(_)
-            ) {
-                self.receipt_attempted = self.receipt_attempted.saturating_add(1);
-                if !self.receipt.capture_observation(&observation) {
-                    self.receipt_overflowed = true;
-                }
-            }
-            self.records.push(observation);
-        } else {
-            self.overflowed = true;
-        }
     }
 }

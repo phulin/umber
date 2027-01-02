@@ -6,10 +6,8 @@ use crate::AlignmentDeliveryEvent;
 use crate::command::{CurrentCommand, HotCommand};
 use crate::error::CommandError;
 use crate::input::{InputLevel, RetirementBehavior, TokenBehavior};
-use crate::observation::{AlignmentRecord, CommandObservation};
 
 use super::CommandProcessor;
-use super::alignment::CELL_ALIGN_STATE;
 
 impl CommandProcessor<'_> {
     /// Delivers one expanded command, separating an intercepted alignment
@@ -175,26 +173,6 @@ impl CommandProcessor<'_> {
         self.command
             .begin_alignment_v_template(self.state, alignment, saved_delimiter, delimiter_line)
             .map_err(|_| CommandError::input_invariant())?;
-        if let Some(input) = self
-            .command
-            .alignment_v_template_push_observation(alignment)
-        {
-            self.observe(CommandObservation::Input(input));
-            if let Some(template) = self
-                .command
-                .alignment_v_template_push_alignment_observation(alignment)
-            {
-                self.observe(CommandObservation::Alignment(template));
-            }
-            self.observe(CommandObservation::Alignment(AlignmentRecord {
-                transition: "state_change",
-                alignment: Some(alignment.raw()),
-                nesting: self.command.alignment_observation_nesting(),
-                align_state: self.command.alignment.align_state,
-                delimiter: None,
-                previous_align_state: Some(CELL_ALIGN_STATE),
-            }));
-        }
         Ok(())
     }
     /// Completes TeX82 §760's v-template insertion when a scalar

@@ -124,16 +124,10 @@ impl CommandProcessor<'_> {
     /// Installs TeX82 §37's `align_peek` sentinel before its expanded
     /// lookahead.  The command processor owns this state because it is raw
     /// token-delivery state, not executor group state.
-    pub fn begin_alignment_peek(&mut self, restarting: bool) -> Result<(), CommandError> {
-        let changed = self.command.alignment.align_state != 1_000_000;
+    pub fn begin_alignment_peek(&mut self, _restarting: bool) -> Result<(), CommandError> {
         self.command
             .prepare_alignment_cell_lookahead()
             .map_err(|_| CommandError::input_invariant())?;
-        // TeX82 §785's `restart` label assigns the sentinel on every pass.
-        // The initial pass is already represented when its caller changed
-        // the value; an ignored `\crcr` returns to the label and must publish
-        // the otherwise-idempotent assignment too.
-        self.observe_alignment_peek_sentinel(changed || restarting);
         Ok(())
     }
 
@@ -180,17 +174,6 @@ impl CommandProcessor<'_> {
                     warning: ScannerWarning(0),
                 }),
                 ScannerStatusVisibility::Observed,
-            );
-            observe!(
-                self,
-                crate::CommandObservation::Alignment(crate::AlignmentRecord {
-                    transition: "preamble_start",
-                    alignment: Some(alignment.raw()),
-                    nesting: self.command.alignment_observation_nesting(),
-                    align_state: self.command.alignment.align_state,
-                    delimiter: None,
-                    previous_align_state: None,
-                },),
             );
             let tabskip_id = self.state.glue_param(GlueParam::TAB_SKIP);
             let current_tabskip = tex_state::node::GlueValue {
@@ -281,17 +264,6 @@ impl CommandProcessor<'_> {
                             pending.repeat_start = Some(pending.columns.len());
                             continue;
                         }
-                        observe!(
-                            self,
-                            crate::CommandObservation::Alignment(crate::AlignmentRecord {
-                                transition: "missing_parameter",
-                                alignment: Some(pending.alignment.raw()),
-                                nesting: self.command.alignment_observation_nesting(),
-                                align_state: self.command.alignment.align_state,
-                                delimiter: None,
-                                previous_align_state: None,
-                            },),
-                        );
                         self.back_error_reporting(
                             command,
                             MISSING_PARAMETER_DIAGNOSTIC,
@@ -342,17 +314,6 @@ impl CommandProcessor<'_> {
                         continue;
                     }
                     if is_character_command(&command, Catcode::Parameter) {
-                        observe!(
-                            self,
-                            crate::CommandObservation::Alignment(crate::AlignmentRecord {
-                                transition: "extra_parameter",
-                                alignment: Some(pending.alignment.raw()),
-                                nesting: self.command.alignment_observation_nesting(),
-                                align_state: self.command.alignment.align_state,
-                                delimiter: None,
-                                previous_align_state: None,
-                            },),
-                        );
                         self.report_recoverable(
                             EXTRA_PARAMETER_DIAGNOSTIC,
                             "Only one # is allowed per tab".to_owned(),
@@ -381,17 +342,6 @@ impl CommandProcessor<'_> {
                 },
             )
             .map_err(|_| CommandError::input_invariant())?;
-        observe!(
-            self,
-            crate::CommandObservation::Alignment(crate::AlignmentRecord {
-                transition: "preamble_finish",
-                alignment: Some(pending.alignment.raw()),
-                nesting: self.command.alignment_observation_nesting(),
-                align_state: self.command.alignment.align_state,
-                delimiter: None,
-                previous_align_state: None,
-            },),
-        );
         // TeX's `fin_align` boundary becomes observable before `scanner_status`
         // returns to normal. Retain the live aligning episode while publishing
         // its completion, then restore normal status; otherwise an exit record

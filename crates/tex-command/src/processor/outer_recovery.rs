@@ -8,10 +8,6 @@ use crate::input::SourceNameClass;
 use crate::input::{
     InputLevel, PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, TokenBehavior,
 };
-use crate::observation::{
-    AlignmentRecord, CommandObservation, DiagnosticArgument, DiagnosticRecord, InputReason,
-    InputRecord, InputTransition, RecoveryKind, RecoveryRecord,
-};
 
 use super::CommandProcessor;
 use super::status::{EofLegality, RecoveryContext, ScannerStatus};
@@ -33,12 +29,6 @@ impl CommandProcessor<'_> {
         }
 
         let recovery = self.command.scanner.recovery_context();
-        // The pinned TeX82 observer instruments `check_outer_validity` at
-        // entry, before §23 backs up the forbidden outer control sequence.
-        // Keep this command-owned: the backup still belongs to raw delivery,
-        // but the diagnostic describes the live scanner episode that selected
-        // its recovery.
-        self.observe_outer_validity_diagnostic(&recovery.status, false);
         if matches!(recovery.status, ScannerStatus::Matching(_)) {
             self.outer_recovered_while_matching = true;
         }
@@ -85,7 +75,6 @@ impl CommandProcessor<'_> {
             // the expansion returns.
             self.eof_recovered_while_matching = true;
         }
-        self.observe_outer_validity_diagnostic(&recovery.status, true);
         self.install_outer_recovery(recovery, true)?;
         Ok(true)
     }
@@ -98,36 +87,6 @@ impl CommandProcessor<'_> {
         at_file_end: bool,
     ) -> Result<(), CommandError> {
         let RecoveryContext { status, .. } = recovery;
-        if matches!(status, ScannerStatus::Aligning(_)) {
-            // TeX82 §23's `check_outer_validity` reports the aligning
-            // recovery before `ins_error` inserts inaccessible frozen `\cr`.
-            // This remains a command-owned observation: the executor has no
-            // raw scanner-status or token-list recovery capability.
-            self.observe(CommandObservation::Alignment(AlignmentRecord {
-                transition: "outer_validity",
-                alignment: self
-                    .command
-                    .alignment
-                    .active_alignment
-                    .map(|identity| identity.raw()),
-                nesting: self.command.alignment_observation_nesting(),
-                align_state: self.command.alignment.align_state,
-                delimiter: None,
-                previous_align_state: None,
-            }));
-        }
-        let (frozen_recovery_name, recovery_kind) = match &status {
-            ScannerStatus::Skipping(_) => (Some("fi"), RecoveryKind::InsertedToken),
-            ScannerStatus::Matching(_) => (Some("par"), RecoveryKind::InsertedControlSequence),
-            // TeX82's `check_outer_validity` inserts frozen `\\cr` before
-            // its required follow-up right brace. The recovery event denotes
-            // the inaccessible control sequence alone; raw delivery owns
-            // the whole displayed insertion.
-            ScannerStatus::Aligning(_) => (Some("cr"), RecoveryKind::InsertedControlSequence),
-            ScannerStatus::Normal | ScannerStatus::Defining(_) | ScannerStatus::Absorbing(_) => {
-                (None, RecoveryKind::InsertedToken)
-            }
-        };
         let (first_token, second_token) = match status {
             ScannerStatus::Normal => return Ok(()),
             ScannerStatus::Skipping(_) => (self.frozen_primitive("fi")?, None),
@@ -135,34 +94,14 @@ impl CommandProcessor<'_> {
             ScannerStatus::Matching(_) => (self.frozen_primitive("par")?, None),
             ScannerStatus::Aligning(_) => (self.frozen_primitive("cr")?, Some(right_brace())),
         };
-        // TeX82 §23 leaves `scanner_status := aligning` live while its
-        // inserted frozen `\cr` finishes `init_align`'s preamble scan.
-        // `get_preamble_token` therefore owns the one aligning-to-normal
-        // transition at typed preamble completion. Every other recovery
-        // remains an immediate scanner-episode exit before its inserted input
-        // is delivered.
         let retains_aligning_until_preamble_completion =
             matches!(status, ScannerStatus::Aligning(_))
                 && self.command.alignment.active_alignment.is_some();
         if !retains_aligning_until_preamble_completion {
             self.command.clear_scanner_for_recovery();
         }
-        let observed_tokens = std::iter::once(first_token)
-            .chain(second_token)
-            .enumerate()
-            .filter_map(|(index, token)| {
-                if index != 0 && matches!(&status, ScannerStatus::Aligning(_)) {
-                    return None;
-                }
-                (index == 0)
-                    .then_some(frozen_recovery_name)
-                    .flatten()
-                    .map(|name| crate::observation::ObservedToken::ControlSequence(name.into()))
-                    .or_else(|| Some(self.observed_token(token)))
-            })
-            .collect();
         self.invalidate_delivery_freshness();
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::transient(std::iter::once(first_token).chain(second_token)),
             TokenBehavior::Ordinary,
             RetirementBehavior::Pop,
@@ -284,24 +223,6 @@ impl CommandProcessor<'_> {
                     site,
                 });
         }
-        observe!(
-            self,
-            CommandObservation::Input(InputRecord {
-                transition: InputTransition::Recovery,
-                reason: InputReason::Recovery,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }),
-        );
-        observe!(
-            self,
-            CommandObservation::Recovery(RecoveryRecord {
-                kind: recovery_kind,
-                tokens: observed_tokens,
-            }),
-        );
         Ok(())
     }
     pub(crate) fn set_runaway_partial(&mut self, identity: u64, tokens: &[TracedTokenWord]) {
@@ -359,42 +280,6 @@ impl CommandProcessor<'_> {
             return;
         };
         runaway.partial = rendered;
-    }
-    fn observe_outer_validity_diagnostic(&mut self, status: &ScannerStatus, at_eof: bool) {
-        let arguments = if self.command.profile().capabilities().supports_etex() {
-            // The e-TeX 2.6 oracle's §336 seam records the outer-validity
-            // boundary without scanner metadata. Scanner status remains a
-            // separate canonical transition.
-            Vec::new()
-        } else {
-            vec![DiagnosticArgument::Name(
-                match status {
-                    ScannerStatus::Normal => "normal",
-                    ScannerStatus::Skipping(_) => "skipping",
-                    ScannerStatus::Defining(_) => "defining",
-                    ScannerStatus::Matching(_) => "matching",
-                    ScannerStatus::Aligning(_) => "aligning",
-                    ScannerStatus::Absorbing(_) => "absorbing",
-                }
-                .into(),
-            )]
-        };
-        self.observe(CommandObservation::Diagnostic(DiagnosticRecord {
-            severity: "error",
-            diagnostic: if at_eof {
-                "outer_validity_eof"
-            } else {
-                "outer_validity_control_sequence"
-            },
-            arguments,
-        }));
-        if at_eof && matches!(status, ScannerStatus::Skipping(_)) {
-            self.observe(CommandObservation::Diagnostic(DiagnosticRecord {
-                severity: "error",
-                diagnostic: "conditional_incomplete",
-                arguments: Vec::new(),
-            }));
-        }
     }
     fn frozen_primitive(&self, name: &str) -> Result<TracedTokenWord, CommandError> {
         Ok(TracedTokenWord::pack(

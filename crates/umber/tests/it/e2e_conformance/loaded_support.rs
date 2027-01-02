@@ -14,21 +14,6 @@ pub(super) fn run_focused_loaded_trip_through(last_source_line: usize) -> String
 }
 
 pub(super) fn run_loaded_trip_source(source: Arc<[u8]>) -> String {
-    run_loaded_trip_source_observed(source).0
-}
-
-pub(super) fn positionless_geometry(observer: CapturedObservations, oracle: &[u8]) -> Vec<u8> {
-    let mut translator = LiveSessionTranslator::new("terminal", SchemaVersion::V2);
-    translator.translate_captured(observer.into_captured());
-    let evidence = translator.finalize_profile(
-        SemanticEvidenceProfile::Complete,
-        GeometryEvidenceProfile::Positionless,
-    );
-    tex_oracle::canonical_bundle_json_lines(&evidence.geometry, oracle)
-        .expect("focused geometry stream")
-}
-
-pub(super) fn run_loaded_trip_source_observed(source: Arc<[u8]>) -> (String, CapturedObservations) {
     let trip =
         test_support::read_repository_asset("third_party/trip/trip.tex").expect("read TRIP source");
     let tripos = test_support::read_repository_asset("third_party/trip/tripos.tex")
@@ -46,7 +31,6 @@ pub(super) fn run_loaded_trip_source_observed(source: Arc<[u8]>) -> (String, Cap
     let provider =
         PreparedFormatProvider::from_environment().expect("focused TRIP format provider");
     let prepared = provider.prepare(&recipe).expect("focused TRIP format");
-    let mut observer = CapturedObservations::default();
     let loaded = provider
         .run(
             &prepared,
@@ -80,7 +64,6 @@ pub(super) fn run_loaded_trip_source_observed(source: Arc<[u8]>) -> (String, Cap
                     channels: true,
                     ..LoadedFormatProjectionDemand::default()
                 },
-                observer: &mut observer,
             },
         )
         .expect("focused loaded TRIP run");
@@ -90,5 +73,5 @@ pub(super) fn run_loaded_trip_source_observed(source: Arc<[u8]>) -> (String, Cap
         .expect("focused TRIP channel projection");
     let (_, log) =
         append_transcript_suffix(channels.terminal, channels.log, &channels.pending_effects);
-    (String::from_utf8(log).expect("TRIP log is UTF-8"), observer)
+    String::from_utf8(log).expect("TRIP log is UTF-8")
 }

@@ -1,8 +1,8 @@
-//! Command-lane equivalence: each job runs once in unobserved production
-//! episodes, where the lane settles its commands in place, and once observed,
-//! where the lane is ineligible and the admitted run dispatches every
-//! command. Both runs must print the same terminal text, including every
-//! report that ends the lane.
+//! Command-lane equivalence: each job runs once in production episodes
+//! (`advance_episode`), where the lane settles its commands in place, and once
+//! in single-operation steps (`advance`), where the lane is ineligible and the
+//! admitted run dispatches every command. Both runs must print the same
+//! terminal text, including every report that ends the lane.
 
 use super::*;
 
@@ -21,9 +21,10 @@ fn run_episodes_to_end(control: &mut MainControl, stores: &mut Universe) {
     panic!("lane test job exceeded the bounded {TEST_STEP_LIMIT}-step driver");
 }
 
-/// Runs `source` unobserved and observed and returns both terminal texts.
+/// Runs `source` through production episodes and single-operation steps and
+/// returns both terminal texts.
 fn lane_and_generic_terminals(source: &[u8], etex: bool) -> (String, String) {
-    let run = |observed: bool| {
+    let run = |single_step: bool| {
         let mut terminal = String::new();
         crate::test_harness::with_nonstop_plain_universe(|stores| {
             let mut control = if etex {
@@ -32,8 +33,8 @@ fn lane_and_generic_terminals(source: &[u8], etex: bool) -> (String, String) {
                 MainControl::tex82_initex(stores)
             };
             register_source(&mut control, source);
-            if observed {
-                run_to_end_observed(&mut control, stores, &mut ObservationRecorder::default());
+            if single_step {
+                run_to_end(&mut control, stores);
             } else {
                 run_episodes_to_end(&mut control, stores);
             }
@@ -44,18 +45,17 @@ fn lane_and_generic_terminals(source: &[u8], etex: bool) -> (String, String) {
     (run(false), run(true))
 }
 
-/// Runs `source` unobserved and observed until it fails, and returns both
-/// errors.
+/// Runs `source` through production episodes and single-operation steps until
+/// it fails, and returns both errors.
 fn lane_and_generic_error(source: &[u8]) -> (String, String) {
-    let run = |observed: bool| {
+    let run = |single_step: bool| {
         let mut rendered = String::new();
         crate::test_harness::with_nonstop_plain_universe(|stores| {
             let mut control = MainControl::tex82_initex(stores);
             register_source(&mut control, source);
-            let mut observer = ObservationRecorder::default();
             for _ in 0..TEST_STEP_LIMIT {
-                let step = if observed {
-                    control.advance_with_observer(stores, &mut observer)
+                let step = if single_step {
+                    control.advance(stores)
                 } else {
                     control.advance_episode(stores)
                 };

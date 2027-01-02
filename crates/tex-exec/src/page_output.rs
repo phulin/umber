@@ -39,14 +39,12 @@ pub(crate) enum SelectedPageOutput {
 pub(crate) fn select_pending_page_output(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     fire_up: PageFireUp,
     diagnostic_context: ExecutionDiagnosticContext<'_>,
 ) -> Result<SelectedPageOutput, ExecError> {
     prepare_box255(
         stores,
         diagnostic_effects,
-        geometry,
         fire_up,
         &diagnostic_context,
     )?;
@@ -109,7 +107,6 @@ pub(crate) fn resume_page_builder_after_output(
 pub(crate) fn prepare_box255(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     fire_up: PageFireUp,
     diagnostic_context: &ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
@@ -135,7 +132,6 @@ pub(crate) fn prepare_box255(
     let distributed = distribute_insertions(
         stores,
         diagnostic_effects,
-        geometry,
         diagnostic_context,
         page_nodes,
     )?;
@@ -144,7 +140,6 @@ pub(crate) fn prepare_box255(
     let packed = vpack(
         stores,
         diagnostic_effects,
-        geometry,
         &diagnostic_context.packing(),
         distributed.page_nodes,
         PackSpec::Exactly(fire_up.best_size()),
@@ -262,7 +257,6 @@ struct SplitInsertionContext {
 fn distribute_insertions(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &ExecutionDiagnosticContext<'_>,
     page_nodes: tex_state::page_node_arena::PageListId,
 ) -> Result<DistributedInsertions, ExecError> {
@@ -336,7 +330,6 @@ fn distribute_insertions(
                         if let Some(remainder) = split_insertion_remainder(
                             stores,
                             diagnostic_effects,
-                            geometry,
                             diagnostic_context,
                             queue,
                             SplitInsertionContext {
@@ -354,7 +347,6 @@ fn distribute_insertions(
                         package_insertion_box(
                             stores,
                             diagnostic_effects,
-                            geometry,
                             diagnostic_context,
                             class,
                             queue.nodes.clone(),
@@ -416,7 +408,6 @@ fn insertion_box_nodes(
 fn split_insertion_remainder(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &ExecutionDiagnosticContext<'_>,
     queue: &mut InsertionQueue,
     context: SplitInsertionContext,
@@ -447,7 +438,6 @@ fn split_insertion_remainder(
     let size = natural_vlist_size(
         stores,
         diagnostic_effects,
-        geometry,
         diagnostic_context,
         content.clone(),
     )?;
@@ -464,7 +454,6 @@ fn split_insertion_remainder(
 fn package_insertion_box(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &ExecutionDiagnosticContext<'_>,
     class: u16,
     nodes: tex_state::page_node_arena::PageListId,
@@ -472,7 +461,6 @@ fn package_insertion_box(
     let packed = vpack_natural(
         stores,
         diagnostic_effects,
-        geometry,
         diagnostic_context,
         nodes,
     );

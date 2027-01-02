@@ -186,12 +186,7 @@ impl MainControl {
             return Ok(FetchedStep::AlignmentOrDisplayTail);
         }
         if self.enter_main_control(stores) {
-            publish_named_token_list_pushes(
-                &mut self.command,
-                stores,
-                diagnostic_effects,
-                &mut self.operation_observations,
-            );
+            publish_named_token_list_pushes(&mut self.command, stores, diagnostic_effects);
         }
         let mut diagnostics = Vec::new();
         let mut command = None;
@@ -210,7 +205,6 @@ impl MainControl {
                 &mut host_facts,
                 resource_provider.as_deref_mut(),
                 &mut self.declined_resource_attempt,
-                &mut self.operation_observations,
                 diagnostic_effects,
                 stores,
             );
@@ -288,7 +282,6 @@ impl MainControl {
                 self.fuel.fuel_mut(),
                 &mut self.capabilities,
                 &mut host_facts,
-                &mut self.operation_observations,
                 diagnostic_effects,
                 stores,
             );
@@ -310,7 +303,6 @@ impl MainControl {
                     UnexpandablePrimitive::NoBoundary
                 ))
             )
-            && self.operation_observations.is_none()
         {
             return Ok(FetchedStep::NoBoundaryRight(command.active_source_role()));
         }

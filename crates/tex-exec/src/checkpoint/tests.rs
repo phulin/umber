@@ -1,6 +1,5 @@
 use tex_command::{
-    CommandHostCapabilities, CommandObservation, CommandObserver, CommandProcessor, CommandProfile,
-    CommandRestoreError, CommandState,
+    CommandHostCapabilities, CommandProcessor, CommandProfile, CommandRestoreError, CommandState,
 };
 use tex_state::env::AssignmentScope;
 use tex_state::interner::InternerBudget;
@@ -19,15 +18,6 @@ fn test_epoch() -> SessionInternerEpoch {
         InternerBudget::new(65_536, 131_072, 16 * 1024 * 1024)
             .expect("checkpoint test interner budget"),
     )
-}
-
-#[derive(Default)]
-struct ObservationRecorder(Vec<CommandObservation>);
-
-impl CommandObserver for ObservationRecorder {
-    fn committed(&mut self, observation: CommandObservation) {
-        self.0.push(observation);
-    }
 }
 
 fn capture_mode_checkpoint(
@@ -282,17 +272,7 @@ fn retained_checkpoint_restores_command_tokens_and_scalar_mode_state() {
         let mut command = CommandState::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         command.push_everypar(universe, command_root);
-        let mut observations = ObservationRecorder::default();
-        command.publish_named_token_list_pushes(
-            universe,
-            &mut diagnostic_effects,
-            Some(&mut observations),
-        );
-        assert_eq!(
-            observations.0.len(),
-            1,
-            "everypar publishes one retained push"
-        );
+        command.publish_named_token_list_pushes(universe, &mut diagnostic_effects);
         let mut modes = ModeNest::new();
         modes.current_list_mutation().set_prev_graf(7);
         let checkpoint = EngineCheckpoint::capture_checkpoint(
@@ -311,7 +291,7 @@ fn retained_checkpoint_restores_command_tokens_and_scalar_mode_state() {
             })])
             .expect("later command root");
         command.push_everypar(universe, later_command_root);
-        command.publish_named_token_list_pushes(universe, &mut diagnostic_effects, None);
+        command.publish_named_token_list_pushes(universe, &mut diagnostic_effects);
         modes.current_list_mutation().set_prev_graf(9);
         checkpoint
             .restore_state(&mut command, &mut modes, universe)
@@ -325,7 +305,6 @@ fn retained_checkpoint_restores_command_tokens_and_scalar_mode_state() {
             context,
             &mut capabilities,
             fuel.fuel_mut(),
-            None,
             &mut diagnostic_effects,
         );
         let mut destination = None;

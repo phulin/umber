@@ -547,28 +547,6 @@ collector (see `src/conditionals.rs`).
   closing brace. §486 does not balance a runaway `\read` by inventing
   braces; its whole recovery is `align_state:=1000000; limit:=0` plus the
   error, so the stored list keeps exactly the tokens the file supplied.
-- `src/observation/`: private aggregate read observation. `mod.rs` owns the
-  record union, engine-owned source identity and alignment nesting, and the
-  exhaustive `Meaning`-level command classification;
-  `primitive_identity.rs` and `variable_identity.rs` own the exhaustive
-  primitive and eqtb-addressed variable identities beneath it. None of the
-  three may reintroduce a catch-all: an unclassified meaning must be a build
-  failure, never a plausible generic identity in a trace.
-  `variable_identity.rs` also owns `parameter_mutation_key`, the single
-  supported way to name a mutated named parameter. Umber's dense parameter
-  bank slots are not tex.web's parameter codes, so an observation that
-  formats a raw `IntParam`/`DimenParam`/`GlueParam`/`TokParam` slot reports
-  one parameter's assignment under another's name (umber2-johp.134).
-  `canonical_names.rs` generalizes that rule to the whole vocabulary: it is
-  the only place any observation name is spelled, and it is re-exported as
-  `tex_command::canonical_names` so producers in other crates and the
-  differential tracer share one table rather than each keeping their own.
-  See "Canonical observation vocabulary" below.
-  Command identity is selected through the immutable `CommandProfile`:
-  `variable_identity.rs` owns the TeX82/e-TeX 2.6/pdfTeX 1.40.29 eqtb and
-  `last_item` layouts, while `primitive_identity.rs` owns profile-dependent
-  conversion selectors. Never classify an observed command through a
-  profile-free dialect approximation.
 - `src/snapshot.rs`, `src/snapshot/boundary.rs`, and `src/snapshot/tests.rs`:
   generation-generic command
   snapshots and named summaries backed by generation-checked reusable frame
@@ -599,50 +577,3 @@ collector (see `src/conditionals.rs`).
 - `tests/`: external dependency, visibility, and capability-boundary tests.
   Character/input integration coverage binds the exact shared-domain tokenizer
   to the pinned TeX82 fixture and compile-fail gates profile immutability.
-
-## Canonical Observation Vocabulary
-
-Every string an observation payload carries for a _concept_ -- a category
-code, a character command, a scanner status, a glue order, a token's catcode
-or spelling, a meaning's command name -- is spelled once, in
-`src/observation/canonical_names.rs`, and nowhere else. Producers in
-`tex-command` and `tex-exec` and the differential tracer all call it.
-Scanner results use `ObservationValue`; producers must retain integer, scaled,
-glue, name, and token-list domains instead of rendering values for a detached
-consumer to parse. Mutations pair a typed `MutationTarget` with typed key and
-value fields; effects pair `ObservationEffectKind` with separate channel and
-value fields. Neither family may encode structure with prefixes, separators,
-or numeric text for `tex-observe` to reverse.
-
-Rules, all of them load-bearing (umber2-johp.141):
-
-- **tex.web is the authority, never Umber's enum spellings.** §207 fixes the
-  category codes and the command codes that share their numeric values; §135
-  fixes the glue orders; §305 fixes `scanner_status`; §289/§365 fix how a
-  token is represented. Umber's Rust variants are `Superscript`, `EndLine`,
-  `Parameter`, `Ignored`, `Active`, `Invalid`; tex.web's names are `sup_mark`,
-  `car_ret`, `mac_param`, `ignore`, `active_char`, `invalid_char`.
-- **The catcode table and the character-command table are different tables.**
-  They agree only at codes 1..8 and 10..12. Catcode 0 is `escape` but command
-  0 is `relax`; catcode 9 is `ignore` but command 9 is `endv`; catcode 13 is
-  `active_char` but command 13 is `par_end`; catcode 14 is `comment` but
-  command 14 is `stop`; catcode 15 is `invalid_char` but command 15 is
-  `delim_num`. Keeping one table and reusing it for both is a naming defect
-  that will look correct on most inputs.
-- **A Rust `Debug` rendering must never reach an observation payload,** and
-  never round-trip through one either: `Debug` spells Umber's variant names
-  and the oracle spells tex.web's, so any agreement is accidental. A
-  `format!("{x:?}")` in a record field, or a transport that prefix-matches a
-  record field against a Rust variant name, is a bug on its own terms
-  regardless of whether a fixture currently notices.
-- **Each family gets one total function with a single entry point.** No
-  silent catch-all: an unnameable value either has an explicit,
-  tex.web-cited arm or gets a deliberate name no engine installs
-  (`undecodable_meaning`, `uncommandable_character`) so that it looks like the
-  internal defect it is. Adding a `Catcode`, `Order`, or `ScannerStatus`
-  variant must fail to compile until it is placed deliberately.
-- **Never re-derive a name a producer already computed.** A transport that
-  recomputes a command name from the spelling instead of carrying the
-  producer's is a second, divergent table; it will silently mask engine
-  divergences that the producer's name would have exposed, which is exactly
-  what a spelling-derived command name did until umber2-johp.141 deleted it.

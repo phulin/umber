@@ -52,7 +52,6 @@ fn math_lowering_preserves_native_nodes_and_nested_boxes() {
         let lowered = finish_math_lists_owned(
             stores,
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
-            &mut crate::geometry::IgnorePackGeometry,
             source,
             true,
         );
@@ -124,7 +123,6 @@ fn math_lowering_appends_exactly_the_mu_rewrites() {
         let lowered = finish_math_lists_owned(
             stores,
             &mut tex_state::diagnostic::DiagnosticEffects::new(),
-            &mut crate::geometry::IgnorePackGeometry,
             wrapper,
             true,
         );

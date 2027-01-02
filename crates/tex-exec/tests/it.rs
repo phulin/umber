@@ -3,10 +3,7 @@ use std::sync::Arc;
 mod support;
 
 use test_support::{CompileFailDependency, assert_compile_fail};
-use tex_command::{
-    CommandObservation, CommandObserver, CommandProfile, MutationTarget, ObservationValue,
-    RegisteredSourceKind, SourceRegistration,
-};
+use tex_command::{CommandProfile, RegisteredSourceKind, SourceRegistration};
 use tex_exec::{ExecError, MainControl, MainControlStep, ResourceNeed, StepResult};
 use tex_state::{
     EffectRecord, PrintSink, ResolvedMeaning, Universe,
@@ -60,34 +57,6 @@ fn run_tex82(source: &[u8], tracing_online: bool) -> String {
             })
             .collect();
         committed + &pending
-    })
-}
-
-#[derive(Default)]
-struct ObservationCollector(Vec<CommandObservation>);
-
-impl CommandObserver for ObservationCollector {
-    fn committed(&mut self, observation: CommandObservation) {
-        self.0.push(observation);
-    }
-}
-
-fn observed_etex(source: &[u8]) -> (i32, Vec<CommandObservation>) {
-    support::with_plain_universe(|stores| {
-        let mut control = etex_session(stores, source);
-        let mut observer = ObservationCollector::default();
-        loop {
-            match control
-                .advance_with_observer(stores, &mut observer)
-                .expect("observed e-TeX source executes")
-            {
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
-                StepResult::Progress(MainControlStep::Continue) => {}
-                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-            }
-        }
-        let count = stores.count(0).expect("count register");
-        (count, observer.0)
     })
 }
 
@@ -149,39 +118,6 @@ fn unified_operation_preserves_state_output_and_typed_evidence() {
         "the broad e-TeX fixture must exercise multi-operation canonical episodes"
     );
 
-    let (observed, evidence) = support::with_plain_universe(|stores| {
-        let mut control = etex_session(stores, source);
-        let mut evidence = ObservationCollector::default();
-        loop {
-            match control
-                .advance_with_observer(stores, &mut evidence)
-                .expect("observed execution")
-            {
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
-                StepResult::Progress(MainControlStep::Continue) => {}
-                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-            }
-        }
-        let context = &*stores;
-        let state = (
-            context.count(0).expect("count zero"),
-            context.count(1).expect("count one"),
-            context.box_register(0).is_some(),
-        );
-        (
-            (
-                state,
-                stores.world().effect_records().to_vec(),
-                stores
-                    .world()
-                    .committed_artifacts()
-                    .iter()
-                    .map(|artifact| artifact.hash())
-                    .collect::<Vec<_>>(),
-            ),
-            evidence,
-        )
-    });
     let stepped = support::with_plain_universe(|stores| {
         let mut control = etex_session(stores, source);
         loop {
@@ -210,9 +146,6 @@ fn unified_operation_preserves_state_output_and_typed_evidence() {
         )
     });
 
-    assert_eq!(ordinary.0, observed.0);
-    assert_eq!(ordinary.1, observed.1);
-    assert_eq!(ordinary.2, observed.2);
     assert_eq!(
         (ordinary.0, &ordinary.1, &ordinary.2),
         (stepped.0, &stepped.1, &stepped.2)
@@ -225,20 +158,13 @@ fn unified_operation_preserves_state_output_and_typed_evidence() {
         !ordinary.2.is_empty(),
         "independent ordinary producer must exercise artifact publication"
     );
-    assert!(
-        evidence
-            .0
-            .iter()
-            .any(|record| matches!(record, CommandObservation::Alignment(_)))
-    );
-    assert_eq!(register_mutation_keys(&evidence.0), ["count:0", "count:1"]);
-    assert!(observed.0.2);
+    assert!(ordinary.0.2);
 }
 
 #[test]
-fn unified_operation_resource_need_is_observation_independent() {
+fn unified_operation_resource_need_requires_replay() {
     let source = br"\count0=7\input absent-resource";
-    let (ordinary_need, ordinary_effects) = support::with_plain_universe(|stores| {
+    support::with_plain_universe(|stores| {
         let mut control = etex_session(stores, source);
         let need = loop {
             if let StepResult::Suspended(need) =
@@ -262,29 +188,7 @@ fn unified_operation_resource_need_is_observation_independent() {
             control.advance(stores),
             Err(ExecError::ResourceReplayRequired)
         ));
-        (need, stores.world().effect_records().to_vec())
     });
-    let (observed_need, observed_effects, evidence) = support::with_plain_universe(|stores| {
-        let mut control = etex_session(stores, source);
-        let mut evidence = ObservationCollector::default();
-        let need = loop {
-            if let StepResult::Suspended(need) = control
-                .advance_with_observer(stores, &mut evidence)
-                .expect("observed operation")
-            {
-                break need;
-            }
-        };
-        (need, stores.world().effect_records().to_vec(), evidence)
-    });
-
-    assert_eq!(ordinary_need, observed_need);
-    assert!(matches!(ordinary_need, ResourceNeed::Input { .. }));
-    assert_eq!(ordinary_effects, observed_effects);
-    assert!(
-        evidence.0.is_empty(),
-        "rolled-back evidence must not publish"
-    );
 }
 
 #[test]
@@ -320,51 +224,42 @@ fn command_host_facts_are_sampled_only_by_the_consuming_query() {
     assert!(tail_query.1 > 0, "lastnodetype reads the live tail");
 }
 
-fn register_mutation_keys(observations: &[CommandObservation]) -> Vec<&str> {
-    observations
-        .iter()
-        .filter_map(|observation| match observation {
-            CommandObservation::Mutation(record) if record.target == MutationTarget::Register => {
-                match &record.key {
-                    ObservationValue::Name(key) => Some(key.as_str()),
-                    _ => None,
-                }
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 #[test]
 fn assignment_committer_owns_redundancy_glue_identity_and_afterassignment_order() {
-    let (_, observations) = observed_etex(
-        br"\count0=13{\count0=13\global\count0=13}\skip0=1pt{\skip0=1pt}\skip0=0pt{\skip0=0pt}\def\mark{\count1=7}\afterassignment\mark\count0=3\end",
-    );
-    let keys = register_mutation_keys(&observations);
-    assert_eq!(keys.iter().filter(|key| **key == "count:0").count(), 3);
-    assert_eq!(keys.iter().filter(|key| **key == "skip:0").count(), 3);
-    let final_count = keys
-        .iter()
-        .rposition(|key| *key == "count:0")
-        .expect("the assigned count register has a receipt");
-    let after_count = keys
-        .iter()
-        .rposition(|key| *key == "count:1")
-        .expect("the afterassignment body has a receipt");
-    assert!(
-        final_count < after_count,
-        "afterassignment runs after its commit"
-    );
+    support::with_plain_universe(|stores| {
+        let mut control = etex_session(
+            stores,
+            br"\count0=13{\count0=13\global\count0=13}\skip0=1pt{\skip0=1pt}\skip0=0pt{\skip0=0pt}\def\mark{\count1=7}\afterassignment\mark\count0=3\end",
+        );
+        loop {
+            match control.advance(stores).expect("e-TeX source executes") {
+                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
+                StepResult::Progress(MainControlStep::Continue) => {}
+                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
+            }
+        }
+        assert_eq!(stores.count(0).expect("count 0"), 3);
+        assert_eq!(stores.count(1).expect("count 1"), 7);
+    });
 }
 
 #[test]
-fn assignment_committer_emits_sparse_box_receipt_and_suppresses_overflow_write() {
-    let (count, observations) =
-        observed_etex(br"\setbox32103=\hbox{}\count0=2147483647\advance\count0 by1\end");
-    assert_eq!(count, i32::MAX);
-    let keys = register_mutation_keys(&observations);
-    assert!(keys.contains(&"box:32103"));
-    assert_eq!(keys.iter().filter(|key| **key == "count:0").count(), 1);
+fn assignment_committer_handles_sparse_box_and_suppresses_overflow_write() {
+    support::with_plain_universe(|stores| {
+        let mut control = etex_session(
+            stores,
+            br"\setbox32103=\hbox{}\count0=2147483647\advance\count0 by1\end",
+        );
+        loop {
+            match control.advance(stores).expect("e-TeX source executes") {
+                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
+                StepResult::Progress(MainControlStep::Continue) => {}
+                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
+            }
+        }
+        assert_eq!(stores.count(0).expect("count 0"), i32::MAX);
+        assert!(stores.box_register(32103).is_some());
+    });
 }
 
 #[test]

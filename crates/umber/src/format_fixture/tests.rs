@@ -4,7 +4,6 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use tempfile::TempDir;
-use tex_command::{CommandObservation, CommandObserver};
 use tex_state::env::banks::IntParam;
 use tex_state::glue::Order;
 use tex_state::meaning::{ExpandablePrimitive, Meaning, UnexpandablePrimitive};
@@ -48,15 +47,6 @@ pub(crate) fn run_in_fresh_loaded_test_process(test_name: &str) -> bool {
         "fresh loaded-format test {test_name} executed zero tests"
     );
     true
-}
-
-#[derive(Default)]
-struct Recorder(Vec<CommandObservation>);
-
-impl CommandObserver for Recorder {
-    fn committed(&mut self, observation: CommandObservation) {
-        self.0.push(observation);
-    }
 }
 
 #[test]
@@ -122,7 +112,6 @@ fn run_loaded_with_counts(
     source_name: &str,
     source: Arc<[u8]>,
     count_registers: Vec<u16>,
-    observer: &mut dyn CommandObserver,
 ) -> LoadedFormatRun {
     let guards = loaded.recipe.guards;
     let engine_binary = loaded.recipe.engine.binary_identity();
@@ -142,7 +131,6 @@ fn run_loaded_with_counts(
                     ..LoadedFormatProjectionDemand::default()
                 },
             },
-            observer,
         )
         .expect("loaded run")
 }
@@ -264,10 +252,6 @@ fn independent_raw_builds_are_byte_identical_and_cache_reload_is_fresh() {
     let second = ensure_format(&FormatCacheStore::new(second_cache.path()), &recipe)
         .expect("second construction");
     assert_eq!(first.image(), second.image());
-    assert_eq!(
-        first.construction_evidence(),
-        second.construction_evidence()
-    );
 
     let loaded = first.load(test_world()).expect("fresh load");
     inspect_loaded(loaded, |universe| {
@@ -301,10 +285,11 @@ fn concurrent_cache_miss_publishes_identical_fixture() {
         .into_iter()
         .map(|thread| thread.join().expect("join"))
         .collect();
-    assert!(fixtures.windows(2).all(|pair| {
-        pair[0].image() == pair[1].image()
-            && pair[0].construction_evidence() == pair[1].construction_evidence()
-    }));
+    assert!(
+        fixtures
+            .windows(2)
+            .all(|pair| pair[0].image() == pair[1].image())
+    );
 }
 
 #[test]
@@ -315,10 +300,6 @@ fn raw_etex_cache_reuse_reloads_exact_live_registry_into_fresh_runtime_state() {
     let first = ensure_format(&cache, &recipe).expect("raw e-TeX construction");
     let second = ensure_format(&cache, &recipe).expect("raw e-TeX cache hit");
     assert_eq!(first.image(), second.image());
-    assert_eq!(
-        first.construction_evidence(),
-        second.construction_evidence()
-    );
 
     let loaded = second.load(test_world()).expect("raw e-TeX load");
     inspect_loaded(loaded, |universe| {
@@ -416,9 +397,7 @@ fn construction_failure_publishes_no_entry() {
     ));
     assert!(
         cache
-            .load_entry(&recipe.identity().expect("identity"), |bytes| {
-                tex_oracle::decode_oracle_bundle(bytes).map(|_| ())
-            })
+            .load_entry(&recipe.identity().expect("identity"), |_| Ok(()))
             .expect("cache remains readable")
             .is_none()
     );
@@ -505,17 +484,14 @@ fn representative_command_semantic_case_runs_loaded() {
         &FormatRecipe::raw_tex82(),
     )
     .expect("raw format");
-    let mut observations = Recorder::default();
     let run = run_loaded_with_counts(
         fixture.load(test_world()).expect("load"),
         "loaded-count-arithmetic.tex",
         Arc::from(&b"\\count0=7\\advance\\count0 by 5\\end\n"[..]),
         vec![0],
-        &mut observations,
     );
 
     assert_eq!(run.projection.counts, [(0, 12)]);
-    assert!(!observations.0.is_empty());
     assert!(run.result.format_dump.is_none());
 }
 
@@ -552,7 +528,6 @@ fn recipe_hyphenation_capacity_reaches_the_loaded_usage_report() {
 
     let guards = recipe.guards;
     let engine_binary = recipe.engine.binary_identity();
-    let mut observations = Recorder::default();
     let run = fixture
         .load(test_world())
         .expect("load")
@@ -571,7 +546,6 @@ fn recipe_hyphenation_capacity_reaches_the_loaded_usage_report() {
                     ..LoadedFormatProjectionDemand::default()
                 },
             },
-            &mut observations,
         )
         .expect("loaded job");
     let log = run.projection.channels.expect("channels requested").log;
@@ -599,14 +573,8 @@ fn loaded_driver_configuration_is_job_local() {
     let mut loaded = fixture.load(test_world()).expect("load");
     loaded.set_interaction_mode(tex_state::InteractionMode::Nonstop);
     loaded.set_error_context_widths(widths);
-    let mut observations = Recorder::default();
     let run = loaded
-        .run(
-            "configured.tex",
-            Arc::from(&b"\\end\n"[..]),
-            &[],
-            &mut observations,
-        )
+        .run("configured.tex", Arc::from(&b"\\end\n"[..]), &[])
         .expect("configured loaded run");
     assert!(run.result.format_dump.is_none());
 }
@@ -725,51 +693,40 @@ fn explicit_fresh_seam_matches_loaded_semantic_state() {
     let cache_root = TempDir::new().expect("cache");
     let fixture =
         ensure_format(&FormatCacheStore::new(cache_root.path()), &recipe).expect("raw format");
-    let mut loaded_observations = Recorder::default();
     let loaded = run_loaded_with_counts(
         fixture.load(test_world()).expect("load"),
         "equivalence.tex",
         Arc::clone(&source),
         vec![0],
-        &mut loaded_observations,
     );
 
-    let (fresh, fresh_observations) =
-        run_explicit_fresh_compatibility(&recipe, "equivalence.tex", source);
+    let fresh = run_explicit_fresh_compatibility(&recipe, "equivalence.tex", source);
     assert_eq!(loaded.projection.counts[0].1, fresh.0);
-    assert_eq!(loaded_observations.0, fresh_observations);
 }
 
 #[test]
-fn raw_etex_fresh_and_loaded_match_extension_state_and_observations() {
+fn raw_etex_fresh_and_loaded_match_extension_state() {
     if run_in_fresh_loaded_test_process(
-        "format_fixture::tests::raw_etex_fresh_and_loaded_match_extension_state_and_observations",
+        "format_fixture::tests::raw_etex_fresh_and_loaded_match_extension_state",
     ) {
         return;
     }
-    // e-TeX manual §3.6 makes \tracingassigns extension-owned mutable state;
-    // matching it and the canonical observations exercises both restored
-    // unexpandable assignment and expandable \numexpr meanings.
     let source = Arc::from(&b"\\tracingassigns=7\\count0=\\numexpr 2+3\\relax\\end\n"[..]);
     let recipe = FormatRecipe::raw_etex26();
     let cache_root = TempDir::new().expect("cache");
     let fixture =
         ensure_format(&FormatCacheStore::new(cache_root.path()), &recipe).expect("raw e-TeX");
-    let mut loaded_observations = Recorder::default();
     let loaded = run_loaded_with_counts(
         fixture.load(test_world()).expect("load"),
         "etex-equivalence.tex",
         Arc::clone(&source),
         vec![0],
-        &mut loaded_observations,
     );
 
-    let (fresh, fresh_observations) =
-        run_explicit_fresh_compatibility(&recipe, "etex-equivalence.tex", source);
+    let fresh = run_explicit_fresh_compatibility(&recipe, "etex-equivalence.tex", source);
     assert_eq!(loaded.projection.counts, [(0, 5)]);
     assert_eq!(loaded.projection.counts[0].1, fresh.0);
     assert_eq!(fresh.1, 7);
-    assert_eq!(loaded_observations.0, fresh_observations);
 }
 
 #[test]
@@ -783,7 +740,6 @@ fn loaded_page_job_reports_exact_serialized_dvi_length() {
     let cache_root = TempDir::new().expect("cache");
     let fixture =
         ensure_format(&FormatCacheStore::new(cache_root.path()), &recipe).expect("raw format");
-    let mut observations = Recorder::default();
     let run = fixture
         .load(test_world())
         .expect("load")
@@ -791,7 +747,6 @@ fn loaded_page_job_reports_exact_serialized_dvi_length() {
             "page.tex",
             Arc::from(&br"\catcode`\{=1 \catcode`\}=2 \shipout\hbox{}\end"[..]),
             &[],
-            &mut observations,
         )
         .expect("loaded page run");
 
@@ -817,16 +772,10 @@ fn loaded_no_page_job_reports_no_pages_without_dvi_serialization() {
     let cache_root = TempDir::new().expect("cache");
     let fixture =
         ensure_format(&FormatCacheStore::new(cache_root.path()), &recipe).expect("raw format");
-    let mut observations = Recorder::default();
     let run = fixture
         .load(test_world())
         .expect("load")
-        .run(
-            "empty.tex",
-            Arc::from(&br"\end"[..]),
-            &[],
-            &mut observations,
-        )
+        .run("empty.tex", Arc::from(&br"\end"[..]), &[])
         .expect("loaded empty run");
 
     assert!(run.result.dvi_pages.is_empty());
@@ -840,7 +789,7 @@ fn run_explicit_fresh_compatibility(
     recipe: &FormatRecipe,
     source_name: &str,
     source: Arc<[u8]>,
-) -> ((i32, i32), Vec<CommandObservation>) {
+) -> (i32, i32) {
     crate::with_engine_world(test_world(), |universe| {
         recipe.engine.prepare_initex(universe);
         let mut session = EngineSession::prepared_initex(universe, recipe.engine.command_profile());
@@ -850,21 +799,16 @@ fn run_explicit_fresh_compatibility(
         session
             .register_authored_job(source_name, source)
             .expect("fresh root");
-        let mut recorder = Recorder::default();
         let result = session
-            .run_with_observer(
+            .run(
                 &mut RecipeResourceHost::new(&recipe.resources),
                 &mut NoCheckpoints,
-                &mut recorder,
             )
             .expect("fresh compatibility run");
         assert!(result.format_dump.is_none());
         (
-            (
-                session.stores().count(0).expect("count register"),
-                session.stores().int_param(IntParam::TRACING_ASSIGNS),
-            ),
-            recorder.0,
+            session.stores().count(0).expect("count register"),
+            session.stores().int_param(IntParam::TRACING_ASSIGNS),
         )
     })
     .expect("fresh universe")

@@ -15,7 +15,6 @@ mod tests;
 
 pub(crate) use history::{
     InputStack, InputStackContextCoordinate, ResidentRun, ResidentSourceAdvance, ResidentSourceTop,
-    observed_retirement_reason,
 };
 pub(crate) use levels::{
     BackedUpToken, BackupTreatment, InputLevel, InputLevelId, MacroArgumentCursor, MacroBodyCursor,

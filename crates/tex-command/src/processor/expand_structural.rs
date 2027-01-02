@@ -8,9 +8,6 @@ use crate::execution_scratch::{ArgumentRunAdmission, CsnameNameSink};
 use crate::input::{
     BackupTreatment, PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, TokenBehavior,
 };
-use crate::observation::{
-    CommandObservation, InputReason, InputRecord, InputTransition, RecoveryKind, RecoveryRecord,
-};
 use crate::processor::status::{ScannerStatus, ScannerStatusVisibility};
 use crate::{CommandError, CurrentCommand};
 
@@ -107,7 +104,7 @@ impl CommandProcessor<'_> {
         let result = (|| {
             let mut destination = None;
             loop {
-                if !self.is_observed() && self.consume_csname_run(&mut name)? {
+                if self.consume_csname_run(&mut name)? {
                     continue;
                 }
                 let status = self.request_expanded_hot_token(&mut destination)?;
@@ -195,29 +192,12 @@ impl CommandProcessor<'_> {
             .alignment
             .undo_delivery(command.alignment_adjustment());
         self.invalidate_delivery_freshness();
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::Word(command.spelling()),
             TokenBehavior::BackedUp(BackupTreatment::Ordinary),
             RetirementBehavior::Pop,
             ReplayTrace::BackedUp,
         );
-        if self.is_observed() {
-            // TeX82 §25's `back_input` is part of the expandafter lifecycle:
-            // after expanding its second token, the saved first token must be
-            // a visible ordinary backup before raw delivery resumes.
-            self.observe(CommandObservation::Input(InputRecord {
-                transition: InputTransition::Backup,
-                reason: InputReason::Backup,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }));
-            self.observe(CommandObservation::Recovery(RecoveryRecord {
-                kind: RecoveryKind::Backup,
-                tokens: vec![self.observed_hot_command_spelling(&command)],
-            }));
-        }
         Ok(())
     }
 }

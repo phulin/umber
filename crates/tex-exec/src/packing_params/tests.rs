@@ -28,7 +28,6 @@ fn ordinary_hpack_reports_once_without_decorating_its_list() {
         universe.set_interaction_mode(tex_state::InteractionMode::Batch);
         let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
-        let mut geometry = crate::geometry::IgnorePackGeometry;
         let context = crate::pack_report::PackDiagnosticContext::default();
         let list = stores.publish_page_nodes(vec![Node::Kern {
             amount: Scaled::from_raw(2 * Scaled::UNITY),
@@ -39,7 +38,6 @@ fn ordinary_hpack_reports_once_without_decorating_its_list() {
         let packed = hpack(
             stores,
             &mut diagnostic_effects,
-            &mut geometry,
             &context,
             list,
             PackSpec::Exactly(Scaled::from_raw(Scaled::UNITY)),
@@ -68,7 +66,6 @@ fn vtop_readjusts_leading_glue_height_and_depth() {
     crate::test_harness::with_nonstop_universe(|universe| {
         let stores = &mut *universe;
         let mut diagnostic_effects = DiagnosticEffects::new();
-        let mut geometry = crate::geometry::IgnorePackGeometry;
         let context = crate::pack_report::PackDiagnosticContext {
             current_line: 330,
             pack_begin_line: 0,
@@ -88,7 +85,6 @@ fn vtop_readjusts_leading_glue_height_and_depth() {
         let packed = vtop(
             stores,
             &mut diagnostic_effects,
-            &mut geometry,
             &context,
             list,
             PackSpec::Natural,

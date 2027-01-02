@@ -917,7 +917,9 @@ mod tests {
                 arguments: Vec::new(),
                 command: Some("\\secret".into()),
                 command_operand: None,
-                observed_token: Some(tex_command::ObservedToken::ControlSequence("secret".into())),
+                observed_token: Some(tex_state::diagnostic::DiagnosticToken::ControlSequence(
+                    "secret".into(),
+                )),
                 origin: None,
                 context: None,
                 mode: tex_exec::Mode::Vertical,

@@ -531,33 +531,17 @@ impl MainControl {
                     Ok((font, character, p.scan_integer()?.value))
                 })?;
                 let table = pdf_font_code_table(primitive);
-                let record = MutationRecord {
-                    target: MutationTarget::Register,
-                    key: ObservationValue::Name(format!("{table:?}:{}:{character}", font.raw())),
-                    value: ObservationValue::Integer(i64::from(value)),
-                    global: true,
-                };
-                let receipt = AssignmentCommitter::new(env.stores, env.diagnostic_effects)
-                    .unscoped(Some(record), |stores| {
-                        stores.set_pdf_font_code(table, font, character, value)
-                    });
-                self.retain_assignment_receipt(receipt);
+                AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(|stores| {
+                    stores.set_pdf_font_code(table, font, character, value)
+                });
                 Ok(StepOutcome::assignment())
             }
             UnexpandablePrimitive::PdfNoLigatures => {
                 let font =
                     self.scan_cmd(env, Some(&command), origin, |p| Ok(p.scan_font_selector()?))?;
-                let record = MutationRecord {
-                    target: MutationTarget::Register,
-                    key: ObservationValue::Name("pdf_no_ligatures".into()),
-                    value: ObservationValue::Name(font.raw().to_string()),
-                    global: true,
-                };
-                let receipt = AssignmentCommitter::new(env.stores, env.diagnostic_effects)
-                    .unscoped(Some(record), |stores| {
-                        stores.disable_pdf_font_ligatures(font)
-                    });
-                self.retain_assignment_receipt(receipt);
+                AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(|stores| {
+                    stores.disable_pdf_font_ligatures(font)
+                });
                 Ok(StepOutcome::assignment())
             }
             UnexpandablePrimitive::Immediate => {
@@ -619,18 +603,6 @@ impl MainControl {
                         }
                     }
                     ImmediateExtension::Write { stream, tokens } => {
-                        if self.observes_mutations() {
-                            let observed = tokens
-                                .iter()
-                                .map(|word| observed_macro_token(word.semantic_token(), env.stores))
-                                .collect();
-                            self.observe_committed([CommandObservation::Effect(EffectRecord {
-                                kind: ObservationEffectKind::Write,
-                                channel: format!("stream:{}", stream.normalized_number()),
-                                value: ObservationValue::Tokens(observed),
-                                source: None,
-                            })]);
-                        }
                         let text = write_text(&tokens, env.stores);
                         let bytes =
                             self.command.profile().encode_output_text(&text).expect(

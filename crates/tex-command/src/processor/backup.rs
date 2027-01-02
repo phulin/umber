@@ -9,10 +9,6 @@ use crate::input::{
     BackedUpToken, BackupTreatment, InputLevel, PackedTokenSpanHandle, ReplayTrace,
     RetirementBehavior, TokenBehavior,
 };
-use crate::observation::{
-    AlignmentRecord, CommandObservation, InputReason, InputRecord, InputTransition, RecoveryKind,
-    RecoveryRecord,
-};
 
 use super::CommandProcessor;
 use super::alignment::AlignmentDeliveryState;
@@ -50,50 +46,15 @@ impl CommandProcessor<'_> {
     fn back_input_hot_unchecked(&mut self, command: HotCommand) -> Result<(), CommandError> {
         self.invalidate_delivery_freshness();
         self.conserve_input_stack_for_descendant()?;
-        let previous_align_state = self.command.alignment.align_state;
         let adjustment = command.alignment_adjustment();
         self.command.alignment.undo_delivery(adjustment);
 
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::Word(command.spelling()),
             TokenBehavior::BackedUp(BackupTreatment::Ordinary),
             RetirementBehavior::Pop,
             ReplayTrace::BackedUp,
         );
-        if self.is_observed() {
-            self.observe(CommandObservation::Input(InputRecord {
-                transition: InputTransition::Backup,
-                reason: InputReason::Backup,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }));
-            self.observe(CommandObservation::Recovery(RecoveryRecord {
-                kind: RecoveryKind::Backup,
-                tokens: vec![self.observed_hot_command_spelling(&command)],
-            }));
-            if self.command.alignment.active_alignment.is_some()
-                && matches!(
-                    adjustment,
-                    crate::processor::AlignmentDeliveryAdjustment::BeginGroup
-                        | crate::processor::AlignmentDeliveryAdjustment::EndGroup
-                )
-            {
-                self.observe(CommandObservation::Alignment(AlignmentRecord {
-                    transition: "backup_correction",
-                    alignment: self
-                        .command
-                        .alignment
-                        .active_alignment
-                        .map(|identity| identity.raw()),
-                    nesting: self.command.alignment_observation_nesting(),
-                    align_state: self.command.alignment.align_state,
-                    delimiter: None,
-                    previous_align_state: Some(previous_align_state),
-                }));
-            }
-        }
         Ok(())
     }
     /// Performs TeX82 §1138 `init_math`'s opening probe: the lookahead that
@@ -180,22 +141,11 @@ impl CommandProcessor<'_> {
     /// without ever delivering a token.
     pub(crate) fn back_list(&mut self, tokens: impl IntoIterator<Item = BackedUpToken>) {
         self.invalidate_delivery_freshness();
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::backed_up(tokens),
             TokenBehavior::BackedUp(BackupTreatment::Ordinary),
             RetirementBehavior::Pop,
             ReplayTrace::BackedUp,
-        );
-        observe!(
-            self,
-            CommandObservation::Input(InputRecord {
-                transition: InputTransition::Backup,
-                reason: InputReason::Backup,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }),
         );
     }
     /// TeX82 §325's `back_input` driven by a token rather than by the live
@@ -238,26 +188,12 @@ impl CommandProcessor<'_> {
             .undo_delivery(AlignmentDeliveryState::back_input_adjustment(
                 spelling.semantic_token(),
             ));
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             storage,
             TokenBehavior::BackedUp(BackupTreatment::Ordinary),
             RetirementBehavior::Pop,
             ReplayTrace::BackedUp,
         );
-        if self.is_observed() {
-            self.observe(CommandObservation::Input(InputRecord {
-                transition: InputTransition::Backup,
-                reason: InputReason::Backup,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }));
-            self.observe(CommandObservation::Recovery(RecoveryRecord {
-                kind: RecoveryKind::Backup,
-                tokens: vec![self.observed_token(spelling)],
-            }));
-        }
         Ok(())
     }
     /// Replays one group's `\aftergroup` tokens in save order.
@@ -388,50 +324,14 @@ impl CommandProcessor<'_> {
         // `align_state` and before it pushes the `backed_up` list, so every
         // depleted level retires ahead of the backup.
         self.conserve_input_stack_for_descendant()?;
-        let previous_align_state = self.command.alignment.align_state;
-        let adjustment = command.alignment_adjustment();
         self.undo_alignment_delivery(&command);
 
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::Word(command.spelling()),
             TokenBehavior::BackedUp(treatment),
             RetirementBehavior::Pop,
             ReplayTrace::BackedUp,
         );
-        if self.is_observed() {
-            self.observe(CommandObservation::Input(InputRecord {
-                transition: InputTransition::Backup,
-                reason: InputReason::Backup,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }));
-            self.observe(CommandObservation::Recovery(RecoveryRecord {
-                kind: RecoveryKind::Backup,
-                tokens: vec![self.observed_command_spelling(&command)],
-            }));
-            if self.command.alignment.active_alignment.is_some()
-                && matches!(
-                    adjustment,
-                    crate::processor::AlignmentDeliveryAdjustment::BeginGroup
-                        | crate::processor::AlignmentDeliveryAdjustment::EndGroup
-                )
-            {
-                self.observe(CommandObservation::Alignment(AlignmentRecord {
-                    transition: "backup_correction",
-                    alignment: self
-                        .command
-                        .alignment
-                        .active_alignment
-                        .map(|identity| identity.raw()),
-                    nesting: self.command.alignment_observation_nesting(),
-                    align_state: self.command.alignment.align_state,
-                    delimiter: None,
-                    previous_align_state: Some(previous_align_state),
-                }));
-            }
-        }
         Ok(())
     }
     pub(crate) fn undo_alignment_delivery(&mut self, command: &CurrentCommand) {

@@ -80,7 +80,6 @@ fn active_character_unexpandable_result_preserves_origin_and_backs_up_once() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut observer = RecordingObserver::default();
         let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
@@ -88,8 +87,7 @@ fn active_character_unexpandable_result_preserves_origin_and_backs_up_once() {
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
-        )
-        .with_observer(&mut observer);
+        );
 
         let source_command = crate::test_harness::expect_raw_command(&mut processor);
         let origin = source_command.origin();
@@ -109,43 +107,6 @@ fn active_character_unexpandable_result_preserves_origin_and_backs_up_once() {
             }
         );
         assert_eq!(backed_up.origin(), origin);
-        drop(processor);
-
-        let expanded = observer
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Command(record)
-                    if record.boundary == CommandDeliveryBoundary::Expanded =>
-                {
-                    Some(record)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(expanded.len(), 1);
-        assert_eq!(expanded[0].provenance.origin, origin);
-        assert!(expanded[0].provenance.has_origin);
-        assert_eq!(
-            observer
-                .0
-                .iter()
-                .filter(|observation| {
-                    matches!(
-                        observation,
-                        CommandObservation::Recovery(record) if record.kind == RecoveryKind::Backup
-                    )
-                })
-                .count(),
-            1,
-        );
-        assert!(observer.0.iter().any(|observation| {
-            matches!(
-                observation,
-                CommandObservation::Input(record)
-                    if record.transition == InputTransition::Backup
-            )
-        }));
     });
 }
 

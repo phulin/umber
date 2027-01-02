@@ -29,7 +29,6 @@ fn etex_display_prototype_replaces_its_list_without_repacking() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let stores = &mut *universe;
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut geometry = crate::geometry::IgnorePackGeometry;
         let diagnostic_context = crate::pack_report::ExecutionDiagnosticContext::source_free("");
         let last_line = box_node(100, 7, 3, 5, BoxLr::Normal);
         let prototype = display_line_prototype(stores, last_line);
@@ -38,7 +37,6 @@ fn etex_display_prototype_replaces_its_list_without_repacking() {
         let reused = package_directed_display_line(
             stores,
             &mut diagnostic_effects,
-            &mut geometry,
             &diagnostic_context,
             display,
             Some(prototype),
@@ -75,7 +73,6 @@ fn etex_display_prototype_replaces_its_list_without_repacking() {
         let packed = package_directed_display_line(
             stores,
             &mut diagnostic_effects,
-            &mut geometry,
             &diagnostic_context,
             display,
             None,
@@ -93,7 +90,6 @@ fn directed_display_retains_left_prototype_edge_and_copies_only_right_edge() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let stores = &mut *universe;
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut geometry = crate::geometry::IgnorePackGeometry;
         let diagnostic_context = crate::pack_report::ExecutionDiagnosticContext::source_free("");
         let skip = GlueSpec {
             width: Scaled::from_raw(3),
@@ -130,7 +126,6 @@ fn directed_display_retains_left_prototype_edge_and_copies_only_right_edge() {
         let reused = package_directed_display_line(
             stores,
             &mut diagnostic_effects,
-            &mut geometry,
             &diagnostic_context,
             box_node(10, 8, 2, 0, BoxLr::DList),
             Some(prototype),

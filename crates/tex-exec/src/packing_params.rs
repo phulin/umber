@@ -36,13 +36,12 @@ pub(crate) fn vpack_params(stores: &Universe) -> VpackParams {
 pub(crate) fn hpack(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     context: &PackDiagnosticContext,
     list: PageListId,
     spec: PackSpec,
     params: HpackParams,
 ) -> PackedBox {
-    let (packed, lr_problems) = hpack_unreported(stores, geometry, list, spec, params);
+    let (packed, lr_problems) = hpack_unreported(stores, list, spec, params);
     report_hpack(stores, diagnostic_effects, context, &packed, lr_problems);
     packed
 }
@@ -54,20 +53,18 @@ pub(crate) fn hpack(
 /// [`report_hpack`]. Ordinary callers use [`hpack`], which reports once.
 pub(crate) fn hpack_unreported(
     stores: &mut Universe,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: PageListId,
     spec: PackSpec,
     params: HpackParams,
 ) -> (PackedBox, Option<(usize, usize)>) {
     let (list, lr_problems) = recover_frozen_texxet_directions(stores, list);
-    let packed = hpack_prepared_unreported(stores, geometry, list, spec, params);
+    let packed = hpack_prepared_unreported(stores, list, spec, params);
     (packed, lr_problems)
 }
 
 /// Packs a horizontal list whose TeXXeT direction repair has already run.
 pub(crate) fn hpack_prepared_unreported(
     stores: &mut Universe,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: PageListId,
     spec: PackSpec,
     params: HpackParams,
@@ -79,7 +76,6 @@ pub(crate) fn hpack_prepared_unreported(
         params,
     );
     stores.set_last_badness(packed.badness);
-    geometry.committed_hpack(packed.node.width, packed.node.height, packed.node.depth);
     packed
 }
 
@@ -184,7 +180,6 @@ pub(crate) fn report_hpack(
 pub(crate) fn vpack(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     context: &PackDiagnosticContext,
     list: PageListId,
     spec: PackSpec,
@@ -197,7 +192,6 @@ pub(crate) fn vpack(
         params,
     );
     stores.set_last_badness(packed.badness);
-    geometry.committed_vpack(packed.node.width, packed.node.height, packed.node.depth);
     report_pack_diagnostics(
         stores,
         diagnostic_effects,
@@ -213,7 +207,6 @@ pub(crate) fn vpack(
 pub(crate) fn vtop(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     context: &PackDiagnosticContext,
     list: PageListId,
     spec: PackSpec,
@@ -224,7 +217,6 @@ pub(crate) fn vtop(
     let mut packed = vpack(
         stores,
         diagnostic_effects,
-        geometry,
         context,
         list,
         spec,

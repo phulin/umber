@@ -132,8 +132,7 @@ impl CommandProcessor<'_> {
         destination: &mut Option<HotCommand>,
         nested_conditions: &mut u32,
     ) -> Result<DeliveryStatus, CommandError> {
-        if self.is_observed()
-            || self.command.delivery_mode.tracing()
+        if self.command.delivery_mode.tracing()
             || self.command.delivery_mode.requires_persistent_settlement()
         {
             return self.get_next_hot_into(destination);
@@ -168,9 +167,9 @@ impl CommandProcessor<'_> {
                     self.finish_charged_raw_read(selected, self.create_source_control_sequences)?
                 };
                 match outcome {
-                    ResidentColdOutcome::Word(word) => self
-                        .finish_selected_hot_word::<false>(word, destination)
-                        .map(Some),
+                    ResidentColdOutcome::Word(word) => {
+                        self.finish_selected_hot_word(word, destination).map(Some)
+                    }
                     ResidentColdOutcome::Finished(status) => {
                         destination.take();
                         Ok(Some(status))
@@ -320,7 +319,6 @@ impl CommandProcessor<'_> {
 
     #[inline(always)]
     pub(super) fn read_expansion_candidate<
-        const OBSERVED: bool,
         const STOP_PROTECTED: bool,
         const PREFLIGHT_FIRST: bool,
     >(
@@ -335,11 +333,10 @@ impl CommandProcessor<'_> {
             ResidentColdOutcome::Retry => unreachable!("reader settles transitions"),
         };
         let (meaning, resolution) = self.resolve_read(&word);
-        if !OBSERVED
-            && !self
-                .command
-                .delivery_mode
-                .requires_semantic_settlement(word.suppress_expandable, meaning.is_outer())
+        if !self
+            .command
+            .delivery_mode
+            .requires_semantic_settlement(word.suppress_expandable, meaning.is_outer())
             && let MeaningWord::Macro { flags, definition } = &meaning.word
             && !(STOP_PROTECTED && flags.contains(MeaningFlags::PROTECTED))
         {
@@ -365,7 +362,7 @@ impl CommandProcessor<'_> {
         }
         let command = destination.insert(word.materialize(&meaning));
         self.admit_materialized_read(&word, command);
-        self.settle_hot_delivery_in::<OBSERVED>(command, resolution.literal_catcode())?;
+        self.settle_hot_delivery_in(command, resolution.literal_catcode())?;
         Ok(ExpansionCandidate::Command)
     }
 
@@ -395,7 +392,6 @@ impl CommandProcessor<'_> {
     /// A supplied command is a distinct entry boundary, never an optional-slot
     /// choice repeated for each newly read word.
     pub(super) fn expanded_delivery_loop<
-        const OBSERVED: bool,
         const PRESERVE_UNDEFINED: bool,
         const STOP_PROTECTED: bool,
     >(
@@ -412,15 +408,13 @@ impl CommandProcessor<'_> {
             return Ok(DeliveryStatus::Command);
         }
         if destination.is_some() {
-            if let Some(status) =
-                self.consume_supplied_command::<OBSERVED>(destination, initial_action)?
-            {
+            if let Some(status) = self.consume_supplied_command(destination, initial_action)? {
                 return Ok(status);
             }
             expanded = true;
         }
         loop {
-            match self.read_expansion_candidate::<OBSERVED, STOP_PROTECTED, false>(destination)? {
+            match self.read_expansion_candidate::<STOP_PROTECTED, false>(destination)? {
                 ExpansionCandidate::ExpandedMacro => {
                     expanded = true;
                     continue;
@@ -444,14 +438,14 @@ impl CommandProcessor<'_> {
                     ExpandedCommandAction::Expand(ExpansionDispatch::Undefined)
                 )
             {
-                return Ok(self.finish_terminal_expansion::<OBSERVED>(command, action, expanded));
+                return Ok(self.finish_terminal_expansion(command, action, expanded));
             }
             if let ExpandedCommandAction::Expand(dispatch) = action {
                 self.execute_expansion_action(command, dispatch)?;
                 expanded = true;
                 continue;
             }
-            return Ok(self.finish_terminal_expansion::<OBSERVED>(command, action, expanded));
+            return Ok(self.finish_terminal_expansion(command, action, expanded));
         }
     }
 
@@ -498,7 +492,7 @@ impl CommandProcessor<'_> {
     /// Existing commands have already crossed a delivery boundary. Keep their
     /// temporary owner out of the ordinary reader's recursive stack frame.
     #[inline(never)]
-    fn consume_supplied_command<const OBSERVED: bool>(
+    fn consume_supplied_command(
         &mut self,
         destination: &mut Option<HotCommand>,
         action: Option<ExpandedCommandAction>,
@@ -509,13 +503,13 @@ impl CommandProcessor<'_> {
             self.execute_expansion_action(&mut command, dispatch)?;
             return Ok(None);
         }
-        let status = self.finish_terminal_expansion::<OBSERVED>(&mut command, action, false);
+        let status = self.finish_terminal_expansion(&mut command, action, false);
         *destination = Some(command);
         Ok(Some(status))
     }
 
     #[inline(always)]
-    fn finish_terminal_expansion<const OBSERVED: bool>(
+    fn finish_terminal_expansion(
         &mut self,
         command: &mut HotCommand,
         action: ExpandedCommandAction,
@@ -530,6 +524,6 @@ impl CommandProcessor<'_> {
             }
             command.convert_end_template_to_endv(self.state.frozen_endv_token());
         }
-        self.finish_expanded_command::<OBSERVED>(command, expanded)
+        self.finish_expanded_command(command, expanded)
     }
 }

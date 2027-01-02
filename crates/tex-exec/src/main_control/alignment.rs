@@ -28,12 +28,10 @@ impl MainControl {
                 self.command.output_open_context(stores),
             );
             error_context.current_line = i32::try_from(delimiter_line).unwrap_or(i32::MAX);
-            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             crate::paragraph_end::end_paragraph_with_context(
                 &mut self.modes,
                 stores,
                 diagnostic_effects,
-                &mut geometry,
                 self.fuel.fuel_mut(),
                 error_context,
             )?;
@@ -44,13 +42,11 @@ impl MainControl {
                 .checked_add(1)
                 .ok_or(ExecError::ArithmeticOverflow)?;
         } else {
-            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             capture_replay_alignment_cell(
                 active,
                 &mut self.modes,
                 stores,
                 diagnostic_effects,
-                &mut geometry,
                 self.fuel.fuel_mut(),
             )?;
         }
@@ -89,13 +85,11 @@ impl MainControl {
                 recovered,
                 AlignmentRequestResult::ExtraTabRecovered
             ));
-            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             finish_replay_alignment_row(
                 active,
                 &mut self.modes,
                 stores,
                 diagnostic_effects,
-                &mut geometry,
                 self.fuel.fuel_mut(),
             )?;
             active.column = 0;
@@ -131,14 +125,11 @@ impl MainControl {
                 })?;
         match delimiter {
             AlignmentCellDelimiter::Row => {
-                let mut geometry =
-                    pack_geometry_sink(&self.command, &mut self.operation_observations);
                 finish_replay_alignment_row(
                     active,
                     &mut self.modes,
                     stores,
                     diagnostic_effects,
-                    &mut geometry,
                     self.fuel.fuel_mut(),
                 )?;
                 schedule_everycr(&mut self.command, stores);
@@ -316,7 +307,6 @@ pub(in crate::main_control) fn capture_replay_alignment_cell(
     modes: &mut ModeNest,
     stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
     if !active.cell_open {
@@ -345,7 +335,6 @@ pub(in crate::main_control) fn capture_replay_alignment_cell(
         let material = crate::math::finish_math_lists_owned(
             stores,
             diagnostic_effects,
-            geometry,
             cell.list_mutation().take_nodes(),
             false,
         );
@@ -371,7 +360,6 @@ pub(in crate::main_control) fn capture_replay_alignment_cell(
     let cell = crate::align::packaging::make_unset_node(
         stores,
         diagnostic_effects,
-        geometry,
         &crate::diagnostics::ExecutionDiagnosticContext::source_free("alignment cell"),
         material,
         crate::align::packaging::cell_unset_kind(active.kind),
@@ -407,10 +395,9 @@ pub(in crate::main_control) fn finish_replay_alignment_row(
     modes: &mut ModeNest,
     stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
-    capture_replay_alignment_cell(active, modes, stores, diagnostic_effects, geometry, fuel)?;
+    capture_replay_alignment_cell(active, modes, stores, diagnostic_effects, fuel)?;
     if !active.row_open {
         return Ok(());
     }
@@ -420,7 +407,6 @@ pub(in crate::main_control) fn finish_replay_alignment_row(
     let row = crate::align::packaging::make_unset_node(
         stores,
         diagnostic_effects,
-        geometry,
         &crate::diagnostics::ExecutionDiagnosticContext::source_free("alignment row"),
         children,
         crate::align::packaging::row_unset_kind(active.kind),
@@ -498,11 +484,10 @@ pub(in crate::main_control) fn finish_replay_alignment(
     modes: &mut ModeNest,
     stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
     site: AlignmentFinishSite<'_>,
 ) -> Result<(), ExecError> {
-    finish_replay_alignment_row(active, modes, stores, diagnostic_effects, geometry, fuel)?;
+    finish_replay_alignment_row(active, modes, stores, diagnostic_effects, fuel)?;
     let mut alignment =
         crate::box_runtime::commit_current_list(modes, stores, diagnostic_effects, fuel)?;
     // TeX82 §800 makes §661's box-diagnostic origin negative for the whole
@@ -520,7 +505,6 @@ pub(in crate::main_control) fn finish_replay_alignment(
         modes,
         stores,
         diagnostic_effects,
-        geometry,
         &mut alignment,
         &diagnostic_context,
     )
@@ -531,7 +515,6 @@ pub(in crate::main_control) fn finish_replay_alignment_with_origin(
     modes: &mut ModeNest,
     stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     alignment: &mut crate::mode::ModeLevelSummary,
     diagnostic_context: &crate::diagnostics::ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
@@ -570,7 +553,6 @@ pub(in crate::main_control) fn finish_replay_alignment_with_origin(
         offset,
         stores,
         diagnostic_effects,
-        geometry,
         diagnostic_context,
     )?;
     let aux_prev_depth = alignment.list().prev_depth();

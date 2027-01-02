@@ -17,8 +17,7 @@ pub use catalogue::{
 pub use generated::{
     EnumPrimitiveView, PrimitiveDocumentationRow, PrimitiveRegistration, SpecialPrimitiveView,
     enum_primitive_views, meaning_for_operand, primitive_documentation_rows, primitive_names,
-    primitive_observation_identity, primitive_registrations, render_primitive_documentation_table,
-    special_primitive_views,
+    primitive_registrations, render_primitive_documentation_table, special_primitive_views,
 };
 pub(crate) use parameters::fresh_parameter_defaults;
 pub use parameters::{PrimitiveParameterView, primitive_parameter_views};

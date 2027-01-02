@@ -15,11 +15,7 @@ impl CommandProcessor<'_> {
         collector: &mut TokenCollector,
     ) -> Result<(), CommandError> {
         self.invalidate_delivery_freshness();
-        let result = if self.is_observed() {
-            self.collect_unexpanded_words::<true>(parameters, collector)
-        } else {
-            self.collect_unexpanded_words::<false>(parameters, collector)
-        };
+        let result = self.collect_unexpanded_words(parameters, collector);
         // Collection returns a token-list owner, never a delivered command.
         self.invalidate_delivery_freshness();
         result
@@ -57,19 +53,17 @@ impl CommandProcessor<'_> {
         Ok(run.at_transition)
     }
 
-    fn collect_unexpanded_words<const OBSERVED: bool>(
+    fn collect_unexpanded_words(
         &mut self,
         parameters: Option<(u8, Option<Symbol>)>,
         collector: &mut TokenCollector,
     ) -> Result<(), CommandError> {
         loop {
-            if !OBSERVED {
-                // A run ending at a drained frame or a parameter reference
-                // resumes on the frame that transition exposes.
-                while self.consume_replacement_run(parameters.is_some(), collector)?
-                    && self.settle_resident_run_boundary()?
-                {}
-            }
+            // A run ending at a drained frame or a parameter reference
+            // resumes on the frame that transition exposes.
+            while self.consume_replacement_run(parameters.is_some(), collector)?
+                && self.settle_resident_run_boundary()?
+            {}
             // Source creation is the reader's policy for this consumer. No
             // mutable processor flag needs setting and clearing per body word.
             let word = match self.read_raw_word(true)? {
@@ -82,7 +76,7 @@ impl CommandProcessor<'_> {
             // Literal spelling already supplies all collection facts. Active
             // characters and control sequences still need live outer validity.
             let mut meaning = None;
-            let outer = if literal.is_some_and(|cat| cat != Catcode::Active) && !OBSERVED {
+            let outer = if literal.is_some_and(|cat| cat != Catcode::Active) {
                 false
             } else {
                 let (resolved, _) = self.resolve_read(&word);
@@ -90,16 +84,15 @@ impl CommandProcessor<'_> {
                 meaning = Some(resolved);
                 outer
             };
-            let exceptional = OBSERVED
-                || self
-                    .command
-                    .delivery_mode
-                    .requires_semantic_settlement(word.suppress_expandable, outer);
+            let exceptional = self
+                .command
+                .delivery_mode
+                .requires_semantic_settlement(word.suppress_expandable, outer);
             if exceptional {
                 let meaning = meaning.unwrap_or_else(|| self.resolve_read(&word).0);
                 let mut command = word.materialize(&meaning);
                 self.admit_materialized_read(&word, &command);
-                self.settle_hot_delivery_in::<OBSERVED>(&mut command, literal)?;
+                self.settle_hot_delivery_in(&mut command, literal)?;
                 if matches!(
                     command.alignment_adjustment(),
                     super::super::AlignmentDeliveryAdjustment::Delimiter(_)

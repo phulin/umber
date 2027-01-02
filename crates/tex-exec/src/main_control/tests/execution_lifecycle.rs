@@ -59,43 +59,6 @@ fn meaning_expansion_reports_chardef_meanings_as_hex_char_commands() {
     }
 }
 #[test]
-fn etex_fire_up_distinguishes_empty_class_zero_and_sparse_botmarks() {
-    // TeX82 §1012 preserves an empty class-zero `bot_mark` pointer as the new
-    // `top_mark`, while e-TeX 2.6 `etex.ch` [26.1396] discards an empty old
-    // sparse `botmarks` pointer. Only the later `topmarks0` enquiry therefore
-    // installs and retires a `mark_text` input level.
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        // Stage the exact post-fire-up state proved by page_output.rs's white-box
-        // regression, then cross the command processor's enquiry boundary.
-        admitted!(stores, |context| context.set_page_mark_class(
-            PageMark::Top,
-            0,
-            tex_state::node::NodeTokenKey::default(),
-        ));
-        let mut control = etex_initex(stores);
-        register_source(
-            &mut control,
-            include_bytes!("../../fixtures/etex-empty-botmark-fire-up.tex"),
-        );
-        let mut observations = ObservationRecorder::default();
-
-        run_to_end_observed(&mut control, stores, &mut observations);
-
-        assert_eq!(
-            observations
-                .0
-                .iter()
-                .filter(|event| matches!(
-                    event,
-                    CommandObservation::Input(record) if record.reason == InputReason::Mark
-                ))
-                .count(),
-            2,
-            "the present-empty class-zero mark pushes and retires; sparse class one remains absent"
-        );
-    });
-}
-#[test]
 fn etex_unexpanded_replays_protected_macros_as_ordinary_expandable_input() {
     // e-TeX 2.6 change section [27.465] implements `\unexpanded` through
     // `the_toks`, whose `ins_list` result re-enters the enclosing expansion
@@ -107,25 +70,9 @@ fn etex_unexpanded_replays_protected_macros_as_ordinary_expandable_input() {
             &mut control,
             br"\protected\def\p{\global\advance\count0 by1}\unexpanded{\p}\end",
         );
-        let mut observations = ObservationRecorder::default();
 
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
-        let p_deliveries = observations
-            .0
-            .iter()
-            .filter_map(|event| match event {
-                CommandObservation::Command(command)
-                    if command.boundary == tex_command::CommandDeliveryBoundary::Raw
-                        && command.spelling
-                            == tex_command::ObservedToken::ControlSequence("p".into()) =>
-                {
-                    Some(command.command.as_str())
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(p_deliveries, ["undefined_cs", "call", "call"]);
         assert_eq!(
             stores.count(0).expect("count register"),
             1,
@@ -285,7 +232,7 @@ fn interaction_transition_prints_its_unconditional_newline_after_the_command_tra
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = MainControl::tex82_initex(stores);
         register_source(&mut control, br"\tracingcommands=1\batchmode\output={}\end");
-        run_to_end_observed(&mut control, stores, &mut ObservationRecorder::default());
+        run_to_end(&mut control, stores);
 
         let log = pending_sink_text(stores, false);
         assert!(

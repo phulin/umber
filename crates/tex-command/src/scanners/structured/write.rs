@@ -267,7 +267,7 @@ impl CommandProcessor<'_> {
                         force_newline: false,
                     });
             }
-            self.observe_write_list_push(write_level);
+            let _ = write_level;
             self.push_write_recovery([left_brace], left_brace);
             (stopper_level, write_words)
         };
@@ -338,10 +338,10 @@ impl CommandProcessor<'_> {
     fn push_write_recovery(
         &mut self,
         tokens: impl IntoIterator<Item = Token>,
-        observed: Token,
+        _observed: Token,
     ) -> InputLevelId {
         self.invalidate_delivery_freshness();
-        let level = self.command.push_token_level(
+        self.command.push_token_level(
             PackedTokenSpanHandle::transient(
                 tokens
                     .into_iter()
@@ -350,8 +350,6 @@ impl CommandProcessor<'_> {
             TokenBehavior::Recovery,
             RetirementBehavior::Pop,
             ReplayTrace::Inserted,
-        );
-        self.observe_inserted_token_recovery(level, observed);
-        level
+        )
     }
 }

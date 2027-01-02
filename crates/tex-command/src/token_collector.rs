@@ -118,9 +118,6 @@ pub(crate) enum TokenCollectorDestination {
     ReplayInput {
         builder: ReplayInputBuilderId,
         transform: ReplayWordTransform,
-        /// Observation-only source spelling for a non-identity transform.
-        /// The ordinary unobserved path keeps no parallel word owner.
-        observed_source: Option<Vec<crate::observation::ObservedToken>>,
     },
 }
 
@@ -186,14 +183,8 @@ impl TokenCollector {
         &mut self,
         builder: ReplayInputBuilderId,
         transform: ReplayWordTransform,
-        observed: bool,
     ) -> Result<(), ()> {
-        self.prepare_destination(TokenCollectorDestination::ReplayInput {
-            builder,
-            transform,
-            observed_source: (observed && transform != ReplayWordTransform::Identity)
-                .then(Vec::new),
-        })
+        self.prepare_destination(TokenCollectorDestination::ReplayInput { builder, transform })
     }
 
     pub(crate) const fn phase(&self) -> TokenCollectorPhase {
@@ -272,18 +263,6 @@ impl TokenCollector {
 
     pub(crate) fn take_definition_writer(&mut self) -> Option<tex_state::DefinitionBuildWriter> {
         self.definition_writer.take()
-    }
-
-    pub(crate) fn take_observed_source(
-        &mut self,
-    ) -> Option<Vec<crate::observation::ObservedToken>> {
-        match self.destination_mut() {
-            TokenCollectorDestination::ReplayInput {
-                observed_source, ..
-            } => observed_source.take(),
-            TokenCollectorDestination::TokenVec(_)
-            | TokenCollectorDestination::Definition { .. } => None,
-        }
     }
 
     /// Applies TeX82 §477's balanced-body brace state. The closing token which

@@ -39,11 +39,11 @@ pub struct FrozenDiagnosticContext {
 pub struct FirstRecoverableDiagnostic {
     pub kind: &'static str,
     pub message: Box<str>,
-    pub arguments: Vec<tex_command::DiagnosticArgument>,
+    pub arguments: Vec<tex_state::diagnostic::RecoverableDiagnosticArgument>,
     pub command: Option<String>,
     /// Canonical TeX command operand, when the observed meaning has one.
     pub command_operand: Option<i64>,
-    pub observed_token: Option<tex_command::ObservedToken>,
+    pub observed_token: Option<tex_state::diagnostic::DiagnosticToken>,
     pub origin: Option<FrozenDiagnosticOrigin>,
     pub context: Option<FrozenDiagnosticContext>,
     pub mode: Mode,

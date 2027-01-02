@@ -717,26 +717,23 @@ fn end_job_transition_census_covers_output_and_residual_paths() {
     // ejection must follow a completed page-builder/output transition. The
     // page builder resumes default output itself; End delivery is never its
     // scheduler.
-    for (name, source, expected_stops, expected_pages) in [
-        ("default-output", br"\hrule\end".as_slice(), 5, 1),
-        ("terminal-kern", br"\kern1pt\end".as_slice(), 3, 1),
+    for (name, source, expected_pages) in [
+        ("default-output", br"\hrule\end".as_slice(), 1),
+        ("terminal-kern", br"\kern1pt\end".as_slice(), 1),
         (
             "explicit-output",
             br"\output={\shipout\box255}\hrule\end".as_slice(),
-            5,
             1,
         ),
         (
             "dead-cycle",
             br"\maxdeadcycles=1\output={}\hrule\end".as_slice(),
-            5,
             1,
         ),
         (
             "split-insertion",
             br"\vsize=10pt\count0=1000\dimen0=5pt\skip0=0pt\insert0{\hrule height20pt}\hrule height20pt\end"
                 .as_slice(),
-            6,
             2,
         ),
     ] {
@@ -744,58 +741,17 @@ fn end_job_transition_census_covers_output_and_residual_paths() {
             let mut control = MainControl::tex82_initex(stores);
             register_source(&mut control, source);
             crate::page_builder::reset_page_context_render_measurement();
-            let mut observations = ObservationRecorder::default();
             let mut terminal = None;
             for step in 1..=128 {
                 let result = control
-                    .advance_with_observer(stores, &mut observations)
+                    .advance(stores)
                     .unwrap_or_else(|error| panic!("{name} step {step}: {error}"));
                 if matches!(result, StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput)) {
                     terminal = Some((step, result));
                     break;
                 }
             }
-            let stop_positions = observations
-                .0
-                .iter()
-                .enumerate()
-                .filter_map(|(index, observation)| {
-                    matches!(
-                        observation,
-                        CommandObservation::Command(command)
-                            if command.boundary == CommandDeliveryBoundary::Expanded
-                                && command.command == "stop"
-                    )
-                    .then_some(index)
-                })
-                .collect::<Vec<_>>();
-            let shipout_positions = observations
-                .0
-                .iter()
-                .enumerate()
-                .filter_map(|(index, observation)| {
-                    matches!(
-                        observation,
-                        CommandObservation::Effect(effect)
-                            if effect.kind == ObservationEffectKind::Shipout
-                    )
-                    .then_some(index)
-                })
-                .collect::<Vec<_>>();
-            let termination = observations
-                .0
-                .iter()
-                .position(|observation| {
-                    matches!(
-                        observation,
-                        CommandObservation::Effect(effect)
-                            if effect.kind == ObservationEffectKind::Terminate
-                    )
-                })
-                .expect("terminating stop publishes its effect");
             assert!(terminal.is_some(), "{name} did not terminate");
-            assert_eq!(stop_positions.len(), expected_stops, "{name}");
-            assert_eq!(shipout_positions.len(), expected_pages, "{name}");
             assert_eq!(
                 stores.world().committed_artifacts().len(),
                 expected_pages,
@@ -805,18 +761,6 @@ fn end_job_transition_census_covers_output_and_residual_paths() {
                 crate::page_builder::page_context_render_measurement(),
                 crate::page_builder::PageContextRenderMeasurement::default(),
                 "{name}: successful page retries must not render or own context bytes"
-            );
-            assert!(
-                stop_positions.first() < shipout_positions.first(),
-                "{name}: ejection stop precedes output"
-            );
-            assert!(
-                shipout_positions.last() < stop_positions.last(),
-                "{name}: accepted stop follows completed output"
-            );
-            assert!(
-                stop_positions.last().is_some_and(|last| *last < termination),
-                "{name}: termination follows its accepted stop"
             );
         });
     }
@@ -906,7 +850,7 @@ fn immediate_write_prints_expansion_trace_before_expanded_text() {
             &mut control,
             b"\\tracingonline=1\\tracingmacros=1\\def\\a{PAYLOAD}\\immediate\\write16{WRITE:\\a}\\end",
         );
-        run_to_end_observed(&mut control, stores, &mut ObservationRecorder::default());
+        run_to_end(&mut control, stores);
 
         let output = terminal_text(stores);
         let trace = output
@@ -928,7 +872,7 @@ fn immediate_write_retains_unexpanded_child_spelling_in_its_final_text() {
             &mut control,
             br"\def\payload{EXPANDED}\immediate\write16{WRITE:\unexpanded{\payload}:END}\end",
         );
-        run_to_end_observed(&mut control, stores, &mut ObservationRecorder::default());
+        run_to_end(&mut control, stores);
 
         let output = terminal_text(stores);
         assert!(output.contains("WRITE:\\payload :END"), "{output:?}");

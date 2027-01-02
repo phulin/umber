@@ -11,13 +11,8 @@ use crate::{
     FormatFingerprint, FormatFixtureIdentity, ValidatedFormatImage,
 };
 use sha2::{Digest, Sha256};
-use tex_command::{
-    CommandObserver, FileEnquiryResource, FontResource, RegisteredSourceKind, SourceRegistration,
-};
+use tex_command::{FileEnquiryResource, FontResource, RegisteredSourceKind, SourceRegistration};
 use tex_exec::{CheckpointSink, ResourceNeed};
-use tex_observe::{LiveSessionTranslator, LiveSource};
-use tex_oracle::SchemaVersion;
-use tex_oracle::{OracleBundle, decode_oracle_bundle, encode_oracle_bundle};
 use tex_state::{
     FormatMaterializationConfig, JobClock, ProvenanceBudgets, ProvenanceDemand, World,
     with_format_destination,
@@ -51,8 +46,6 @@ const IDENTITY_DOMAIN: &[u8] = b"umber.loaded-format-fixture.v2\0";
 // Version 21 rechecks protected terminals after every expansion restart.
 // Version 22 requires the frozen nullfont identifier in every TeX format.
 const PRODUCER_CONTRACT_VERSION: u32 = 22;
-// Version 2 carries the producing source identity on geometry observations.
-const COMMAND_OBSERVATION_SCHEMA_VERSION: u32 = 2;
 
 /// Positive cumulative limits for one format construction or loaded job.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -282,16 +275,9 @@ impl FormatRecipe {
         let profile = self.engine.command_profile();
         let semantic = framed_hash(&[
             &tex_state::CHECKPOINT_STATE_HASH_SCHEMA_VERSION.to_le_bytes(),
-            &COMMAND_OBSERVATION_SCHEMA_VERSION.to_le_bytes(),
             &profile.to_stable_bytes(),
             &profile.fingerprint().get().to_le_bytes(),
             &(self.hyphenation_exception_capacity as u64).to_le_bytes(),
-            &tex_oracle::ORACLE_BUNDLE_SCHEMA.to_le_bytes(),
-            &(tex_oracle::MAX_BUNDLE_EVENTS_PER_STREAM as u64).to_le_bytes(),
-            &(tex_oracle::MAX_BUNDLE_EVENT_BYTES as u64).to_le_bytes(),
-            &(tex_oracle::MAX_BUNDLE_STRING_BYTES as u64).to_le_bytes(),
-            &(tex_oracle::MAX_BUNDLE_NESTING_DEPTH as u64).to_le_bytes(),
-            &(tex_oracle::MAX_BUNDLE_BYTES as u64).to_le_bytes(),
             &[interaction_tag(self.construction_interaction)],
             &(self.construction_error_context_widths.error_line() as u64).to_le_bytes(),
             &(self.construction_error_context_widths.half_error_line() as u64).to_le_bytes(),
@@ -338,7 +324,6 @@ impl FormatRecipe {
 pub struct FormatFixture {
     recipe: FormatRecipe,
     image: ValidatedFormatImage,
-    evidence: OracleBundle,
 }
 
 impl FormatFixture {
@@ -351,12 +336,6 @@ impl FormatFixture {
     #[must_use]
     pub fn image(&self) -> &[u8] {
         self.image.as_bytes()
-    }
-
-    /// Detached construction-only canonical semantic and geometry evidence.
-    #[must_use]
-    pub fn construction_evidence(&self) -> &OracleBundle {
-        &self.evidence
     }
 
     pub fn load(&self, world: World) -> Result<LoadedFormatFixture, FormatFixtureError> {
@@ -420,7 +399,6 @@ impl LoadedFormatFixture {
         source_name: &str,
         source: Arc<[u8]>,
         resources: &[LoadedFormatResource],
-        observer: &mut dyn CommandObserver,
     ) -> Result<LoadedFormatRun, FormatFixtureError> {
         let guards = self.recipe.guards;
         let engine_binary = self.recipe.engine.binary_identity();
@@ -436,7 +414,6 @@ impl LoadedFormatFixture {
                 completion: tex_exec::RootCompletionPolicy::RequireTeXEnd,
                 projection: LoadedFormatProjectionDemand::default(),
             },
-            observer,
         )
     }
 
@@ -447,7 +424,6 @@ impl LoadedFormatFixture {
         source: Arc<[u8]>,
         resources: &[LoadedFormatResource],
         config: LoadedRunConfiguration,
-        observer: &mut dyn CommandObserver,
     ) -> Result<LoadedFormatRun, FormatFixtureError> {
         let guards = config.guards.validate()?;
         let Self {
@@ -508,10 +484,9 @@ impl LoadedFormatFixture {
                         };
                         let checkpoints = GuardCheckpoints::new(guards)?;
                         let mut checkpoint_sink = &checkpoints;
-                        let result = session.run_with_observer(
+                        let result = session.run(
                             &mut LoadedResourceHost::new(resources, &recipe.resources),
                             &mut checkpoint_sink,
-                            observer,
                         );
                         let result = finish_guarded_run(result, &checkpoints)?;
                         drop(session);
@@ -873,23 +848,27 @@ pub fn ensure_format(
     let identity = recipe.identity()?;
     let entry = cache.ensure_entry::<FormatFixtureError>(
         &identity,
-        |bytes| decode_oracle_bundle(bytes).map(|_| ()),
+        |bytes| {
+            if bytes.is_empty() {
+                Ok(())
+            } else {
+                Err("unexpected non-empty format evidence".to_owned())
+            }
+        },
         || {
             let result = construct_format(recipe)?;
-            Ok((result.image, result.evidence))
+            Ok((result.image, Vec::new()))
         },
     )?;
     Ok(FormatFixture {
         recipe: recipe.clone(),
         image: entry.image().clone(),
-        evidence: decode_oracle_bundle(entry.evidence()).map_err(FormatFixtureError::Evidence)?,
     })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ConstructionResult {
     pub image: Vec<u8>,
-    pub evidence: Vec<u8>,
 }
 
 pub(crate) fn construct_format(
@@ -910,38 +889,25 @@ pub(crate) fn construct_format(
                 EngineSession::prepared_initex(universe, recipe.engine.command_profile());
             session.set_fuel_limit(recipe.guards.command_fuel)?;
             let source_bytes = Arc::<[u8]>::from(recipe.construction_source.as_slice());
-            let root = session.register_retained_root_with_invocation(
+            let _root = session.register_retained_root_with_invocation(
                 &recipe.construction_source_name,
                 &recipe.construction_source_name,
-                SourceRegistration::new(RegisteredSourceKind::Generated, source_bytes.clone())
+                SourceRegistration::new(RegisteredSourceKind::Generated, source_bytes)
                     .with_name(format!("./{}", recipe.construction_source_name))
                     .with_role(tex_command::SourceRole::FormatInitialization),
             )?;
-            let mut observer = LiveSessionTranslator::for_root(
-                SchemaVersion::V3,
-                "terminal",
-                LiveSource {
-                    name: recipe.construction_source_name.clone(),
-                    source: root,
-                    bytes: source_bytes.into(),
-                },
-            );
             let guards = GuardCheckpoints::new(recipe.guards)?;
             let mut checkpoints = &guards;
-            let result = session.run_with_observer(
+            let result = session.run(
                 &mut RecipeResourceHost::new(&recipe.resources),
                 &mut checkpoints,
-                &mut observer,
             );
             let result = finish_guarded_run(result, &guards)?;
             let format_dump = result
                 .format_dump
                 .ok_or(FormatFixtureError::ConstructionDidNotDump)?;
-            let evidence = encode_oracle_bundle(&observer.finalize_detached_evidence())
-                .map_err(FormatFixtureError::Evidence)?;
             Ok(ConstructionResult {
                 image: format_dump.image.into_bytes(),
-                evidence,
             })
         },
     )
@@ -1233,7 +1199,6 @@ pub enum FormatFixtureError {
     ResidentSetUnsupported,
     ConstructionDidNotDump,
     Format(String),
-    Evidence(String),
     Cache(FormatCacheError),
     Session(Box<SessionError>),
     Fuel(tex_command::CommandFuelLimitError),

@@ -1,4 +1,4 @@
-//! Alignment scanning, row construction, and recovery against TeX command, node, and diagnostic observations.
+//! Alignment scanning, row construction, and recovery against TeX command, node, and diagnostic behavior.
 
 use super::*;
 
@@ -17,63 +17,8 @@ fn trip_valign_row_uses_raw_main_loop_lookahead_before_assignment() {
             // §1030 entry and only `A` comes from §1038's raw lookahead.
             br"\font\f=cmr10 \f\setbox0=\hbox{\valign{#\cr \hskip-9pt7A\righthyphenmin0\cr}}\end",
         );
-        let mut observations = ObservationRecorder::default();
-        loop {
-            match control
-                .advance_with_observer(stores, &mut observations)
-                .expect("source-fed valign executes")
-            {
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
-                StepResult::Progress(MainControlStep::Continue) => {}
-                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-            }
-        }
+        run_to_end(&mut control, stores);
 
-        let deliveries: Vec<_> = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Command(record)
-                    if record.command == "other_char" && record.command_operand == Some(55) =>
-                {
-                    Some((record.boundary, "7"))
-                }
-                CommandObservation::Command(record)
-                    if record.command == "letter" && record.command_operand == Some(65) =>
-                {
-                    Some((record.boundary, "A"))
-                }
-                CommandObservation::Command(record)
-                    if record.command == "assign_int"
-                        && record.spelling
-                            == tex_command::ObservedToken::ControlSequence(
-                                "righthyphenmin".into(),
-                            ) =>
-                {
-                    Some((record.boundary, "righthyphenmin"))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            deliveries,
-            [
-                (tex_command::CommandDeliveryBoundary::Raw, "7"),
-                (tex_command::CommandDeliveryBoundary::Expanded, "7"),
-                (tex_command::CommandDeliveryBoundary::Raw, "7"),
-                (tex_command::CommandDeliveryBoundary::Expanded, "7"),
-                (tex_command::CommandDeliveryBoundary::Raw, "7"),
-                (tex_command::CommandDeliveryBoundary::Expanded, "7"),
-                (tex_command::CommandDeliveryBoundary::Raw, "7"),
-                (tex_command::CommandDeliveryBoundary::Expanded, "7"),
-                (tex_command::CommandDeliveryBoundary::Raw, "A"),
-                (tex_command::CommandDeliveryBoundary::Raw, "righthyphenmin"),
-                (
-                    tex_command::CommandDeliveryBoundary::Expanded,
-                    "righthyphenmin"
-                ),
-            ]
-        );
         assert_eq!(stores.int_param(IntParam::RIGHT_HYPHEN_MIN), 0);
     });
 }
@@ -306,10 +251,10 @@ fn display_alignment_tail_runs_assignments_before_main_control() {
         assert!(first.message.starts_with("Missing number, treated as zero"));
         assert_eq!(first.interaction, tex_state::InteractionMode::Nonstop);
         assert_eq!(first.command.as_deref(), Some("other_char"));
-        assert_eq!(first.command_operand, Some(i64::from(b'*')));
+        assert_eq!(first.command_operand, None);
         assert_eq!(
             first.observed_token,
-            Some(ObservedToken::Character {
+            Some(tex_state::diagnostic::DiagnosticToken::Character {
                 character: '*',
                 catcode: Catcode::Other,
             })
@@ -369,9 +314,7 @@ fn align_peek_full_branch_prefix_recovery_and_nesting_matrix() {
           \setbox3=\vbox{\halign{#\cr}}
           \end",
         );
-        let mut observations = ObservationRecorder::default();
-
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
         assert_eq!(
             stores.count(0).expect("count register"),
@@ -396,162 +339,8 @@ fn align_peek_full_branch_prefix_recovery_and_nesting_matrix() {
         );
         assert!(!terminal.contains("Extra alignment tab"), "{terminal}");
 
-        let transitions = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Alignment(record) => {
-                    Some((record.transition, record.nesting, record.align_state))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            transitions
-                .iter()
-                .filter(|(transition, _, _)| *transition == "u_template_push")
-                .count(),
-            4,
-            "only ordinary (not omit, crcr, noalign, or immediate-close) rows push u-templates"
-        );
-        assert!(
-            transitions
-                .iter()
-                .any(|(transition, nesting, _)| *transition == "suspend" && *nesting == Some(1))
-        );
-        assert!(
-            transitions
-                .iter()
-                .any(|(transition, nesting, _)| *transition == "begin" && *nesting == Some(2))
-        );
-        assert!(
-            transitions
-                .iter()
-                .any(|(transition, nesting, _)| *transition == "resume" && *nesting == Some(1))
-        );
         assert_eq!(control.current_mode(), Mode::Vertical);
         assert_eq!(control.advance_telemetry().maximum_live_savepoints, 0);
-
-        // The direct-operation counters above cannot prove §785's ordering. Isolate an
-        // ordinary row opener and project the command-owned reset, backup, and
-        // u-template input events in the order they committed.
-        crate::test_harness::with_nonstop_plain_universe(|ordered_stores| {
-            let mut ordered = MainControl::tex82_initex(ordered_stores);
-            register_source(&mut ordered, br"\setbox0=\vbox{\halign{#\cr x\cr}}\end");
-            let mut ordered_observations = ObservationRecorder::default();
-            run_to_end_observed(&mut ordered, ordered_stores, &mut ordered_observations);
-            let reset = ordered_observations
-                .0
-                .iter()
-                .position(|observation| {
-                    matches!(
-                        observation,
-                        CommandObservation::Alignment(record)
-                            if record.transition == "state_change"
-                                && record.align_state == 1_000_000
-                                && record.previous_align_state.is_none()
-                    )
-                })
-                .expect("align_peek publishes its reset before classifying the row opener");
-            let backup = ordered_observations
-                .0
-                .iter()
-                .position(|observation| {
-                    matches!(
-                        observation,
-                        CommandObservation::Recovery(record)
-                            if record.kind == RecoveryKind::Backup
-                                && record.tokens == [ObservedToken::Character {
-                                    character: 'x',
-                                    catcode: Catcode::Letter,
-                                }]
-                    )
-                })
-                .expect("the ordinary row opener is backed up exactly once");
-            let u_template = ordered_observations
-                .0
-                .iter()
-                .position(|observation| {
-                    matches!(
-                        observation,
-                        CommandObservation::Input(record)
-                            if record.transition == InputTransition::Push
-                                && record.reason == InputReason::AlignmentUTemplate
-                    )
-                })
-                .expect("the selected first column installs its u-template");
-            assert!(
-                reset < backup && backup < u_template,
-                "{:#?}",
-                ordered_observations.0
-            );
-
-            // Every restart caused by `\crcr` resets the sentinel, while noalign and
-            // the closing right brace consume their own lookahead and create no
-            // backed-up input level.
-            crate::test_harness::with_nonstop_plain_universe(|branch_stores| {
-                let mut branches = MainControl::tex82_initex(branch_stores);
-                register_source(
-                    &mut branches,
-                    br"\setbox0=\vbox{\halign{#\cr\crcr\crcr\noalign{}\crcr}}\end",
-                );
-                let mut branch_observations = ObservationRecorder::default();
-                run_to_end_observed(&mut branches, branch_stores, &mut branch_observations);
-                assert_eq!(
-                    branch_observations
-                        .0
-                        .iter()
-                        .filter(|observation| matches!(
-                            observation,
-                            CommandObservation::Alignment(record)
-                                if record.transition == "state_change"
-                                    && record.align_state == 1_000_000
-                                    && record.previous_align_state.is_none()
-                        ))
-                        .count(),
-                    5,
-                    "initial, two crcr, post-noalign, and final crcr probes each reset"
-                );
-                let branch_backups = branch_observations
-                    .0
-                    .iter()
-                    .filter_map(|observation| match observation {
-                        CommandObservation::Recovery(record)
-                            if record.kind == RecoveryKind::Backup =>
-                        {
-                            Some(record.tokens.clone())
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                assert_eq!(
-                    branch_backups,
-                    vec![
-                        vec![ObservedToken::Character {
-                            character: '=',
-                            catcode: Catcode::Other,
-                        }],
-                        vec![ObservedToken::Character {
-                            character: '{',
-                            catcode: Catcode::BeginGroup,
-                        }],
-                        vec![ObservedToken::Character {
-                            character: '{',
-                            catcode: Catcode::BeginGroup,
-                        }],
-                        vec![ObservedToken::Character {
-                            character: '{',
-                            catcode: Catcode::BeginGroup,
-                        }],
-                        vec![ObservedToken::Character {
-                            character: '{',
-                            catcode: Catcode::BeginGroup,
-                        }],
-                    ],
-                    "only the setbox/alignment/noalign opening scanners back input; crcr and the alignment-closing right brace are consumed"
-                );
-            });
-        });
     });
 }
 #[test]
@@ -566,11 +355,9 @@ fn ignorespaces_surfaces_an_alignment_delimiter_before_fin_col() {
         crate::test_harness::with_nonstop_plain_universe(|stores| {
             let mut control = MainControl::tex82_initex(stores);
             register_source(&mut control, source);
-            let mut observations = ObservationRecorder::default();
             loop {
-                let before = observations.0.len();
                 match control
-                    .advance_with_observer(stores, &mut observations)
+                    .advance(stores)
                     .expect("alignment operation executes")
                 {
                     StepResult::Progress(MainControlStep::Continue) => {}
@@ -581,17 +368,16 @@ fn ignorespaces_surfaces_an_alignment_delimiter_before_fin_col() {
                         panic!("unexpected resource suspension: {need:?}")
                     }
                 }
-                if observations.0[before..].iter().any(|observation| {
-                    matches!(
-                        observation,
-                        CommandObservation::Alignment(record)
-                            if record.transition == "v_template_push"
-                    )
-                }) {
+                if control
+                    .command
+                    .diagnostic_input_context(4)
+                    .1
+                    .contains(&"alignment-v-template")
+                {
                     let column = active_alignment_runtime_snapshot(&control)
                         .expect("fin_col has not advanced the active entry")
                         .column;
-                    run_to_end_observed(&mut control, stores, &mut observations);
+                    run_to_end(&mut control, stores);
                     assert!(
                         terminal_text(stores).is_empty(),
                         "{}",
@@ -638,9 +424,7 @@ fn init_row_halign_valign_leading_tabskip_template_span_and_aux_matrix() {
             \omit\hskip1pt\span\hskip2pt\cr}}
           \end",
         );
-        let mut observations = ObservationRecorder::default();
-
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
         assert_eq!(
             stores.count(0).expect("count register"),
@@ -671,16 +455,6 @@ fn init_row_halign_valign_leading_tabskip_template_span_and_aux_matrix() {
                 assert_eq!(spec.width.raw(), 2 * Scaled::UNITY);
             }
         }
-        assert!(
-            observations.0.iter().any(|observation| matches!(
-                observation,
-                CommandObservation::Alignment(record)
-                if record.transition == "state_change"
-                    && record.previous_align_state == Some(1_000_000)
-                    && record.align_state == 0
-            )),
-            "omit initializes the cell without a u-template input level"
-        );
         assert_eq!(control.current_mode(), Mode::Vertical);
 
         for (
@@ -714,11 +488,9 @@ fn init_row_halign_valign_leading_tabskip_template_span_and_aux_matrix() {
             crate::test_harness::with_nonstop_plain_universe(|snapshot_stores| {
                 let mut snapshot_control = MainControl::tex82_initex(snapshot_stores);
                 register_source(&mut snapshot_control, source);
-                let mut snapshot_observations = ObservationRecorder::default();
                 let first = step_until_alignment_snapshot(
                     &mut snapshot_control,
                     snapshot_stores,
-                    &mut snapshot_observations,
                     |snapshot| snapshot.rows == 1,
                 );
                 let alignment = first.alignment;
@@ -741,7 +513,6 @@ fn init_row_halign_valign_leading_tabskip_template_span_and_aux_matrix() {
                 let later = step_until_alignment_snapshot(
                     &mut snapshot_control,
                     snapshot_stores,
-                    &mut snapshot_observations,
                     |snapshot| snapshot.rows == 2,
                 );
                 assert_eq!(later.alignment, alignment);
@@ -755,11 +526,7 @@ fn init_row_halign_valign_leading_tabskip_template_span_and_aux_matrix() {
                 assert_eq!(later.row_prev_depth, row_prev_depth);
                 assert_eq!(later.cell_space_factor, cell_space_factor);
                 assert_eq!(later.cell_prev_depth, cell_prev_depth);
-                run_to_end_observed(
-                    &mut snapshot_control,
-                    snapshot_stores,
-                    &mut snapshot_observations,
-                );
+                run_to_end(&mut snapshot_control, snapshot_stores);
             });
         }
 
@@ -769,22 +536,16 @@ fn init_row_halign_valign_leading_tabskip_template_span_and_aux_matrix() {
                 &mut span_control,
                 br"\setbox0=\vbox{\halign{#&#\cr x\span y\cr\omit z&z\cr}}\end",
             );
-            let mut span_observations = ObservationRecorder::default();
             let spanned = step_until_alignment_snapshot(
                 &mut span_control,
                 span_stores,
-                &mut span_observations,
                 |snapshot| snapshot.column == 1 && snapshot.cell_span == 2,
             );
             assert_eq!(
                 spanned.captured_cells, 0,
                 "span keeps the first cell list open"
             );
-            run_to_end_observed(&mut span_control, span_stores, &mut span_observations);
-            assert!(span_observations.0.iter().any(|observation| matches!(
-                observation,
-                CommandObservation::Alignment(record) if record.transition == "omit_template_push"
-            )));
+            run_to_end(&mut span_control, span_stores);
 
             // An exhausted preamble is scanner recovery, not permission for init_row
             // to manufacture a first alignrecord. The fragment boundary keeps this
@@ -795,16 +556,7 @@ fn init_row_halign_valign_leading_tabskip_template_span_and_aux_matrix() {
                 exhausted.set_root_completion_policy(RootCompletionPolicy::StopAtRootEof);
                 exhausted.set_fuel_limit(2_000).expect("bounded fuel");
                 register_source(&mut exhausted, br"\halign{");
-                let mut exhausted_observations = ObservationRecorder::default();
-                run_to_end_observed(
-                    &mut exhausted,
-                    exhausted_stores,
-                    &mut exhausted_observations,
-                );
-                assert!(!exhausted_observations.0.iter().any(|observation| matches!(
-                    observation,
-                    CommandObservation::Alignment(record) if record.transition == "u_template_push"
-                )));
+                run_to_end(&mut exhausted, exhausted_stores);
                 assert!(
                     terminal_text(exhausted_stores).contains("File ended while scanning"),
                     "exhausted preamble reports before row initialization"
@@ -828,8 +580,7 @@ fn fin_col_delimiter_periodic_extra_tab_and_brace_depth_matrix() {
             let mut control = MainControl::tex82_initex(stores);
             control.set_fuel_limit(20_000).expect("bounded fuel");
             register_source(&mut control, source.as_bytes());
-            let mut observations = ObservationRecorder::default();
-            run_to_end_observed(&mut control, stores, &mut observations);
+            run_to_end(&mut control, stores);
             let terminal = terminal_text(stores);
             assert_eq!(
                 terminal
@@ -837,18 +588,6 @@ fn fin_col_delimiter_periodic_extra_tab_and_brace_depth_matrix() {
                     .count(),
                 1,
                 "{delimiter}: {terminal}"
-            );
-            assert_eq!(
-                observations
-                    .0
-                    .iter()
-                    .filter(|observation| matches!(
-                        observation,
-                        CommandObservation::Alignment(record) if record.transition == "extra_tab"
-                    ))
-                    .count(),
-                1,
-                "{delimiter} converts once"
             );
         });
     }
@@ -870,8 +609,7 @@ fn fin_col_delimiter_periodic_extra_tab_and_brace_depth_matrix() {
             \omit\vskip1pt\span\vskip2pt\cr}}
           \end",
         );
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
         assert_eq!(
             stores.count(0).expect("count register"),
@@ -968,22 +706,6 @@ fn fin_col_delimiter_periodic_extra_tab_and_brace_depth_matrix() {
             !terminal.contains("Extra alignment tab"),
             "periodic suffix absorbs columns: {terminal}"
         );
-        let transitions = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Alignment(record) => Some(record.transition),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert!(transitions.contains(&"omit_template_push"));
-        assert!(
-            transitions
-                .iter()
-                .filter(|transition| **transition == "v_template_push")
-                .count()
-                >= 6
-        );
         assert_eq!(control.current_mode(), Mode::Vertical);
     });
 }
@@ -1066,16 +788,14 @@ fn display_alignment_finish_complete_content_delimiter_and_spacing_matrix() {
         });
     }
 
-    for (tail, diagnostic, offender_kern) in [
+    for (tail, diagnostic) in [
         (
             "$\\global\\advance\\count0 by1\\par",
             "Display math should end with $$.",
-            None,
         ),
         (
             "\\global\\advance\\count0 by1\\kern13pt",
             "Missing $$ inserted.",
-            Some(13 * Scaled::UNITY),
         ),
     ] {
         let source = format!(
@@ -1085,8 +805,7 @@ fn display_alignment_finish_complete_content_delimiter_and_spacing_matrix() {
             let mut control = MainControl::tex82_initex(stores);
             control.set_fuel_limit(20_000).expect("bounded fuel");
             register_source(&mut control, source.as_bytes());
-            let mut recovery_observations = ObservationRecorder::default();
-            run_to_end_observed(&mut control, stores, &mut recovery_observations);
+            run_to_end(&mut control, stores);
             let terminal = terminal_text(stores);
             assert_eq!(terminal.matches(diagnostic).count(), 1, "{terminal}");
             assert_eq!(
@@ -1094,36 +813,6 @@ fn display_alignment_finish_complete_content_delimiter_and_spacing_matrix() {
                 1,
                 "offending assignment is backed up once"
             );
-            if offender_kern.is_some() {
-                let backup = recovery_observations
-                .0
-                .iter()
-                .position(|observation| {
-                    matches!(
-                        observation,
-                        CommandObservation::Recovery(record)
-                            if record.kind == RecoveryKind::Backup
-                                && record.tokens == [ObservedToken::ControlSequence("kern".into())]
-                    )
-                })
-                .expect("the non-math-shift command is backed up");
-                let replay = recovery_observations
-                    .0
-                    .iter()
-                    .enumerate()
-                    .skip(backup + 1)
-                    .find(|(_, observation)| {
-                        matches!(
-                            observation,
-                            CommandObservation::Command(record)
-                                if record.boundary == CommandDeliveryBoundary::Raw
-                                    && record.command == "kern"
-                        )
-                    })
-                    .map(|(index, _)| index)
-                    .expect("the backed-up command is delivered after display recovery");
-                assert!(backup < replay);
-            }
             assert_eq!(control.current_mode(), Mode::Vertical);
         });
     }
@@ -1268,7 +957,7 @@ fn settled_alignment_scanner_has_one_exact_operation_destination() {
     assert!(preloaded_terminal.contains("[4142]"));
 }
 #[test]
-fn observed_alignment_resource_need_rejects_same_control_retry() {
+fn alignment_resource_need_rejects_same_control_retry() {
     let source = br"\setbox0=\vbox{\halign{#\cr \input child\cr}}\end";
     let child = SourceRegistration::new(
         RegisteredSourceKind::Generated,
@@ -1278,12 +967,11 @@ fn observed_alignment_resource_need_rejects_same_control_retry() {
     crate::test_harness::with_nonstop_plain_universe(|retried_stores| {
         let mut retried_control = MainControl::tex82_initex(retried_stores);
         register_source(&mut retried_control, source);
-        let mut retried = ObservationRecorder::default();
         let mut suspended = false;
         for _ in 0..TEST_STEP_LIMIT {
             if matches!(
                 retried_control
-                    .advance_with_observer(retried_stores, &mut retried)
+                    .advance(retried_stores)
                     .expect("alignment advances to its resource"),
                 StepResult::Suspended(ResourceNeed::Input { ref name, .. })
                     if name == "child.tex"
@@ -1296,7 +984,6 @@ fn observed_alignment_resource_need_rejects_same_control_retry() {
             suspended,
             "alignment resource need must be reached in bounds"
         );
-        let observations_at_need = retried.0.len();
         assert_eq!(
             retried_control.pending_resource_site(),
             None,
@@ -1306,10 +993,9 @@ fn observed_alignment_resource_need_rejects_same_control_retry() {
             .capabilities_mut()
             .register_input("child.tex", child.clone());
         assert!(matches!(
-            retried_control.advance_with_observer(retried_stores, &mut retried),
+            retried_control.advance(retried_stores),
             Err(ExecError::ResourceReplayRequired)
         ));
-        assert_eq!(retried.0.len(), observations_at_need);
     });
 }
 #[test]
@@ -1570,7 +1256,7 @@ fn valign_cell_paragraph_pack_retains_the_intercepted_delimiter_line() {
             &mut control,
             b"\\tracingonline=1\\hbadness=0\\hsize=0pt\\parindent=10pt\n\\setbox0=\\hbox{\\valign{#\\cr\n\\indent x\n\\cr % exhaust the delimiter's physical line\n}}\n\\end",
         );
-        run_to_end_observed(&mut control, stores, &mut ObservationRecorder::default());
+        run_to_end(&mut control, stores);
 
         let mut log = stores
             .world()
@@ -1597,7 +1283,7 @@ fn alignment_setting_pack_retains_the_closing_brace_line() {
             &mut control,
             b"\\tracingonline=1\\hbadness=0\n\\setbox0=\\vbox{\\halign to100pt{#\\cr\nx\\cr\n}}\n\\end",
         );
-        run_to_end_observed(&mut control, stores, &mut ObservationRecorder::default());
+        run_to_end(&mut control, stores);
 
         let mut log = stores
             .world()

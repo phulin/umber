@@ -911,13 +911,10 @@ impl MainControl {
                     let mut diagnostic_context =
                         command_diagnostic_context(&self.command, self.boxes.output_routine_active);
                     diagnostic_context.current_line = current_line;
-                    let mut geometry =
-                        pack_geometry_sink(&self.command, &mut self.operation_observations);
                     crate::paragraph_end::end_paragraph_with_fuel(
                         &mut self.modes,
                         env.stores,
                         env.diagnostic_effects,
-                        &mut geometry,
                         diagnostic_context,
                         self.fuel.fuel_mut(),
                     )
@@ -1165,11 +1162,7 @@ impl MainControl {
                 .world_mut()
                 .publish_diagnostic_effects_preserving(env.diagnostic_effects);
             self.end_of_job_final_cleanup(env.stores, dump, incomplete_conditions);
-            return Ok(StepOutcome {
-                step: ReplayStep::End,
-                emit_termination_effect: true,
-                ..StepOutcome::done()
-            });
+            return Ok(StepOutcome::step(ReplayStep::End));
         }
         self.scan_consuming(env, command, origin, |p, cmd| {
             p.back_input(cmd).map_err(command_error)
@@ -1206,14 +1199,6 @@ impl MainControl {
                     .world_mut()
                     .publish_diagnostic_effects_preserving(env.diagnostic_effects);
                 let text = message_tokens_text(env.stores, &tokens);
-                if self.observes_mutations() {
-                    self.observe_committed([CommandObservation::Effect(EffectRecord {
-                        kind: ObservationEffectKind::Message,
-                        channel: "terminal".into(),
-                        value: ObservationValue::Bytes(text.as_bytes().to_vec()),
-                        source: None,
-                    })]);
-                }
                 if primitive == UnexpandablePrimitive::ErrMessage {
                     let context = self.command.output_open_context(env.stores);
                     issue_error_message(env.stores, env.diagnostic_effects, &text, context)
@@ -1241,18 +1226,6 @@ impl MainControl {
                 let tokens = self
                     .scan_cmd(env, Some(&command), origin, |p| p.scan_showtokens())?
                     .tokens;
-                if self.observes_mutations() {
-                    let observed = tokens
-                        .iter()
-                        .map(|word| observed_macro_token(word.semantic_token(), env.stores))
-                        .collect();
-                    self.observe_committed([CommandObservation::Effect(EffectRecord {
-                        kind: ObservationEffectKind::ShowTokens,
-                        channel: "showtokens".into(),
-                        value: ObservationValue::Tokens(observed),
-                        source: None,
-                    })]);
-                }
                 let context = self.command.output_open_context(env.stores);
                 let text = show_tokens_tokens_text(env.stores, &tokens);
                 let mut diagnostic = env.stores.begin_online_diagnostic(env.diagnostic_effects);
@@ -1266,14 +1239,6 @@ impl MainControl {
                 let conditions =
                     self.scan_cmd(env, Some(&command), origin, |p| Ok(p.active_conditions()))?;
                 let rendered = render_showifs(&conditions);
-                if self.observes_mutations() {
-                    self.observe_committed([CommandObservation::Effect(EffectRecord {
-                        kind: ObservationEffectKind::ShowIfs,
-                        channel: "showifs".into(),
-                        value: ObservationValue::Name(rendered.clone()),
-                        source: None,
-                    })]);
-                }
                 let context = self.command.output_open_context(env.stores);
                 let mut diagnostic = env.stores.begin_diagnostic(env.diagnostic_effects);
                 diagnostic.print_nl("").print_ln();
@@ -1313,16 +1278,6 @@ impl MainControl {
                     &self.active_math_left_boundaries,
                     &self.active_math_shifts,
                 );
-                if self.observes_mutations() {
-                    self.observe_committed([CommandObservation::Effect(EffectRecord {
-                        kind: ObservationEffectKind::ShowGroups,
-                        channel: "showgroups".into(),
-                        value: ObservationValue::Name(crate::diagnostics::render_showgroups(
-                            &diagnostic,
-                        )),
-                        source: None,
-                    })]);
-                }
                 let context = self.command.output_open_context(env.stores);
                 crate::diagnostics::execute_showgroups(
                     env.stores,

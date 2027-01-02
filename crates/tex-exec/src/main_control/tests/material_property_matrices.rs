@@ -1,9 +1,6 @@
 use std::sync::Arc;
 
-use tex_command::{
-    CommandDeliveryBoundary, CommandObservation, CommandObserver, FontResource, InputReason,
-    InputTransition, ObservedToken, RecoveryKind, RegisteredSourceKind, SourceRegistration,
-};
+use tex_command::{FontResource, RegisteredSourceKind, SourceRegistration};
 use tex_state::env::banks::{DimenParam, GlueParam, IntParam};
 use tex_state::glue::Order;
 use tex_state::node::{GlueKind, KernKind, Node, Whatsit};
@@ -176,63 +173,6 @@ fn with_run_profile<R>(
             control.advance(universe).expect("program executes")
         {}
         test(&control, universe)
-    })
-}
-
-#[derive(Default)]
-struct Observations(Vec<CommandObservation>);
-
-impl CommandObserver for Observations {
-    fn committed(&mut self, observation: CommandObservation) {
-        self.0.push(observation);
-    }
-}
-
-fn with_run_observed<R>(
-    source: &[u8],
-    with_font: bool,
-    test: impl FnOnce(&MainControl, &mut Universe, Observations) -> R,
-) -> R {
-    crate::test_harness::with_nonstop_plain_universe(|universe| {
-        let mut control = MainControl::tex82_initex(universe);
-        control.set_fuel_limit(100_000).expect("bounded fuel");
-        if with_font {
-            const CMR10: &[u8] =
-                include_bytes!("../../../../tex-fonts/tests/fixtures/cm/cmr10.tfm");
-            universe
-                .world_mut()
-                .set_memory_file("cmr10.tfm", CMR10.to_vec())
-                .expect("font fixture installs");
-            let metrics = tex_state::InputReadState::read_input_file(
-                &mut universe.input_open_context(),
-                std::path::Path::new("cmr10.tfm"),
-            )
-            .expect("font fixture reads");
-            control.capabilities_mut().register_font(
-                "cmr10.tfm",
-                FontResource::Tfm {
-                    metrics,
-                    opentype: None,
-                },
-            );
-        }
-        let registered = control
-            .command_mut()
-            .register_source(SourceRegistration::new(
-                RegisteredSourceKind::Generated,
-                Arc::<[u8]>::from(source),
-            ))
-            .expect("source registers");
-        control
-            .command_mut()
-            .open_registered_source(registered)
-            .expect("source opens");
-        let mut observations = Observations::default();
-        while let crate::StepResult::Progress(MainControlStep::Continue) = control
-            .advance_with_observer(universe, &mut observations)
-            .expect("program executes")
-        {}
-        test(&control, universe, observations)
     })
 }
 
@@ -1148,142 +1088,9 @@ fn text_outer_vertical_math_illegal_meaning_and_trigger_provenance_matrix() {
             assert_eq!(terminal.matches("noboundary' in").count(), 0, "{terminal}");
 
             let source = br"\def\emit{\noboundary}\everypar{\global\advance\count0 by1}\emit\par";
-            with_run_observed(source, false, |control, universe, observations| {
+            with_run(source, false, |control, universe| {
                 assert_eq!(count_register(universe, 0), 1);
                 assert_eq!(control.current_mode(), crate::mode::Mode::Vertical);
-                #[derive(Debug, Eq, PartialEq)]
-                enum TriggerEvent {
-                    Delivery(
-                        CommandDeliveryBoundary,
-                        ObservedToken,
-                        String,
-                        u64,
-                        Option<(u64, u64)>,
-                        Option<u64>,
-                    ),
-                    Backup(InputTransition, InputReason),
-                    Recovery(RecoveryKind, Vec<ObservedToken>),
-                }
-                let start = observations
-                    .0
-                    .iter()
-                    .rposition(|event| {
-                        matches!(event, CommandObservation::Command(command)
-            if command.spelling == ObservedToken::ControlSequence("emit".into())
-                && command.command == "call")
-                    })
-                    .expect("source invocation follows the definition");
-                let projection: Vec<_> = observations.0[start..]
-                    .iter()
-                    .filter_map(|event| match event {
-                        CommandObservation::Command(command)
-                            if command.spelling
-                                == ObservedToken::ControlSequence("noboundary".into())
-                                || command.spelling
-                                    == ObservedToken::ControlSequence("emit".into()) =>
-                        {
-                            Some(TriggerEvent::Delivery(
-                                command.boundary,
-                                command.spelling.clone(),
-                                command.command.clone(),
-                                command.provenance.delivery_sequence,
-                                command
-                                    .provenance
-                                    .source_range
-                                    .map(|range| (range.start(), range.end())),
-                                command
-                                    .provenance
-                                    .source_location
-                                    .map(|location| location.byte()),
-                            ))
-                        }
-                        CommandObservation::Input(input)
-                            if input.reason == InputReason::Backup
-                                && (input.transition == InputTransition::Backup
-                                    || input.transition == InputTransition::Retire) =>
-                        {
-                            Some(TriggerEvent::Backup(input.transition, input.reason))
-                        }
-                        CommandObservation::Recovery(recovery)
-                            if recovery.kind == RecoveryKind::Backup =>
-                        {
-                            Some(TriggerEvent::Recovery(
-                                recovery.kind,
-                                recovery.tokens.clone(),
-                            ))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                let emit = ObservedToken::ControlSequence("emit".into());
-                let no_boundary = ObservedToken::ControlSequence("noboundary".into());
-                assert_eq!(
-                    projection,
-                    vec![
-                        TriggerEvent::Delivery(
-                            CommandDeliveryBoundary::Raw,
-                            emit,
-                            "call".into(),
-                            0,
-                            Some((59, 64)),
-                            Some(63),
-                        ),
-                        TriggerEvent::Delivery(
-                            CommandDeliveryBoundary::Raw,
-                            no_boundary.clone(),
-                            "no_boundary".into(),
-                            1,
-                            None,
-                            None,
-                        ),
-                        TriggerEvent::Delivery(
-                            CommandDeliveryBoundary::Expanded,
-                            no_boundary.clone(),
-                            "no_boundary".into(),
-                            1,
-                            None,
-                            None,
-                        ),
-                        TriggerEvent::Backup(InputTransition::Backup, InputReason::Backup),
-                        TriggerEvent::Recovery(RecoveryKind::Backup, vec![no_boundary.clone()]),
-                        TriggerEvent::Delivery(
-                            CommandDeliveryBoundary::Raw,
-                            no_boundary.clone(),
-                            "no_boundary".into(),
-                            8,
-                            None,
-                            None,
-                        ),
-                        TriggerEvent::Delivery(
-                            CommandDeliveryBoundary::Expanded,
-                            no_boundary.clone(),
-                            "no_boundary".into(),
-                            8,
-                            None,
-                            None,
-                        ),
-                        TriggerEvent::Backup(InputTransition::Retire, InputReason::Backup),
-                        TriggerEvent::Backup(InputTransition::Backup, InputReason::Backup),
-                        TriggerEvent::Recovery(RecoveryKind::Backup, vec![no_boundary.clone()]),
-                        TriggerEvent::Delivery(
-                            CommandDeliveryBoundary::Raw,
-                            no_boundary.clone(),
-                            "no_boundary".into(),
-                            0,
-                            None,
-                            None,
-                        ),
-                        TriggerEvent::Delivery(
-                            CommandDeliveryBoundary::Expanded,
-                            no_boundary,
-                            "no_boundary".into(),
-                            0,
-                            None,
-                            None,
-                        ),
-                        TriggerEvent::Backup(InputTransition::Retire, InputReason::Backup),
-                    ]
-                );
             });
         },
     );
@@ -1574,7 +1381,7 @@ fn direct_material_math_recovery_and_failed_keyword_token_ownership_matrix() {
 
                     let source =
         br"\nonstopmode\tracinglostchars=1\nullfont\setbox0=\hbox{\vrule width1pt X\kern2pt}";
-                    with_run_observed(source, false, |_, universe, observations| {
+                    with_run(source, false, |_, universe| {
                         assert_eq!(
                             register_shapes(universe, 0),
                             Some(vec![Shape::HBox {
@@ -1593,94 +1400,6 @@ fn direct_material_math_recovery_and_failed_keyword_token_ownership_matrix() {
                                 .matches("Missing character: There is no X")
                                 .count(),
                             1
-                        );
-                        let x = ObservedToken::Character {
-                            character: 'X',
-                            catcode: tex_state::token::Catcode::Letter,
-                        };
-                        let recoveries: Vec<_> = observations
-                            .0
-                            .iter()
-                            .filter_map(|event| match event {
-                                CommandObservation::Recovery(recovery)
-                                    if recovery.kind == RecoveryKind::Backup
-                                        && recovery.tokens == [x.clone()] =>
-                                {
-                                    Some((recovery.kind, recovery.tokens.clone()))
-                                }
-                                _ => None,
-                            })
-                            .collect();
-                        assert_eq!(
-                            recoveries,
-                            [
-                                (RecoveryKind::Backup, vec![x.clone()]),
-                                (RecoveryKind::Backup, vec![x.clone()]),
-                                (RecoveryKind::Backup, vec![x.clone()]),
-                            ]
-                        );
-                        let deliveries: Vec<_> = observations
-                            .0
-                            .iter()
-                            .filter_map(|event| match event {
-                                CommandObservation::Command(command)
-                                    if command.spelling == x
-                                        || command.spelling
-                                            == ObservedToken::ControlSequence("kern".into()) =>
-                                {
-                                    Some((
-                                        command.boundary,
-                                        command.spelling.clone(),
-                                        command.command.clone(),
-                                        command
-                                            .provenance
-                                            .source_range
-                                            .map(|range| (range.start(), range.end())),
-                                    ))
-                                }
-                                _ => None,
-                            })
-                            .collect();
-                        let raw_x = |range| {
-                            (
-                                CommandDeliveryBoundary::Raw,
-                                x.clone(),
-                                "letter".into(),
-                                range,
-                            )
-                        };
-                        let expanded_x = |range| {
-                            (
-                                CommandDeliveryBoundary::Expanded,
-                                x.clone(),
-                                "letter".into(),
-                                range,
-                            )
-                        };
-                        assert_eq!(
-                            deliveries,
-                            vec![
-                                raw_x(Some((71, 72))),
-                                expanded_x(Some((71, 72))),
-                                raw_x(None),
-                                expanded_x(None),
-                                raw_x(None),
-                                expanded_x(None),
-                                raw_x(None),
-                                expanded_x(None),
-                                (
-                                    CommandDeliveryBoundary::Raw,
-                                    ObservedToken::ControlSequence("kern".into()),
-                                    "kern".into(),
-                                    Some((72, 77)),
-                                ),
-                                (
-                                    CommandDeliveryBoundary::Expanded,
-                                    ObservedToken::ControlSequence("kern".into()),
-                                    "kern".into(),
-                                    Some((72, 77)),
-                                ),
-                            ]
                         );
                     });
                 },

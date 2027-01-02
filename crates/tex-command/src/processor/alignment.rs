@@ -375,23 +375,6 @@ pub(crate) enum AlignmentDelimiter {
     CrCr,
 }
 
-impl AlignmentDelimiter {
-    /// The observer spelling of this delimiter.
-    ///
-    /// Its only caller is `get_next`'s alignment observation, which is itself
-    /// compiled only for crate tests and instrumentation builds, so the
-    /// spelling table carries the same `cfg` rather than being dead weight in
-    /// a production build.
-    pub(crate) const fn observation_name(self) -> &'static str {
-        match self {
-            Self::Tab => "tab",
-            Self::Span => "span",
-            Self::Cr => "cr",
-            Self::CrCr => "crcr",
-        }
-    }
-}
-
 impl AlignmentDeliveryState {
     /// Literal braces mutate `align_state` on the ordinary path; delimiter
     /// interception is intentionally separate and cold.

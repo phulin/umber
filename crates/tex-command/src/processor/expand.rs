@@ -18,10 +18,6 @@ use crate::{CommandError, CurrentCommand};
 use super::expand_render::format_pdf_date;
 use super::{AlignmentLookahead, CommandProcessor, DeliveryStatus};
 
-use crate::observation::{
-    CommandDeliveryBoundary, CommandDeliveryRecord, CommandObservation, CommandProvenance,
-};
-
 enum ResidentColdOutcome {
     Retry,
     Finished(DeliveryStatus),
@@ -189,22 +185,14 @@ impl CommandProcessor<'_> {
     }
 
     #[inline(always)]
-    fn settle_hot_delivery_in<const OBSERVED: bool>(
+    fn settle_hot_delivery_in(
         &mut self,
         command: &mut HotCommand,
         literal_catcode: Option<Catcode>,
     ) -> Result<(), CommandError> {
-        // These are token-local facts from the already-decoded compact
-        // command. Keep them at the same point where the old token bits were
-        // installed; exceptional settlement may rewrite the command.
         let suppresses_expandable_control_sequence =
             command.suppresses_expandable_control_sequence();
         let outer = command.is_outer();
-        // The diagnostic observer in tex.web §342 remembers a source position
-        // only at `get_next` exit. §789 can consume a delimiter and restart
-        // before that exit; any diagnostic during settlement still sees the
-        // selected token, but the restarted v-template must retain the last
-        // command that actually exited.
         let previous_diagnostic_location = self.command.last_diagnostic_location;
         if command.is_direct_source_delivery()
             && let Some(location) = self.pending_diagnostic_location.take()
@@ -215,16 +203,12 @@ impl CommandProcessor<'_> {
             .roots
             .alignment
             .account_literal_brace(command, literal_catcode);
-        if OBSERVED {
-            self.next_delivery_sequence = self.next_delivery_sequence.wrapping_add(1);
-        }
-        let settlement = if OBSERVED
-            || self
-                .command
-                .delivery_mode
-                .requires_semantic_settlement(suppresses_expandable_control_sequence, outer)
+        let settlement = if self
+            .command
+            .delivery_mode
+            .requires_semantic_settlement(suppresses_expandable_control_sequence, outer)
         {
-            self.settle_exceptional_delivery::<OBSERVED>(
+            self.settle_exceptional_delivery(
                 command,
                 suppresses_expandable_control_sequence,
                 outer,
@@ -298,11 +282,7 @@ impl CommandProcessor<'_> {
         &mut self,
         destination: &mut Option<HotCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
-        let result = if self.is_observed() {
-            self.fetch_hot::<true>(destination)
-        } else {
-            self.fetch_hot::<false>(destination)
-        };
+        let result = self.fetch_hot(destination);
         match result {
             Ok(status) => Ok(status),
             Err(failure) => self.fail_hot_expanded_delivery(
@@ -317,7 +297,7 @@ impl CommandProcessor<'_> {
     /// Input boundaries retry under the original charge. Every successful read
     /// borrows the currently exposed semantic frame, including after recovery.
     #[inline(always)]
-    fn fetch_hot<const OBSERVED: bool>(
+    fn fetch_hot(
         &mut self,
         destination: &mut Option<HotCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
@@ -329,7 +309,7 @@ impl CommandProcessor<'_> {
             }
             ResidentColdOutcome::Retry => unreachable!("raw reading settles input transitions"),
         };
-        self.finish_selected_hot_word::<OBSERVED>(selected, destination)
+        self.finish_selected_hot_word(selected, destination)
     }
 
     /// Settles a word already advanced by the shared resident reader. The
@@ -337,13 +317,13 @@ impl CommandProcessor<'_> {
     /// raw delivery uses the same finish so neither repeats a meaning lookup
     /// nor backs the boundary word into a second input level.
     #[inline(always)]
-    fn finish_selected_hot_word<const OBSERVED: bool>(
+    fn finish_selected_hot_word(
         &mut self,
         selected: ResidentWord,
         destination: &mut Option<HotCommand>,
     ) -> Result<DeliveryStatus, CommandError> {
         let literal_catcode = self.write_resident_word(selected, destination);
-        self.settle_hot_delivery_in::<OBSERVED>(
+        self.settle_hot_delivery_in(
             destination.as_mut().expect("initialized delivery"),
             literal_catcode,
         )?;
@@ -489,17 +469,10 @@ impl CommandProcessor<'_> {
             );
         };
         self.command.transient.active_expansion_depth = active_depth;
-        let result = if self.is_observed() {
-            self.expanded_delivery_loop::<true, PRESERVE_UNDEFINED, STOP_PROTECTED>(
-                destination,
-                initial_action,
-            )
-        } else {
-            self.expanded_delivery_loop::<false, PRESERVE_UNDEFINED, STOP_PROTECTED>(
-                destination,
-                initial_action,
-            )
-        };
+        let result = self.expanded_delivery_loop::<PRESERVE_UNDEFINED, STOP_PROTECTED>(
+            destination,
+            initial_action,
+        );
         debug_assert_eq!(self.command.transient.active_expansion_depth, active_depth);
         self.command.transient.active_expansion_depth = depth;
         match result {
@@ -722,11 +695,7 @@ impl CommandProcessor<'_> {
         };
         if hot_destination.is_none() {
             if preflight {
-                let candidate = if self.is_observed() {
-                    self.read_expansion_candidate::<true, false, true>(&mut hot_destination)
-                } else {
-                    self.read_expansion_candidate::<false, false, true>(&mut hot_destination)
-                };
+                let candidate = self.read_expansion_candidate::<false, true>(&mut hot_destination);
                 match candidate {
                     Ok(ExpansionCandidate::ExpandedMacro) => {
                         let result = self.expanded_next_hot(&mut hot_destination, None);
@@ -778,18 +747,11 @@ impl CommandProcessor<'_> {
             return self.finish_hot_delivery(destination, &mut hot_destination, result);
         }
         if is_character || matches!(action, ExpandedCommandAction::Return) {
-            if existing {
-                self.observe_expanded_delivery(
-                    destination
-                        .as_ref()
-                        .ok_or_else(CommandError::input_invariant)?,
-                );
-            } else {
+            if !existing {
                 let command = hot_destination
                     .take()
                     .ok_or_else(CommandError::input_invariant)?
                     .materialize();
-                self.observe_expanded_delivery(&command);
                 *destination = Some(command);
             }
             return Ok(DeliveryStatus::Command);
@@ -1196,7 +1158,6 @@ impl CommandProcessor<'_> {
             origin,
         );
         let stamp = DeliveryStamp::new(0, 0);
-        self.advance_delivery_sequence();
         let command = CurrentCommand::resolve(spelling, stamp, None, false, None, self.state);
         let mut destination = None;
         let status = self.active_x_token_into(command, &mut destination)?;
@@ -1312,11 +1273,8 @@ impl CommandProcessor<'_> {
         lookahead: AlignmentLookahead,
     ) -> CurrentCommand {
         match lookahead {
-            AlignmentLookahead::Committed(command) => command,
-            AlignmentLookahead::PendingExpanded(command) => {
-                self.observe_expanded_delivery(&command);
-                command
-            }
+            AlignmentLookahead::Committed(command)
+            | AlignmentLookahead::PendingExpanded(command) => command,
         }
     }
 
@@ -1435,7 +1393,7 @@ impl CommandProcessor<'_> {
     /// loops.
     #[cold]
     #[inline(never)]
-    fn settle_exceptional_delivery<const OBSERVED: bool>(
+    fn settle_exceptional_delivery(
         &mut self,
         command: &mut HotCommand,
         suppresses_expandable_control_sequence: bool,
@@ -1457,23 +1415,17 @@ impl CommandProcessor<'_> {
         {
             self.command.roots.alignment.classify_delimiter(command);
         }
-        if OBSERVED {
-            self.observe_resident_hot_command(command);
-        }
         Ok(())
     }
 }
 
 impl CommandProcessor<'_> {
     #[inline(always)]
-    fn finish_expanded_command<const OBSERVED: bool>(
+    fn finish_expanded_command(
         &mut self,
         command: &HotCommand,
         delivery_expanded: bool,
     ) -> DeliveryStatus {
-        if OBSERVED {
-            self.observe_expanded_hot_delivery(command);
-        }
         if self
             .command
             .alignment
@@ -1485,73 +1437,6 @@ impl CommandProcessor<'_> {
         } else {
             DeliveryStatus::Command
         }
-    }
-
-    #[doc(hidden)]
-    pub fn observe_expanded_delivery(&mut self, command: &CurrentCommand) {
-        observe!(self, {
-            #[cfg(test)]
-            {}
-            let (command_name, command_operand) =
-                crate::observation::canonical_current_command_identity_for_profile(
-                    self.command.profile(),
-                    command,
-                );
-            let spelling = self.observed_command_spelling(command);
-            let semantic_operand = crate::observation::canonical_sparse_register_operand(
-                self.command.profile(),
-                command.meaning(),
-            );
-            CommandObservation::Command(CommandDeliveryRecord {
-                boundary: CommandDeliveryBoundary::Expanded,
-                spelling,
-                command: command_name,
-                command_operand,
-                semantic_operand,
-                provenance: CommandProvenance::from_stamp(
-                    command.delivery_stamp(),
-                    self.current_delivery_sequence(),
-                    command.origin(),
-                    self.direct_source_provenance(command),
-                ),
-            })
-        });
-    }
-
-    /// Compact observation counterpart for the scanner-owned expanded
-    /// delivery.  The terminal command remains in the hot slot while its
-    /// canonical identity, spelling, and provenance are projected into the
-    /// observer record.
-    pub(crate) fn observe_expanded_hot_delivery(&mut self, command: &HotCommand) {
-        observe!(self, {
-            #[cfg(test)]
-            {}
-            let meaning = command.resolved_meaning();
-            let (command_name, command_operand) =
-                crate::observation::canonical_delivery_identity_for_profile(
-                    self.command.profile(),
-                    command.identity(),
-                    meaning,
-                );
-            let spelling = self.observed_hot_command_spelling(command);
-            let semantic_operand = crate::observation::canonical_sparse_register_operand(
-                self.command.profile(),
-                meaning,
-            );
-            CommandObservation::Command(CommandDeliveryRecord {
-                boundary: CommandDeliveryBoundary::Expanded,
-                spelling,
-                command: command_name,
-                command_operand,
-                semantic_operand,
-                provenance: CommandProvenance::from_stamp(
-                    command.delivery_stamp(),
-                    self.current_delivery_sequence(),
-                    command.origin(),
-                    self.direct_source_provenance_hot(command),
-                ),
-            })
-        });
     }
 
     /// TeX82 §375's ``@<Insert a token containing |frozen_endv|@>``:
@@ -1845,9 +1730,6 @@ impl CommandProcessor<'_> {
         self.command
             .semantic_diagnostics
             .push(crate::CommandSemanticDiagnostic::UndefinedControlSequence { context, site });
-        if !self.command.profile().capabilities().supports_etex() {
-            self.observe_hot_command_diagnostic("undefined_control_sequence", command);
-        }
         Ok(())
     }
 
@@ -1869,7 +1751,6 @@ impl CommandProcessor<'_> {
         let mut first = None;
         match self.expanded_next_hot(&mut first, None)? {
             DeliveryStatus::End => {
-                self.observe_integer_value(0);
                 let text = if roman {
                     super::expand_render::roman_numeral(0)
                 } else {
@@ -1931,7 +1812,6 @@ impl CommandProcessor<'_> {
         } else {
             value.to_string()
         };
-        self.observe_integer_value(value);
         self.push_rendered_text(&text, origin);
         Ok(())
     }

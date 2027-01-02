@@ -148,7 +148,6 @@ fn protected_delivery_does_not_observe_macro_expanded_relax_as_terminal() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut observer = RecordingObserver::default();
         let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
@@ -156,8 +155,7 @@ fn protected_delivery_does_not_observe_macro_expanded_relax_as_terminal() {
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
-        )
-        .with_observer(&mut observer);
+        );
 
         let mut destination = None;
         assert_eq!(
@@ -169,24 +167,6 @@ fn protected_delivery_does_not_observe_macro_expanded_relax_as_terminal() {
         let delivered = destination.expect("relax destination");
         assert_eq!(delivered.spelling().semantic_token(), relax);
         assert_eq!(delivered.meaning(), Meaning::Relax);
-        drop(processor);
-
-        let expanded = observer
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Command(record)
-                    if record.boundary == CommandDeliveryBoundary::Expanded =>
-                {
-                    Some(record)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert!(
-            expanded.is_empty(),
-            "protected delivery observed terminal expansion: {expanded:?}"
-        );
     });
 }
 

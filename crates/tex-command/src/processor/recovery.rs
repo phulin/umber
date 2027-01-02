@@ -7,10 +7,6 @@ use crate::AlignmentDeliveryEvent;
 use crate::command::CurrentCommand;
 use crate::error::CommandError;
 use crate::input::{PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, TokenBehavior};
-use crate::observation::{
-    CommandObservation, DiagnosticArgument, InputReason, InputRecord, InputTransition,
-    RecoveryKind, RecoveryRecord,
-};
 
 use super::CommandProcessor;
 
@@ -33,28 +29,24 @@ impl CommandProcessor<'_> {
         &self,
         command: Option<&crate::CurrentCommand>,
     ) -> tex_state::diagnostic::DiagnosticSite {
-        let (command_name, command_operand, observed_token, origin) =
-            command.map_or((None, None, None, None), |command| {
-                let (name, operand) =
-                    crate::observation::canonical_current_command_identity_for_profile(
-                        self.command.profile(),
-                        command,
-                    );
-                (
-                    Some(name),
-                    operand,
-                    Some(neutral_diagnostic_token(
-                        self.observed_command_spelling(command),
-                    )),
-                    (command.origin() != tex_state::token::OriginId::UNKNOWN)
-                        .then_some(command.origin()),
-                )
-            });
+        let (command_name, observed_token, origin) = command.map_or((None, None, None), |command| {
+            (
+                Some(diagnostic_command_name(command.meaning())),
+                Some(diagnostic_command_token_for(
+                    self.state,
+                    command.spelling(),
+                    command.control_sequence(),
+                    command.meaning(),
+                )),
+                (command.origin() != tex_state::token::OriginId::UNKNOWN)
+                    .then_some(command.origin()),
+            )
+        });
         tex_state::diagnostic::DiagnosticSite {
             origin,
             observed_token,
             command: command_name,
-            command_operand,
+            command_operand: None,
             context: None,
             mode: None,
             scanner_status: "normal",
@@ -81,28 +73,21 @@ impl CommandProcessor<'_> {
     /// invocation facts across matching and construct this site only on error.
     pub(crate) fn capture_spelled_diagnostic_site(
         &self,
-        identity: crate::command::CommandIdentity,
+        _identity: crate::command::CommandIdentity,
         spelling: TracedTokenWord,
         control_sequence: Option<tex_state::interner::Symbol>,
         meaning: tex_state::meaning::ResolvedMeaning,
     ) -> tex_state::diagnostic::DiagnosticSite {
-        let (name, operand) = crate::observation::canonical_delivery_identity_for_profile(
-            self.command.profile(),
-            identity,
-            meaning,
-        );
         tex_state::diagnostic::DiagnosticSite {
             origin: (spelling.origin() != OriginId::UNKNOWN).then_some(spelling.origin()),
-            observed_token: Some(neutral_diagnostic_token(
-                super::next::observed_command_spelling_for(
-                    self.state,
-                    spelling,
-                    control_sequence,
-                    meaning,
-                ),
+            observed_token: Some(diagnostic_command_token_for(
+                self.state,
+                spelling,
+                control_sequence,
+                meaning,
             )),
-            command: Some(name),
-            command_operand: operand,
+            command: Some(diagnostic_command_name(meaning)),
+            command_operand: None,
             context: None,
             mode: None,
             scanner_status: "normal",
@@ -154,8 +139,7 @@ impl CommandProcessor<'_> {
         } else {
             Some(self.facts.as_mut().diagnostic_mode_name())
         };
-        site.scanner_status =
-            crate::observation::canonical_names::scanner_status_name(self.command.scanner.status());
+        site.scanner_status = self.command.scanner.status().diagnostic_name();
         site
     }
 
@@ -214,30 +198,24 @@ impl CommandProcessor<'_> {
             .alignment
             .correct_unbalanced_delimiter()
             .ok_or_else(|| CommandError::input_invariant())?;
-        let recovery_name = match recovery {
+        if !matches!(
+            recovery,
             Token::Char {
-                cat: Catcode::BeginGroup,
+                cat: Catcode::BeginGroup | Catcode::EndGroup,
                 ..
-            } => "missing_left_brace",
-            Token::Char {
-                cat: Catcode::EndGroup,
-                ..
-            } => "missing_right_brace",
-            _ => return Err(CommandError::input_invariant()),
-        };
-        self.observe_unbalanced_delimiter_correction(recovery_name, previous);
-        let level = self.command.push_token_level(
+            }
+        ) {
+            return Err(CommandError::input_invariant());
+        }
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::transient([TracedTokenWord::pack(recovery, OriginId::UNKNOWN)]),
             TokenBehavior::Recovery,
             RetirementBehavior::Pop,
             ReplayTrace::Inserted,
         );
-        self.observe_inserted_token_recovery(level, recovery);
-        let before_backup = self.command.alignment.align_state;
         self.command
             .alignment
             .correct_inserted_brace_backup(recovery);
-        self.observe_alignment_backup_correction(before_backup);
         Ok(Some(recovery))
     }
     /// Performs TeX82 §1132's `align_group` `handle_right_brace` recovery.
@@ -271,32 +249,12 @@ impl CommandProcessor<'_> {
             .state
             .primitive_token("cr")
             .ok_or_else(|| CommandError::input_invariant())?;
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::transient([TracedTokenWord::pack(frozen_cr, OriginId::UNKNOWN)]),
             TokenBehavior::Recovery,
             RetirementBehavior::Pop,
             ReplayTrace::Inserted,
         );
-        if self.is_observed() {
-            self.observe(CommandObservation::Input(InputRecord {
-                transition: InputTransition::Recovery,
-                reason: InputReason::Recovery,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }));
-            self.observe(CommandObservation::Recovery(RecoveryRecord {
-                // `ins_error` records this as a token insertion even though
-                // the concrete recovery token is TeX82's frozen `\\cr`.
-                kind: RecoveryKind::InsertedToken,
-                // TeX82's inaccessible frozen control sequence retains the
-                // canonical `\\cr` spelling in observer transport.
-                tokens: vec![crate::observation::ObservedToken::ControlSequence(
-                    "cr".into(),
-                )],
-            }));
-        }
         Ok(())
     }
     /// Applies tex.web §§84/87's ErrorStop input mutation at the sole raw
@@ -384,29 +342,12 @@ impl CommandProcessor<'_> {
             ),
             OriginId::UNKNOWN,
         );
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::transient([par]),
             TokenBehavior::Recovery,
             RetirementBehavior::Pop,
             ReplayTrace::Inserted,
         );
-        if self.is_observed() {
-            // `head_for_vmode` calls `back_input` after assigning `cur_tok`;
-            // the push is therefore observed as backup even though its
-            // inserted ownership makes retirement a recovery transition.
-            self.observe(CommandObservation::Input(InputRecord {
-                transition: InputTransition::Backup,
-                reason: InputReason::Backup,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }));
-            self.observe(CommandObservation::Recovery(RecoveryRecord {
-                kind: RecoveryKind::Backup,
-                tokens: vec![self.observed_token(par)],
-            }));
-        }
         Ok(())
     }
     /// Installs TeX82 §395's `par_token` after an extra right brace in a macro
@@ -422,13 +363,12 @@ impl CommandProcessor<'_> {
                 .symbol("par")
                 .ok_or_else(|| CommandError::input_invariant())?,
         );
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::transient([TracedTokenWord::pack(par, OriginId::UNKNOWN)]),
             TokenBehavior::Recovery,
             RetirementBehavior::Pop,
             ReplayTrace::Inserted,
         );
-        self.observe_inserted_token_recovery(level, par);
         Ok(())
     }
     /// Performs TeX82 §1047's `insert_dollar_sign` replay for a command that
@@ -449,16 +389,12 @@ impl CommandProcessor<'_> {
             cat: Catcode::MathShift,
         };
         let dollar = TracedTokenWord::pack(dollar_token, OriginId::UNKNOWN);
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::transient([dollar]),
             TokenBehavior::Recovery,
             RetirementBehavior::Pop,
             ReplayTrace::Inserted,
         );
-        // TeX82 §1047 calls `ins_error`, whose §323 `token_type:=inserted`
-        // reclassifies the level created by `back_input`. Observe that final
-        // canonical ownership, not the helper used to allocate the level.
-        self.observe_inserted_token_recovery(level, dollar_token);
         Ok(())
     }
     /// Pushes TeX82 §327's synthesized `ins_error` token above any
@@ -471,13 +407,12 @@ impl CommandProcessor<'_> {
     /// enclosing §325 backup remains `<to be read again>`.
     pub(crate) fn push_inserted_error_token(&mut self, token: Token) {
         self.invalidate_delivery_freshness();
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::transient([TracedTokenWord::pack(token, OriginId::UNKNOWN)]),
             TokenBehavior::Recovery,
             RetirementBehavior::Pop,
             ReplayTrace::Inserted,
         );
-        self.observe_inserted_token_recovery(level, token);
     }
     /// Performs TeX82 §1064 `off_save` input recovery for a command.
     ///
@@ -494,18 +429,8 @@ impl CommandProcessor<'_> {
         command: CurrentCommand,
         closing: &[Token],
     ) -> Result<(), CommandError> {
-        observe!(
-            self,
-            CommandObservation::Diagnostic(crate::observation::DiagnosticRecord {
-                severity: "error",
-                diagnostic: "off_save_replay",
-                arguments: vec![DiagnosticArgument::Token(
-                    self.observed_command_spelling(&command),
-                )],
-            },),
-        );
         self.back_input(command)?;
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::transient(
                 closing
                     .iter()
@@ -515,34 +440,7 @@ impl CommandProcessor<'_> {
             RetirementBehavior::Pop,
             ReplayTrace::Inserted,
         );
-        if self.is_observed() {
-            self.observe(CommandObservation::Input(InputRecord {
-                transition: InputTransition::Recovery,
-                reason: InputReason::Recovery,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }));
-            self.observe(CommandObservation::Recovery(RecoveryRecord {
-                kind: RecoveryKind::InsertedToken,
-                tokens: closing
-                    .iter()
-                    .map(|&token| {
-                        self.observed_token(TracedTokenWord::pack(token, OriginId::UNKNOWN))
-                    })
-                    .collect(),
-            }));
-        }
         Ok(())
-    }
-    /// Publishes TeX82 §§1064 and 1066's bottom-level `off_save` drop.
-    ///
-    /// The command remains on its existing backup level, which raw input
-    /// retires on the following delivery attempt. Keeping the diagnostic here
-    /// makes that observer order command-owned just like replay recovery.
-    pub fn report_off_save_bottom_drop(&mut self, command: &CurrentCommand) {
-        self.observe_command_diagnostic("off_save_bottom_drop", command);
     }
     /// Performs TeX82 §1131's end-v instance of [`Self::recover_off_save`].
     pub fn recover_endv_off_save(
@@ -617,36 +515,71 @@ impl CommandProcessor<'_> {
     }
 }
 
-fn neutral_diagnostic_token(
-    token: crate::observation::ObservedToken,
+fn diagnostic_command_name(meaning: tex_state::meaning::ResolvedMeaning) -> String {
+    match meaning {
+        tex_state::meaning::ResolvedMeaning::Macro { .. } => "macro".into(),
+        tex_state::meaning::ResolvedMeaning::Static(Meaning::CharToken { cat, .. }) => match cat {
+            Catcode::BeginGroup => "left_brace".into(),
+            Catcode::EndGroup => "right_brace".into(),
+            Catcode::MathShift => "math_shift".into(),
+            Catcode::AlignmentTab => "tab_mark".into(),
+            Catcode::Parameter => "mac_param".into(),
+            Catcode::Superscript => "sup_mark".into(),
+            Catcode::Subscript => "sub_mark".into(),
+            Catcode::Space => "spacer".into(),
+            Catcode::Letter => "letter".into(),
+            Catcode::Other => "other_char".into(),
+            _ => "character".into(),
+        },
+        tex_state::meaning::ResolvedMeaning::Static(Meaning::Undefined) => "undefined_cs".into(),
+        tex_state::meaning::ResolvedMeaning::Static(Meaning::Relax) => "relax".into(),
+        tex_state::meaning::ResolvedMeaning::Static(other) => format!("{other:?}"),
+    }
+}
+
+fn diagnostic_command_token_for(
+    state: &tex_state::Universe,
+    spelling: TracedTokenWord,
+    control_sequence: Option<tex_state::interner::Symbol>,
+    meaning: tex_state::meaning::ResolvedMeaning,
 ) -> tex_state::diagnostic::DiagnosticToken {
+    use tex_state::diagnostic::DiagnosticToken;
+    if let Some(symbol) = control_sequence {
+        return DiagnosticToken::ControlSequence(state.resolve(symbol).to_owned());
+    }
+    let token = spelling.semantic_token();
+    if token.is_frozen_end_template() || token.is_frozen_endv() {
+        return DiagnosticToken::ControlSequence("endtemplate".into());
+    }
+    if token.is_undefined_control_sequence() {
+        return DiagnosticToken::ControlSequence("^^@".into());
+    }
+    if matches!(token, Token::Frozen(_)) {
+        if matches!(meaning, tex_state::meaning::ResolvedMeaning::Static(Meaning::Relax)) {
+            return DiagnosticToken::ControlSequence("relax".into());
+        }
+        if let tex_state::meaning::ResolvedMeaning::Static(m) = meaning
+            && let Some(name) = state.primitive_name(m)
+        {
+            return DiagnosticToken::ControlSequence(name.into());
+        }
+        return state
+            .frozen_primitive_name(token)
+            .map_or(DiagnosticToken::FrozenOther, |name| {
+                DiagnosticToken::FrozenPrimitive(name.to_owned())
+            });
+    }
     match token {
-        crate::observation::ObservedToken::Character { character, catcode } => {
-            tex_state::diagnostic::DiagnosticToken::Character { character, catcode }
-        }
-        crate::observation::ObservedToken::ControlSequence(value) => {
-            tex_state::diagnostic::DiagnosticToken::ControlSequence(value)
-        }
-        crate::observation::ObservedToken::MacroMatch => {
-            tex_state::diagnostic::DiagnosticToken::MacroMatch
-        }
-        crate::observation::ObservedToken::MacroEndMatch => {
-            tex_state::diagnostic::DiagnosticToken::MacroEndMatch
-        }
-        crate::observation::ObservedToken::Parameter(value) => {
-            tex_state::diagnostic::DiagnosticToken::Parameter(value)
-        }
-        crate::observation::ObservedToken::FrozenEndTemplate => {
-            tex_state::diagnostic::DiagnosticToken::FrozenEndTemplate
-        }
-        crate::observation::ObservedToken::FrozenEndV => {
-            tex_state::diagnostic::DiagnosticToken::FrozenEndV
-        }
-        crate::observation::ObservedToken::FrozenPrimitive(value) => {
-            tex_state::diagnostic::DiagnosticToken::FrozenPrimitive(value)
-        }
-        crate::observation::ObservedToken::FrozenOther => {
-            tex_state::diagnostic::DiagnosticToken::FrozenOther
-        }
+        Token::Char {
+            ch,
+            cat: Catcode::Active,
+        } => DiagnosticToken::ControlSequence(ch.to_string()),
+        Token::Char { ch, cat } => DiagnosticToken::Character {
+            character: ch,
+            catcode: cat,
+        },
+        Token::Cs(symbol) => DiagnosticToken::ControlSequence(state.resolve(symbol).to_owned()),
+        Token::Param(slot) => DiagnosticToken::Parameter(slot),
+        Token::Frozen(_) => DiagnosticToken::FrozenOther,
     }
 }

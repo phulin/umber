@@ -18,11 +18,6 @@ use tex_command::{
     ScannedInsertConstruction, ScannedLeaderPayload, ScannedMathMuMaterial, ScannedPackingSpec,
     ScannedSetBoxPath, SourceRegistration, SourceRegistrationError,
 };
-use tex_command::{
-    CommandObservation, CommandObserver, EffectRecord, GeometryRecord, MutationRecord,
-    MutationTarget, ObservationEffectKind, ObservationValue, ObservedToken, ParameterClass,
-    TokenListRecord, parameter_mutation_key_for_dialect,
-};
 use tex_state::GlueId;
 use tex_state::code_tables::{DelCode, LcCode, MathCode, SfCode, UcCode};
 use tex_state::diagnostic::DiagnosticEffects;
@@ -51,9 +46,6 @@ use tex_typeset::PackSpec;
 use crate::assignments::committer::AssignmentCommitter;
 use crate::assignments::tracing as assignment_tracing;
 use crate::error::DiagnosticSite;
-use crate::execution_receipt::{
-    ConsumedExecutionReceipt, ExecutionReceipt, MAX_EXECUTION_RECEIPT_RECORDS, OperationTermination,
-};
 use crate::font_support::{
     FontLoadFailure, GlyphToUnicodeParse, parse_glyph_to_unicode, report_font_capacity,
     report_font_not_loadable_with_context, warn_pdf_destination_duplicate,
@@ -320,40 +312,11 @@ pub struct MainControl {
     /// retention policy. Boundary formation freezes the independently carried
     /// source role; token provenance and macro names never participate.
     root_main_source: Option<tex_state::SourceId>,
-    /// The ordered publication transaction produced by
-    /// `fire_pending_page_output` after the contributing step's own records.
-    /// It first receives any earlier named-list pushes still owned by that
-    /// direct step, then TeX82 §§1025/323's `output_text` push. Every step
-    /// drains it before the following step can deliver the routine's
-    /// scanner-owned opening brace.
-    page_output_observations: ObservationBuffer,
-    /// The commit buffer for the operation in flight, occupied exactly while
-    /// an observed operation is running.
-    ///
-    /// It is engine state rather than a parameter because a single operation
-    /// runs more than one `CommandProcessor` episode: a host-applied step
-    /// (`docs/tex_command_core.md` §33.5) runs nested math-field,
-    /// math-script, and `\mathchoice` episodes of its own while it executes.
-    /// Holding the slot here lets [`command_processor`] be the only place an
-    /// episode is constructed, so every episode of one operation is observed
-    /// or none is. Observation is an instrumentation boundary, not an
-    /// alternate execution mode.
-    operation_observations: ObservationSlot,
-    /// Live-store boundaries used to close the typed receipt before the
-    /// direct operation commits. Absent for ordinary execution.
-    operation_receipt_start: Option<OperationReceiptStart>,
-    /// True when the most recent operation returned an error after committing
-    /// its direct-operation roots. Observed drivers use this narrow query to
-    /// publish the committed receipt even though the typed result is `Err`.
-    error_operation_committed: bool,
     completed_replay_episode: Option<tex_command::CommandReplayEpisode>,
     /// Detached DVI receipts whose artifact commits have survived an entire
     /// direct operation. This replay state is published only after its
     /// corresponding World artifact/effect roots commit.
     prepared_dvi_pages: PreparedDviPages,
-    /// Detached mutation records collected during an observed step and
-    /// published at the step's settlement seam after named token-list pushes.
-    pending_mutations: Vec<MutationRecord>,
     /// Named safe boundaries committed by the last direct operation. The
     /// host drains these only after `advance` has committed, so a resource
     /// suspension never leaks a checkpoint from its rolled-back operation.
@@ -703,17 +666,9 @@ fn open_command_processor<'episode>(
     state: &'episode mut Universe,
     capabilities: &'episode mut CommandHostCapabilities,
     fuel: &'episode mut tex_command::CommandFuel,
-    observer: Option<&'episode mut dyn CommandObserver>,
     diagnostic_effects: &'episode mut DiagnosticEffects,
 ) -> CommandProcessor<'episode> {
-    CommandProcessor::new(
-        command,
-        state,
-        capabilities,
-        fuel,
-        observer,
-        diagnostic_effects,
-    )
+    CommandProcessor::new(command, state, capabilities, fuel, diagnostic_effects)
 }
 
 impl MainControl {
@@ -722,12 +677,8 @@ impl MainControl {
         stores: &mut tex_state::Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) {
-        let observer = self
-            .operation_observations
-            .as_mut()
-            .map(|buffer| buffer as &mut dyn CommandObserver);
         self.command
-            .publish_named_token_list_pushes(stores, diagnostic_effects, observer);
+            .publish_named_token_list_pushes(stores, diagnostic_effects);
     }
 
     pub(super) fn complete_show_now(
@@ -748,16 +699,11 @@ impl MainControl {
         stores: &'episode mut tex_state::Universe,
         diagnostic_effects: &'episode mut DiagnosticEffects,
     ) -> CommandProcessor<'episode> {
-        let observer = self
-            .operation_observations
-            .as_mut()
-            .map(|buffer| buffer as &mut dyn CommandObserver);
         let mut processor = open_command_processor(
             &mut self.command,
             stores,
             &mut self.capabilities,
             self.fuel.fuel_mut(),
-            observer,
             diagnostic_effects,
         );
         processor.set_output_routine_active(self.boxes.output_routine_active);
@@ -771,35 +717,6 @@ impl MainControl {
             pack_begin_line: 0,
             output_routine_active: self.boxes.output_routine_active,
         }
-    }
-
-    fn shipout_geometry_sink(&mut self) -> MainControlShipoutGeometrySink<'_> {
-        MainControlShipoutGeometrySink {
-            command: &self.command,
-            observations: &mut self.operation_observations,
-        }
-    }
-
-    pub(super) fn retain_assignment_receipt(
-        &mut self,
-        receipt: crate::assignments::committer::MutationReceipt,
-    ) {
-        if self.operation_observations.is_none() {
-            return;
-        }
-        if let Some(record) = receipt.into_record() {
-            self.pending_mutations.push(record);
-        }
-    }
-
-    pub(super) fn retain_hot_observation(&mut self, observation: CommandObservation) {
-        if let Some(observations) = self.operation_observations.as_mut() {
-            observations.committed(observation);
-        }
-    }
-
-    pub(super) const fn observes_mutations(&self) -> bool {
-        self.operation_observations.is_some()
     }
 
     pub(super) fn set_math_char(
@@ -866,7 +783,7 @@ impl MainControl {
             }
         };
         let redundant = stores.int_param(IntParam::ETEX_EXTENDED_MODE) > 0 && reassigning;
-        let receipt = AssignmentCommitter::new(stores, diagnostic_effects).skip(
+        AssignmentCommitter::new(stores, diagnostic_effects).skip(
             index,
             value,
             global,
@@ -874,7 +791,6 @@ impl MainControl {
             redundant,
             reassigning,
         );
-        self.retain_assignment_receipt(receipt);
         if !redundant {
             let physical = if muskip {
                 stores.muskip(index)
@@ -905,30 +821,20 @@ fn with_modes_processor<R>(
     declined_resource_attempt: &mut Option<ResourceNeed>,
     pdf_ignore_depth: Option<tex_state::PrimitiveHandle>,
     telemetry: &mut crate::EpisodeTelemetry,
-    observations: &mut ObservationSlot,
     diagnostic_effects: &mut DiagnosticEffects,
     output_routine_active: bool,
     context: &mut tex_state::Universe,
     modes: &ModeNest,
     use_processor: impl FnOnce(&mut CommandProcessor<'_>) -> R,
 ) -> R {
-    let observer = observations
-        .as_mut()
-        .map(|buffer| buffer as &mut dyn CommandObserver);
     let mut facts = ExecutorHostFacts {
         modes,
         pdf_ignore_depth,
         telemetry,
     };
-    let mut processor = open_command_processor(
-        state,
-        context,
-        capabilities,
-        fuel,
-        observer,
-        diagnostic_effects,
-    )
-    .with_facts(&mut facts);
+    let mut processor =
+        open_command_processor(state, context, capabilities, fuel, diagnostic_effects)
+            .with_facts(&mut facts);
     if let Some(provider) = resource_provider.as_deref_mut() {
         processor = processor.with_resource_provider(provider, declined_resource_attempt);
     }
@@ -941,22 +847,11 @@ fn command_processor<'episode>(
     fuel: &'episode mut tex_command::CommandFuel,
     capabilities: &'episode mut CommandHostCapabilities,
     host_facts: &'episode mut dyn tex_command::CommandHostFacts,
-    observations: &'episode mut ObservationSlot,
     diagnostic_effects: &'episode mut DiagnosticEffects,
     stores: &'episode mut Universe,
 ) -> CommandProcessor<'episode> {
-    let observer = observations
-        .as_mut()
-        .map(|buffer| buffer as &mut dyn CommandObserver);
-    open_command_processor(
-        command,
-        stores,
-        capabilities,
-        fuel,
-        observer,
-        diagnostic_effects,
-    )
-    .with_facts(host_facts)
+    open_command_processor(command, stores, capabilities, fuel, diagnostic_effects)
+        .with_facts(host_facts)
 }
 
 #[allow(clippy::too_many_arguments)] // each argument is a distinct replay owner
@@ -967,22 +862,12 @@ fn open_processor_with_provider<'episode, 'provider>(
     host_facts: &'episode mut dyn tex_command::CommandHostFacts,
     resource_provider: Option<&'episode mut (dyn ResourceProvider + 'provider)>,
     declined_resource_attempt: &'episode mut Option<ResourceNeed>,
-    observations: &'episode mut ObservationSlot,
     diagnostic_effects: &'episode mut DiagnosticEffects,
     stores: &'episode mut Universe,
 ) -> CommandProcessor<'episode> {
-    let observer = observations
-        .as_mut()
-        .map(|buffer| buffer as &mut dyn CommandObserver);
-    let mut processor = open_command_processor(
-        command,
-        stores,
-        capabilities,
-        fuel,
-        observer,
-        diagnostic_effects,
-    )
-    .with_facts(host_facts);
+    let mut processor =
+        open_command_processor(command, stores, capabilities, fuel, diagnostic_effects)
+            .with_facts(host_facts);
     if let Some(provider) = resource_provider {
         processor = processor.with_resource_provider(provider, declined_resource_attempt);
     }
@@ -993,12 +878,8 @@ fn publish_named_token_list_pushes(
     command: &mut CommandState,
     context: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    observations: &mut ObservationSlot,
 ) {
-    let observer = observations
-        .as_mut()
-        .map(|buffer| buffer as &mut dyn CommandObserver);
-    command.publish_named_token_list_pushes(context, diagnostic_effects, observer);
+    command.publish_named_token_list_pushes(context, diagnostic_effects);
 }
 
 impl Default for MainControl {
@@ -1034,13 +915,8 @@ impl Default for MainControl {
             terminal_line_was_empty: None,
             root_completion: RootCompletionPolicy::default(),
             root_main_source: None,
-            page_output_observations: ObservationBuffer::default(),
-            operation_observations: None,
-            operation_receipt_start: None,
-            error_operation_committed: false,
             completed_replay_episode: None,
             prepared_dvi_pages: PreparedDviPages::default(),
-            pending_mutations: Vec::new(),
             paragraph_checkpoint_demand: None,
             paragraph_checkpoint_cut: false,
             job_start_eligibility: Some(crate::checkpoint::CheckpointEligibility::job_start()),
@@ -1088,8 +964,6 @@ impl MainControl {
     pub(crate) fn terminal_is_quiescent(&self, stores: &mut Universe) -> bool {
         self.command.named_boundary_is_quiescent()
             && self.active_alignment.is_none()
-            && self.operation_observations.is_none()
-            && self.operation_receipt_start.is_none()
             && self.pending_resource_site.is_none()
             && !self.resource_replay_required
             && self.pending_first_recoverable_diagnostic.is_none()
@@ -1170,7 +1044,6 @@ impl MainControl {
             &mut self.declined_resource_attempt,
             self.pdf_ignore_depth,
             &mut self.episode_telemetry,
-            &mut self.operation_observations,
             diagnostic_effects,
             self.boxes.output_routine_active,
             context,
@@ -1360,8 +1233,6 @@ impl MainControl {
             || !self.active_math_shifts.is_empty()
             || self.main_loop_active
             || self.set_box_forbidden_depth != 0
-            || self.operation_observations.is_some()
-            || self.operation_receipt_start.is_some()
             || !self.prepared_dvi_pages.is_empty()
             || self.pending_resource_site.is_some()
         {
@@ -1457,7 +1328,6 @@ impl MainControl {
         self.boxes = ReplayBoxes::default();
         self.paragraph_checkpoint_demand = None;
         self.paragraph_checkpoint_cut = false;
-        self.error_operation_committed = false;
         self.fatal = None;
         self.captured_fatal_origin = None;
         Ok(())
@@ -1488,7 +1358,6 @@ impl MainControl {
         self.boxes = ReplayBoxes::default();
         self.paragraph_checkpoint_demand = None;
         self.paragraph_checkpoint_cut = false;
-        self.error_operation_committed = false;
         self.fatal = None;
         self.captured_fatal_origin = None;
         Ok(())
@@ -1526,13 +1395,8 @@ impl MainControl {
         self.startup_terminal_line.clear();
         self.terminal_line_was_empty = None;
         self.root_main_source = root_main_source;
-        self.page_output_observations = ObservationBuffer::default();
-        self.operation_observations = None;
-        self.operation_receipt_start = None;
-        self.error_operation_committed = false;
         self.completed_replay_episode = None;
         self.prepared_dvi_pages = PreparedDviPages::default();
-        self.pending_mutations.clear();
         self.paragraph_checkpoint_demand = None;
         self.paragraph_checkpoint_cut = false;
         self.pending_resource_site = None;
@@ -1830,7 +1694,6 @@ impl MainControl {
             &mut self.declined_resource_attempt,
             self.pdf_ignore_depth,
             &mut self.episode_telemetry,
-            &mut self.operation_observations,
             diagnostic_effects,
             self.boxes.output_routine_active,
             context,
@@ -1848,16 +1711,11 @@ impl MainControl {
         if tokens.is_empty() {
             return Ok(());
         }
-        let observer = self
-            .operation_observations
-            .as_mut()
-            .map(|buffer| buffer as &mut dyn CommandObserver);
         let mut processor = open_command_processor(
             &mut self.command,
             context,
             &mut self.capabilities,
             self.fuel.fuel_mut(),
-            observer,
             diagnostic_effects,
         );
         processor.set_output_routine_active(self.boxes.output_routine_active);
@@ -1878,14 +1736,6 @@ impl MainControl {
     /// invalidation latch below.
     pub(crate) fn acknowledge_resource_need(&mut self) {
         self.pending_resource_site = None;
-    }
-
-    /// Reports whether the most recent error returned after its direct
-    /// operation had committed. This is the observation driver's publication
-    /// decision; it does not classify or replace the typed error.
-    #[must_use]
-    pub const fn error_operation_committed(&self) -> bool {
-        self.error_operation_committed
     }
 
     /// Consumes the one provider-decline sideband produced during the current
@@ -1930,8 +1780,6 @@ impl MainControl {
         let restartable = stores.checkpoint_eligible()
             && self.command.named_boundary_is_quiescent()
             && self.active_alignment.is_none()
-            && self.operation_observations.is_none()
-            && self.operation_receipt_start.is_none()
             && self.pending_resource_site.is_none()
             && !self.resource_replay_required
             && !self.boxes.output_routine_active
@@ -2152,18 +2000,8 @@ impl MainControl {
                     error
                 };
                 Self::publish_pdf_fatal_error(stores, &error)?;
-                if error.is_pdftex_output_fatal() {
-                    self.observe_committed([CommandObservation::Effect(
-                        engine_termination_effect(),
-                    )]);
-                }
-                let evidence_error = self.commit_direct_operation_after_error(
-                    stores,
-                    operation_mark,
-                    diagnostic_effects,
-                    OperationTermination::Failed,
-                );
-                evidence_error.map_or(Err(error), Err)
+                self.commit_direct_operation(stores, operation_mark, diagnostic_effects);
+                Err(error)
             }
         }
     }
@@ -2184,12 +2022,6 @@ impl MainControl {
         stores
             .world_mut()
             .publish_diagnostic_effects_preserving(diagnostic_effects);
-        if let Some(error) =
-            self.admit_observed_receipt(stores, operation_termination(step, self.fatal))
-        {
-            self.commit_direct_operation(stores, operation_mark, diagnostic_effects);
-            return Err(error);
-        }
         self.commit_direct_operation(stores, operation_mark, diagnostic_effects);
         let commit_boundary = if force_return {
             Some(boundary.unwrap_or(crate::EpisodeCommitBoundary::SliceLimit))
@@ -2216,7 +2048,6 @@ impl MainControl {
         max_operations: usize,
         mut resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> Result<StepResult, ExecError> {
-        self.error_operation_committed = false;
         let initial_effect_pos = stores.world().effect_pos();
         let initial_artifacts = stores.world().committed_artifacts().len();
         let initial_format_dump = self.dumped_format.is_some();
@@ -2772,13 +2603,7 @@ impl MainControl {
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
-        let result = self.apply_operation(stores, settled, diagnostic_effects, resource_provider);
-        if result.is_ok()
-            && let Some(error) = self.operation_evidence_limit_error()
-        {
-            return Err(error);
-        }
-        result
+        self.apply_operation(stores, settled, diagnostic_effects, resource_provider)
     }
 
     /// TeX82 §1123's `make_accent`.
@@ -2846,12 +2671,10 @@ impl MainControl {
         let accent_origin = scanned.accent_provenance.primary;
         let etex_extended = self.command_profile() == CommandProfile::ETEX26;
         let context = &mut *stores;
-        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
         apply_accent_nodes(
             &mut self.modes,
             context,
             diagnostic_effects,
-            &mut geometry,
             etex_extended,
             AccentPlacement {
                 accent,
@@ -2960,12 +2783,9 @@ impl MainControl {
                 let error_context = crate::diagnostics::ExecutionDiagnosticContext::source_free(
                     self.command.output_open_context(context),
                 );
-                let mut geometry =
-                    pack_geometry_sink(&self.command, &mut self.operation_observations);
                 crate::page_output::select_pending_page_output(
                     context,
                     diagnostic_effects,
-                    &mut geometry,
                     fire_up,
                     error_context,
                 )?
@@ -2985,16 +2805,6 @@ impl MainControl {
                     continue;
                 }
                 crate::page_output::SelectedPageOutput::UserRoutine => {
-                    let enclosing = self.operation_observations.take();
-                    if enclosing.is_some() {
-                        self.operation_observations = Some(ObservationBuffer::default());
-                        publish_named_token_list_pushes(
-                            &mut self.command,
-                            context,
-                            diagnostic_effects,
-                            &mut self.operation_observations,
-                        );
-                    }
                     let mut host_facts = ExecutorHostFacts {
                         modes: &self.modes,
                         pdf_ignore_depth: self.pdf_ignore_depth,
@@ -3005,7 +2815,6 @@ impl MainControl {
                         self.fuel.fuel_mut(),
                         &mut self.capabilities,
                         &mut host_facts,
-                        &mut self.operation_observations,
                         diagnostic_effects,
                         context,
                     );
@@ -3019,12 +2828,6 @@ impl MainControl {
                     // persistent interpreter. Retire its borrow facade before
                     // opening the matching semantic group and mode barriers.
                     drop(processor);
-                    if enclosing.is_some() {
-                        let mut deferred =
-                            std::mem::replace(&mut self.operation_observations, enclosing)
-                                .unwrap_or_default();
-                        self.page_output_observations.append(&mut deferred);
-                    }
                     opened?;
                     enter_group(
                         context,
@@ -3806,12 +3609,10 @@ impl MainControl {
                 false,
                 self.command.output_open_context(context),
             );
-            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             let paragraph = crate::paragraph_end::interrupt_paragraph_for_display(
                 &mut self.modes,
                 context,
                 diagnostic_effects,
-                &mut geometry,
                 self.fuel.fuel_mut(),
                 error_context,
             )?;
@@ -3894,11 +3695,9 @@ impl MainControl {
             self.fuel.fuel_mut(),
         )?;
         let insert_penalties = self.modes.current_mode() == Mode::Horizontal;
-        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
         let (nodes, _) = crate::math::finish_inline_math_list_node(
             context,
             diagnostic_effects,
-            &mut geometry,
             tex_state::math::MathListNode {
                 display: false,
                 content,
@@ -3971,11 +3770,9 @@ impl MainControl {
             false,
             diagnostic_text,
         );
-        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
         let finished = crate::math::display::finish_eq_no(
             context,
             diagnostic_effects,
-            &mut geometry,
             &diagnostic_context,
             eq.side,
             content,
@@ -4109,12 +3906,10 @@ impl MainControl {
                     context: "display interrupt",
                 })?;
         let (active_directions, prototype) = interrupt.into_parts();
-        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
         crate::math::display::finish_display_math(
             &mut self.modes,
             context,
             diagnostic_effects,
-            &mut geometry,
             &diagnostic_context,
             content,
             eq_no,
@@ -4493,90 +4288,6 @@ impl MainControl {
         )
     }
 
-    /// Atomic observed variant of [`Self::advance`]. Observations are held
-    /// until both command delivery and executor application have committed.
-    pub fn advance_with_observer(
-        &mut self,
-        stores: &mut Universe,
-        observer: &mut dyn CommandObserver,
-    ) -> Result<StepResult, ExecError> {
-        self.advance_with_observer_inner(stores, observer, None)
-    }
-
-    /// Atomic observed advance with the cold resource provider enabled.
-    /// Ready and unavailable answers continue inside this operation; a
-    /// declined answer is returned as the ordinary resource suspension.
-    pub fn advance_with_observer_and_resource_provider(
-        &mut self,
-        stores: &mut Universe,
-        observer: &mut dyn CommandObserver,
-        resource_provider: &mut dyn ResourceProvider,
-    ) -> Result<StepResult, ExecError> {
-        self.advance_with_observer_inner(stores, observer, Some(resource_provider))
-    }
-
-    fn advance_with_observer_inner(
-        &mut self,
-        stores: &mut Universe,
-        observer: &mut dyn CommandObserver,
-        resource_provider: Option<&mut dyn ResourceProvider>,
-    ) -> Result<StepResult, ExecError> {
-        if self.ended {
-            return Err(ExecError::ExecutionAlreadyTerminated);
-        }
-        self.declined_resource_attempt = None;
-        self.ensure_resource_replay_boundary()?;
-        if self.fatal.is_some() {
-            return Ok(StepResult::Progress(MainControlStep::End));
-        }
-        let effect_start = stores.world().effect_pos();
-        let artifact_start = stores.world().committed_artifacts().len();
-        // Occupying the slot is what makes this operation observed. Every
-        // command-processor episode the operation runs, including the nested
-        // ones a host-applied step runs, publishes into this one buffer.
-        self.operation_observations = Some(ObservationBuffer::default());
-        self.operation_receipt_start = Some(OperationReceiptStart {
-            effect: effect_start.raw(),
-            artifact: artifact_start,
-        });
-        self.job_start_eligibility = None;
-        let stepped = self.execute_direct_episode(stores, 1, resource_provider);
-        let mut pending = self.operation_observations.take().unwrap_or_default();
-        self.operation_receipt_start.take();
-        match &stepped {
-            Ok(StepResult::Progress(_)) => {}
-            Ok(StepResult::Suspended(_)) => {}
-            Err(error) => pending.receipt.set_termination(
-                error
-                    .as_fatal()
-                    .map_or(OperationTermination::Failed, OperationTermination::Fatal),
-            ),
-        }
-        let expected_termination = if let Some(fatal) = self.fatal {
-            OperationTermination::Fatal(fatal)
-        } else {
-            match &stepped {
-                Ok(StepResult::Progress(MainControlStep::Continue)) => {
-                    OperationTermination::Continue
-                }
-                Ok(StepResult::Progress(MainControlStep::End)) => OperationTermination::End,
-                Ok(StepResult::Progress(MainControlStep::EndOfInput)) => {
-                    OperationTermination::EndOfInput
-                }
-                Ok(StepResult::Suspended(_)) => OperationTermination::Suspended,
-                Err(error) => error
-                    .as_fatal()
-                    .map_or(OperationTermination::Failed, OperationTermination::Fatal),
-            }
-        };
-        let publish = matches!(stepped, Ok(StepResult::Progress(_)))
-            || (stepped.is_err() && self.error_operation_committed());
-        let consumed = pending.consume_into(publish.then_some(observer));
-        debug_assert!(consumed.records <= MAX_EXECUTION_RECEIPT_RECORDS);
-        debug_assert_eq!(consumed.termination, expected_termination);
-        stepped
-    }
-
     /// TeX82 §93's `succumb`: `history:=fatal_error_stop; jump_out`.
     ///
     /// `jump_out` cuts across every active procedure level and lands at
@@ -4712,9 +4423,6 @@ impl MainControl {
         let output_start = OperationOutputStart {
             outer_paragraph_was_active,
             source_role,
-            artifact_count: stores.world().committed_artifacts().len(),
-            effect_count: stores.world().effect_records().len(),
-            prepared_page_count: self.prepared_dvi_pages.len(),
         };
 
         match fetched {
@@ -4992,7 +4700,6 @@ impl MainControl {
                 &mut host_facts,
                 resource_provider.as_deref_mut(),
                 &mut self.declined_resource_attempt,
-                &mut self.operation_observations,
                 diagnostic_effects,
                 stores,
             );
@@ -5252,19 +4959,10 @@ impl MainControl {
     }
 
     /// Scans TeX's initial terminal filename through the canonical command
-    /// path, retaining every committed observation for the caller.
-    pub fn scan_startup_file_name(
-        &mut self,
-        stores: &mut Universe,
-        observer: &mut dyn CommandObserver,
-    ) -> Result<String, ExecError> {
-        self.operation_observations = Some(ObservationBuffer::default());
+    /// path.
+    pub fn scan_startup_file_name(&mut self, stores: &mut Universe) -> Result<String, ExecError> {
         let mut diagnostic_effects = DiagnosticEffects::new();
         let scanned = self.scan_startup_file_name_once(stores, &mut diagnostic_effects);
-        self.operation_observations
-            .take()
-            .unwrap_or_default()
-            .consume_into(Some(observer));
         stores
             .world_mut()
             .publish_diagnostic_effects_preserving(&mut diagnostic_effects);
@@ -5288,7 +4986,6 @@ impl MainControl {
                 self.fuel.fuel_mut(),
                 &mut self.capabilities,
                 &mut host_facts,
-                &mut self.operation_observations,
                 diagnostic_effects,
                 context,
             );
@@ -5336,12 +5033,9 @@ impl MainControl {
         };
         // The terminal line supplies only the startup filename.  It is not a
         // normal file-input level beneath the selected root, so retire its
-        // exhausted source silently before main control starts.  The eventual
+        // exhausted source before main control starts.  The eventual
         // terminal stop is then emitted by command input after the root file
-        // retires (TeX82 §46 final cleanup).  Vacating the slot is what makes
-        // this one episode silent, and it is deliberate rather than an
-        // omitted observer at the construction site.
-        let silenced = self.operation_observations.take();
+        // retires (TeX82 §46 final cleanup).
         let context = &mut *stores;
         let mut host_facts = ExecutorHostFacts {
             modes: &self.modes,
@@ -5353,7 +5047,6 @@ impl MainControl {
             self.fuel.fuel_mut(),
             &mut self.capabilities,
             &mut host_facts,
-            &mut self.operation_observations,
             diagnostic_effects,
             context,
         );
@@ -5361,7 +5054,6 @@ impl MainControl {
         let exhausted = processor.get_x_token_into(&mut destination);
         let exhausted = exhausted.map_err(command_error);
         drop(processor);
-        self.operation_observations = silenced;
         let terminal_exhausted = exhausted? == tex_command::DeliveryStatus::End;
         if !terminal_exhausted {
             return Err(ExecError::MissingToken {
@@ -6064,18 +5756,6 @@ enum PreparedCommand {
     ReplayCompleted(tex_command::CommandReplayEpisode),
     TemplateEntered,
     MissingAlignmentCr,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn operation_termination(step: ReplayStep, fatal: Option<FatalError>) -> OperationTermination {
-    fatal.map_or_else(
-        || match step {
-            ReplayStep::Continue => OperationTermination::Continue,
-            ReplayStep::End => OperationTermination::End,
-            ReplayStep::EndOfInput => OperationTermination::EndOfInput,
-        },
-        OperationTermination::Fatal,
-    )
 }
 
 fn execution_error_is_fuel(error: &ExecError) -> bool {

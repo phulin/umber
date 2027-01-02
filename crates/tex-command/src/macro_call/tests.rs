@@ -3,19 +3,8 @@ use tex_state::env::banks::IntParam;
 use tex_state::meaning::{Meaning, MeaningFlags, MeaningWord, UnexpandablePrimitive};
 use tex_state::token::{Catcode, Token, TokenWord};
 
-use crate::{
-    CommandHostCapabilities, CommandObservation, CommandObserver, CommandState, DeliveryStatus,
-    ObservedToken,
-};
+use crate::{CommandHostCapabilities, CommandState, DeliveryStatus};
 
-#[derive(Default)]
-struct RecordingObserver(Vec<CommandObservation>);
-
-impl CommandObserver for RecordingObserver {
-    fn committed(&mut self, observation: CommandObservation) {
-        self.0.push(observation);
-    }
-}
 fn other(ch: char) -> Token {
     Token::Char {
         ch,
@@ -201,36 +190,6 @@ fn outer_macro_matching_returns_to_ordinary_delivery() {
                 .spelling()
                 .semantic_token(),
             following
-        );
-    });
-}
-
-#[test]
-fn observed_parameterless_macro_keeps_exceptional_activation_semantics() {
-    crate::test_harness::with_universe(|universe| {
-        let macro_token = install_replacement_macro(universe, "observedempty", &[]);
-        let mut command = CommandState::default();
-        crate::test_harness::push(&mut command, [macro_token]);
-        let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = crate::CommandFuelLedger::default();
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut observer = RecordingObserver::default();
-        let context = &mut *universe;
-        let mut processor = crate::test_harness::processor(
-            &mut command,
-            context,
-            &mut capabilities,
-            &mut fuel,
-            &mut diagnostic_effects,
-        )
-        .with_observer(&mut observer);
-        let mut call = crate::test_harness::expect_raw_command(&mut processor);
-
-        assert_eq!(processor.macro_call(&mut call), Ok(true));
-        assert!(
-            processor.command.input.levels.last().is_some_and(|level| {
-                level.macro_body().is_some_and(|body| body.body.is_empty())
-            })
         );
     });
 }
@@ -980,7 +939,6 @@ fn outer_group_trim_bounds_macro_trace_and_observation_at_both_ends() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut observer = RecordingObserver::default();
         {
             let context = &mut *universe;
             let mut processor = crate::test_harness::processor(
@@ -989,8 +947,7 @@ fn outer_group_trim_bounds_macro_trace_and_observation_at_both_ends() {
                 &mut capabilities,
                 &mut fuel,
                 &mut diagnostic_effects,
-            )
-            .with_observer(&mut observer);
+            );
             let mut destination = None;
             assert_eq!(
                 processor
@@ -1005,34 +962,6 @@ fn outer_group_trim_bounds_macro_trace_and_observation_at_both_ends() {
             .world_mut()
             .publish_diagnostic_effects(diagnostic_effects);
 
-        let observed = observer
-            .0
-            .iter()
-            .find_map(|observation| match observation {
-                CommandObservation::Macro(crate::observation::MacroRecord::Argument {
-                    tokens,
-                    ..
-                }) => Some(tokens.clone()),
-                _ => None,
-            })
-            .expect("argument observation");
-        assert_eq!(
-            observed,
-            vec![
-                ObservedToken::Character {
-                    character: '{',
-                    catcode: Catcode::BeginGroup,
-                },
-                ObservedToken::Character {
-                    character: 'x',
-                    catcode: Catcode::Letter,
-                },
-                ObservedToken::Character {
-                    character: '}',
-                    catcode: Catcode::EndGroup,
-                },
-            ]
-        );
         let trace: String = universe
             .world()
             .effect_records()
@@ -1616,20 +1545,15 @@ fn direct_macro_prefix_diagnostics_match_delivered_command_diagnostics() {
             let mut capabilities = CommandHostCapabilities::default();
             let mut fuel = crate::CommandFuelLedger::default();
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-            let mut observer = RecordingObserver::default();
             let context = &mut *universe;
-            let processor = crate::test_harness::processor(
+            let mut processor = crate::test_harness::processor(
                 &mut command,
                 context,
                 &mut capabilities,
                 &mut fuel,
                 &mut effects,
             );
-            let mut processor = if observed {
-                processor.with_observer(&mut observer)
-            } else {
-                processor
-            };
+            let _ = observed;
             let delivered = crate::test_harness::expect_expanded_command(&mut processor);
             assert_eq!(delivered.spelling().semantic_token(), letter('z'));
             assert_eq!(processor.fuel.burned(), 3);

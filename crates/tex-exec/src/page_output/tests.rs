@@ -70,11 +70,9 @@ fn fire_up_recovers_hbox_insertion_register_before_distribution() {
         stores.assign_page_box(class, Some(register), tex_state::AssignmentScope::Local);
 
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut geometry = crate::geometry::IgnorePackGeometry;
         let distributed = distribute_insertions(
             stores,
             &mut diagnostic_effects,
-            &mut geometry,
             &diagnostic_context,
             page_nodes,
         )

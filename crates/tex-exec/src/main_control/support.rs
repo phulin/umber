@@ -258,7 +258,6 @@ pub(in crate::main_control) fn schedule_afterassignment(
     fuel: &mut tex_command::CommandFuel,
     capabilities: &mut CommandHostCapabilities,
     host_facts: &mut dyn tex_command::CommandHostFacts,
-    observations: &mut ObservationSlot,
     diagnostic_effects: &mut DiagnosticEffects,
     stores: &mut tex_state::Universe,
 ) -> Result<(), ExecError> {
@@ -275,7 +274,6 @@ pub(in crate::main_control) fn schedule_afterassignment(
         fuel,
         capabilities,
         host_facts,
-        observations,
         diagnostic_effects,
         stores,
     );
@@ -305,38 +303,6 @@ pub(in crate::main_control) fn checked_character_code(
         .ok_or(ExecError::InvalidCode { context, value })
 }
 
-pub(in crate::main_control) fn code_table_mutation(
-    table: &str,
-    character: char,
-    value: i64,
-    global: bool,
-) -> MutationRecord {
-    MutationRecord {
-        target: MutationTarget::CodeTable,
-        key: ObservationValue::Name(format!("{table}:{}", u32::from(character))),
-        value: ObservationValue::Integer(value),
-        global,
-    }
-}
-
-pub(in crate::main_control) fn font_definition_mutation(
-    stores: &tex_state::Universe,
-    target: Symbol,
-    global: bool,
-    observed: bool,
-) -> Option<MutationRecord> {
-    if observed {
-        Some(MutationRecord {
-            target: MutationTarget::Meaning,
-            key: ObservationValue::Name(stores.resolve(target).to_owned()),
-            value: ObservationValue::Name("set_font".into()),
-            global,
-        })
-    } else {
-        None
-    }
-}
-
 pub(in crate::main_control) fn pdf_font_code_table(
     primitive: UnexpandablePrimitive,
 ) -> tex_state::PdfFontCode {
@@ -359,11 +325,10 @@ pub(in crate::main_control) fn apply_arithmetic(
     target: ArithmeticTarget,
     operand: ArithmeticOperand,
     global: bool,
-    profile: CommandProfile,
     stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-) -> Result<crate::assignments::committer::MutationReceipt, ExecError> {
-    let receipt = match (target, operand) {
+) -> Result<(), ExecError> {
+    match (target, operand) {
         (ArithmeticTarget::IntegerRegister(index), ArithmeticOperand::Integer(rhs)) => {
             let value = arithmetic_integer(
                 primitive,
@@ -372,21 +337,16 @@ pub(in crate::main_control) fn apply_arithmetic(
                     .expect("count-register index is admitted"),
                 rhs,
             )?;
-            AssignmentCommitter::new(stores, diagnostic_effects).count(index, value, global)
+            AssignmentCommitter::new(stores, diagnostic_effects).count(index, value, global);
         }
         (ArithmeticTarget::IntegerParameter(index), ArithmeticOperand::Integer(rhs)) => {
             let value = arithmetic_integer(primitive, stores.int_param(IntParam::new(index)), rhs)?;
-            let key = parameter_mutation_key_for_dialect(
-                profile.dialect(),
-                ParameterClass::Integer,
-                index,
-            );
             AssignmentCommitter::new(stores, diagnostic_effects)
-                .int_parameter(index, value, key, global)
+                .int_parameter(index, value, global);
         }
         (ArithmeticTarget::DimensionRegister(index), operand) => {
             let value = arithmetic_dimension(primitive, stores.dimen(index), operand)?;
-            AssignmentCommitter::new(stores, diagnostic_effects).dimension(index, value, global)
+            AssignmentCommitter::new(stores, diagnostic_effects).dimension(index, value, global);
         }
         (ArithmeticTarget::DimensionParameter(index), operand) => {
             let value = arithmetic_dimension(
@@ -394,13 +354,8 @@ pub(in crate::main_control) fn apply_arithmetic(
                 stores.dimen_param(DimenParam::new(index)),
                 operand,
             )?;
-            let key = parameter_mutation_key_for_dialect(
-                profile.dialect(),
-                ParameterClass::Dimension,
-                index,
-            );
             AssignmentCommitter::new(stores, diagnostic_effects)
-                .dimension_parameter(index, value, key, global)
+                .dimension_parameter(index, value, global);
         }
         (ArithmeticTarget::GlueRegister { index, mu }, operand) => {
             let old = if mu {
@@ -413,21 +368,19 @@ pub(in crate::main_control) fn apply_arithmetic(
             .map_or(GlueSpec::ZERO, |id| stores.glue(id));
             let value = arithmetic_glue(primitive, old, operand)?;
             AssignmentCommitter::new(stores, diagnostic_effects)
-                .skip(index, value, global, mu, false, false)
+                .skip(index, value, global, mu, false, false);
         }
         (ArithmeticTarget::GlueParameter { index, .. }, operand) => {
             let old = stores
                 .glue_param(GlueParam::new(index))
                 .map_or(GlueSpec::ZERO, |id| stores.glue(id));
             let value = arithmetic_glue(primitive, old, operand)?;
-            let key =
-                parameter_mutation_key_for_dialect(profile.dialect(), ParameterClass::Glue, index);
             AssignmentCommitter::new(stores, diagnostic_effects)
-                .glue_parameter(index, value, key, global)
+                .glue_parameter(index, value, global);
         }
         _ => return Err(ExecError::UnsupportedAssignmentTarget),
-    };
-    Ok(receipt)
+    }
+    Ok(())
 }
 
 pub(in crate::main_control) fn arithmetic_integer(
@@ -658,21 +611,11 @@ impl MainControl {
         stores: &mut tex_state::Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) {
-        let record = (!stores.penalty_array(PenaltyArrayKind::InterLine).is_empty()).then(|| {
-            MutationRecord {
-                target: MutationTarget::Register,
-                key: ObservationValue::Name("toks:256".into()),
-                value: ObservationValue::Tokens(Vec::new()),
-                global: false,
-            }
-        });
-        let receipt = AssignmentCommitter::new(stores, diagnostic_effects).unscoped_with_effects(
-            record,
+        AssignmentCommitter::new(stores, diagnostic_effects).unscoped_with_effects(
             |stores, diagnostic_effects| {
                 crate::paragraph_end::normal_paragraph(&mut self.modes, stores, diagnostic_effects);
             },
         );
-        self.retain_assignment_receipt(receipt);
     }
 
     pub(in crate::main_control) fn apply_box_shift(
@@ -710,12 +653,9 @@ impl MainControl {
                 }
                 let diagnostic_context =
                     command_diagnostic_context(&self.command, self.boxes.output_routine_active);
-                let mut geometry =
-                    pack_geometry_sink(&self.command, &mut self.operation_observations);
                 let node = crate::box_runtime::split_vbox_register(
                     stores,
                     diagnostic_effects,
-                    &mut geometry,
                     &diagnostic_context,
                     split.index,
                     split.height,
@@ -782,7 +722,7 @@ impl MainControl {
     ) {
         let PendingSetBox { target } = pending;
         let traced_box = boxed.clone();
-        let receipt = AssignmentCommitter::new(stores, diagnostic_effects).box_register(
+        AssignmentCommitter::new(stores, diagnostic_effects).box_register(
             target.index,
             traced_box.as_ref(),
             target.global,
@@ -790,7 +730,6 @@ impl MainControl {
                 stores.assign_page_box(target.index, boxed, assignment_scope(target.global));
             },
         );
-        self.retain_assignment_receipt(receipt);
     }
 
     pub(in crate::main_control) fn append_shifted_box(
@@ -839,13 +778,10 @@ impl MainControl {
                 Mode::Horizontal => {
                     let diagnostic_context =
                         command_diagnostic_context(&self.command, self.boxes.output_routine_active);
-                    let mut geometry =
-                        pack_geometry_sink(&self.command, &mut self.operation_observations);
                     crate::paragraph_end::end_paragraph_with_fuel(
                         &mut self.modes,
                         stores,
                         diagnostic_effects,
-                        &mut geometry,
                         diagnostic_context,
                         self.fuel.fuel_mut(),
                     )?;
@@ -907,12 +843,10 @@ impl MainControl {
         let diagnostic_context =
             command_diagnostic_context(&self.command, self.boxes.output_routine_active);
         let pack_context = diagnostic_context.packing();
-        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
         crate::paragraph_end::end_paragraph_with_fuel(
             &mut self.modes,
             stores,
             diagnostic_effects,
-            &mut geometry,
             diagnostic_context,
             self.fuel.fuel_mut(),
         )?;
@@ -943,11 +877,9 @@ impl MainControl {
             box_max_depth: Scaled::MAX_DIMEN,
             ..crate::packing_params::vpack_params(stores)
         };
-        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
         let packed = crate::packing_params::vpack(
             stores,
             diagnostic_effects,
-            &mut geometry,
             &pack_context,
             content.clone(),
             PackSpec::Natural,
@@ -1032,7 +964,6 @@ pub(in crate::main_control) fn apply_accent_nodes(
     modes: &mut ModeNest,
     stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     etex_extended: bool,
     placement: AccentPlacement,
 ) -> Result<ReplayStep, ExecError> {
@@ -1095,7 +1026,6 @@ pub(in crate::main_control) fn apply_accent_nodes(
         let mut boxed = crate::box_runtime::hpack_with_overfull_rule(
             stores,
             diagnostic_effects,
-            geometry,
             &diagnostic_context,
             children,
             PackSpec::Natural,

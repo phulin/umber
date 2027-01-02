@@ -21,123 +21,6 @@ pub(super) struct InProcessRun {
     pub(super) dvi: Option<Vec<u8>>,
     pub(super) terminal: Vec<u8>,
     pub(super) log: Vec<u8>,
-    pub(super) capture: PhaseCapture,
-}
-
-pub(super) enum PhaseCapture {
-    Live(LiveCapture),
-    Detached(tex_oracle::OracleBundle),
-}
-
-impl PhaseCapture {
-    pub(super) fn command(&self, fixture_name: &str, phase: &str, oracle: &[u8]) -> Vec<u8> {
-        command_stream_for_fixture_phase(fixture_name, phase, self.streams(oracle))
-    }
-
-    pub(super) fn streams(&self, oracle: &[u8]) -> LiveSessionStreams {
-        match self {
-            Self::Live(capture) => capture.streams(oracle),
-            Self::Detached(evidence) => {
-                let diagnostic =
-                    tex_oracle::canonical_bundle_json_lines(&evidence.semantic, oracle)
-                        .expect("construction semantic evidence encodes under oracle header");
-                LiveSessionStreams {
-                    diagnostic: diagnostic.clone(),
-                    stable: diagnostic,
-                }
-            }
-        }
-    }
-
-    pub(super) fn geometry(&self, oracle: &[u8]) -> Vec<u8> {
-        match self {
-            Self::Live(capture) => capture.geometry(oracle),
-            Self::Detached(evidence) => {
-                tex_oracle::canonical_bundle_json_lines(&evidence.geometry, oracle)
-                    .expect("construction geometry evidence encodes under oracle header")
-            }
-        }
-    }
-}
-
-pub(super) struct LiveCapture {
-    pub(super) root: LiveSource,
-    pub(super) observations: Vec<tex_command::CommandObservation>,
-    pub(super) outcome: LiveSessionOutcome,
-}
-
-pub(super) fn trip_geometry_profile(schema: SchemaVersion) -> GeometryEvidenceProfile {
-    if schema >= SchemaVersion::V3 {
-        GeometryEvidenceProfile::Located
-    } else {
-        GeometryEvidenceProfile::Positionless
-    }
-}
-
-pub(super) fn command_stream_for_fixture_phase(
-    fixture_name: &str,
-    phase: &str,
-    streams: LiveSessionStreams,
-) -> Vec<u8> {
-    if fixture_name == "trip" && phase == "format-loaded" {
-        streams.stable
-    } else {
-        streams.diagnostic
-    }
-}
-
-impl LiveCapture {
-    pub(super) fn streams(&self, oracle: &[u8]) -> LiveSessionStreams {
-        let header = ObservationStream::from_canonical_json_lines(oracle)
-            .expect("oracle stream validates")
-            .header;
-        let mut translator =
-            LiveSessionTranslator::for_root(SchemaVersion::V1, "terminal", self.root.clone());
-        translator.translate_captured(self.observations.clone());
-        translator
-            .finish(header, self.outcome.clone())
-            .expect("live observations translate")
-    }
-
-    pub(super) fn geometry(&self, oracle: &[u8]) -> Vec<u8> {
-        let header = ObservationStream::from_canonical_json_lines(oracle)
-            .expect("oracle geometry stream validates")
-            .header;
-        let schema = SchemaVersion::try_from(header.schema).expect("supported geometry schema");
-        let geometry_profile = trip_geometry_profile(schema);
-        let mut translator = LiveSessionTranslator::for_root(schema, "terminal", self.root.clone());
-        translator.translate_captured(self.observations.iter().cloned());
-        tex_oracle::canonical_bundle_json_lines(
-            &translator
-                .finalize_profile(SemanticEvidenceProfile::Complete, geometry_profile)
-                .geometry,
-            oracle,
-        )
-        .expect("geometry observations translate")
-    }
-}
-
-pub(super) fn transcript_channels(
-    stores: &tex_state::Universe,
-    effects: &[EffectRecord],
-) -> (Vec<u8>, Vec<u8>) {
-    // A shipout commits and drains the live effect prefix into the memory
-    // backend. `RunResult::effects` consequently contains only the suffix
-    // after the last commit. TeX82 §§61, 536, 638, and 1333 still define one
-    // ordered terminal/log episode, so parity evidence must join the already
-    // committed prefix to that pending suffix rather than treating the suffix
-    // as the whole transcript.
-    let terminal = stores
-        .world()
-        .memory_terminal_output()
-        .expect("prepared-format jobs use a memory World")
-        .to_vec();
-    let log = stores
-        .world()
-        .memory_log_output()
-        .expect("prepared-format jobs use a memory World")
-        .to_vec();
-    append_transcript_suffix(terminal, log, effects)
 }
 
 pub(super) fn append_transcript_suffix(
@@ -160,10 +43,6 @@ pub(super) fn append_transcript_suffix(
         }
     }
     (terminal, log)
-}
-
-pub(super) fn startup_input_name(canonical_source_name: &str) -> String {
-    format!("./{canonical_source_name}")
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

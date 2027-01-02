@@ -22,8 +22,6 @@ tex-command = { path = "../tex-command" }
 tex-exec = { path = "../tex-exec" }
 tex-fonts = { path = "../tex-fonts" }
 tex-incr = { path = "../tex-incr" }
-tex-observe = { path = "../tex-observe" }
-tex-oracle = { path = "../tex-oracle" }
 tex-out = { path = "../tex-out" }
 tex-state = { path = "../tex-state" }
 umber-distribution = { path = "../umber-distribution" }
@@ -41,7 +39,6 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 test-support = { path = "../test-support" }
-tex-command-stream = { path = "../../tools/tex-command-stream" }
 tex-state = { path = "../tex-state", features = ["testing"] }
 ttf-parser = "0.25.1"
 

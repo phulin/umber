@@ -88,20 +88,14 @@ fn source_macro_preflight_materializes_only_when_observed() {
             let mut capabilities = CommandHostCapabilities::default();
             let mut fuel = crate::CommandFuelLedger::new(2).expect("preflight fuel");
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-            let mut observer = RecordingObserver::default();
             let context = &mut *universe;
-            let processor = crate::test_harness::processor(
+            let mut processor = crate::test_harness::processor(
                 &mut command,
                 context,
                 &mut capabilities,
                 &mut fuel,
                 &mut effects,
             );
-            let mut processor = if observed {
-                processor.with_observer(&mut observer)
-            } else {
-                processor
-            };
             let mut destination = None;
             assert_eq!(
                 processor
@@ -117,27 +111,7 @@ fn source_macro_preflight_materializes_only_when_observed() {
                 replacement
             );
             assert_eq!(processor.fuel.burned(), 2);
-            drop(processor);
-            let boundaries = observer
-                .0
-                .iter()
-                .filter_map(|observation| match observation {
-                    CommandObservation::Command(record) => Some(record.boundary),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            if observed {
-                assert_eq!(
-                    boundaries,
-                    [
-                        CommandDeliveryBoundary::Raw,
-                        CommandDeliveryBoundary::Raw,
-                        CommandDeliveryBoundary::Expanded,
-                    ]
-                );
-            } else {
-                assert!(boundaries.is_empty());
-            }
+            let _ = observed;
         }
     });
 }

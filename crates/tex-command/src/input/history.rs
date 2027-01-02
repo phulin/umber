@@ -4,10 +4,6 @@ use core::hash::{Hash, Hasher};
 use core::ops::{Deref, Index};
 use core::slice::SliceIndex;
 
-use crate::observation::{
-    AlignmentRecord, CommandObservation, CommandObserver, InputReason, InputRecord, InputTransition,
-};
-
 use super::{CompactSourceTokenizationStep, InputLevel, InputLevelId, SourceLevel, SourceSlot};
 
 pub(crate) struct ResidentSourceTop<'a> {
@@ -792,7 +788,6 @@ impl crate::CommandState {
         slot: u8,
         arguments: Option<crate::execution_scratch::ArgumentSetId>,
         active_source: Option<tex_state::packed_input::SourceContext>,
-        observer: &mut Option<&mut dyn CommandObserver>,
     ) -> Result<(), ()> {
         if !(1..=9).contains(&slot) {
             return Err(());
@@ -833,16 +828,6 @@ impl crate::CommandState {
                     super::MacroArgumentCursor::new(range, slot, origin_run),
                 ),
             }));
-        if let Some(sink) = observer.as_deref_mut() {
-            sink.committed(CommandObservation::Input(InputRecord {
-                transition: InputTransition::Push,
-                reason: InputReason::Parameter,
-                source_name: None,
-                source: None,
-                level: identity.0,
-                position: 0,
-            }));
-        }
         Ok(())
     }
 
@@ -851,11 +836,9 @@ impl crate::CommandState {
         &mut self,
         resident_index: usize,
         identity: InputLevelId,
-        observer: &mut Option<&mut dyn CommandObserver>,
-        immediate_write_retirement: &mut Option<InputLevelId>,
     ) -> Result<Option<super::ResidentBoundary>, ()> {
         let retirement = self
-            .retire_resident_ordinary_input(resident_index, observer, immediate_write_retirement)
+            .retire_resident_ordinary_input(resident_index)
             .map_err(|_| ())?;
         if self.input.levels.len() == resident_index + 1 {
             return Ok(Some(super::ResidentBoundary::TokenExhausted { identity }));
@@ -866,17 +849,8 @@ impl crate::CommandState {
     pub(crate) fn settle_input_retirement(
         &mut self,
         retirement: super::InputRetirement,
-        observer: &mut Option<&mut dyn CommandObserver>,
-        immediate_write_retirement: &mut Option<InputLevelId>,
     ) -> Option<crate::CommandReplayEpisode> {
-        self.settle_retirement(
-            retirement.identity,
-            retirement.action,
-            Some(retirement.reason),
-            retirement.name_class.zip(retirement.source),
-            observer,
-            immediate_write_retirement,
-        )
+        self.settle_retirement(retirement.identity, retirement.action)
     }
 
     #[inline(always)]
@@ -884,23 +858,13 @@ impl crate::CommandState {
         &mut self,
         identity: InputLevelId,
         action: super::InputRetirementAction,
-        reason: Option<super::InputRetirementReason>,
-        observer: &mut Option<&mut dyn CommandObserver>,
-        immediate_write_retirement: &mut Option<InputLevelId>,
     ) -> Option<crate::CommandReplayEpisode> {
         debug_assert!(matches!(
             action,
             super::InputRetirementAction::TokenListPopped
                 | super::InputRetirementAction::VTemplatePopped
         ));
-        self.settle_retirement(
-            identity,
-            action,
-            reason,
-            None,
-            observer,
-            immediate_write_retirement,
-        )
+        self.settle_retirement(identity, action)
     }
 
     #[inline(always)]
@@ -908,61 +872,7 @@ impl crate::CommandState {
         &mut self,
         identity: InputLevelId,
         action: super::InputRetirementAction,
-        retirement_reason: Option<super::InputRetirementReason>,
-        source_context: Option<(super::SourceNameClass, tex_state::SourceId)>,
-        observer: &mut Option<&mut dyn CommandObserver>,
-        immediate_write_retirement: &mut Option<InputLevelId>,
     ) -> Option<crate::CommandReplayEpisode> {
-        debug_assert!(observer.is_none() || retirement_reason.is_some());
-        let write = *immediate_write_retirement == Some(identity);
-        if write {
-            *immediate_write_retirement = None;
-        }
-        if !matches!(action, super::InputRetirementAction::VTemplateRetained)
-            && let Some(sink) = observer.as_deref_mut()
-            && let Some(retirement_reason) = retirement_reason
-        {
-            let reason = if write {
-                InputReason::Write
-            } else {
-                observed_retirement_reason(action, retirement_reason)
-            };
-            sink.committed(CommandObservation::Input(InputRecord {
-                transition: if matches!(action, super::InputRetirementAction::TerminalStop) {
-                    InputTransition::Stop
-                } else {
-                    InputTransition::Retire
-                },
-                reason,
-                source_name: source_context.map(|(name, _)| name),
-                source: source_context.map(|(_, source)| source),
-                level: identity.0,
-                position: 0,
-            }));
-        }
-        if let Some(transition) = match retirement_reason {
-            _ if matches!(action, super::InputRetirementAction::VTemplateRetained) => None,
-            Some(super::InputRetirementReason::AlignmentUTemplate) => Some("u_template_retire"),
-            Some(super::InputRetirementReason::AlignmentVTemplate) => Some("v_template_retire"),
-            Some(super::InputRetirementReason::AlignmentOmitTemplate) => {
-                Some("omit_template_retire")
-            }
-            _ => None,
-        } && let Some(sink) = observer.as_deref_mut()
-        {
-            sink.committed(CommandObservation::Alignment(AlignmentRecord {
-                transition,
-                alignment: self
-                    .roots
-                    .alignment
-                    .active_alignment
-                    .map(|alignment| alignment.raw()),
-                nesting: self.alignment_observation_nesting(),
-                align_state: self.roots.alignment.align_state,
-                delimiter: None,
-                previous_align_state: None,
-            }));
-        }
         let popped = matches!(
             action,
             super::InputRetirementAction::SourcePopped
@@ -970,52 +880,8 @@ impl crate::CommandState {
                 | super::InputRetirementAction::VTemplatePopped
         );
         if popped {
-            let previous_align_state = self.roots.alignment.align_state;
-            if self.roots.alignment.finish_u_template(identity)
-                && let Some(sink) = observer.as_deref_mut()
-            {
-                sink.committed(CommandObservation::Alignment(AlignmentRecord {
-                    transition: "state_change",
-                    alignment: self
-                        .roots
-                        .alignment
-                        .active_alignment
-                        .map(|alignment| alignment.raw()),
-                    nesting: self.alignment_observation_nesting(),
-                    align_state: self.roots.alignment.align_state,
-                    delimiter: None,
-                    previous_align_state: Some(previous_align_state),
-                }));
-            }
+            let _ = self.roots.alignment.finish_u_template(identity);
         }
         popped.then(|| self.complete_replay(identity)).flatten()
-    }
-}
-
-pub(crate) fn observed_retirement_reason(
-    action: super::InputRetirementAction,
-    reason: super::InputRetirementReason,
-) -> InputReason {
-    match (action, reason) {
-        (
-            super::InputRetirementAction::SourcePopped
-            | super::InputRetirementAction::TerminalStop
-            | super::InputRetirementAction::ReadLineEnded,
-            _,
-        ) => InputReason::Source,
-        (_, super::InputRetirementReason::Backup) => InputReason::Backup,
-        (_, super::InputRetirementReason::Macro) => InputReason::Macro,
-        (_, super::InputRetirementReason::Parameter) => InputReason::Parameter,
-        (_, super::InputRetirementReason::AlignmentUTemplate) => InputReason::AlignmentUTemplate,
-        (
-            _,
-            super::InputRetirementReason::AlignmentVTemplate
-            | super::InputRetirementReason::AlignmentOmitTemplate,
-        ) => InputReason::AlignmentVTemplate,
-        (_, super::InputRetirementReason::Recovery) => InputReason::Recovery,
-        (_, super::InputRetirementReason::TokenList(stored)) => {
-            crate::processor::stored_input_reason(stored)
-        }
-        (_, super::InputRetirementReason::Source) => InputReason::Source,
     }
 }

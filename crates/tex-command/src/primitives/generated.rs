@@ -15,7 +15,6 @@ use super::catalogue::{
 use super::metadata::{
     EXPANDABLE_PRIMITIVES, PrimitiveMetadata, PrimitiveSet, UNEXPANDABLE_PRIMITIVES,
 };
-use crate::CommandDialect;
 
 /// One spelling projected from the canonical enum-backed catalogue.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,22 +123,6 @@ pub fn primitive_registrations(
                 installation: spelling.installation(),
             })
     })
-}
-
-/// Returns the canonical observation identity for an enum-backed meaning.
-pub fn primitive_observation_identity(
-    dialect: CommandDialect,
-    meaning: Meaning,
-) -> Option<(&'static str, Option<i64>)> {
-    match meaning {
-        Meaning::ExpandablePrimitive(primitive) => {
-            Some(super::metadata::expandable_identity(dialect, primitive))
-        }
-        Meaning::UnexpandablePrimitive(primitive) => {
-            Some(super::metadata::unexpandable_identity(dialect, primitive))
-        }
-        _ => None,
-    }
 }
 
 /// Returns stable documentation rows in catalogue and spelling order.

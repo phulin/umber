@@ -1,10 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use tex_command::{
-    CommandDeliveryBoundary, CommandObservation, CommandObserver, InputReason, InputTransition,
-    ObservedToken, RecoveryKind, RegisteredSourceKind, SourceRegistration,
-};
+use tex_command::{RegisteredSourceKind, SourceRegistration};
 use tex_state::hyphenation::PatternSpec;
 use tex_state::page::PageMark;
 use tex_state::token::{Catcode, Token};
@@ -125,7 +122,7 @@ impl ResourceHost for ImmediateInputResourceHost {
     }
 }
 
-fn run_immediate_input_provider_route(observed: bool) -> (String, usize, u64) {
+fn run_immediate_input_provider_route() -> (String, usize, u64) {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = MainControl::tex82_initex(stores);
         stores
@@ -135,22 +132,11 @@ fn run_immediate_input_provider_route(observed: bool) -> (String, usize, u64) {
         register_source(&mut control, br"A\input child \message{done}\end");
         let mut host = ImmediateInputResourceHost { calls: 0 };
         let mut provider = ResourceHostProvider::new(&mut host);
-        let mut observer = ObservationRecorder::default();
         let mut finished = false;
         for _ in 0..TEST_STEP_LIMIT {
-            let step = if observed {
-                control
-                    .advance_with_observer_and_resource_provider(
-                        stores,
-                        &mut observer,
-                        &mut provider,
-                    )
-                    .expect("observed provider route executes")
-            } else {
-                control
-                    .advance_with_resource_provider(stores, &mut provider)
-                    .expect("ordinary provider route executes")
-            };
+            let step = control
+                .advance_with_resource_provider(stores, &mut provider)
+                .expect("ordinary provider route executes");
             match step {
                 StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => {
                     finished = true;
@@ -380,14 +366,10 @@ fn active_alignment_runtime_snapshot(control: &MainControl) -> Option<AlignmentR
 fn step_until_alignment_snapshot(
     control: &mut MainControl,
     stores: &mut Universe,
-    observations: &mut dyn CommandObserver,
     accept: impl Fn(AlignmentRuntimeSnapshot) -> bool,
 ) -> AlignmentRuntimeSnapshot {
     for _ in 0..TEST_STEP_LIMIT {
-        match control
-            .advance_with_observer(stores, observations)
-            .expect("program executes")
-        {
+        match control.advance(stores).expect("program executes") {
             StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => {
                 panic!("input ended before the requested alignment state")
             }
@@ -545,31 +527,6 @@ fn pdftex_initex(stores: &mut Universe) -> MainControl {
     crate::install_etex_unexpandable_primitives(stores);
     tex_command::install_pdftex_unexpandable_primitives(stores);
     MainControl::prepared_initex(CommandProfile::PDFTEX14029)
-}
-
-fn run_to_end_observed(
-    control: &mut MainControl,
-    stores: &mut Universe,
-    observations: &mut dyn CommandObserver,
-) {
-    let mut finished = false;
-    for _ in 0..TEST_STEP_LIMIT {
-        match control
-            .advance_with_observer(stores, observations)
-            .expect("program executes")
-        {
-            StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => {
-                finished = true;
-                break;
-            }
-            StepResult::Progress(MainControlStep::Continue) => {}
-            StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-        }
-    }
-    assert!(
-        finished,
-        "observed test job exceeded the bounded {TEST_STEP_LIMIT}-step semantic driver"
-    );
 }
 
 fn terminal_text(stores: &Universe) -> String {
@@ -1300,42 +1257,6 @@ fn step_until_pdf_seed(control: &mut MainControl, stores: &mut Universe, expecte
     panic!("pdfTeX random seed did not become {expected}");
 }
 
-#[derive(Default)]
-struct ObservationRecorder(Vec<CommandObservation>);
-
-impl CommandObserver for ObservationRecorder {
-    fn committed(&mut self, observation: CommandObservation) {
-        self.0.push(observation);
-    }
-}
-
-#[derive(Default)]
-struct GeometryObservationRecorder(Vec<CommandObservation>);
-
-impl CommandObserver for GeometryObservationRecorder {
-    fn observes_geometry(&self) -> bool {
-        true
-    }
-
-    fn committed(&mut self, observation: CommandObservation) {
-        self.0.push(observation);
-    }
-}
-
-fn observation_name(value: &ObservationValue) -> Option<&str> {
-    match value {
-        ObservationValue::Name(name) => Some(name),
-        _ => None,
-    }
-}
-
-fn observation_tokens(value: &ObservationValue) -> Option<&[tex_command::ObservedToken]> {
-    match value {
-        ObservationValue::Tokens(tokens) => Some(tokens),
-        _ => None,
-    }
-}
-
 /// Collects every `\setlanguage` whatsit inside box register zero.
 fn language_whatsits(stores: &mut Universe) -> Vec<(u8, u8, u8)> {
     let outer = stores
@@ -1399,8 +1320,6 @@ mod command_lane;
 mod csname_runs;
 #[path = "tests/diagnostics_recovery.rs"]
 mod diagnostics_recovery;
-#[path = "tests/episode_observation.rs"]
-mod episode_observation;
 #[path = "tests/execution_lifecycle.rs"]
 mod execution_lifecycle;
 #[path = "tests/initialization_formats.rs"]

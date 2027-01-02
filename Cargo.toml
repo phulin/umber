@@ -3,7 +3,6 @@ members = [
   "crates/*",
   "tools/parity-harness",
   "tools/profile-analyzer",
-  "tools/tex-command-stream",
 ]
 # Every host-testable member, so `cargo test --tests` IS the routine gate.
 # `umber-wasm` is the sole omission: its tests are `#[wasm_bindgen_test]`,
@@ -26,8 +25,6 @@ default-members = [
   "crates/tex-exec",
   "crates/tex-fonts",
   "crates/tex-incr",
-  "crates/tex-oracle",
-  "crates/tex-observe",
   "crates/tex-out",
   "crates/tex-state",
   "crates/tex-typeset",
@@ -39,7 +36,6 @@ default-members = [
   "crates/umber-vfs",
   "tools/parity-harness",
   "tools/profile-analyzer",
-  "tools/tex-command-stream",
 ]
 exclude = [
   "tools/fixturegen",

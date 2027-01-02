@@ -51,7 +51,6 @@ impl<'a> ParagraphEnd<'a> {
         nest: &mut ModeNest,
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        geometry: &mut dyn crate::geometry::PackGeometrySink,
         fuel: &mut tex_command::CommandFuel,
     ) -> Result<ParagraphBreakResult, ExecError> {
         let is_display = self.continuation == ParagraphEndContinuation::DisplayInterruption;
@@ -83,7 +82,6 @@ impl<'a> ParagraphEnd<'a> {
             !is_display,
             self.diagnostic_context,
             diagnostic_effects,
-            geometry,
             fuel,
         )
     }
@@ -94,7 +92,6 @@ pub(crate) fn end_paragraph_with_fuel(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: ExecutionDiagnosticContext<'_>,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<(), ExecError> {
@@ -102,7 +99,6 @@ pub(crate) fn end_paragraph_with_fuel(
         nest,
         stores,
         diagnostic_effects,
-        geometry,
         fuel,
     )?;
     Ok(())
@@ -112,7 +108,6 @@ pub(crate) fn end_paragraph_with_context(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
     diagnostic_context: ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
@@ -120,7 +115,6 @@ pub(crate) fn end_paragraph_with_context(
         nest,
         stores,
         diagnostic_effects,
-        geometry,
         fuel,
     )?;
     Ok(())
@@ -130,7 +124,6 @@ pub(crate) fn interrupt_paragraph_for_display(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
     diagnostic_context: ExecutionDiagnosticContext<'_>,
 ) -> Result<ParagraphBreakResult, ExecError> {
@@ -138,7 +131,6 @@ pub(crate) fn interrupt_paragraph_for_display(
         nest,
         stores,
         diagnostic_effects,
-        geometry,
         fuel,
     )?;
     Ok(result)

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tex_command::{CommandObserver, RegisteredSourceKind};
+use tex_command::RegisteredSourceKind;
 use tex_state::{InteractionMode, JobClock, ProvenanceDemand, World};
 
 use crate::format_fixture::LoadedRunConfiguration;
@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// One explicit, job-local execution episode for an authenticated format.
-pub struct PreparedFormatJob<'a> {
+pub struct PreparedFormatJob {
     pub engine: EngineMode,
     /// Engine binary identity for startup framing, independent of the
     /// semantic command profile exercised by the job.
@@ -39,7 +39,6 @@ pub struct PreparedFormatJob<'a> {
     /// Sparse terminal state and channels to detach before the loaded
     /// generation is retired.
     pub projection: LoadedFormatProjectionDemand,
-    pub observer: &'a mut dyn CommandObserver,
 }
 
 /// Native provider for persistent format preparation and isolated loaded jobs.
@@ -72,7 +71,7 @@ impl PreparedFormatProvider {
     pub fn run(
         &self,
         fixture: &FormatFixture,
-        job: PreparedFormatJob<'_>,
+        job: PreparedFormatJob,
     ) -> Result<LoadedFormatRun, FormatFixtureError> {
         self.run_with_completion(fixture, job, tex_exec::RootCompletionPolicy::RequireTeXEnd)
     }
@@ -86,7 +85,7 @@ impl PreparedFormatProvider {
     pub fn run_fragment(
         &self,
         fixture: &FormatFixture,
-        job: PreparedFormatJob<'_>,
+        job: PreparedFormatJob,
     ) -> Result<LoadedFormatRun, FormatFixtureError> {
         self.run_with_completion(fixture, job, tex_exec::RootCompletionPolicy::StopAtRootEof)
     }
@@ -94,7 +93,7 @@ impl PreparedFormatProvider {
     fn run_with_completion(
         &self,
         fixture: &FormatFixture,
-        job: PreparedFormatJob<'_>,
+        job: PreparedFormatJob,
         completion: tex_exec::RootCompletionPolicy,
     ) -> Result<LoadedFormatRun, FormatFixtureError> {
         job.guards.validate()?;
@@ -147,7 +146,6 @@ impl PreparedFormatProvider {
                 completion,
                 projection: job.projection,
             },
-            job.observer,
         )
     }
 }

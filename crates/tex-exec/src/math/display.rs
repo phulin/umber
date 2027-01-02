@@ -50,7 +50,6 @@ pub(crate) struct FinishedEqNo {
 pub(crate) fn finish_eq_no(
     stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     side: EqNoSide,
     content: tex_state::page_node_arena::PageListId,
@@ -60,7 +59,6 @@ pub(crate) fn finish_eq_no(
     let list = convert_math_hlist_with_error_context(
         stores,
         diagnostic_effects,
-        geometry,
         content,
         Style::TEXT,
         false,
@@ -70,7 +68,6 @@ pub(crate) fn finish_eq_no(
     let mut boxed = hpack_nodes(
         stores,
         diagnostic_effects,
-        geometry,
         &diagnostic_context.packing(),
         list,
         PackSpec::Natural,
@@ -86,7 +83,6 @@ pub(crate) fn finish_display_math(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     content: tex_state::page_node_arena::PageListId,
     eq_no: Option<FinishedEqNo>,
@@ -102,7 +98,6 @@ pub(crate) fn finish_display_math(
     let display_nodes = convert_math_hlist_with_error_context(
         stores,
         diagnostic_effects,
-        geometry,
         display_content,
         Style::DISPLAY,
         false,
@@ -126,7 +121,6 @@ pub(crate) fn finish_display_math(
     let mut display_box = hpack_nodes(
         stores,
         diagnostic_effects,
-        geometry,
         &diagnostic_context.packing(),
         display_list.clone(),
         PackSpec::Natural,
@@ -159,7 +153,6 @@ pub(crate) fn finish_display_math(
             display_box = hpack_nodes(
                 stores,
                 diagnostic_effects,
-                geometry,
                 &diagnostic_context.packing(),
                 display_list,
                 PackSpec::Exactly(z - q),
@@ -173,7 +166,6 @@ pub(crate) fn finish_display_math(
                 display_box = hpack_with_overfull_rule(
                     stores,
                     diagnostic_effects,
-                    geometry,
                     &diagnostic_context.packing(),
                     display_list,
                     PackSpec::Exactly(z),
@@ -242,7 +234,6 @@ pub(crate) fn finish_display_math(
         display_line = hpack_nodes(
             stores,
             diagnostic_effects,
-            geometry,
             &diagnostic_context.packing(),
             list,
             PackSpec::Natural,
@@ -257,7 +248,6 @@ pub(crate) fn finish_display_math(
         display_line = package_directed_display_line(
             stores,
             diagnostic_effects,
-            geometry,
             diagnostic_context,
             display_line,
             prototype,

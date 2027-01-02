@@ -1,7 +1,7 @@
 //! Web2C's shared recursive expansion capacity (tex.ch §366, etex.ch [53a]).
 
 use super::CommandProcessor;
-use crate::{CommandError, CommandObservation, FatalError};
+use crate::{CommandError, FatalError};
 
 pub(crate) const EXPANSION_DEPTH_LIMIT: u32 = 10_000;
 
@@ -31,7 +31,6 @@ impl CommandProcessor<'_> {
             "expansion depth",
             i32::try_from(EXPANSION_DEPTH_LIMIT).expect("expansion depth fits i32"),
         );
-        self.observe(CommandObservation::Diagnostic(fatal.record()));
         CommandError::Fatal(fatal)
     }
 }

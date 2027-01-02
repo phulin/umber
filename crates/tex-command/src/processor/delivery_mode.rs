@@ -14,10 +14,9 @@ const _: () = assert!(std::mem::size_of::<DeliveryMode>() == 1);
 
 impl DeliveryMode {
     const SCANNER: u8 = 1 << 0;
-    const OBSERVING: u8 = 1 << 1;
     const ALIGNMENT: u8 = 1 << 2;
     const TRACING: u8 = 1 << 5;
-    const EPISODE: u8 = Self::OBSERVING | Self::TRACING;
+    const EPISODE: u8 = Self::TRACING;
 
     #[inline(always)]
     const fn set(&mut self, flag: u8, enabled: bool) {
@@ -36,18 +35,13 @@ impl DeliveryMode {
         self.set(Self::ALIGNMENT, active);
     }
 
-    pub(crate) const fn begin_episode(&mut self, observing: bool, tracing: bool) {
+    pub(crate) const fn begin_episode(&mut self, tracing: bool) {
         self.0 &= !Self::EPISODE;
-        self.set(Self::OBSERVING, observing);
         self.set(Self::TRACING, tracing);
     }
 
     pub(crate) const fn end_episode(&mut self) {
         self.0 &= !Self::EPISODE;
-    }
-
-    pub(crate) const fn set_observing(&mut self, observing: bool) {
-        self.set(Self::OBSERVING, observing);
     }
 
     #[inline(always)]
@@ -56,11 +50,10 @@ impl DeliveryMode {
         suppresses_expandable_control_sequence: bool,
         outer: bool,
     ) -> bool {
-        self.observing()
-            || self.requires_semantic_settlement(suppresses_expandable_control_sequence, outer)
+        self.requires_semantic_settlement(suppresses_expandable_control_sequence, outer)
     }
 
-    /// Semantic settlement only; observation is selected at delivery entry.
+    /// Semantic settlement only.
     #[inline(always)]
     pub(crate) const fn requires_semantic_settlement(
         self,
@@ -81,10 +74,6 @@ impl DeliveryMode {
 
     pub(crate) const fn scanner_active(self) -> bool {
         self.0 & Self::SCANNER != 0
-    }
-
-    pub(crate) const fn observing(self) -> bool {
-        self.0 & Self::OBSERVING != 0
     }
 
     pub(crate) const fn alignment_active(self) -> bool {
@@ -142,22 +131,20 @@ mod tests {
     #[test]
     fn slow_settlement_matches_the_previous_boolean_rule() {
         for scanner in [false, true] {
-            for observing in [false, true] {
-                for alignment in [false, true] {
-                    for tracing in [false, true] {
-                        let mut mode = DeliveryMode::default();
-                        mode.begin_episode(observing, tracing);
-                        mode.set_scanner_active(scanner);
-                        mode.set_alignment_active(alignment);
-                        for suppresses in [false, true] {
-                            for outer in [false, true] {
-                                let old = observing || alignment || suppresses || scanner && outer;
-                                assert_eq!(
-                                    mode.requires_slow_settlement(suppresses, outer),
-                                    old,
-                                    "persistent_bits=(scanner={scanner}, observing={observing}, alignment={alignment}, tracing={tracing}), suppresses={suppresses}, outer={outer}"
-                                );
-                            }
+            for alignment in [false, true] {
+                for tracing in [false, true] {
+                    let mut mode = DeliveryMode::default();
+                    mode.begin_episode(tracing);
+                    mode.set_scanner_active(scanner);
+                    mode.set_alignment_active(alignment);
+                    for suppresses in [false, true] {
+                        for outer in [false, true] {
+                            let old = alignment || suppresses || scanner && outer;
+                            assert_eq!(
+                                mode.requires_slow_settlement(suppresses, outer),
+                                old,
+                                "persistent_bits=(scanner={scanner}, alignment={alignment}, tracing={tracing}), suppresses={suppresses}, outer={outer}"
+                            );
                         }
                     }
                 }

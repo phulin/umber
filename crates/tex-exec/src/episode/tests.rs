@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use tex_command::{CommandObservation, CommandObserver, RegisteredSourceKind, SourceRegistration};
+use tex_command::{RegisteredSourceKind, SourceRegistration};
 
 use super::{EpisodeCommitBoundary, SemanticEpisodeBarrier};
 use crate::{AdvanceOutcome, AdvanceReadiness, MainControl, ResourceNeed, StepResult};
@@ -21,20 +21,12 @@ fn with_control<R>(
     })
 }
 
-#[derive(Default)]
-struct Observer;
-
-impl CommandObserver for Observer {
-    fn committed(&mut self, _observation: CommandObservation) {}
-}
-
 #[test]
 fn fixed_telemetry_counts_every_required_barrier() {
     let mut telemetry = super::EpisodeTelemetry::default();
     for barrier in [
         SemanticEpisodeBarrier::Resource,
         SemanticEpisodeBarrier::Effect,
-        SemanticEpisodeBarrier::Observer,
         SemanticEpisodeBarrier::Diagnostic,
         SemanticEpisodeBarrier::Checkpoint,
         SemanticEpisodeBarrier::Format,
@@ -153,7 +145,7 @@ fn scanner_host_facts_are_counted_only_at_the_consuming_primitive() {
 }
 
 #[test]
-fn resource_fuel_observer_and_cancellation_return_without_state_drift() {
+fn resource_fuel_and_cancellation_return_without_state_drift() {
     with_control(br"\input child\end", |resource, stores| {
         let before = stores.journal_cursor().expect("live state cursor");
         let resource_step = resource.advance_episode(stores).expect("suspends");
@@ -183,18 +175,6 @@ fn resource_fuel_observer_and_cancellation_return_without_state_drift() {
         assert_eq!(
             fuel.episode_telemetry()
                 .semantic_barriers(SemanticEpisodeBarrier::Fuel),
-            1
-        );
-    });
-
-    with_control(br"\relax\end", |observed, stores| {
-        observed
-            .advance_with_observer(stores, &mut Observer)
-            .expect("observed episode commits");
-        assert_eq!(
-            observed
-                .episode_telemetry()
-                .semantic_barriers(SemanticEpisodeBarrier::Observer),
             1
         );
     });

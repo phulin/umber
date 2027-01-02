@@ -7,7 +7,7 @@ use crate::ExecError;
 use crate::dispatch::{CommittedPagePublication, PreparedDviPage};
 
 use super::direct;
-use super::{ShipoutGeometry, ShipoutGeometrySink, ShipoutOrigin, TextReplayHost, WriteReplayHost};
+use super::{ShipoutOrigin, TextReplayHost, WriteReplayHost};
 
 #[cfg(test)]
 mod tests;
@@ -71,13 +71,11 @@ pub(crate) fn shipout_node(
     source_resolver: &dyn crate::output_provenance::ArtifactSourceResolver,
     provenance_demand: tex_state::ProvenanceDemand,
     provenance_budget_bytes: usize,
-    geometry_sink: &mut dyn ShipoutGeometrySink,
     emit_dvi: bool,
     write_expander: &mut direct::WriteExpander<'_>,
     replay_expander: &mut direct::ReplayTextExpander<'_>,
 ) -> Result<Option<CommittedPagePublication>, ExecError> {
     prepare_pdf_output_policy(stores, diagnostic_effects, &origin.output_open_context)?;
-    let geometry = shipout_geometry(&source, stores);
     if huge_shipout_box(&source, stores) {
         // TeX.web §641 drops the page rather than emitting it, so the report
         // is the whole of the engine's response. Shipout also runs from
@@ -137,9 +135,6 @@ pub(crate) fn shipout_node(
     let retained_diagnostics = std::mem::take(&mut staged.retained_diagnostics);
     let staged_effect_pos = transaction.world().effect_pos();
     let hash = transaction.commit(staged.artifact, staged_effect_pos)?;
-    if let Some(geometry) = geometry {
-        geometry_sink.committed_shipout_geometry(geometry);
-    }
     for (sink, text) in retained_diagnostics {
         stores.world_mut().write_text(sink, &text);
     }
@@ -191,7 +186,6 @@ pub(crate) fn stage_page(
     source_resolver: &dyn crate::output_provenance::ArtifactSourceResolver,
     provenance_demand: tex_state::ProvenanceDemand,
     provenance_budget_bytes: usize,
-    geometry_sink: &mut dyn ShipoutGeometrySink,
     emit_dvi: bool,
     write_expander: &mut WriteReplayHost<'_>,
     replay_expander: &mut TextReplayHost<'_>,
@@ -205,7 +199,6 @@ pub(crate) fn stage_page(
         source_resolver,
         provenance_demand,
         provenance_budget_bytes,
-        geometry_sink,
         emit_dvi,
         write_expander,
         replay_expander,
@@ -226,19 +219,6 @@ pub(crate) fn stage_form(
         write_expander,
         replay_expander,
     )
-}
-
-fn shipout_geometry(
-    source: &direct::ShipoutRoot,
-    stores: &mut Universe,
-) -> Option<ShipoutGeometry> {
-    let (width, height, depth) = shipout_box_dimensions(source)?;
-    let command = stores;
-    Some(ShipoutGeometry {
-        page_width_sp: i64::from(width.raw()),
-        page_height_sp: i64::from(height.raw()) + i64::from(depth.raw()),
-        counts: direct::page_counts(command),
-    })
 }
 
 fn prepare_pdf_output_policy(

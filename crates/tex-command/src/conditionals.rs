@@ -17,11 +17,6 @@ use crate::processor::status::{
 use crate::scanners::RestrictedIntegerClass;
 use crate::{CommandError, CommandState};
 
-use crate::observation::{
-    CommandObservation, ConditionRecord, DiagnosticRecord, InputReason, InputRecord,
-    InputTransition, ObservedToken, RecoveryKind, RecoveryRecord,
-};
-
 fn static_meaning(meaning: &ResolvedMeaning) -> Option<Meaning> {
     match meaning {
         ResolvedMeaning::Static(meaning) => Some(*meaning),
@@ -164,15 +159,6 @@ pub(crate) enum IfLimit {
 }
 
 impl IfLimit {
-    const fn canonical_name(self) -> &'static str {
-        match self {
-            Self::Evaluating => "evaluating",
-            Self::Or => "or",
-            Self::Else => "else",
-            Self::Fi => "fi",
-        }
-    }
-
     /// Whether TeX's `fi_or_else` dispatcher accepts this delimiter for the
     /// live frame.  The ordering mirrors `fi_code`, `else_code`, and
     /// `or_code` without sharing their integer command-code representation.
@@ -688,7 +674,6 @@ impl CommandProcessor<'_> {
                 &mut message,
             );
             message.push_str("'.");
-            self.observe_hot_command_diagnostic("illegal_unless_operand", &next);
             self.back_error_reporting(
                 next.materialize(),
                 ILLEGAL_UNLESS_OPERAND_DIAGNOSTIC,
@@ -1152,14 +1137,6 @@ impl CommandProcessor<'_> {
     }
 
     fn record_bad_number(&mut self) {
-        observe!(
-            self,
-            CommandObservation::Diagnostic(DiagnosticRecord {
-                severity: "error",
-                diagnostic: "conditional_bad_stream_number",
-                arguments: Vec::new(),
-            }),
-        );
     }
 
     /// TeX.web §509's limb skip, spelled `while n<>0 do begin pass_text; if
@@ -1383,14 +1360,6 @@ impl CommandProcessor<'_> {
         // `if_limit` at the delimiter transition itself. Publish the detached
         // command event here so it remains ordered after raw delivery and
         // before the following token.
-        observe!(
-            self,
-            CommandObservation::Diagnostic(DiagnosticRecord {
-                severity: "error",
-                diagnostic: "conditional_extra_delimiter",
-                arguments: Vec::new(),
-            }),
-        );
     }
 
     /// TeX inserts its inaccessible frozen `\\relax` when a delimiter is
@@ -1401,33 +1370,12 @@ impl CommandProcessor<'_> {
         // sentinel distinct lets the scanner consume the temporary current
         // token without backing it into the caller's input.
         let relax = Token::frozen_relax();
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::transient([TracedTokenWord::pack(relax, OriginId::UNKNOWN)]),
             TokenBehavior::Recovery,
             RetirementBehavior::Pop,
             ReplayTrace::Inserted,
         );
-        if self.is_observed() {
-            self.observe(CommandObservation::Input(InputRecord {
-                transition: InputTransition::Recovery,
-                reason: InputReason::Recovery,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }));
-            self.observe(CommandObservation::Recovery(RecoveryRecord {
-                kind: RecoveryKind::InsertedToken,
-                // The frozen token is deliberately opaque to TeX input, but
-                // the canonical observer reports its primitive spelling.
-                tokens: vec![ObservedToken::ControlSequence("relax".into())],
-            }));
-            self.observe(CommandObservation::Diagnostic(DiagnosticRecord {
-                severity: "error",
-                diagnostic: "conditional_limit_recovery",
-                arguments: Vec::new(),
-            }));
-        }
         Ok(())
     }
     /// TeX.web §494's `pass_text`: skip through the sole canonical raw
@@ -1645,38 +1593,12 @@ impl CommandProcessor<'_> {
         name
     }
 
-    #[allow(unused_variables)]
     fn observe_condition(
         &mut self,
-        transition: &'static str,
-        frame: &ConditionFrame,
-        branch: Option<&'static str>,
+        _transition: &'static str,
+        _frame: &ConditionFrame,
+        _branch: Option<&'static str>,
     ) {
-        if !self.is_observed() {
-            return;
-        }
-        // e-TeX 2.6 etex.ch [17.4713--4751] stores `\unless` by adding
-        // `unless_code` to `cur_if`. The immediate boolean-result observation
-        // is deliberately about `this_if` (the unprefixed predicate), while
-        // the pushed and subsequently retained frame observations use
-        // `cur_if` and therefore retain the prefix.
-        let evaluating_boolean_result = transition == "branch"
-            && frame.limit == IfLimit::Evaluating
-            && matches!(branch, Some("true" | "false"));
-        observe!(
-            self,
-            CommandObservation::Condition(ConditionRecord {
-                transition,
-                identity: frame.identity.0,
-                condition: if frame.inverted && !evaluating_boolean_result {
-                    format!("unless_{}", frame.kind.canonical_name())
-                } else {
-                    frame.kind.canonical_name().into()
-                },
-                limit: frame.limit.canonical_name(),
-                branch: branch.map(str::to_owned),
-            }),
-        );
     }
 
     fn pass_text_scalar(&mut self, condition: ConditionId) -> Result<PassTextStop, CommandError> {

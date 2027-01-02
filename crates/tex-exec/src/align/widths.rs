@@ -31,7 +31,6 @@ pub(crate) fn finish_alignment(
     offset: Scaled,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
 ) -> Result<PageListId, ExecError> {
     let resolved = resolution::resolve_widths(
@@ -49,7 +48,6 @@ pub(crate) fn finish_alignment(
         &empty,
         stores,
         diagnostic_effects,
-        geometry,
         diagnostic_context,
     );
     let finished = set::set_alignment_nodes(
@@ -61,7 +59,6 @@ pub(crate) fn finish_alignment(
         offset,
         stores,
         diagnostic_effects,
-        geometry,
         diagnostic_context,
     )?;
     debug::debug_assert_no_unset_nodes(stores, &finished);
@@ -85,7 +82,6 @@ fn pack_prototype(
     empty: &PageListId,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
 ) -> Prototype {
     let list = prototype_nodes(state.kind(), resolved, empty, stores);
@@ -95,7 +91,6 @@ fn pack_prototype(
             hpack(
                 stores,
                 diagnostic_effects,
-                geometry,
                 &diagnostic_context.packing(),
                 list,
                 spec,
@@ -107,7 +102,6 @@ fn pack_prototype(
             vpack(
                 stores,
                 diagnostic_effects,
-                geometry,
                 &diagnostic_context.packing(),
                 list,
                 spec,

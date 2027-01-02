@@ -3,20 +3,11 @@
 use super::*;
 
 #[test]
-fn ready_input_provider_stays_in_one_execution_for_observed_and_ordinary_routes() {
-    let ordinary = run_immediate_input_provider_route(false);
-    let observed = run_immediate_input_provider_route(true);
-    assert_eq!(ordinary.0, observed.0);
-    assert_eq!(ordinary.1, 1, "ordinary route resolves input exactly once");
-    assert_eq!(observed.1, 1, "observed route resolves input exactly once");
-    assert_eq!(
-        ordinary.2, 0,
-        "ready input does not rewind ordinary execution"
-    );
-    assert_eq!(
-        observed.2, 0,
-        "ready input does not rewind observed execution"
-    );
+fn ready_input_provider_stays_in_one_execution() {
+    let (terminal, calls, replayed) = run_immediate_input_provider_route();
+    assert!(terminal.contains("done"), "{terminal:?}");
+    assert_eq!(calls, 1, "ordinary route resolves input exactly once");
+    assert_eq!(replayed, 0, "ready input does not rewind ordinary execution");
 }
 #[test]
 fn unavailable_input_provider_continues_to_existing_diagnostic_path() {
@@ -1031,39 +1022,6 @@ fn main_source_paragraph_checkpoint_precedes_the_next_command() {
     });
 }
 #[test]
-fn observed_resource_need_publishes_no_uncommitted_prefix() {
-    let source = br"\input child\end";
-    let child =
-        SourceRegistration::new(RegisteredSourceKind::Generated, Arc::<[u8]>::from(&b""[..]));
-
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = MainControl::tex82_initex(stores);
-        register_source(&mut control, source);
-        let mut retried = ObservationRecorder::default();
-        assert!(matches!(
-            control
-                .advance_with_observer(stores, &mut retried)
-                .expect("missing input suspends"),
-            StepResult::Suspended(ResourceNeed::Input { ref name, .. }) if name == "child.tex"
-        ));
-        assert!(
-            retried.0.is_empty(),
-            "a suspended observed operation publishes no prefix"
-        );
-        control
-            .capabilities_mut()
-            .register_input("child.tex", child.clone());
-        assert!(matches!(
-            control.advance_with_observer(stores, &mut retried),
-            Err(ExecError::ResourceReplayRequired)
-        ));
-        assert!(
-            retried.0.is_empty(),
-            "a discarded observed operation cannot publish a prefix on stale retry"
-        );
-    });
-}
-#[test]
 fn committed_token_scanner_attempt_is_discarded_before_named_checkpoint() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = MainControl::tex82_initex(stores);
@@ -1232,7 +1190,7 @@ fn etex_penalty_array_assignment_restores_checkpoint_and_retries_atomically() {
     });
 }
 #[test]
-fn preloaded_output_routine_preserves_end_job_progress_and_observation_order() {
+fn preloaded_output_routine_preserves_end_job_progress() {
     // TeX82 §§1025--1026/1054: immutable input acquisition inside an
     // explicit output routine cannot publish or roll back the page-builder
     // progress that admitted that routine. The direct semantic test admits
@@ -1248,36 +1206,9 @@ fn preloaded_output_routine_preserves_end_job_progress_and_observation_order() {
             .capabilities_mut()
             .register_input("child.tex", child);
         register_source(&mut control, source);
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
         assert_eq!(stores.world().committed_artifacts().len(), 1);
-        let shipout = observations
-            .0
-            .iter()
-            .position(|observation| {
-                matches!(
-                    observation,
-                    CommandObservation::Effect(effect)
-                        if effect.kind == ObservationEffectKind::Shipout
-                )
-            })
-            .expect("output routine publishes one shipout");
-        let terminate = observations
-            .0
-            .iter()
-            .position(|observation| {
-                matches!(
-                    observation,
-                    CommandObservation::Effect(effect)
-                        if effect.kind == ObservationEffectKind::Terminate
-                )
-            })
-            .expect("end-job termination is observed");
-        assert!(
-            shipout < terminate,
-            "shipout observation must precede termination"
-        );
     });
 }
 #[test]
@@ -1521,11 +1452,8 @@ fn unavailable_font_need_rejects_direct_retry_without_mode_drift() {
             let mut pending = None;
             for _ in 0..TEST_STEP_LIMIT {
                 match crate::CanonicalStepRunner::new(&mut control, stores, &mut ledger)
-                    .step_with_observer(
-                        &mut checkpoints,
-                        &cancellation,
-                        &mut ObservationRecorder::default(),
-                    ) {
+                    .step(&mut checkpoints, &cancellation)
+                {
                     crate::CanonicalStepResult::ResourceNeed(need @ ResourceNeed::Font { .. }) => {
                         pending = Some(need);
                         break;
@@ -1542,11 +1470,8 @@ fn unavailable_font_need_rejects_direct_retry_without_mode_drift() {
         };
         ledger.mark_unavailable(&mut control, &need, false);
         assert!(matches!(
-            crate::CanonicalStepRunner::new(&mut control, stores, &mut ledger).step_with_observer(
-                &mut checkpoints,
-                &cancellation,
-                &mut ObservationRecorder::default(),
-            ),
+            crate::CanonicalStepRunner::new(&mut control, stores, &mut ledger)
+                .step(&mut checkpoints, &cancellation),
             crate::CanonicalStepResult::Failed(crate::CanonicalStepFailure::Execution(
                 ExecError::ResourceReplayRequired
             ))

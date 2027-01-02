@@ -103,15 +103,6 @@ impl CommandProcessor<'_> {
             Meaning::Font(tex_state::font::NULL_FONT),
             provisional_global,
         );
-        observe!(
-            self,
-            crate::CommandObservation::Mutation(crate::MutationRecord {
-                target: crate::MutationTarget::Meaning,
-                key: crate::ObservationValue::Name(self.state.resolve(target).to_owned()),
-                value: crate::ObservationValue::Name("set_font".into()),
-                global: provisional_global,
-            }),
-        );
         self.scan_optional_equals()?;
         let file_name = self.scan_file_name()?;
         let mut size_recovery = None;
@@ -168,15 +159,6 @@ impl CommandProcessor<'_> {
             target,
             Meaning::Font(tex_state::font::NULL_FONT),
             provisional_global,
-        );
-        observe!(
-            self,
-            crate::CommandObservation::Mutation(crate::MutationRecord {
-                target: crate::MutationTarget::Meaning,
-                key: crate::ObservationValue::Name(self.state.resolve(target).to_owned()),
-                value: crate::ObservationValue::Name("set_font".into()),
-                global: provisional_global,
-            }),
         );
         self.scan_optional_equals()?;
         let source = self.scan_font_selector()?;

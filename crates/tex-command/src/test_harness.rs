@@ -85,7 +85,6 @@ pub(crate) fn processor<'episode>(
         context,
         capabilities,
         fuel.fuel_mut(),
-        None,
         diagnostic_effects,
     )
 }

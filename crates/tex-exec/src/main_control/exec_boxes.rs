@@ -168,12 +168,9 @@ impl MainControl {
                 }
                 let diagnostic_context =
                     command_diagnostic_context(&self.command, self.boxes.output_routine_active);
-                let mut geometry =
-                    pack_geometry_sink(&self.command, &mut self.operation_observations);
                 let node = crate::box_runtime::split_vbox_register(
                     env.stores,
                     env.diagnostic_effects,
-                    &mut geometry,
                     &diagnostic_context,
                     split.index,
                     split.height,
@@ -764,12 +761,10 @@ impl MainControl {
             let mut diagnostic_context =
                 command_diagnostic_context(&self.command, self.boxes.output_routine_active);
             diagnostic_context.current_line = current_line;
-            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             crate::paragraph_end::end_paragraph_with_fuel(
                 &mut self.modes,
                 stores,
                 diagnostic_effects,
-                &mut geometry,
                 diagnostic_context,
                 self.fuel.fuel_mut(),
             )
@@ -796,11 +791,9 @@ impl MainControl {
             .map_err(TypedOperationError::Application)?;
         let node = if box_kind.horizontal() {
             let diagnostic_context = self.pack_context();
-            let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
             Node::HList(crate::box_runtime::hpack_with_overfull_rule(
                 stores,
                 diagnostic_effects,
-                &mut geometry,
                 &diagnostic_context,
                 children,
                 packing,
@@ -811,12 +804,9 @@ impl MainControl {
                     let diagnostic_context = self.pack_context();
                     let mut params = crate::packing_params::vpack_params(stores);
                     params.box_max_depth = box_max_depth;
-                    let mut geometry =
-                        pack_geometry_sink(&self.command, &mut self.operation_observations);
                     crate::packing_params::vpack(
                         stores,
                         diagnostic_effects,
-                        &mut geometry,
                         &diagnostic_context,
                         children,
                         packing,
@@ -828,12 +818,9 @@ impl MainControl {
                     let diagnostic_context = self.pack_context();
                     let mut params = crate::packing_params::vpack_params(stores);
                     params.box_max_depth = box_max_depth;
-                    let mut geometry =
-                        pack_geometry_sink(&self.command, &mut self.operation_observations);
                     crate::packing_params::vtop(
                         stores,
                         diagnostic_effects,
-                        &mut geometry,
                         &diagnostic_context,
                         children,
                         packing,
@@ -948,12 +935,10 @@ impl MainControl {
         let context = self.command.output_close_context(stores);
         let diagnostic_context =
             command_diagnostic_context(&self.command, self.boxes.output_routine_active);
-        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
         crate::paragraph_end::end_paragraph_with_fuel(
             &mut self.modes,
             stores,
             diagnostic_effects,
-            &mut geometry,
             diagnostic_context,
             self.fuel.fuel_mut(),
         )

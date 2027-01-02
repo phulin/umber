@@ -26,29 +26,10 @@ fn root_eof_emergency_report_is_complete_job_only() {
             let mut control = MainControl::tex82_initex(stores);
             control.set_root_completion_policy(completion);
             register_source(&mut control, source);
-            let mut observed = ObservationRecorder::default();
-            run_to_end_observed(&mut control, stores, &mut observed);
-            let reports: Vec<_> = observed
-                .0
-                .iter()
-                .filter_map(|observation| match observation {
-                    CommandObservation::DiagnosticLifecycle(
-                        tex_command::DiagnosticLifecycleRecord::Report {
-                            diagnostic,
-                            location,
-                            ..
-                        },
-                    ) => Some((*diagnostic, *location)),
-                    _ => None,
-                })
-                .collect();
+            run_to_end(&mut control, stores);
             if expect_fatal_report {
-                assert_eq!(reports.len(), 1);
-                assert_eq!(reports[0].0, "emergency-stop");
-                assert_eq!(reports[0].1.byte(), source.len() as u64 - 1);
                 assert!(control.fatal_error().is_some());
             } else {
-                assert!(reports.is_empty(), "unexpected reports: {reports:?}");
                 assert_eq!(control.fatal_error(), None);
             }
         });
@@ -473,10 +454,10 @@ fn direct_missing_number_retains_offender_before_scalar_backup() {
             .expect("direct missing-number report is retained");
         assert_eq!(first.kind, "missing-number");
         assert_eq!(first.command.as_deref(), Some("other_char"));
-        assert_eq!(first.command_operand, Some(i64::from(b'*')));
+        assert_eq!(first.command_operand, None);
         assert_eq!(
             first.observed_token,
-            Some(ObservedToken::Character {
+            Some(tex_state::diagnostic::DiagnosticToken::Character {
                 character: '*',
                 catcode: Catcode::Other,
             })
@@ -502,56 +483,6 @@ fn missing_number_keeps_report_time_mode_and_group_context() {
         let context = first.context.as_ref().expect("frozen report context");
         assert_eq!(context.group_depth, 1);
         assert_eq!(context.group_tail[0].kind, "adjusted-hbox");
-    });
-}
-#[test]
-fn etex_showtokens_uses_recursive_general_text() {
-    // e-TeX 2.6 etex.ch [17.3623--3671] routes \showtokens through
-    // scan_general_text: its expanded opening-brace search is observable, but
-    // the recursive absorbing scope is not a TeX82 scan_toks episode. The
-    // following \message is the negative control that still publishes the
-    // ordinary §473 absorbing transition.
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = etex_initex(stores);
-        control.set_fuel_limit(10_000).expect("bounded fuel");
-        register_source(&mut control, br"\showtokens\expandafter{X}\message{Y}\end");
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
-
-        let expandafter = observations
-            .0
-            .iter()
-            .position(|event| {
-                matches!(
-                    event,
-                    CommandObservation::Command(command)
-                        if command.boundary == tex_command::CommandDeliveryBoundary::Raw
-                            && command.command == "expand_after"
-                )
-            })
-            .expect("showtokens opener expands through expandafter");
-        let absorbing: Vec<_> = observations
-            .0
-            .iter()
-            .enumerate()
-            .filter_map(|(index, event)| {
-                matches!(
-                    event,
-                    CommandObservation::ScannerStatus(status)
-                        if status.from == "normal" && status.to == "absorbing"
-                )
-                .then_some(index)
-            })
-            .collect();
-        assert_eq!(
-            absorbing.len(),
-            1,
-            "only the ordinary message scan publishes absorbing status"
-        );
-        assert!(
-            expandafter < absorbing[0],
-            "showtokens must expose its opener before the negative control"
-        );
     });
 }
 #[test]
@@ -684,11 +615,13 @@ fn hundredth_standalone_internal_integer_error_terminates_before_later_command()
         );
         assert_eq!(first.mode, Mode::Vertical);
         assert_eq!(first.interaction, tex_state::InteractionMode::Nonstop);
-        assert_eq!(first.command.as_deref(), Some("last_item"));
-        assert_eq!(first.command_operand, Some(4));
+        assert_eq!(first.command.as_deref(), Some("InternalInteger(Badness)"));
+        assert_eq!(first.command_operand, None);
         assert_eq!(
             first.observed_token,
-            Some(ObservedToken::ControlSequence("badness".into()))
+            Some(tex_state::diagnostic::DiagnosticToken::ControlSequence(
+                "badness".into()
+            ))
         );
         assert!(first.origin.is_some(), "TooManyErrors retains first source");
         assert!(
@@ -936,7 +869,7 @@ fn committed_fatal_command_reclaims_from_live_roots() {
     });
 }
 #[test]
-fn extra_endcsname_reports_once_and_continues_with_observer_parity_in_every_mode() {
+fn extra_endcsname_reports_once_and_continues_in_every_mode() {
     // TeX82 §1135: `cs_error` diagnoses and ignores one stray `\endcsname`.
     for mode in [
         Mode::Vertical,
@@ -946,7 +879,7 @@ fn extra_endcsname_reports_once_and_continues_with_observer_parity_in_every_mode
         Mode::Math,
         Mode::DisplayMath,
     ] {
-        let run = |observed: bool| {
+        let (terminal, count, fuel_burned) =
             crate::test_harness::with_nonstop_plain_universe(|stores| {
                 let mut control = MainControl::tex82_initex(stores);
                 control.set_fuel_limit(128).expect("bounded command fuel");
@@ -954,42 +887,29 @@ fn extra_endcsname_reports_once_and_continues_with_observer_parity_in_every_mode
                     control.modes.push(mode).expect("test mode push");
                 }
                 register_source(&mut control, br"\endcsname\count0=17");
-                if observed {
-                    let mut observations = ObservationRecorder::default();
-                    for _ in 0..2 {
-                        control
-                            .advance_with_observer(stores, &mut observations)
-                            .expect("observed stray endcsname continues");
-                    }
-                } else {
-                    for _ in 0..2 {
-                        control
-                            .advance(stores)
-                            .expect("unobserved stray endcsname continues");
-                    }
+                for _ in 0..2 {
+                    control
+                        .advance(stores)
+                        .expect("stray endcsname continues");
                 }
                 (
                     terminal_text(stores),
                     stores.count(0).expect("count register"),
                     control.fuel_burned(),
                 )
-            })
-        };
+            });
 
-        let unobserved = run(false);
-        let observed = run(true);
-        assert_eq!(observed, unobserved, "mode {mode:?}");
         // §62's `print_nl` adds no newline at offset 0, so the headline opens
         // the terminal; §82's `show_context` follows it, and §1135's help is
         // last because §90 defers it to the transcript.
         assert_eq!(
-            unobserved.0,
+            terminal,
             "! Extra \\endcsname.\nl.1 \\endcsname\n              \\count0=17\n\
              I'm ignoring this, since I wasn't doing a \\csname.\n\n",
             "mode {mode:?}"
         );
-        assert_eq!(unobserved.1, 17, "mode {mode:?}");
-        assert!(unobserved.2 < 128, "mode {mode:?}");
+        assert_eq!(count, 17, "mode {mode:?}");
+        assert!(fuel_burned < 128, "mode {mode:?}");
     }
 }
 #[test]
@@ -1316,10 +1236,9 @@ fn main_control_error_privilege_and_stop_paths_are_finite() {
         crate::test_harness::with_nonstop_plain_universe(|page_stores| {
             let mut page = MainControl::tex82_initex(page_stores);
             register_source(&mut page, br"\hrule\end");
-            let mut observations = ObservationRecorder::default();
             for _ in 0..32 {
                 if matches!(
-                    page.advance_with_observer(page_stores, &mut observations)
+                    page.advance(page_stores)
                         .expect("page stop remains finite"),
                     StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput)
                 ) {
@@ -1327,10 +1246,6 @@ fn main_control_error_privilege_and_stop_paths_are_finite() {
                 }
             }
             assert_eq!(page_stores.world().committed_artifacts().len(), 1);
-            assert!(observations.0.iter().any(|observation| matches!(
-        observation,
-        CommandObservation::Effect(effect) if effect.kind == ObservationEffectKind::Terminate
-    )));
         });
     });
 }
@@ -1444,11 +1359,10 @@ fn out_of_range_read_selector_reaches_the_terminal_without_a_report() {
             .expect("terminal line queues");
         let mut control = MainControl::tex82_initex(stores);
         register_source(&mut control, br"\read16 to \line\end");
-        let mut observations = ObservationRecorder::default();
         for _ in 0..64 {
             if matches!(
                 control
-                    .advance_with_observer(stores, &mut observations)
+                    .advance(stores)
                     .expect("recovered read remains executable"),
                 StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput)
             ) {
@@ -1465,30 +1379,6 @@ fn out_of_range_read_selector_reaches_the_terminal_without_a_report() {
         );
         let terminal = terminal_text(stores);
         assert!(!terminal.contains("Bad number"), "{terminal}");
-        let integer = observations
-            .0
-            .iter()
-            .position(|event| {
-                matches!(
-                    event,
-                    CommandObservation::Scanner(scanner)
-                        if scanner.kind == "integer"
-                            && scanner.value == ObservationValue::Integer(16)
-                )
-            })
-            .expect("raw selector is observed");
-        let mutation = observations
-            .0
-            .iter()
-            .position(|event| {
-                matches!(
-                    event,
-                    CommandObservation::Mutation(mutation)
-                        if observation_name(&mutation.key) == Some("line")
-                )
-            })
-            .expect("recovered read target is committed");
-        assert!(integer < mutation);
     });
 }
 #[test]
@@ -1709,31 +1599,14 @@ fn consecutive_shows_and_following_error_preserve_only_canonical_separators() {
     });
 }
 #[test]
-fn showlists_is_a_diagnostic_without_a_canonical_effect_event() {
+fn showlists_prints_vertical_mode_diagnostic() {
     // TeX82 §1293 writes `show_activities` through the diagnostic printer.
-    // The schema-v1 command stream has no detached effect for that report;
-    // only actual engine effects such as messages, writes, and termination
-    // are published as effect observations.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = MainControl::tex82_initex(stores);
         register_source(&mut control, br"\showlists\end");
-        let mut observations = ObservationRecorder::default();
-        loop {
-            match control
-                .advance_with_observer(stores, &mut observations)
-                .expect("showlists executes")
-            {
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
-                StepResult::Progress(MainControlStep::Continue) => {}
-                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-            }
-        }
+        run_to_end(&mut control, stores);
 
         assert!(terminal_text(stores).contains("### vertical mode"));
-        assert!(observations.0.iter().all(|observation| {
-            !matches!(observation, CommandObservation::Effect(effect)
-            if effect.kind != ObservationEffectKind::Terminate)
-        }));
     });
 }
 #[test]
@@ -2066,10 +1939,9 @@ fn succumbing_commits_fatal_diagnostic_then_engine_termination() {
         let mut control = MainControl::tex82_initex(stores);
         register_source(&mut control, &spanning_alignment_source(r"\i"));
 
-        let mut observations = ObservationRecorder::default();
         loop {
             match control
-                .advance_with_observer(stores, &mut observations)
+                .advance(stores)
                 .expect("a fatal error is a terminal state, never an Err")
             {
                 StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
@@ -2080,13 +1952,6 @@ fn succumbing_commits_fatal_diagnostic_then_engine_termination() {
 
         let fatal = FatalError::confusion("256 spans");
         assert_eq!(control.fatal_error(), Some(fatal));
-        assert!(matches!(
-            observations.0.as_slice(),
-            [.., CommandObservation::Diagnostic(record), CommandObservation::Effect(effect)]
-                if *record == fatal.record()
-                    && effect.kind == ObservationEffectKind::Terminate
-                    && effect.channel == "engine"
-        ));
         let terminal = pending_sink_text(stores, true);
         let log = pending_sink_text(stores, false);
         for output in [&terminal, &log] {
@@ -2315,8 +2180,7 @@ fn invalid_arithmetic_targets_use_print_cmd_chr_and_commit_without_mutation() {
            \globaldefs=0
            \count1=19\end",
         );
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
         assert_eq!(
             stores.count(0).expect("count register"),
@@ -2327,13 +2191,6 @@ fn invalid_arithmetic_targets_use_print_cmd_chr_and_commit_without_mutation() {
             stores.count(1).expect("count register"),
             19,
             "no rejected command scans an operand"
-        );
-        assert!(
-            observations
-                .0
-                .iter()
-                .any(|event| matches!(event, CommandObservation::Mutation(_))),
-            "observer exercised the surrounding valid assignments"
         );
 
         let output = terminal_text(stores);
@@ -2350,23 +2207,6 @@ fn invalid_arithmetic_targets_use_print_cmd_chr_and_commit_without_mutation() {
             positions.windows(2).all(|pair| pair[0] < pair[1]),
             "diagnostic order changed: {output:?}"
         );
-
-        crate::test_harness::with_nonstop_plain_universe(|isolated_stores| {
-            let mut isolated = MainControl::tex82_initex(isolated_stores);
-            register_source(&mut isolated, br"\advance x");
-            let mut isolated_observations = ObservationRecorder::default();
-            isolated
-                .advance_with_observer(isolated_stores, &mut isolated_observations)
-                .expect("observed invalid target recovers");
-            assert!(
-                !isolated_observations
-                    .0
-                    .iter()
-                    .any(|event| matches!(event, CommandObservation::Mutation(_))),
-                "invalid target must not publish a mutation: {:?}",
-                isolated_observations.0
-            );
-        });
     });
 }
 #[test]
@@ -2459,10 +2299,12 @@ fn undefined_control_sequence_reports_once_and_drops_only_its_token() {
         assert_eq!(first.kind, "undefined-control-sequence");
         assert_eq!(first.message.as_ref(), "Undefined control sequence");
         assert_eq!(first.command.as_deref(), Some("undefined_cs"));
-        assert_eq!(first.command_operand, Some(-268_435_455));
+        assert_eq!(first.command_operand, None);
         assert_eq!(
             first.observed_token,
-            Some(tex_command::ObservedToken::ControlSequence("^^@".into()))
+            Some(tex_state::diagnostic::DiagnosticToken::ControlSequence(
+                "^^@".into()
+            ))
         );
         assert_eq!(first.mode, Mode::Vertical);
         assert_eq!(first.scanner_status, "normal");
@@ -2506,7 +2348,7 @@ fn implicit_paragraph_pack_diagnostic_retains_its_input_line_range() {
             &mut control,
             b"\\tracingonline=1\\hbadness=0\\hsize=0pt\\parindent=10pt\n\\setbox0=\\vbox{\\indent\n}\n\\end",
         );
-        run_to_end_observed(&mut control, stores, &mut ObservationRecorder::default());
+        run_to_end(&mut control, stores);
 
         let mut log = stores
             .world()
@@ -2532,7 +2374,7 @@ fn display_interruption_pack_diagnostic_retains_its_input_line_range() {
             &mut control,
             b"\\tracingonline=1\\hbadness=0\\hsize=0pt\\parindent=10pt\n\\setbox0=\\vbox{\\indent\n$$x$$\n}\n\\end",
         );
-        run_to_end_observed(&mut control, stores, &mut ObservationRecorder::default());
+        run_to_end(&mut control, stores);
 
         let mut log = stores
             .world()
@@ -2558,7 +2400,7 @@ fn message_prints_expansion_trace_before_expanded_text() {
             &mut control,
             b"\\tracingonline=1\\tracingmacros=1\\def\\a{PAYLOAD}\\message{MESSAGE:\\a}\\end",
         );
-        run_to_end_observed(&mut control, stores, &mut ObservationRecorder::default());
+        run_to_end(&mut control, stores);
 
         let output = terminal_text(stores);
         let trace = output
@@ -2581,7 +2423,7 @@ fn batch_undefined_recovery_after_a_live_mode_transition_keeps_the_log_only_sele
             &mut control,
             br"\nonstopmode\batchmode\missing\scrollmode\end",
         );
-        run_to_end_observed(&mut control, stores, &mut ObservationRecorder::default());
+        run_to_end(&mut control, stores);
 
         assert_eq!(
             stores.interaction_mode(),

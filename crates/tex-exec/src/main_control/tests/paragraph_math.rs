@@ -254,37 +254,6 @@ fn etex_lastnodetype_code_seven_after_unboxing_ligature() {
     });
 }
 #[test]
-fn etex_vertical_box_normal_paragraph_observes_interline_penalty_reset() {
-    // e-TeX 2.6 [47.1070] extends TeX82 §1070's `normal_paragraph` to clear
-    // the interline-penalty array. TeX82 §§1070/1085 invoke it for vertical
-    // boxes, while an hbox must leave the array alone.
-    for (box_command, expected_mutations) in [("vbox", 2), ("vtop", 2), ("hbox", 1)] {
-        crate::test_harness::with_nonstop_plain_universe(|stores| {
-            let mut control = etex_initex(stores);
-            let source = format!(r"\interlinepenalties=1 10 \setbox0=\{box_command}{{}} \end");
-            register_source(&mut control, source.as_bytes());
-            let mut observations = ObservationRecorder::default();
-            run_to_end_observed(&mut control, stores, &mut observations);
-
-            let mutations = observations
-                .0
-                .iter()
-                .filter(|observation| {
-                    matches!(
-                        observation,
-                        CommandObservation::Mutation(record)
-                            if record.target == MutationTarget::Register
-                                && observation_name(&record.key) == Some("toks:256")
-                                && observation_tokens(&record.value) == Some([].as_slice())
-                                && !record.global
-                    )
-                })
-                .count();
-            assert_eq!(mutations, expected_mutations, "\\{box_command}");
-        });
-    }
-}
-#[test]
 fn display_content_preserves_future_multiple_leading_newlines() {
     // The structured scanner never produces this malformed/future content.
     // If that contract expands, replay must still pass the content verbatim

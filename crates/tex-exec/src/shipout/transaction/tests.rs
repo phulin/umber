@@ -17,13 +17,6 @@ impl crate::output_provenance::ArtifactSourceResolver for EmptySourceResolver {
     }
 }
 
-#[derive(Default)]
-struct IgnoredGeometry;
-
-impl crate::shipout::ShipoutGeometrySink for IgnoredGeometry {
-    fn committed_shipout_geometry(&mut self, _geometry: crate::shipout::ShipoutGeometry) {}
-}
-
 fn budget() -> InternerBudget {
     InternerBudget::new(32, 32, 1024).expect("test interner budget")
 }
@@ -76,7 +69,6 @@ fn assert_aborted_shipout_diagnostic_is_unpublished(stores: &mut Universe) {
      -> Result<crate::shipout::ExpandedReplayText, ExecError> {
         unreachable!("the negative control never begins traversal")
     };
-    let mut geometry = IgnoredGeometry;
     let mut transaction: crate::shipout::ShipoutTransaction<'_> =
         crate::shipout::ShipoutTransaction::new(
             &mut write,
@@ -84,7 +76,6 @@ fn assert_aborted_shipout_diagnostic_is_unpublished(stores: &mut Universe) {
             &EmptySourceResolver,
             tex_state::ProvenanceDemand::DIAGNOSTICS,
             0,
-            &mut geometry,
         );
     {
         let command = &*stores;

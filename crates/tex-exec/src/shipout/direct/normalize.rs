@@ -449,11 +449,9 @@ fn normalize_index(
                 // A math list surviving to direct shipout is normalization
                 // scratch outside command delivery. Its box dimensions are
                 // not a canonical command-operation geometry transition.
-                let mut geometry = crate::geometry::IgnorePackGeometry;
                 crate::math::finish_math_list_node_to_shipout_scratch(
                     command,
                     diagnostic_effects,
-                    &mut geometry,
                     math,
                     false,
                 )

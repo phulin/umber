@@ -21,10 +21,6 @@ use crate::{CommandError, CommandProcessor};
 use tex_state::CommandLineSource;
 
 use crate::input::PackedTokenSpanHandle;
-use crate::observation::{
-    CommandObservation, DiagnosticRecord, InputReason, InputRecord, InputTransition,
-    TokenListRecord,
-};
 use crate::token_collector::{
     PendingParameter, ReplayWordTransform, TokenCollector, TokenCollectorDestination,
     TokenCollectorPhase,
@@ -125,21 +121,6 @@ enum ScanToksPurpose {
     ExpandedBalanced,
     MacroReplacement,
     GeneralText(&'static str),
-}
-
-impl ScanToksPurpose {
-    const fn canonical_name(self) -> &'static str {
-        match self {
-            Self::Balanced => "scan_toks",
-            Self::ExpandedBalanced => "expanded_scan_toks",
-            Self::MacroReplacement => "macro_replacement",
-            Self::GeneralText(purpose) => purpose,
-        }
-    }
-
-    fn renders_detokenized_result(self) -> bool {
-        matches!(self, Self::GeneralText("detokenize"))
-    }
 }
 
 /// Fully typed internal configuration parsed once from [`ScanToksMode`].
@@ -468,7 +449,6 @@ impl CommandProcessor<'_> {
         collector: &mut TokenCollector,
         grammar: ScanToksGrammar,
         destination: ScanToksDestination,
-        observed: bool,
     ) -> Result<(), CommandError> {
         match (grammar, destination) {
             (ScanToksGrammar::General, ScanToksDestination::TokenVec) => {
@@ -485,7 +465,7 @@ impl CommandProcessor<'_> {
                     .begin_input_builder()
                     .map_err(scratch_command_error)?;
                 collector
-                    .prepare_replay_input(builder, transform, observed)
+                    .prepare_replay_input(builder, transform)
                     .map_err(|()| CommandError::input_invariant())?;
             }
             (ScanToksGrammar::MacroDefinition, ScanToksDestination::Definition { global }) => {
@@ -512,10 +492,9 @@ impl CommandProcessor<'_> {
         &mut self,
         grammar: ScanToksGrammar,
         destination: ScanToksDestination,
-        observed: bool,
     ) -> Result<TokenCollector, CommandError> {
         let mut collector = TokenCollector::default();
-        self.prepare_scan_toks_collector(&mut collector, grammar, destination, observed)?;
+        self.prepare_scan_toks_collector(&mut collector, grammar, destination)?;
         Ok(collector)
     }
 
@@ -609,11 +588,7 @@ impl CommandProcessor<'_> {
             TokenCollectorDestination::ReplayInput {
                 builder,
                 transform,
-                observed_source,
             } => {
-                if let Some(observed_source) = observed_source {
-                    observed_source.push(self.observed_token(word));
-                }
                 let transform = *transform;
                 let token = word.semantic_token();
                 let shifted = match (transform, token) {
@@ -786,12 +761,7 @@ impl CommandProcessor<'_> {
         // miss is cleaned up below and propagated to the host checkpoint; no
         // collector owner is published into execution scratch.
         let mut collector = TokenCollector::default();
-        self.prepare_scan_toks_collector(
-            &mut collector,
-            config.grammar,
-            config.destination,
-            self.is_observed(),
-        )?;
+        self.prepare_scan_toks_collector(&mut collector, config.grammar, config.destination)?;
         let builder = TokenBuilderId(self.command.transient.next_builder_identity);
         self.command.transient.next_builder_identity =
             self.command.transient.next_builder_identity.wrapping_add(1);
@@ -824,48 +794,6 @@ impl CommandProcessor<'_> {
         };
         self.render_scan_toks_runaway_if_recovered(config, diagnostic_start, &result)?;
         self.finish_scanner_episode(episode);
-        let completed_tokens = if !self.is_observed() {
-            Vec::new()
-        } else if let Some(observed_source) = collector.take_observed_source() {
-            observed_source
-        } else if config.purpose.renders_detokenized_result() {
-            let words = self.scanned_replacement_words(&result)?;
-            let mut text = String::new();
-            for index in 0..words.len() {
-                if let Some(token) = words.token(index) {
-                    self.state.append_token_string_text(token, &mut text);
-                }
-            }
-            text.chars()
-                .map(|ch| {
-                    self.observed_token(TracedTokenWord::pack(
-                        Token::Char {
-                            ch,
-                            cat: if ch == ' ' {
-                                Catcode::Space
-                            } else {
-                                Catcode::Other
-                            },
-                        },
-                        OriginId::UNKNOWN,
-                    ))
-                })
-                .collect()
-        } else {
-            let words = self.scanned_replacement_words(&result)?;
-            (0..words.len())
-                .filter_map(|index| words.token(index))
-                .map(|token| self.observed_token(TracedTokenWord::pack(token, OriginId::UNKNOWN)))
-                .collect()
-        };
-        observe!(
-            self,
-            CommandObservation::TokenList(TokenListRecord {
-                transition: "complete",
-                purpose: config.purpose.canonical_name(),
-                tokens: completed_tokens,
-            }),
-        );
         if let ScannedToksStorage::ReplayInputBuilder { builder, .. } = result.storage {
             let span = match self
                 .command
@@ -1022,7 +950,6 @@ impl CommandProcessor<'_> {
                         ) {
                             return Err(CommandError::input_invariant());
                         }
-                        self.observe_expanded_delivery(&opening);
                         self.finish_scan_toks_parameters(collector)?;
                         (None, None, primary, false, false)
                     }
@@ -1192,14 +1119,6 @@ impl CommandProcessor<'_> {
                 // right brace and decremented `align_state`. It expresses
                 // shock, restores that contribution, and finishes the
                 // definition immediately with empty replacement text.
-                observe!(
-                    self,
-                    CommandObservation::Diagnostic(DiagnosticRecord {
-                        severity: "error",
-                        diagnostic: "missing_macro_definition_left_brace",
-                        arguments: Vec::new(),
-                    }),
-                );
                 self.command.alignment.align_state += 1;
                 let context = self.command.output_open_context(self.state);
                 let mut report = self.state.print_err("Missing { inserted");
@@ -1336,14 +1255,6 @@ impl CommandProcessor<'_> {
         {
             // e-TeX 2.6 change section [27.465] represents a protected macro
             // as `relax/no_expand_flag` for this collector iteration.
-            observe!(
-                self,
-                CommandObservation::TokenList(TokenListRecord {
-                    transition: "splice",
-                    purpose: "protected_expansion_suppression",
-                    tokens: vec![self.observed_token(command.spelling())],
-                }),
-            );
             command.suppress_expandable();
             return Ok(CollectorExpansionOutcome::Retained);
         }
@@ -1422,7 +1333,6 @@ impl CommandProcessor<'_> {
             let command = destination
                 .as_ref()
                 .expect("compact command delivery initializes destination");
-            self.observe_expanded_hot_delivery(command);
             let token = self.classify_collector_hot_token(command, None);
 
             // TeX82 §342 has already replaced a delivered `\cr`/`\span`/tab
@@ -1475,14 +1385,6 @@ impl CommandProcessor<'_> {
             {
                 let converted = TracedTokenWord::pack(Token::Param(number), spelling.origin());
                 self.push_replacement_token(collector, converted)?;
-                observe!(
-                    self,
-                    CommandObservation::TokenList(TokenListRecord {
-                        transition: "splice",
-                        purpose: "parameter_conversion",
-                        tokens: vec![self.observed_token(converted)],
-                    }),
-                );
                 return Ok(false);
             }
             // §479's text is already rendered by
@@ -1528,21 +1430,6 @@ impl CommandProcessor<'_> {
         &mut self,
         diagnostic: MacroParameterDiagnostic,
     ) -> Result<(), CommandError> {
-        observe!(
-            self,
-            CommandObservation::Diagnostic(DiagnosticRecord {
-                severity: "error",
-                diagnostic: match diagnostic {
-                    MacroParameterDiagnostic::NonconsecutiveNumber =>
-                        "nonconsecutive_macro_parameter",
-                    MacroParameterDiagnostic::TooManyParameters => "too_many_macro_parameters",
-                    MacroParameterDiagnostic::IllegalReplacementNumber { .. } => {
-                        "illegal_replacement_parameter"
-                    }
-                },
-                arguments: Vec::new(),
-            }),
-        );
         // §§476/479 reach `error` only after their own `back_error` has
         // restored the rejected token, which is why §310's display is
         // rendered here rather than at the scanner's decision point.
@@ -1626,15 +1513,9 @@ impl CommandProcessor<'_> {
             self.back_input(target)?;
             return Ok(false);
         };
-        // Built only for an observed episode: an unobserved one leaves this
-        // empty, which `Vec::new` does without allocating.
-        let mut observed = Vec::new();
         match value {
             crate::InternalValue::Font(symbol) => {
                 let word = TracedTokenWord::pack(Token::Cs(symbol), OriginId::UNKNOWN);
-                if self.is_observed() {
-                    observed.push(self.observed_token(word));
-                }
                 self.push_scan_toks_word(collector, word)?;
             }
             crate::InternalValue::Tokens { tokens } => {
@@ -1643,9 +1524,6 @@ impl CommandProcessor<'_> {
                     .unwrap_or_default();
                 for source in words {
                     let word = TracedTokenWord::from_parts(source, OriginId::UNKNOWN);
-                    if self.is_observed() {
-                        observed.push(self.observed_token(word));
-                    }
                     self.push_scan_toks_word(collector, word)?;
                 }
             }
@@ -1664,25 +1542,9 @@ impl CommandProcessor<'_> {
                         },
                         OriginId::UNKNOWN,
                     );
-                    if self.is_observed() {
-                        observed.push(self.observed_token(word));
-                    }
                     self.push_scan_toks_word(collector, word)?;
                 }
             }
-        }
-        // TeX82 §478 attaches `the_toks` only when `link(temp_head)<>null`.
-        // Keep the observation on that same semantic boundary: an empty
-        // internal token list contributes no splice transition at all.
-        if !observed.is_empty() {
-            observe!(
-                self,
-                CommandObservation::TokenList(TokenListRecord {
-                    transition: "splice",
-                    purpose: "the_toks",
-                    tokens: observed,
-                }),
-            );
         }
         Ok(true)
     }
@@ -1694,23 +1556,8 @@ impl CommandProcessor<'_> {
         let scanned = self.scan_toks(ScanToksMode::GeneralText {
             purpose: "unexpanded",
         })?;
-        let mut observed = Vec::new();
         for word in scanned.replacement_text {
-            if self.is_observed() {
-                observed.push(self.observed_token(word));
-            }
             self.push_scan_toks_word(collector, word)?;
-        }
-        // TeX82 §478 attaches `the_toks` only when `link(temp_head)<>null`.
-        if !observed.is_empty() {
-            observe!(
-                self,
-                CommandObservation::TokenList(TokenListRecord {
-                    transition: "splice",
-                    purpose: "the_toks",
-                    tokens: observed,
-                }),
-            );
         }
         Ok(())
     }
@@ -1730,7 +1577,6 @@ impl CommandProcessor<'_> {
             self.state
                 .append_token_string_text(word.semantic_token(), &mut text);
         }
-        let mut observed = Vec::new();
         for ch in text.chars() {
             let word = TracedTokenWord::pack(
                 Token::Char {
@@ -1743,20 +1589,7 @@ impl CommandProcessor<'_> {
                 },
                 OriginId::UNKNOWN,
             );
-            if self.is_observed() {
-                observed.push(self.observed_token(word));
-            }
             self.push_scan_toks_word(collector, word)?;
-        }
-        if !observed.is_empty() {
-            observe!(
-                self,
-                CommandObservation::TokenList(TokenListRecord {
-                    transition: "splice",
-                    purpose: "the_toks",
-                    tokens: observed,
-                }),
-            );
         }
         Ok(())
     }
@@ -1941,7 +1774,6 @@ impl CommandProcessor<'_> {
             let mut active = self.begin_scan_toks_collector(
                 ScanToksGrammar::MacroDefinition,
                 ScanToksDestination::Definition { global },
-                self.is_observed(),
             )?;
             self.admit_scan_toks_definition_writer(&mut active)?;
             collector = Some(active);
@@ -2015,17 +1847,6 @@ impl CommandProcessor<'_> {
             .command
             .begin_read_line()
             .map_err(|_| CommandError::input_invariant())?;
-        observe!(
-            self,
-            CommandObservation::Input(InputRecord {
-                transition: InputTransition::Push,
-                reason: InputReason::Source,
-                source_name: Some(crate::input::SourceNameClass::Terminal),
-                source: None,
-                level: level.0,
-                position: 0,
-            }),
-        );
         let (line, file_ended, name_class) = self.acquire_read_line(slot, target, prompt_number)?;
         self.command
             .finish_read_line(level, name_class, line.into_bytes())

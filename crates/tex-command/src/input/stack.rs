@@ -237,8 +237,6 @@ impl CommandState {
     pub(crate) fn retire_resident_ordinary_input(
         &mut self,
         index: usize,
-        observer: &mut Option<&mut dyn crate::CommandObserver>,
-        immediate_write_retirement: &mut Option<InputLevelId>,
     ) -> Result<Option<crate::CommandReplayEpisode>, InputRetirementError> {
         let InputLevel::Resident(row) = self.input.levels.resident_at(index) else {
             unreachable!("resident coordinate selects a resident row");
@@ -251,10 +249,6 @@ impl CommandState {
             return Ok(None);
         }
         let identity = row.header.identity();
-        // The retirement reason names only the observer's record.
-        let reason = observer
-            .is_some()
-            .then(|| input_retirement_reason(&row.header.behavior(), &row.trace()));
         let (macro_body, arguments, replay) = match &row.storage {
             ResidentTokenStorage::MacroBody(body) => (true, body.arguments, None),
             ResidentTokenStorage::Replay { replay, .. } => (false, None, Some(*replay)),
@@ -278,9 +272,6 @@ impl CommandState {
             return Ok(self.settle_resident_retirement(
                 identity,
                 InputRetirementAction::TokenListPopped,
-                Some(InputRetirementReason::Macro),
-                observer,
-                immediate_write_retirement,
             ));
         }
         if let Some(replay) = replay {
@@ -298,13 +289,7 @@ impl CommandState {
                 unreachable!("cold retirement returned before resident pop")
             }
         };
-        Ok(self.settle_resident_retirement(
-            identity,
-            action,
-            reason,
-            observer,
-            immediate_write_retirement,
-        ))
+        Ok(self.settle_resident_retirement(identity, action))
     }
 
     /// TeX82 one-word nodes owned by live command input and argument buffers.

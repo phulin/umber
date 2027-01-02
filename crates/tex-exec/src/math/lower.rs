@@ -32,14 +32,12 @@ impl MathConversionErrorContext {
 pub(crate) fn finish_math_list_node(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: MathListNode,
     insert_penalties: bool,
 ) -> PageListId {
     finish_math_list_node_with_reads(
         stores,
         diagnostic_effects,
-        geometry,
         list,
         insert_penalties,
         None,
@@ -53,11 +51,10 @@ pub(crate) fn finish_math_list_node(
 pub(crate) fn finish_math_list_node_to_shipout_scratch(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: MathListNode,
     insert_penalties: bool,
 ) -> tex_state::ShipoutScratchListId {
-    let mut sink = LoweredMathSink::new(stores, diagnostic_effects, geometry, None);
+    let mut sink = LoweredMathSink::new(stores, diagnostic_effects, None);
     let params = MathParams::read(&sink);
     let style = if list.display {
         Style::DISPLAY
@@ -93,7 +90,6 @@ pub(crate) fn finish_math_list_node_to_shipout_scratch(
 pub(crate) fn finish_inline_math_list_node(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: MathListNode,
     insert_penalties: bool,
     error_context: MathConversionErrorContext,
@@ -101,7 +97,6 @@ pub(crate) fn finish_inline_math_list_node(
     finish_math_list_node_with_reads(
         stores,
         diagnostic_effects,
-        geometry,
         list,
         insert_penalties,
         Some(&error_context),
@@ -111,12 +106,11 @@ pub(crate) fn finish_inline_math_list_node(
 fn finish_math_list_node_with_reads(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     list: MathListNode,
     insert_penalties: bool,
     error_context: Option<&MathConversionErrorContext>,
 ) -> (PageListId, u64) {
-    let mut sink = LoweredMathSink::new(stores, diagnostic_effects, geometry, error_context);
+    let mut sink = LoweredMathSink::new(stores, diagnostic_effects, error_context);
     let params = MathParams::read(&sink);
     let style = if list.display {
         Style::DISPLAY
@@ -159,14 +153,13 @@ fn finish_math_list_node_with_reads(
 pub(super) fn convert_math_hlist_with_error_context(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     input: PageListId,
     style: Style,
     penalties: bool,
     params: &MathParams,
     error_context: Option<&MathConversionErrorContext>,
 ) -> PageListId {
-    let mut sink = LoweredMathSink::new(stores, diagnostic_effects, geometry, error_context);
+    let mut sink = LoweredMathSink::new(stores, diagnostic_effects, error_context);
     convert_math_hlist_with_sink(&mut sink, input, style, penalties, params)
 }
 
@@ -185,7 +178,6 @@ fn convert_math_hlist_with_sink(
 struct LoweredMathSink<'a> {
     stores: &'a mut Universe,
     diagnostic_effects: &'a mut DiagnosticEffects,
-    geometry: &'a mut dyn crate::geometry::PackGeometrySink,
     error_context: Option<&'a MathConversionErrorContext>,
     root_nodes: PageListId,
     family_mask: Cell<u64>,
@@ -195,13 +187,11 @@ impl<'a> LoweredMathSink<'a> {
     fn new(
         stores: &'a mut Universe,
         diagnostic_effects: &'a mut DiagnosticEffects,
-        geometry: &'a mut dyn crate::geometry::PackGeometrySink,
         error_context: Option<&'a MathConversionErrorContext>,
     ) -> Self {
         Self {
             stores,
             diagnostic_effects,
-            geometry,
             error_context,
             root_nodes: PageListId::empty(),
             family_mask: Cell::new(0),
@@ -634,18 +624,6 @@ impl LoweredMathSink<'_> {
                 } => self.report_undefined_family(size, family, character),
             }
         }
-        for packed in layout.pack_observations() {
-            match packed.axis {
-                tex_typeset::math::BoxAxis::Horizontal => {
-                    self.geometry
-                        .committed_hpack(packed.width, packed.height, packed.depth);
-                }
-                tex_typeset::math::BoxAxis::Vertical => {
-                    self.geometry
-                        .committed_vpack(packed.width, packed.height, packed.depth);
-                }
-            }
-        }
     }
 
     fn report_undefined_family(
@@ -748,18 +726,6 @@ impl LoweredMathSink<'_> {
             self.root_nodes = PageListId::empty();
             return;
         }
-        for packed in layout.pack_observations() {
-            match packed.axis {
-                tex_typeset::math::BoxAxis::Horizontal => {
-                    self.geometry
-                        .committed_hpack(packed.width, packed.height, packed.depth);
-                }
-                tex_typeset::math::BoxAxis::Vertical => {
-                    self.geometry
-                        .committed_vpack(packed.width, packed.height, packed.depth);
-                }
-            }
-        }
         self.root_nodes = self.lower_span(list, layout);
     }
 }
@@ -767,7 +733,6 @@ impl LoweredMathSink<'_> {
 pub(crate) fn finish_math_lists_owned(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     nodes: tex_state::page_node_arena::PageListId,
     insert_penalties: bool,
 ) -> tex_state::page_node_arena::PageListId {
@@ -787,7 +752,6 @@ pub(crate) fn finish_math_lists_owned(
         let lowered = finish_math_list_node(
             stores,
             diagnostic_effects,
-            geometry,
             list.clone(),
             insert_penalties,
         );

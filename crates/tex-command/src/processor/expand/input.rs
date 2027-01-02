@@ -1,10 +1,7 @@
 //! Source reading and cold transitions of the shared semantic input stack.
 
 use super::{InputFrameTransition, ReadSite, ResidentColdOutcome, ResidentWord};
-use crate::input::{
-    InputLevel, ResidentBoundary, ResidentSourceAdvance, ResidentSourceTop, SourceNameClass,
-};
-use crate::observation::{CommandObservation, InputReason, InputRecord, InputTransition};
+use crate::input::{InputLevel, ResidentBoundary, ResidentSourceAdvance, ResidentSourceTop};
 use crate::processor::end_input::{RetirementHandoff, SourceExhaustionStatus};
 use crate::{CommandError, CommandProcessor, DeliveryStatus};
 use tex_state::token::{OriginId, TokenWord};
@@ -109,12 +106,7 @@ impl CommandProcessor<'_> {
             } => {
                 let retirement = self
                     .command
-                    .finish_resident_exhaustion(
-                        resident_index,
-                        identity,
-                        &mut self.observer,
-                        &mut self.immediate_write_retirement,
-                    )
+                    .finish_resident_exhaustion(resident_index, identity)
                     .map_err(|()| CommandError::input_invariant())?;
                 let Some(retirement) = retirement else {
                     return Ok(ResidentColdOutcome::Retry);
@@ -127,29 +119,13 @@ impl CommandProcessor<'_> {
                 active_source,
             } => {
                 self.command
-                    .push_resident_parameter_cursor(
-                        slot,
-                        arguments,
-                        active_source,
-                        &mut self.observer,
-                    )
+                    .push_resident_parameter_cursor(slot, arguments, active_source)
                     .map_err(|()| CommandError::input_invariant())?;
                 return Ok(ResidentColdOutcome::Retry);
             }
         };
         match cold {
             ResidentBoundary::Empty => {
-                observe!(
-                    self,
-                    CommandObservation::Input(InputRecord {
-                        transition: InputTransition::Stop,
-                        reason: InputReason::Source,
-                        source_name: Some(SourceNameClass::Terminal),
-                        source: None,
-                        level: 0,
-                        position: 0,
-                    }),
-                );
                 self.finish_resident_eof()
             }
             ResidentBoundary::InvalidCharacter => {

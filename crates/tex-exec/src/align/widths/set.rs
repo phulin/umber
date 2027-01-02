@@ -37,7 +37,6 @@ pub(super) fn set_alignment_nodes(
     offset: Scaled,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
 ) -> Result<PageListId, ExecError> {
     let config = SetConfig {
@@ -63,7 +62,6 @@ pub(super) fn set_alignment_nodes(
                 *depth,
                 stores,
                 diagnostic_effects,
-                geometry,
                 diagnostic_context,
             )),
             _ => None,
@@ -114,7 +112,6 @@ fn set_running_rule(
     depth: Option<Scaled>,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
 ) -> Node {
     let prototype = &config.prototype.box_node;
@@ -133,7 +130,6 @@ fn set_running_rule(
     let mut packed = crate::packing_params::hpack(
         stores,
         diagnostic_effects,
-        geometry,
         &diagnostic_context.packing(),
         list,
         tex_typeset::PackSpec::Natural,

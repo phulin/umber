@@ -7,9 +7,8 @@ use tex_state::scaled::Scaled;
 use tex_state::token::Catcode;
 
 use super::scalar::InternalValue;
-use crate::observation::canonical_names::glue_order_name;
 use crate::processor::{CommandProcessor, DeliveryStatus};
-use crate::{CommandError, CommandObservation, CurrentCommand, ObservationValue, ScannerRecord};
+use crate::{CommandError, CurrentCommand};
 
 const INTEGER_LIMIT: i64 = i32::MAX as i64;
 const DIMENSION_LIMIT: i64 = Scaled::MAX_DIMEN.raw() as i64;
@@ -37,15 +36,6 @@ impl ExpressionKind {
         match self {
             Self::Integer => INTEGER_LIMIT,
             Self::Dimension | Self::Glue | Self::MuGlue => DIMENSION_LIMIT,
-        }
-    }
-
-    const fn scanner_name(self) -> &'static str {
-        match self {
-            Self::Integer => "expression_integer",
-            Self::Dimension => "expression_dimension",
-            Self::Glue => "expression_glue",
-            Self::MuGlue => "expression_muglue",
         }
     }
 
@@ -236,7 +226,6 @@ impl CommandProcessor<'_> {
                 glue.shared_zero = true;
             }
         }
-        self.observe_expression(kind, value);
         self.scanned_glue_identity = match value {
             ExpressionValue::Glue(value) => value.identity,
             ExpressionValue::Number(_) => None,
@@ -258,16 +247,12 @@ impl CommandProcessor<'_> {
         &mut self,
         primitive: UnexpandablePrimitive,
     ) -> Result<InternalValue, CommandError> {
-        let (scan_mu, scanner, to_mu) = match primitive {
-            UnexpandablePrimitive::MuToGlue => (true, "mu_to_glue", false),
-            UnexpandablePrimitive::GlueToMu => (false, "glue_to_mu", true),
+        let (scan_mu, to_mu) = match primitive {
+            UnexpandablePrimitive::MuToGlue => (true, false),
+            UnexpandablePrimitive::GlueToMu => (false, true),
             _ => unreachable!("only e-TeX glue conversions reach this scanner"),
         };
         let value = self.scan_glue(scan_mu)?.value;
-        self.observe(CommandObservation::Scanner(ScannerRecord {
-            kind: scanner,
-            value: glue_value(value),
-        }));
         Ok(if to_mu {
             InternalValue::MuGlue(value)
         } else {
@@ -498,21 +483,6 @@ impl CommandProcessor<'_> {
         let outcome = report.error();
         self.finish_error_outcome(outcome)?;
         Ok(())
-    }
-
-    fn observe_expression(&mut self, kind: ExpressionKind, value: ExpressionValue) {
-        let value = match value {
-            ExpressionValue::Number(value) => match kind {
-                ExpressionKind::Integer => ObservationValue::Integer(value),
-                ExpressionKind::Dimension => ObservationValue::Scaled(value),
-                _ => unreachable!("numeric expressions are integer or dimension values"),
-            },
-            ExpressionValue::Glue(value) => glue_value(value.into_spec()),
-        };
-        self.observe(CommandObservation::Scanner(ScannerRecord {
-            kind: kind.scanner_name(),
-            value,
-        }));
     }
 }
 
@@ -814,16 +784,6 @@ fn expression_internal_value(kind: ExpressionKind, value: ExpressionValue) -> In
             InternalValue::MuGlue(value.into_spec())
         }
         _ => unreachable!("expression kind fixes its result type"),
-    }
-}
-
-fn glue_value(value: GlueSpec) -> ObservationValue {
-    ObservationValue::Glue {
-        width: i64::from(value.width.raw()),
-        stretch: i64::from(value.stretch.raw()),
-        stretch_order: glue_order_name(value.stretch_order),
-        shrink: i64::from(value.shrink.raw()),
-        shrink_order: glue_order_name(value.shrink_order),
     }
 }
 

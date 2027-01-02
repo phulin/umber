@@ -53,23 +53,12 @@ impl CommandProcessor<'_> {
             .replay_input()
             .ok_or_else(CommandError::input_invariant)?;
         self.invalidate_delivery_freshness();
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             replay,
             TokenBehavior::BackedUp(BackupTreatment::Ordinary),
             RetirementBehavior::Pop,
             ReplayTrace::BackedUp,
         );
-        // `back_list` is a plain `begin_token_list`, not §325's `back_input`:
-        // it pushes a backed-up level without the accompanying recovery
-        // record that a backed-up raw delivery reports.
-        self.observe(crate::CommandObservation::Input(crate::InputRecord {
-            transition: crate::InputTransition::Push,
-            reason: crate::InputReason::Backup,
-            source_name: None,
-            source: None,
-            level: level.0,
-            position: 0,
-        }));
         Ok(())
     }
 

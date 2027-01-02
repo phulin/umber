@@ -1,9 +1,6 @@
-//! Declarative primitive spelling, meaning, profile, and observation metadata.
+//! Declarative primitive spelling, meaning, and profile metadata.
 
-use crate::CommandDialect;
 use tex_state::meaning::{ExpandablePrimitive, Meaning, UnexpandablePrimitive};
-
-use crate::observation::LOCAL_BASE;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum PrimitiveSet {
@@ -36,40 +33,6 @@ impl PrimitiveSpelling {
 pub(crate) struct PrimitiveMetadata {
     pub(crate) meaning: Meaning,
     pub(crate) spellings: &'static [PrimitiveSpelling],
-}
-
-const VMODE: i64 = 1;
-const HMODE: i64 = VMODE + 100 + 1;
-const WIDTH_OFFSET: i64 = 1;
-const HEIGHT_OFFSET: i64 = 3;
-const DEPTH_OFFSET: i64 = 2;
-
-const fn def_code_base(dialect: CommandDialect) -> i64 {
-    match dialect {
-        CommandDialect::Etex26 => 25_636,
-        CommandDialect::Tex82 | CommandDialect::Pdftex14029 => 25_631,
-    }
-}
-
-const fn del_code_base(dialect: CommandDialect) -> i64 {
-    match dialect {
-        CommandDialect::Etex26 => 27_501,
-        CommandDialect::Tex82 | CommandDialect::Pdftex14029 => 27_485,
-    }
-}
-
-const fn math_font_base(dialect: CommandDialect) -> i64 {
-    match dialect {
-        CommandDialect::Etex26 => 25_588,
-        CommandDialect::Tex82 | CommandDialect::Pdftex14029 => 25_583,
-    }
-}
-
-const fn penalty_array_base(dialect: CommandDialect) -> i64 {
-    match dialect {
-        CommandDialect::Tex82 | CommandDialect::Etex26 => 25_324,
-        CommandDialect::Pdftex14029 => 25_328,
-    }
 }
 
 macro_rules! primitive_metadata {
@@ -114,28 +77,6 @@ macro_rules! primitive_metadata {
                 }),*],
             }),*
         ];
-
-        pub(crate) fn expandable_identity(
-            $expandable_dialect: CommandDialect,
-            primitive: ExpandablePrimitive,
-        ) -> (&'static str, Option<i64>) {
-            match primitive {
-                $(ExpandablePrimitive::$expandable => {
-                    ($expandable_command, $expandable_operand)
-                }),*
-            }
-        }
-
-        pub(crate) fn unexpandable_identity(
-            $unexpandable_dialect: CommandDialect,
-            primitive: UnexpandablePrimitive,
-        ) -> (&'static str, Option<i64>) {
-            match primitive {
-                $(UnexpandablePrimitive::$unexpandable => {
-                    ($unexpandable_command, $unexpandable_operand)
-                }),*
-            }
-        }
     };
 }
 

@@ -3,32 +3,6 @@
 //! Semantic state machines are crate-private. The public facade grows only as
 //! executor integration requires stable, end-state operations.
 
-/// Publishes one semantic observation, evaluating its payload only when the
-/// episode has an external observer.
-///
-/// The payload is a textual argument rather than a closure, so it may borrow
-/// the processor immutably before `observe` takes it mutably, and it costs
-/// nothing beyond the runtime predicate in an unobserved episode. Every
-/// observation site in this crate goes through here, which is what lets the
-/// observation vocabulary compile unconditionally without building records
-/// when no observer is active.
-///
-/// This replaced `#[cfg(any(test, feature = "observe"))]` on roughly 250
-/// sites. Those attributes compiled the engine three different ways -- the
-/// `test` arm, the feature arm, and neither -- so the traced engine the oracle
-/// compares was never literally the engine that ships. They also forced every
-/// entry point in `processor/observe.rs` to be written twice, once real and
-/// once empty, because a cfg'd-out call site leaves its inputs unused
-/// (`umber2-johp.200`). See `docs/cargo_feature_axes.md`.
-macro_rules! observe {
-    ($processor:expr, $observation:expr $(,)?) => {
-        if $processor.is_observed() {
-            let observation = $observation;
-            $processor.observe(observation);
-        }
-    };
-}
-
 mod command;
 mod conditionals;
 pub use conditionals::{ActiveCondition, IncompleteCondition};
@@ -39,7 +13,6 @@ mod fuel;
 mod host;
 mod input;
 mod macro_call;
-mod observation;
 mod primitives;
 pub use primitives::{
     CatalogueValidationError, DocumentationFamily, EnumPrimitiveView, ExpansionClass,
@@ -52,9 +25,8 @@ pub use primitives::{
     install_etex_unexpandable_primitives, install_latex_expandable_primitives,
     install_pdftex_expandable_primitives, install_pdftex_unexpandable_primitives,
     install_tex82_expandable_primitives, install_tex82_unexpandable_primitives,
-    meaning_for_operand, primitive_documentation_rows, primitive_names,
-    primitive_observation_identity, primitive_parameter_views, primitive_registrations,
-    register_etex_expandable_primitives, register_etex_unexpandable_primitives,
+    meaning_for_operand, primitive_documentation_rows, primitive_names, primitive_parameter_views,
+    primitive_registrations, register_etex_expandable_primitives, register_etex_unexpandable_primitives,
     register_latex_expandable_primitives, register_pdftex_expandable_primitives,
     register_pdftex_unexpandable_primitives, register_tex82_expandable_primitives,
     register_tex82_unexpandable_primitives, render_primitive_documentation_table,
@@ -94,19 +66,6 @@ pub use input::{
     SourceLocation, SourceNameClass, SourceProvenance, SourceRange, SourceRegistration,
     SourceRegistrationError, SourceRole, SourceScalarRange, SourceStepQueries, SourceToken,
     SourceTokenizationStep,
-};
-/// The single canonical naming vocabulary shared by every observation
-/// producer and transport (`docs/tex_command_core.md` §33.3).
-pub use observation::canonical_names;
-pub use observation::{
-    AlignmentRecord, CommandDeliveryBoundary, CommandDeliveryRecord, CommandObservation,
-    CommandObserver, CommandProvenance, ConditionRecord, DiagnosticArgument, DiagnosticClass,
-    DiagnosticHistory, DiagnosticLifecycleRecord, DiagnosticOutcome, DiagnosticRecord,
-    EffectRecord, GeneratedSourceRecord, GeometryRecord, InputReason, InputRecord, InputTransition,
-    MacroRecord, MutationRecord, MutationTarget, ObservationEffectKind, ObservationValue,
-    ObservedToken, OpenedSourceSnapshot, ParameterClass, RecoveryKind, RecoveryRecord,
-    ScannerRecord, ScannerStatusRecord, TokenListRecord, parameter_mutation_key,
-    parameter_mutation_key_for_dialect,
 };
 pub use processor::{
     AlignmentCellDelimiter, AlignmentCellTemplates, AlignmentDeliveryEvent, AlignmentIdentity,

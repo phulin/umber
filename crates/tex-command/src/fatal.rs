@@ -106,30 +106,6 @@ impl FatalError {
             Self::Quit => "quit".into(),
         }
     }
-
-    /// The committed observation for this fatal error.
-    #[must_use]
-    pub fn record(self) -> crate::DiagnosticRecord {
-        crate::DiagnosticRecord {
-            severity: FATAL_SEVERITY,
-            diagnostic: self.diagnostic(),
-            arguments: match self {
-                Self::TooManyErrors | Self::Quit => Vec::new(),
-                _ => vec![crate::DiagnosticArgument::Name(self.argument())],
-            },
-        }
-    }
-
-    fn argument(self) -> String {
-        match self {
-            Self::TooManyErrors | Self::Quit => {
-                unreachable!("{} has no diagnostic argument", self.diagnostic())
-            }
-            Self::EmergencyStop { help } => help.into(),
-            Self::CapacityExceeded { resource, amount } => format!("{resource}={amount}"),
-            Self::Confusion { site } => site.into(),
-        }
-    }
 }
 
 /// The severity every §93 `succumb` diagnostic carries. It is distinct from

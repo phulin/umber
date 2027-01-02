@@ -353,53 +353,6 @@ fn etex_lastnodetype_covers_every_node_code() {
     });
 }
 #[test]
-fn observed_box_packaging_commits_geometry_at_the_operation_boundary() {
-    // TeX82 §§649--668 and §§668--676 commit the finished hpack/vpack
-    // dimensions. The observer sees those transitions only after each
-    // enclosing command operation commits; no Universe-owned queue is
-    // involved.
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = MainControl::tex82_initex(stores);
-        register_source(&mut control, br"\setbox0=\hbox{}\setbox1=\vbox{}\end");
-        let mut observations = GeometryObservationRecorder::default();
-        loop {
-            match control
-                .advance_with_observer(stores, &mut observations)
-                .expect("box packaging executes")
-            {
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
-                StepResult::Progress(MainControlStep::Continue) => {}
-                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-            }
-        }
-        let geometry = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Geometry(record) => Some(record),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert!(matches!(
-            geometry.as_slice(),
-            [
-                GeometryRecord::Hpack {
-                    width_sp: 0,
-                    height_sp: 0,
-                    depth_sp: 0,
-                    ..
-                },
-                GeometryRecord::Vpack {
-                    width_sp: 0,
-                    height_sp: 0,
-                    depth_sp: 0,
-                    ..
-                }
-            ]
-        ));
-    });
-}
-#[test]
 fn etex_sparse_copy_keeps_a_nested_constructed_source_box() {
     // TeX82 §§1079--1081 make `\copy` a non-destructive read. e-TeX 2.6
     // [47.1077] extends the same operation to sparse box registers.
@@ -412,22 +365,8 @@ fn etex_sparse_copy_keeps_a_nested_constructed_source_box() {
            \showbox32101
            \setbox32103=\copy32101 \end",
         );
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
-        let mutations = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Mutation(record)
-                    if observation_name(&record.key) == Some("box:32103") =>
-                {
-                    observation_name(&record.value)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(mutations, ["occupied", "occupied"]);
         assert!(stores.copy_box_to_page(32101).is_some());
         assert!(stores.copy_box_to_page(32103).is_some());
     });

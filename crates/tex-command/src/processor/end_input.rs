@@ -5,12 +5,10 @@ use tex_state::token::{Catcode, Token};
 
 use crate::DeliveryStamp;
 use crate::error::CommandError;
-use crate::input::SourceNameClass;
 use crate::input::{
     InputLevel, InputLevelId, InputRetirementAction, PackedTokenSources, PackedTokenSpanHandle,
-    ReplayTrace, RetirementBehavior, StoredReplayReason, TokenBehavior, observed_retirement_reason,
+    ReplayTrace, RetirementBehavior, StoredReplayReason, TokenBehavior,
 };
-use crate::observation::{CommandObservation, InputReason, InputRecord, InputTransition};
 
 use super::CommandProcessor;
 
@@ -28,38 +26,7 @@ impl CommandProcessor<'_> {
     /// the stack is empty, exactly as ordinary exhaustion reports it.
     pub fn final_cleanup(&mut self) -> Vec<crate::IncompleteCondition> {
         self.invalidate_delivery_freshness();
-        let mut terminal_stopped = false;
-        while let Some(retirement) = self.command.pop_input_level_at_end_of_job() {
-            let terminal = matches!(retirement.action, InputRetirementAction::TerminalStop);
-            terminal_stopped |= terminal;
-            observe!(
-                self,
-                CommandObservation::Input(InputRecord {
-                    transition: if terminal {
-                        InputTransition::Stop
-                    } else {
-                        InputTransition::Retire
-                    },
-                    reason: observed_retirement_reason(retirement.action, retirement.reason),
-                    source_name: retirement.name_class,
-                    source: retirement.source,
-                    level: retirement.identity.0,
-                    position: 0,
-                }),
-            );
-        }
-        if !terminal_stopped {
-            self.observe(CommandObservation::Input(InputRecord {
-                transition: InputTransition::Stop,
-                reason: InputReason::Source,
-                // tex.web §1335 unwinds down to `input_ptr=0`, which §331
-                // established as the `name=0` terminal level.
-                source_name: Some(SourceNameClass::Terminal),
-                source: None,
-                level: 0,
-                position: 0,
-            }));
-        }
+        while self.command.pop_input_level_at_end_of_job().is_some() {}
         self.command.conditions.drain_incomplete()
     }
     /// Retires the exhausted level that supplied the immediately preceding
@@ -178,22 +145,11 @@ impl CommandProcessor<'_> {
         self.report_named_token_list("output", output.clone());
         let words = self.state.token_list(output.clone());
         self.invalidate_delivery_freshness();
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::durable(words),
             TokenBehavior::Ordinary,
             RetirementBehavior::Pop,
             ReplayTrace::Stored(crate::input::StoredReplayReason::OutputRoutine),
-        );
-        observe!(
-            self,
-            CommandObservation::Input(InputRecord {
-                transition: InputTransition::Push,
-                reason: InputReason::OutputRoutine,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }),
         );
         Ok(())
     }
@@ -367,15 +323,11 @@ impl CommandProcessor<'_> {
         self.command
             .register_exhausted_source_backings(self.state, identity)
             .map_err(|()| CommandError::input_invariant())?;
-        if let Some(level) = self.command.begin_pending_every_eof(self.state, identity) {
-            self.observe(CommandObservation::Input(InputRecord {
-                transition: InputTransition::Push,
-                reason: InputReason::EveryEof,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }));
+        if self
+            .command
+            .begin_pending_every_eof(self.state, identity)
+            .is_some()
+        {
             return Ok(SourceExhaustionStatus::Continue);
         }
         if self.state.int_param(IntParam::TRACING_NESTING) > 1 {
@@ -460,11 +412,7 @@ impl CommandProcessor<'_> {
                     .push(crate::CommandSemanticDiagnostic::FileClose);
             }
         }
-        let completed = self.command.settle_input_retirement(
-            retirement,
-            &mut self.observer,
-            &mut self.immediate_write_retirement,
-        );
+        let completed = self.command.settle_input_retirement(retirement);
         match action {
             // §360's `\read` line end is `cur_cmd:=cur_chr:=0; return`: the
             // level is gone and delivery stops, rather than resuming whatever
@@ -569,11 +517,7 @@ impl CommandProcessor<'_> {
                 let index = self.command.input.levels.len() - 1;
                 match self
                     .command
-                    .retire_resident_ordinary_input(
-                        index,
-                        &mut self.observer,
-                        &mut self.immediate_write_retirement,
-                    )
+                    .retire_resident_ordinary_input(index)
                     .map_err(|_| CommandError::input_invariant())?
                 {
                     Some(episode) => RetirementHandoff::Completed(episode),
@@ -598,27 +542,6 @@ impl CommandProcessor<'_> {
                 }
             }
         }
-    }
-}
-
-/// Names the tex.web §307 `token_type` one stored replay level reports.
-pub(crate) fn stored_input_reason(reason: crate::input::StoredReplayReason) -> InputReason {
-    use crate::input::StoredReplayReason as Stored;
-    use crate::observation::UmberReplayKind;
-
-    match reason {
-        Stored::OutputRoutine => InputReason::OutputRoutine,
-        Stored::EveryPar => InputReason::EveryPar,
-        Stored::EveryMath => InputReason::EveryMath,
-        Stored::EveryDisplay => InputReason::EveryDisplay,
-        Stored::EveryHBox => InputReason::EveryHBox,
-        Stored::EveryVBox => InputReason::EveryVBox,
-        Stored::EveryJob => InputReason::EveryJob,
-        Stored::EveryCr => InputReason::EveryCr,
-        Stored::EveryEof => InputReason::EveryEof,
-        Stored::Mark => InputReason::Mark,
-        Stored::Write => InputReason::Write,
-        Stored::Discretionary => InputReason::UmberReplay(UmberReplayKind::Discretionary),
     }
 }
 

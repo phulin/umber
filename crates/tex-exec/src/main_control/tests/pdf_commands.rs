@@ -1789,73 +1789,6 @@ fn pdf_destination_scanner_failure_publishes_the_pdf_fatal_channels() {
     });
 }
 #[test]
-fn observed_pdf_fatal_error_publishes_its_committed_receipt() {
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        crate::test_harness::assign_int_param(
-            stores,
-            IntParam::PDF_OUTPUT,
-            1,
-            tex_state::AssignmentScope::Global,
-        )
-        .expect("integer parameter assignment");
-        let mut control = pdftex_destination_control(stores);
-        register_source(&mut control, br"\pdfdest num 0 fit");
-        let mut observations = ObservationRecorder::default();
-
-        let error = control
-            .advance_with_observer(stores, &mut observations)
-            .expect_err("zero destination is fatal");
-        assert!(error.is_pdftex_output_fatal());
-        assert!(
-            control.error_operation_committed(),
-            "committed terminal error: {error:?}; observations: {:?}",
-            observations.0
-        );
-        let terminations = observations
-            .0
-            .iter()
-            .filter(|observation| {
-                matches!(
-                    observation,
-                    CommandObservation::Effect(effect)
-                        if effect.kind == ObservationEffectKind::Terminate
-                )
-            })
-            .count();
-        assert_eq!(
-            terminations, 1,
-            "terminal receipt publication: {:?}",
-            observations.0
-        );
-    });
-}
-#[test]
-fn observed_pdf_dvi_preflight_error_discards_its_uncommitted_receipt() {
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = pdftex_destination_control(stores);
-        register_source(&mut control, br"\pdfdest name{retry} fit");
-        let mut observations = ObservationRecorder::default();
-
-        let error = control
-            .advance_with_observer(stores, &mut observations)
-            .expect_err("DVI destination preflight rejects the command");
-        assert!(
-            matches!(
-                &error,
-                ExecError::Captured { error, .. }
-                    if matches!(**error, ExecError::PdfExtensionInDviMode("pdfdest"))
-            ),
-            "unexpected DVI preflight error: {error:?}"
-        );
-        assert!(!control.error_operation_committed());
-        assert!(
-            observations.0.is_empty(),
-            "recoverable preflight suffix was published: {:?}",
-            observations.0
-        );
-    });
-}
-#[test]
 fn pdf_destination_grouping_and_checkpoint_restore_preserve_node_ownership() {
     // pdftex.web §1565 appends a whatsit, not an eqtb assignment: ordinary
     // grouping does not undo it, while an engine checkpoint restores both the
@@ -2891,8 +2824,7 @@ fn outer_vertical_pdf_whatsits_cross_page_successors_before_final_end() {
                 )
                 .as_bytes(),
             );
-            let mut observations = ObservationRecorder::default();
-            run_to_end_observed(&mut control, stores, &mut observations);
+            run_to_end(&mut control, stores);
 
             assert_eq!(stores.world().committed_artifacts().len(), 2, "{name}");
             assert!(mode_vec(&control, stores).is_empty(), "{name}");
@@ -2911,23 +2843,6 @@ fn outer_vertical_pdf_whatsits_cross_page_successors_before_final_end() {
                     "{name}"
                 );
             });
-            let shipouts = observations
-                .0
-                .iter()
-                .filter(|observation| {
-                    matches!(
-                        observation,
-                        CommandObservation::Effect(effect)
-                            if effect.kind == ObservationEffectKind::Shipout
-                    )
-                })
-                .count();
-            assert_eq!(shipouts, 2, "{name}");
-            assert!(observations.0.iter().any(|observation| matches!(
-                observation,
-                CommandObservation::Effect(effect)
-                    if effect.kind == ObservationEffectKind::Terminate
-            )));
         });
     }
 }

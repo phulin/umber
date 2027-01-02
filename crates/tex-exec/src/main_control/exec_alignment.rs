@@ -50,12 +50,7 @@ impl MainControl {
     ) -> Result<ReplayStep, TypedOperationError> {
         self.ensure_primitive_handles(stores);
         if self.enter_main_control(stores) {
-            publish_named_token_list_pushes(
-                &mut self.command,
-                stores,
-                diagnostic_effects,
-                &mut self.operation_observations,
-            );
+            publish_named_token_list_pushes(&mut self.command, stores, diagnostic_effects);
         }
         let mode = self.modes.current_mode();
         if mode == Mode::DisplayMath && self.modes.current_list().has_display_alignment() {
@@ -190,13 +185,12 @@ impl MainControl {
                     GroupKind::Align,
                 );
                 schedule_everycr(&mut self.command, stores);
-                let mut outcome = StepOutcome::done();
-                if let Some(obs) = self.command.alignment_cell_begin_observation() {
-                    outcome
-                        .extra_observations
-                        .push(CommandObservation::Alignment(obs));
-                }
-                self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects)
+                self.finish_step_outcome(
+                    StepOutcome::done(),
+                    output_start,
+                    stores,
+                    diagnostic_effects,
+                )
             }
             AlignmentPhase::CellOpening | AlignmentPhase::NextCellOpening => {
                 self.main_loop_active = false;
@@ -236,13 +230,12 @@ impl MainControl {
                     active.cell_opening_pending = false;
                     active.next_cell_opening_pending = false;
                 }
-                let mut outcome = StepOutcome::done();
-                self.push_cell_template_observations(
-                    alignment,
-                    matches!(opening, AlignmentCellOpening::Omit),
-                    &mut outcome.extra_observations,
-                );
-                self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects)
+                self.finish_step_outcome(
+                    StepOutcome::done(),
+                    output_start,
+                    stores,
+                    diagnostic_effects,
+                )
             }
             AlignmentPhase::AlignPeek { after_noalign } => {
                 self.main_loop_active = false;
@@ -408,13 +401,7 @@ impl MainControl {
                                     })
                                 })?;
                         }
-                        let mut outcome = StepOutcome::done();
-                        self.push_cell_template_observations(
-                            alignment,
-                            omit,
-                            &mut outcome.extra_observations,
-                        );
-                        outcome
+                        StepOutcome::done()
                     }
                 };
                 self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects)
@@ -441,7 +428,6 @@ impl MainControl {
                         &mut host_facts,
                         resource_provider.as_deref_mut(),
                         &mut self.declined_resource_attempt,
-                        &mut self.operation_observations,
                         diagnostic_effects,
                         stores,
                     );
@@ -547,13 +533,10 @@ impl MainControl {
                             &self.command,
                             self.boxes.output_routine_active,
                         );
-                        let mut geometry =
-                            pack_geometry_sink(&self.command, &mut self.operation_observations);
                         crate::paragraph_end::end_paragraph_with_fuel(
                             &mut self.modes,
                             stores,
                             diagnostic_effects,
-                            &mut geometry,
                             diagnostic_context,
                             self.fuel.fuel_mut(),
                         )
@@ -605,7 +588,6 @@ impl MainControl {
                         &mut host_facts,
                         resource_provider.as_deref_mut(),
                         &mut self.declined_resource_attempt,
-                        &mut self.operation_observations,
                         diagnostic_effects,
                         stores,
                     );
@@ -799,7 +781,6 @@ impl MainControl {
                     }
                     CellFetch::CellFinish => {
                         self.main_loop_active = false;
-                        let finish_obs = self.command.alignment_cell_finish_observation(alignment);
                         if matches!(
                             self.modes.current_mode(),
                             Mode::Horizontal | Mode::RestrictedHorizontal
@@ -827,20 +808,12 @@ impl MainControl {
                             diagnostic_effects,
                         )
                         .map_err(TypedOperationError::Application)?;
-                        let mut outcome = StepOutcome::done();
-                        if let Some(recovery) =
-                            self.command.take_alignment_extra_tab_recovery_observation()
-                        {
-                            outcome
-                                .extra_observations
-                                .push(CommandObservation::Alignment(recovery));
-                        }
-                        if let Some(finish) = finish_obs {
-                            outcome
-                                .extra_observations
-                                .push(CommandObservation::Alignment(finish));
-                        }
-                        self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects)
+                        self.finish_step_outcome(
+                            StepOutcome::done(),
+                            output_start,
+                            stores,
+                            diagnostic_effects,
+                        )
                     }
                 }
             }
@@ -1086,18 +1059,8 @@ impl MainControl {
                 .current_list_mutation()
                 .set_prev_depth(prev_depth);
         }
-        let mut outcome = StepOutcome::done();
-        if suspended_outer && let Some(obs) = self.command.alignment_suspend_observation() {
-            outcome
-                .extra_observations
-                .push(CommandObservation::Alignment(obs));
-        }
-        if let Some(obs) = self.command.alignment_begin_observation() {
-            outcome
-                .extra_observations
-                .push(CommandObservation::Alignment(obs));
-        }
-        Ok(outcome)
+        let _ = suspended_outer;
+        Ok(StepOutcome::done())
     }
 
     fn apply_alignment_finish(
@@ -1107,7 +1070,6 @@ impl MainControl {
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<StepOutcome, TypedOperationError> {
-        let finish_obs = self.command.alignment_finish_observation(alignment);
         if self.active_alignment.as_ref().map(|active| active.identity) != Some(alignment) {
             return Err(TypedOperationError::Application(ExecError::MissingToken {
                 context: "active replay alignment",
@@ -1124,13 +1086,11 @@ impl MainControl {
             .as_mut()
             .expect("active replay alignment was checked");
         let error_context = self.command.output_open_context(stores);
-        let mut geometry = pack_geometry_sink(&self.command, &mut self.operation_observations);
         finish_replay_alignment(
             active,
             &mut self.modes,
             stores,
             diagnostic_effects,
-            &mut geometry,
             self.fuel.fuel_mut(),
             AlignmentFinishSite::new(&error_context, current_line),
         )
@@ -1157,42 +1117,7 @@ impl MainControl {
                 })?;
             self.active_alignment = Some(outer);
         }
-        let mut outcome = StepOutcome::done();
-        if let Some(finish) = finish_obs {
-            outcome
-                .extra_observations
-                .push(CommandObservation::Alignment(finish));
-            if let Some(resume) = self.command.alignment_resume_observation() {
-                outcome
-                    .extra_observations
-                    .push(CommandObservation::Alignment(resume));
-            }
-        }
-        Ok(outcome)
-    }
-
-    fn push_cell_template_observations(
-        &self,
-        alignment: AlignmentIdentity,
-        omit: bool,
-        observations: &mut Vec<CommandObservation>,
-    ) {
-        if omit {
-            if let Some(omit_obs) = self.command.alignment_omit_cell_observation(alignment) {
-                observations.push(CommandObservation::Alignment(omit_obs));
-            }
-        } else if let Some(input) = self
-            .command
-            .alignment_u_template_push_observation(alignment)
-        {
-            observations.push(CommandObservation::Input(input));
-            if let Some(template) = self
-                .command
-                .alignment_u_template_push_alignment_observation(alignment)
-            {
-                observations.push(CommandObservation::Alignment(template));
-            }
-        }
+        Ok(StepOutcome::done())
     }
 
     fn run_alignment_scan<R>(

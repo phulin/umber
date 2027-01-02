@@ -233,15 +233,6 @@ impl CommandProcessor<'_> {
         let provisional_old = self.state.meaning(target);
         self.state
             .set_provisional_meaning(target, Meaning::Relax, provisional_global);
-        observe!(
-            self,
-            crate::CommandObservation::Mutation(crate::MutationRecord {
-                target: crate::MutationTarget::Meaning,
-                key: crate::ObservationValue::Name(self.state.resolve(target).to_owned()),
-                value: crate::ObservationValue::Name("relax".into()),
-                global: provisional_global,
-            }),
-        );
         self.scan_optional_equals()?;
         let scanned = self.scan_restricted_integer(class)?;
         Ok(ScannedCharacterDefinition {
@@ -267,15 +258,6 @@ impl CommandProcessor<'_> {
         let provisional_old = self.state.meaning(target);
         self.state
             .set_provisional_meaning(target, Meaning::Relax, provisional_global);
-        observe!(
-            self,
-            crate::CommandObservation::Mutation(crate::MutationRecord {
-                target: crate::MutationTarget::Meaning,
-                key: crate::ObservationValue::Name(self.state.resolve(target).to_owned()),
-                value: crate::ObservationValue::Name("relax".into()),
-                global: provisional_global,
-            }),
-        );
         self.scan_optional_equals()?;
         // TeX82 §1224 uses `scan_eight_bit_int`, while e-TeX 2.6
         // etex.ch [49.1224] replaces that scan with `scan_register_num` so

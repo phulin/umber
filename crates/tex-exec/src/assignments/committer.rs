@@ -1,10 +1,9 @@
-//! Authoritative scoped assignment commits and typed mutation receipts.
+//! Authoritative scoped assignment commits.
 //!
 //! Scanners deliver typed values; this boundary alone decides whether an
-//! e-TeX local write is redundant, selects the local/global state barrier,
-//! emits `\tracingassigns`, and returns the mutation that became observable.
+//! e-TeX local write is redundant, selects the local/global state barrier, and
+//! emits `\tracingassigns`.
 
-use tex_command::{MutationRecord, MutationTarget, ObservationValue};
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::env::AssignmentScope;
 use tex_state::env::banks::{DimenParam, GlueParam, IntParam, TokParam};
@@ -21,9 +20,7 @@ use super::tracing;
 ///
 /// TeX82 §277 always executes `eq_define`/`eq_word_define`. e-TeX change
 /// [19.277] adds the early return only while `eTeX_ex` is true; global writes
-/// still use the unconditional `geq_define` path. Hot meaning assignments and
-/// the ordinary scalar committer share this predicate so they cannot drift on
-/// the mode or scope boundary.
+/// still use the unconditional `geq_define` path.
 pub(crate) fn redundant_local_assignment<T: Eq>(
     etex_extended: bool,
     current: &T,
@@ -31,59 +28,6 @@ pub(crate) fn redundant_local_assignment<T: Eq>(
     global: bool,
 ) -> bool {
     etex_extended && !global && current == replacement
-}
-
-/// The result of one authoritative assignment commit.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum MutationReceipt {
-    Silent,
-    Ready(MutationRecord),
-    IndexedRegister {
-        class: &'static str,
-        index: u16,
-        value: ObservationValue,
-        global: bool,
-    },
-}
-
-impl MutationReceipt {
-    pub(crate) const SILENT: Self = Self::Silent;
-
-    pub(crate) fn observed(record: MutationRecord) -> Self {
-        Self::Ready(record)
-    }
-
-    fn indexed_register(
-        class: &'static str,
-        index: u16,
-        value: ObservationValue,
-        global: bool,
-    ) -> Self {
-        Self::IndexedRegister {
-            class,
-            index,
-            value,
-            global,
-        }
-    }
-
-    pub(crate) fn into_record(self) -> Option<MutationRecord> {
-        match self {
-            Self::Silent => None,
-            Self::Ready(record) => Some(record),
-            Self::IndexedRegister {
-                class,
-                index,
-                value,
-                global,
-            } => Some(MutationRecord {
-                target: MutationTarget::Register,
-                key: ObservationValue::Name(format!("{class}:{index}")),
-                value,
-                global,
-            }),
-        }
-    }
 }
 
 /// Borrow-scoped authority for all state written by TeX assignment families.
@@ -123,28 +67,16 @@ impl<'a> AssignmentCommitter<'a> {
         current: T,
         replacement: T,
         global: bool,
-        record: MutationRecord,
         write: Write,
         trace: Trace,
-    ) -> MutationReceipt
-    where
+    ) where
         T: Eq + Copy,
         Write: FnOnce(&mut Universe, bool),
         Trace: FnOnce(&mut Universe, &mut DiagnosticEffects, bool),
     {
-        if self.direct_scoped_word(current, replacement, global, write, trace) {
-            MutationReceipt::observed(record)
-        } else {
-            MutationReceipt::SILENT
-        }
+        let _ = self.direct_scoped_word(current, replacement, global, write, trace);
     }
 
-    /// Commits one packed scalar without constructing detached observation
-    /// payloads. The boolean says whether the canonical write is observable.
-    ///
-    /// Hot direct handlers use this seam so an unobserved interpreter pays
-    /// only for the dense write and its group journal. Cold callers retain
-    /// [`Self::scoped_word`], which adds the requested detached receipt.
     pub(crate) fn direct_scoped_word<T, Write, Trace>(
         &mut self,
         current: T,
@@ -171,43 +103,28 @@ impl<'a> AssignmentCommitter<'a> {
         !redundant
     }
 
-    pub(crate) fn unscoped<Write>(
-        &mut self,
-        record: Option<MutationRecord>,
-        write: Write,
-    ) -> MutationReceipt
+    pub(crate) fn unscoped<Write>(&mut self, write: Write)
     where
         Write: FnOnce(&mut Universe),
     {
         write(self.stores);
-        record.map_or(MutationReceipt::SILENT, MutationReceipt::observed)
     }
 
-    pub(crate) fn unscoped_with_effects<Write>(
-        &mut self,
-        record: Option<MutationRecord>,
-        write: Write,
-    ) -> MutationReceipt
+    pub(crate) fn unscoped_with_effects<Write>(&mut self, write: Write)
     where
         Write: FnOnce(&mut Universe, &mut DiagnosticEffects),
     {
         write(self.stores, self.diagnostic_effects);
-        record.map_or(MutationReceipt::SILENT, MutationReceipt::observed)
     }
 
-    pub(crate) fn try_unscoped<E, Write>(
-        &mut self,
-        record: Option<MutationRecord>,
-        write: Write,
-    ) -> Result<MutationReceipt, E>
+    pub(crate) fn try_unscoped<E, Write>(&mut self, write: Write) -> Result<(), E>
     where
         Write: FnOnce(&mut Universe) -> Result<(), E>,
     {
-        write(self.stores)?;
-        Ok(record.map_or(MutationReceipt::SILENT, MutationReceipt::observed))
+        write(self.stores)
     }
 
-    pub(crate) fn count(&mut self, index: u16, value: i32, global: bool) -> MutationReceipt {
+    pub(crate) fn count(&mut self, index: u16, value: i32, global: bool) {
         let old = self
             .stores
             .count(index)
@@ -230,19 +147,9 @@ impl<'a> AssignmentCommitter<'a> {
             old,
             value,
         );
-        if redundant && index <= 255 {
-            MutationReceipt::SILENT
-        } else {
-            MutationReceipt::indexed_register(
-                "count",
-                index,
-                ObservationValue::Integer(i64::from(value)),
-                global,
-            )
-        }
     }
 
-    pub(crate) fn dimension(&mut self, index: u16, value: Scaled, global: bool) -> MutationReceipt {
+    pub(crate) fn dimension(&mut self, index: u16, value: Scaled, global: bool) {
         let old = self
             .stores
             .dimension(index)
@@ -265,16 +172,6 @@ impl<'a> AssignmentCommitter<'a> {
             old,
             value,
         );
-        if redundant && index <= 255 {
-            MutationReceipt::SILENT
-        } else {
-            MutationReceipt::indexed_register(
-                "dimen",
-                index,
-                ObservationValue::Scaled(i64::from(value.raw())),
-                global,
-            )
-        }
     }
 
     pub(crate) fn skip(
@@ -285,17 +182,12 @@ impl<'a> AssignmentCommitter<'a> {
         mu: bool,
         redundant: bool,
         reassigning: bool,
-    ) -> MutationReceipt {
-        // TeX82 §1237 canonicalizes every zero assignment to `zero_glue`,
-        // including zero components with non-normal stretch/shrink orders.
+    ) {
         let value = if value.has_zero_components() {
             GlueSpec::ZERO
         } else {
             value
         };
-        // e-TeX 2.6 [19.277--279] observes the old eqtb glue pointer before
-        // `eq_destroy` can release it. Snapshot its fixed-size semantic value
-        // before Umber's combined write-and-trace boundary releases the root.
         let old = if mu {
             self.stores.muskip(index)
         } else {
@@ -357,31 +249,9 @@ impl<'a> AssignmentCommitter<'a> {
                 changed,
             );
         }
-        if redundant && index <= 255 {
-            MutationReceipt::SILENT
-        } else {
-            MutationReceipt::observed(MutationRecord {
-                target: MutationTarget::Register,
-                key: ObservationValue::Name(format!(
-                    "{}:{index}",
-                    if mu { "muskip" } else { "skip" }
-                )),
-                value: glue_value(&value),
-                global,
-            })
-        }
     }
 
-    pub(crate) fn toks(
-        &mut self,
-        index: u16,
-        value: Option<TokenListId>,
-        observed: ObservationValue,
-        global: bool,
-    ) -> MutationReceipt {
-        // e-TeX 2.6 [19.277--279] observes the old eqtb token pointer before
-        // `eq_destroy` can release it. Keep both operation-local values rooted
-        // across Umber's combined write-and-trace boundary.
+    pub(crate) fn toks(&mut self, index: u16, value: Option<TokenListId>, global: bool) {
         let old = self
             .stores
             .token_register(index)
@@ -405,25 +275,9 @@ impl<'a> AssignmentCommitter<'a> {
             old,
             new,
         );
-        if redundant && index <= 255 {
-            MutationReceipt::SILENT
-        } else {
-            MutationReceipt::observed(MutationRecord {
-                target: MutationTarget::Register,
-                key: ObservationValue::Name(format!("toks:{index}")),
-                value: observed,
-                global,
-            })
-        }
     }
 
-    pub(crate) fn int_parameter(
-        &mut self,
-        index: u16,
-        value: i32,
-        key: String,
-        global: bool,
-    ) -> MutationReceipt {
+    pub(crate) fn int_parameter(&mut self, index: u16, value: i32, global: bool) {
         let parameter = IntParam::new(index);
         let old = self.stores.int_param(parameter);
         let tracing_before = self.stores.int_param(IntParam::TRACING_ASSIGNS) > 0;
@@ -446,25 +300,9 @@ impl<'a> AssignmentCommitter<'a> {
             old,
             value,
         );
-        if redundant {
-            MutationReceipt::SILENT
-        } else {
-            MutationReceipt::observed(MutationRecord {
-                target: MutationTarget::Parameter,
-                key: ObservationValue::Name(key),
-                value: ObservationValue::Integer(i64::from(value)),
-                global,
-            })
-        }
     }
 
-    pub(crate) fn dimension_parameter(
-        &mut self,
-        index: u16,
-        value: Scaled,
-        key: String,
-        global: bool,
-    ) -> MutationReceipt {
+    pub(crate) fn dimension_parameter(&mut self, index: u16, value: Scaled, global: bool) {
         let parameter = DimenParam::new(index);
         let old = self.stores.dimen_param(parameter);
         let redundant = !global && self.redundant_word(&old, &value);
@@ -485,26 +323,14 @@ impl<'a> AssignmentCommitter<'a> {
             old,
             value,
         );
-        if redundant {
-            MutationReceipt::SILENT
-        } else {
-            MutationReceipt::observed(MutationRecord {
-                target: MutationTarget::Parameter,
-                key: ObservationValue::Name(key),
-                value: ObservationValue::Scaled(i64::from(value.raw())),
-                global,
-            })
-        }
     }
 
     pub(crate) fn token_parameter(
         &mut self,
         index: u16,
         value: Option<TokenListId>,
-        observed: ObservationValue,
-        key: String,
         global: bool,
-    ) -> MutationReceipt {
+    ) {
         let parameter = TokParam::new(index);
         let old = self
             .stores
@@ -528,33 +354,15 @@ impl<'a> AssignmentCommitter<'a> {
             old,
             value,
         );
-        if redundant {
-            MutationReceipt::SILENT
-        } else {
-            MutationReceipt::observed(MutationRecord {
-                target: MutationTarget::Parameter,
-                key: ObservationValue::Name(key),
-                value: observed,
-                global,
-            })
-        }
     }
 
-    pub(crate) fn glue_parameter(
-        &mut self,
-        index: u16,
-        value: GlueSpec,
-        key: String,
-        global: bool,
-    ) -> MutationReceipt {
+    pub(crate) fn glue_parameter(&mut self, index: u16, value: GlueSpec, global: bool) {
         let value = if value.has_zero_components() {
             GlueSpec::ZERO
         } else {
             value
         };
         let parameter = GlueParam::new(index);
-        // Snapshot the pre-image for the same e-TeX [19.277--279] interval as
-        // glue registers above.
         let old = self.stores.glue_param(parameter);
         let old_spec = old.map_or(GlueSpec::ZERO, |id| self.stores.glue(id));
         let redundant = !global && self.redundant_zero_glue(old, &value);
@@ -587,16 +395,6 @@ impl<'a> AssignmentCommitter<'a> {
             value,
             !redundant,
         );
-        if redundant {
-            MutationReceipt::SILENT
-        } else {
-            MutationReceipt::observed(MutationRecord {
-                target: MutationTarget::Parameter,
-                key: ObservationValue::Name(key),
-                value: glue_value(&value),
-                global,
-            })
-        }
     }
 
     pub(crate) fn meaning<F>(
@@ -604,27 +402,16 @@ impl<'a> AssignmentCommitter<'a> {
         target: Symbol,
         token: Token,
         meaning: Meaning,
-        observed: ObservationValue,
         global: bool,
         write: F,
-    ) -> MutationReceipt
-    where
+    ) where
         F: FnOnce(&mut Universe),
     {
-        if self.direct_meaning(target, token, meaning, global, write) {
-            MutationReceipt::observed(MutationRecord {
-                target: MutationTarget::Meaning,
-                key: ObservationValue::Name(self.stores.resolve(target).to_owned()),
-                value: observed,
-                global,
-            })
-        } else {
-            MutationReceipt::SILENT
-        }
+        let _ = self.direct_meaning(target, token, meaning, global, write);
     }
 
     /// Commits a meaning directly, preserving e-TeX's redundant-local and
-    /// `\tracingassigns` rules without formatting an observation key/value.
+    /// `\tracingassigns` rules.
     pub(crate) fn direct_meaning<F>(
         &mut self,
         target: Symbol,
@@ -662,8 +449,7 @@ impl<'a> AssignmentCommitter<'a> {
         boxed: Option<&tex_state::page_node_arena::PageListId>,
         global: bool,
         write: F,
-    ) -> MutationReceipt
-    where
+    ) where
         F: FnOnce(&mut Universe),
     {
         tracing::trace_box_write(
@@ -674,27 +460,5 @@ impl<'a> AssignmentCommitter<'a> {
             boxed,
             write,
         );
-        if index <= 255 {
-            MutationReceipt::SILENT
-        } else {
-            MutationReceipt::observed(MutationRecord {
-                target: MutationTarget::Register,
-                key: ObservationValue::Name(format!("box:{index}")),
-                value: ObservationValue::Name(
-                    if boxed.is_some() { "occupied" } else { "void" }.into(),
-                ),
-                global,
-            })
-        }
-    }
-}
-
-fn glue_value(value: &GlueSpec) -> ObservationValue {
-    ObservationValue::Glue {
-        width: i64::from(value.width.raw()),
-        stretch: i64::from(value.stretch.raw()),
-        stretch_order: tex_command::canonical_names::glue_order_name(value.stretch_order),
-        shrink: i64::from(value.shrink.raw()),
-        shrink_order: tex_command::canonical_names::glue_order_name(value.shrink_order),
     }
 }

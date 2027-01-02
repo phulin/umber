@@ -9,18 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use tempfile::TempDir;
-use tex_command::{CommandObservation, CommandObserver};
 
 use super::*;
-
-#[derive(Default)]
-struct Recorder(Vec<CommandObservation>);
-
-impl CommandObserver for Recorder {
-    fn committed(&mut self, observation: CommandObservation) {
-        self.0.push(observation);
-    }
-}
 
 fn provider(cache: &TempDir) -> PreparedFormatProvider {
     PreparedFormatProvider::with_store(FormatCacheStore::new(cache.path()))
@@ -44,7 +34,7 @@ fn guards() -> FormatGenerationGuards {
     }
 }
 
-fn job<'a>(source: &'static [u8], observer: &'a mut dyn CommandObserver) -> PreparedFormatJob<'a> {
+fn job(source: &'static [u8]) -> PreparedFormatJob {
     PreparedFormatJob {
         engine: EngineMode::Tex82,
         engine_binary: tex_exec::EngineBinaryIdentity::Tex82,
@@ -61,7 +51,6 @@ fn job<'a>(source: &'static [u8], observer: &'a mut dyn CommandObserver) -> Prep
         resources: Vec::new(),
         terminal_input: Vec::new(),
         projection: LoadedFormatProjectionDemand::default(),
-        observer,
     }
 }
 
@@ -77,10 +66,6 @@ fn independent_providers_share_authenticated_warm_entry_offline() {
         .expect("independent warm preparation");
 
     assert_eq!(first.image(), second.image());
-    assert_eq!(
-        first.construction_evidence(),
-        second.construction_evidence()
-    );
 }
 
 #[test]
@@ -103,10 +88,11 @@ fn concurrent_providers_construct_once_and_recover_corruption() {
         .into_iter()
         .map(|thread| thread.join().expect("join"))
         .collect();
-    assert!(fixtures.windows(2).all(|pair| {
-        pair[0].image() == pair[1].image()
-            && pair[0].construction_evidence() == pair[1].construction_evidence()
-    }));
+    assert!(
+        fixtures
+            .windows(2)
+            .all(|pair| pair[0].image() == pair[1].image())
+    );
 
     let entry = fs::read_dir(cache.path().join("blobs-v2"))
         .expect("cache namespace")
@@ -123,10 +109,6 @@ fn concurrent_providers_construct_once_and_recover_corruption() {
         .prepare(&recipe)
         .expect("quarantine and recover");
     assert_eq!(recovered.image(), fixtures[0].image());
-    assert_eq!(
-        recovered.construction_evidence(),
-        fixtures[0].construction_evidence()
-    );
 }
 
 #[test]
@@ -144,8 +126,7 @@ fn provider_fails_closed_for_cache_profile_backend_and_guards() {
     let fixture = provider
         .prepare(&FormatRecipe::raw_tex82())
         .expect("prepare");
-    let mut recorder = Recorder::default();
-    let mut request = job(b"\\end\n", &mut recorder);
+    let mut request = job(b"\\end\n");
     request.engine = EngineMode::ETex;
     assert!(matches!(
         provider.run(&fixture, request),
@@ -155,8 +136,7 @@ fn provider_fails_closed_for_cache_profile_backend_and_guards() {
         })
     ));
 
-    let mut recorder = Recorder::default();
-    let mut request = job(b"\\end\n", &mut recorder);
+    let mut request = job(b"\\end\n");
     request.engine_binary = tex_exec::EngineBinaryIdentity::Etex26;
     request.engine = EngineMode::PdfTex;
     assert!(matches!(
@@ -167,8 +147,7 @@ fn provider_fails_closed_for_cache_profile_backend_and_guards() {
     let pdf_fixture = provider
         .prepare(&FormatRecipe::production_pdftex14029())
         .expect("prepare pdfTeX");
-    let mut recorder = Recorder::default();
-    let mut request = job(b"\\end\n", &mut recorder);
+    let mut request = job(b"\\end\n");
     request.engine = EngineMode::PdfTex;
     request.engine_binary = tex_exec::EngineBinaryIdentity::Etex26;
     assert!(matches!(
@@ -179,16 +158,14 @@ fn provider_fails_closed_for_cache_profile_backend_and_guards() {
         })
     ));
 
-    let mut recorder = Recorder::default();
-    let mut request = job(b"\\end\n", &mut recorder);
+    let mut request = job(b"\\end\n");
     request.backend = OutputCapability::Pdf;
     assert!(matches!(
         provider.run(&fixture, request),
         Err(FormatFixtureError::ProviderBackendMismatch { .. })
     ));
 
-    let mut recorder = Recorder::default();
-    let mut request = job(b"\\end\n", &mut recorder);
+    let mut request = job(b"\\end\n");
     request.guards.command_fuel = 0;
     assert!(matches!(
         provider.run(&fixture, request),
@@ -216,27 +193,21 @@ fn every_loaded_job_has_fresh_clock_terminal_and_mutable_state() {
         .prepare(&FormatRecipe::raw_tex82())
         .expect("prepare");
 
-    let mut first_observer = Recorder::default();
-    let mut first_job = job(
-        b"\\count0=123\\read0 to \\terminalcommand \\terminalcommand \\count1=\\year \\end\n",
-        &mut first_observer,
-    );
+    let mut first_job =
+        job(b"\\count0=123\\read0 to \\terminalcommand \\terminalcommand \\count1=\\year \\end\n");
     first_job.clock = clock(2041);
     first_job.terminal_input.push("\\count0=321".into());
     first_job.projection.count_registers = vec![0, 1];
     let first = provider.run(&fixture, first_job).expect("first loaded job");
     assert_eq!(first.projection.counts, [(0, 321), (1, 2041)]);
 
-    let mut second_observer = Recorder::default();
-    let mut second_job = job(b"\\count1=\\year \\end\n", &mut second_observer);
+    let mut second_job = job(b"\\count1=\\year \\end\n");
     second_job.clock = clock(2042);
     second_job.projection.count_registers = vec![0, 1];
     let second = provider
         .run(&fixture, second_job)
         .expect("second loaded job");
     assert_eq!(second.projection.counts, [(0, 0), (1, 2042)]);
-    assert!(!first_observer.0.is_empty());
-    assert!(!second_observer.0.is_empty());
 }
 
 #[test]
@@ -261,10 +232,8 @@ fn loaded_job_reopens_authenticated_resources_after_job_precedence() {
     let fixture = provider
         .prepare(&recipe)
         .expect("prepare with font closure");
-    let mut recorder = Recorder::default();
     let mut request = job(
         b"\\catcode`\\{=1 \\catcode`\\}=2 \\input shared \\font\\tenrm=cmr10 \\shipout\\hbox{\\tenrm X}\\end\n",
-        &mut recorder,
     );
     request.resources.push(LoadedFormatResource::Input {
         logical_name: "shared.tex".into(),
@@ -302,9 +271,8 @@ fn loaded_job_applies_explicit_provenance_demand_after_format_restore() {
     let source =
         b"\\catcode`\\{=1 \\catcode`\\}=2 \\font\\tenrm=cmr10 \\def\\x{X}\\shipout\\hbox{\\tenrm \\x}\\end\n";
 
-    let mut diagnostics_observer = Recorder::default();
     let diagnostics = provider
-        .run(&fixture, job(source, &mut diagnostics_observer))
+        .run(&fixture, job(source))
         .expect("diagnostics-only loaded job");
     let diagnostics_artifact = diagnostics
         .result
@@ -317,8 +285,7 @@ fn loaded_job_applies_explicit_provenance_demand_after_format_restore() {
         "without a rendered-source consumer the artifact retains no cold sidecar"
     );
 
-    let mut rendered_observer = Recorder::default();
-    let mut rendered_job = job(source, &mut rendered_observer);
+    let mut rendered_job = job(source);
     rendered_job.provenance_demand = tex_state::ProvenanceDemand::DIAGNOSTICS_AND_RENDERED_SOURCE;
     let rendered = provider
         .run(&fixture, rendered_job)
@@ -359,9 +326,8 @@ fn loaded_job_does_not_reopen_wrong_typed_recipe_resource() {
         bytes: include_bytes!("../../../tex-fonts/tests/fixtures/cm/cmr10.tfm").to_vec(),
     });
     let fixture = provider.prepare(&recipe).expect("prepare typed closure");
-    let mut recorder = Recorder::default();
     let run = provider
-        .run(&fixture, job(b"\\font\\tenrm=cmr10 \\end\n", &mut recorder))
+        .run(&fixture, job(b"\\font\\tenrm=cmr10 \\end\n"))
         .expect("missing font remains a bounded TeX job outcome");
 
     assert_ne!(run.result.status, crate::TexRunStatus::Success);

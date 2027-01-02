@@ -93,7 +93,7 @@ Command operands are scanned by `tex-command` into typed request and result valu
   exact suffix retry. Prepared openout replacements move complete artifact
   receipts and share their immutable bytes with the matching PDF page rows.
 - `src/assignments/`: the `AssignmentCommitter` authority for scoped writes,
-  e-TeX redundant-local decisions, tracing, and typed mutation receipts, plus
+  e-TeX redundant-local decisions, and tracing, plus
   primitive registration delegated from `tex-command`'s integrated catalogue.
 - `src/assignments/tests.rs`: focused typed-owner controls for token assignment
   pre/post images across global replacement and local undo-backed writes.
@@ -122,11 +122,7 @@ Command operands are scanned by `tex-command` into typed request and result valu
   releases the exact page-arena closure; failed staging truncates only its
   speculative suffix so aggregate rollback can restore the original roots.
   Artifact effect sidecars use DTO-local `ArtifactEffectOrdinal` values;
-  runtime `EffectPos` cursors remain inside the live World transaction. A
-  successful page publication emits `ShipoutGeometry` through
-  `ShipoutGeometrySink::committed_shipout_geometry`; the DTO contains only
-  detached dimensions and counts, and live observer attribution is attached
-  by main control after the callback crosses that explicit boundary.
+  runtime `EffectPos` cursors remain inside the live World transaction.
 - `src/diagnostics.rs`, `src/diagnostics/tests.rs`, `src/error.rs`, and
   `src/error_report.rs`: canonical
   error identity, provenance, rendering, recovery reporting, and fatal
@@ -156,11 +152,6 @@ Command operands are scanned by `tex-command` into typed request and result valu
   profiling-only aggregate lifecycle probes, and retained token/glue-root
   restoration coverage.
 - `src/dispatch.rs`: dispatch result, execution statistics, and prepared-page contract.
-- `src/execution_receipt.rs` and `src/execution_receipt/tests.rs`: crate-private
-  typed operation receipts assembled, consumed, and reset in place by the
-  unified executor's optional append-bounded evidence publication seam; every
-  allocating category closes before operation commit while warmed category
-  capacity remains with the operation owner.
 - `src/mode.rs` and `src/mode/tests.rs`: mode nest, `PageListId` list roots,
   horizontal-mode pending-character scratch, rootless retained summaries, and
   lazy-on-first-mutation operation rollback frames. Restart eligibility proves
@@ -180,7 +171,7 @@ Command operands are scanned by `tex-command` into typed request and result valu
   behavior modules in `src/main_control/tests/`: initialization and formats,
   assignments, tracing, diagnostics and recovery, alignment, resource replay,
   shipout, PDF commands, list material, shared box bodies, paragraph and
-  math, execution lifecycle, and episode observation. These remain one
+  math, and execution lifecycle. These remain one
   library test target.
 - `tests/it.rs`: public-boundary, architecture, and compile-fail coverage, including the one-command-front source audit.
 - `tests/fixture_parity.rs`: active TeX82 reference-observation corpus runner;

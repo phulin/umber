@@ -15,16 +15,15 @@ impl crate::output_provenance::ArtifactSourceResolver for EmptyArtifactSourceRes
     }
 }
 
-fn with_observed_run<R>(
+fn with_run<R>(
     source: &[u8],
-    test: impl FnOnce(&mut Universe, &MainControl, Vec<CommandObservation>) -> R,
+    test: impl FnOnce(&mut Universe, &MainControl) -> R,
 ) -> R {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let mut control = MainControl::tex82_initex(universe);
-        let mut observations = ObservationRecorder::default();
         register_source(&mut control, source);
-        run_to_end_observed(&mut control, universe, &mut observations);
-        test(universe, &control, observations.0)
+        run_to_end(&mut control, universe);
+        test(universe, &control)
     })
 }
 
@@ -116,7 +115,7 @@ fn output_stream_lifecycle_projects_all_numbered_and_fallback_states() {
         \immediate\write16{terminal fallback}
         \immediate\write-1{log fallback}
         \immediate\closeout16\immediate\closeout17\end";
-    with_observed_run(source, |universe, _, observations| {
+    with_run(source, |universe, _| {
         assert!(matches!(
             universe.world().effect_records(),
         [
@@ -140,34 +139,6 @@ fn output_stream_lifecycle_projects_all_numbered_and_fallback_states() {
             && *cleanup_first == tex_state::StreamSlot::new(0)
             && *cleanup_last == tex_state::StreamSlot::new(15)
         ));
-        let lifecycle: Vec<_> = observations
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Effect(effect)
-                    if matches!(
-                        effect.kind,
-                        ObservationEffectKind::Open
-                            | ObservationEffectKind::Close
-                            | ObservationEffectKind::Terminate
-                    ) =>
-                {
-                    Some((effect.kind, effect.channel.as_str()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            lifecycle,
-            [
-                (ObservationEffectKind::Open, "stream:15"),
-                (ObservationEffectKind::Open, "stream:2"),
-                (ObservationEffectKind::Close, "stream:2"),
-                (ObservationEffectKind::Open, "stream:0"),
-                (ObservationEffectKind::Close, "stream:0"),
-                (ObservationEffectKind::Close, "stream:15"),
-                (ObservationEffectKind::Terminate, "engine"),
-            ]
-        );
         for raw in 0..tex_state::world::STREAM_SLOT_COUNT as u8 {
             assert!(
                 universe
@@ -188,7 +159,7 @@ fn output_stream_lifecycle_projects_all_numbered_and_fallback_states() {
         all_source.push_str(&format!("\\immediate\\closeout{raw}"));
     }
     all_source.push_str("\\end");
-    with_observed_run(all_source.as_bytes(), |universe, _, _| {
+    with_run(all_source.as_bytes(), |universe, _| {
         let transitions: Vec<_> = universe
             .world()
             .effect_records()
@@ -269,16 +240,13 @@ fn extension_dispatch_executes_every_selector_in_every_tex82_mode() {
     for (mode, source, setlanguage_is_legal) in cases {
         crate::test_harness::with_nonstop_plain_universe(|universe| {
             let mut control = MainControl::tex82_initex(universe);
-            let mut recorder = ObservationRecorder::default();
             register_source(&mut control, source.as_bytes());
             while crate::test_harness::with_admitted(universe, |context| {
                 context.count(0).expect("count register")
             }) == 0
             {
                 assert_eq!(
-                    control
-                        .advance_with_observer(universe, &mut recorder)
-                        .expect("mode matrix executes"),
+                    control.advance(universe).expect("mode matrix executes"),
                     StepResult::Progress(MainControlStep::Continue),
                     "{mode}: all extensions execute before input ends"
                 );
@@ -323,26 +291,7 @@ fn extension_dispatch_executes_every_selector_in_every_tex82_mode() {
                 usize::from(setlanguage_is_legal),
                 "{mode}: setlanguage appends only in horizontal mode"
             );
-            let selected: Vec<_> = recorder
-                .0
-                .iter()
-                .filter_map(|observation| match observation {
-                    CommandObservation::Command(command)
-                        if command.boundary == CommandDeliveryBoundary::Raw
-                            && command.command == "extension"
-                            && command.provenance.source_range.is_some() =>
-                    {
-                        command.command_operand
-                    }
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(
-                selected,
-                [0, 1, 2, 3, 4, 5],
-                "{mode}: each selector reaches MainControl exactly once before output replay"
-            );
-            run_to_end_observed(&mut control, universe, &mut recorder);
+            run_to_end(&mut control, universe);
             assert_eq!(
                 crate::test_harness::with_admitted(universe, |context| {
                     context.count(0).expect("count register")
@@ -703,7 +652,7 @@ fn deferred_write_projects_stopper_selector_mode_stream_and_recovery_matrix() {
         \shipout\hbox{\write16{before\extra after}}
         \message{selector-restored}\setbox9=\hbox{mode-restored}
         \global\count0=73\end";
-    with_observed_run(source, |universe, control, observations| {
+    with_run(source, |universe, control| {
         assert_eq!(
             crate::test_harness::with_admitted(universe, |context| {
                 context.count(0).expect("count register")
@@ -750,76 +699,6 @@ fn deferred_write_projects_stopper_selector_mode_stream_and_recovery_matrix() {
             ],
             "copied first shipout uses stable meanings; taken second box routes its closed stream away from the file"
         );
-        let write_inputs: Vec<_> = observations
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Input(input) if input.reason == InputReason::Write => {
-                    Some(input.transition)
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(!write_inputs.is_empty());
-        assert_eq!(
-            write_inputs
-                .iter()
-                .filter(|event| **event == InputTransition::Push)
-                .count(),
-            write_inputs
-                .iter()
-                .filter(|event| **event == InputTransition::Retire)
-                .count(),
-            "every synthetic write input, including its stopper, retires"
-        );
-        let stopper_installs: Vec<_> = observations
-            .windows(2)
-            .enumerate()
-            .filter_map(|(index, pair)| match pair {
-                [
-                    CommandObservation::Input(input),
-                    CommandObservation::Recovery(recovery),
-                ] if input.reason == InputReason::Recovery
-                    && input.transition == InputTransition::Recovery
-                    && recovery.kind == RecoveryKind::InsertedToken
-                    && matches!(
-                        recovery.tokens.as_slice(),
-                        [ObservedToken::Character {
-                            character: '}',
-                            catcode: Catcode::EndGroup
-                        }]
-                    ) =>
-                {
-                    Some((index, input.level))
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(!stopper_installs.is_empty());
-        for (install_index, level) in &stopper_installs {
-            let next_same_level = observations[install_index + 2..].iter().find_map(
-                |observation| match observation {
-                    CommandObservation::Input(input)
-                        if input.reason == InputReason::Recovery && input.level == *level =>
-                    {
-                        Some(input.transition)
-                    }
-                    _ => None,
-                },
-            );
-            assert_eq!(
-                next_same_level,
-                Some(InputTransition::Retire),
-                "ReplayTrace::Inserted stopper install at level {level} has an exact-ID retirement"
-            );
-        }
-        assert_eq!(
-            stopper_installs.len(),
-            write_inputs
-                .iter()
-                .filter(|transition| **transition == InputTransition::Push)
-                .count(),
-            "every stored write replay has one inserted-stopper install/retire pair"
-        );
         assert!(terminal_text(universe).contains("Unbalanced write command"));
         assert_eq!(
             terminal_text(universe).matches("selector-restored").count(),
@@ -833,10 +712,10 @@ fn deferred_write_projects_stopper_selector_mode_stream_and_recovery_matrix() {
         );
     });
 
-    let trace = with_observed_run(
+    let trace = with_run(
         br"\nonstopmode\tracingcommands=2\tracingonline=1
            \shipout\hbox{\write16{\romannumeral0\relax}}\message{restored}\end",
-        |traced, _, _| terminal_text(traced),
+        |traced, _| terminal_text(traced),
     );
     let no_mode = trace
         .find("{no mode: \\romannumeral}")
@@ -852,9 +731,9 @@ fn deferred_write_projects_stopper_selector_mode_stream_and_recovery_matrix() {
         "mode restoration follows the no-mode replay boundary"
     );
 
-    let immediate_text = with_observed_run(
+    let immediate_text = with_run(
         br"\def\same{stable}\newlinechar=`|\immediate\openout0=parity\immediate\write0{\same|line}\immediate\closeout0\end",
-        |immediate, _, _| {
+        |immediate, _| {
             immediate
                 .world()
                 .effect_records()
@@ -870,9 +749,9 @@ fn deferred_write_projects_stopper_selector_mode_stream_and_recovery_matrix() {
                 .expect("immediate write effect")
         },
     );
-    let deferred_text = with_observed_run(
+    let deferred_text = with_run(
         br"\def\same{stable}\newlinechar=`|\shipout\hbox{\openout0=parity\write0{\same|line}\closeout0}\end",
-        |deferred, _, _| {
+        |deferred, _| {
             last_artifact(deferred)
                 .effects
                 .iter()
@@ -915,45 +794,12 @@ fn exact_byte_profile_serializes_immediate_and_deferred_write_characters_once() 
         \immediate\closeout0\end",
     );
 
-    with_observed_run(&source, |universe, _, observations| {
+    with_run(&source, |universe, _| {
         assert_eq!(
             universe.world().memory_output("bytes.tex"),
             Some(
                 &b"Magalh\xc3\xa3es\nMagalh\xc3\xa3es\nactive:\xe2\nmeaning:macro:->\xe2\ndeferred:\xe2\n"[..]
             )
-        );
-        let byte_pairs = observations
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Effect(effect)
-                    if effect.kind == ObservationEffectKind::Write =>
-                {
-                    match &effect.value {
-                        ObservationValue::Tokens(tokens) => Some(tokens.as_slice()),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-            .filter(|tokens| {
-                tokens.windows(2).any(|pair| {
-                    matches!(
-                        pair,
-                        [
-                            ObservedToken::Character {
-                                character: 'Ã', ..
-                            },
-                            ObservedToken::Character {
-                                character: '£', ..
-                            }
-                        ]
-                    )
-                })
-            })
-            .count();
-        assert_eq!(
-            byte_pairs, 2,
-            "immediate and deferred expansion retain exact byte-domain token codes"
         );
     });
 }
@@ -963,10 +809,10 @@ fn deferred_write_publishes_trace_and_diagnostic_before_payload() {
     // TeX82 §§1370/418: `write_out` expands its token list with `mode=0`,
     // so the macro trace and improper `\spacefactor` diagnostic are emitted
     // before `token_show(def_ref)` writes the recovered zero payload.
-    let transcript = with_observed_run(
+    let transcript = with_run(
         br"\nonstopmode\tracingonline=1\tracingmacros=2
            x\write16{\the\spacefactor}\par\vfill\penalty-10000\end",
-        |universe, _, _| terminal_text(universe),
+        |universe, _| terminal_text(universe),
     );
     let trace = transcript
         .find("\\write->\\the \\spacefactor")

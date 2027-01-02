@@ -304,10 +304,6 @@ fn macro_delivery_carries_a_generation_typed_definition_coordinate() {
             universe.definition(*delivered).replacement_word(0),
             Some(replacement)
         );
-        assert_eq!(
-            crate::observation::canonical_current_command_identity(&command),
-            ("long_call".to_owned(), None)
-        );
     });
 }
 
@@ -384,10 +380,6 @@ fn frozen_endwrite_delivery_retains_its_outer_macro_command() {
                 .definition(definition)
                 .replacement_text()
                 .is_empty()
-        );
-        assert_eq!(
-            crate::observation::canonical_current_command_identity(&command),
-            ("outer_call".to_owned(), None)
         );
     });
 }

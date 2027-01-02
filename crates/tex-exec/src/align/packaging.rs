@@ -38,7 +38,6 @@ pub(crate) enum UnsetPackContext {
 pub(crate) fn make_unset_node(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     children: tex_state::page_node_arena::PageListId,
     kind: UnsetKind,
@@ -57,7 +56,6 @@ pub(crate) fn make_unset_node(
         UnsetKind::HBox => hpack(
             stores,
             diagnostic_effects,
-            geometry,
             &diagnostic_context.packing(),
             children,
             PackSpec::Natural,
@@ -76,7 +74,6 @@ pub(crate) fn make_unset_node(
             vpack(
                 stores,
                 diagnostic_effects,
-                geometry,
                 &diagnostic_context.packing(),
                 children,
                 PackSpec::Natural,

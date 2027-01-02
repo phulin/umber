@@ -192,14 +192,12 @@ pub(crate) fn is_page_top_discardable(node: NodeView<'_>) -> bool {
 pub(crate) fn natural_vlist_size(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     content: PageListId,
 ) -> Result<Scaled, ExecError> {
     let packed = vpack_natural(
         stores,
         diagnostic_effects,
-        geometry,
         diagnostic_context,
         content,
     );
@@ -212,14 +210,12 @@ pub(crate) fn natural_vlist_size(
 pub(crate) fn vpack_natural(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     content: PageListId,
 ) -> BoxNode {
     crate::packing_params::vpack(
         stores,
         diagnostic_effects,
-        geometry,
         &diagnostic_context.packing(),
         content,
         PackSpec::Natural,

@@ -418,17 +418,6 @@ impl ConvertSelector {
             _ => None,
         }
     }
-
-    pub(crate) const fn operand(self) -> i64 {
-        match self {
-            Self::Number => 0,
-            Self::RomanNumeral => 1,
-            Self::String => 2,
-            Self::Meaning => 3,
-            Self::FontName => 4,
-            Self::JobName => 5,
-        }
-    }
 }
 
 /// TeX82's `xray` selectors.
@@ -455,15 +444,6 @@ impl XRaySelector {
             UnexpandablePrimitive::ShowThe => Some(Self::ShowThe),
             UnexpandablePrimitive::ShowLists => Some(Self::ShowLists),
             _ => None,
-        }
-    }
-
-    pub(crate) const fn operand(self) -> i64 {
-        match self {
-            Self::Show => 0,
-            Self::ShowBox => 1,
-            Self::ShowThe => 2,
-            Self::ShowLists => 3,
         }
     }
 }
@@ -1014,11 +994,6 @@ impl CurrentCommand {
         }
     }
 
-    /// Returns the command-owned identity selected by raw input delivery.
-    pub(crate) const fn identity(&self) -> CommandIdentity {
-        self.identity
-    }
-
     /// The active character this delivery would have been, had `\\noexpand`
     /// not replaced it with the frozen-`\\relax` command identity.
     ///
@@ -1137,14 +1112,6 @@ impl CurrentCommand {
     #[must_use]
     pub const fn active_source_role(&self) -> Option<crate::SourceRole> {
         self.active_source_role
-    }
-
-    /// Returns the physical range only when this delivery came directly from
-    /// a source level. Replayed tokens retain their range for diagnostics but
-    /// must not masquerade as a second physical-source transition.
-    pub(crate) const fn is_direct_source_delivery(&self) -> bool {
-        self.delivery_flags
-            .contains(CommandDeliveryFlags::DIRECT_SOURCE)
     }
 
     /// Physical line captured while this exact command was delivered from a

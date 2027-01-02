@@ -19,7 +19,6 @@ use crate::splitting::{prune_page_top_list_with_discards, vpack_natural};
 pub(crate) fn split_vbox_register(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     index: u16,
     height: Scaled,
@@ -97,7 +96,6 @@ pub(crate) fn split_vbox_register(
     replace_split_source(
         stores,
         diagnostic_effects,
-        geometry,
         diagnostic_context,
         index,
         remainder,
@@ -110,7 +108,6 @@ pub(crate) fn split_vbox_register(
         vpack(
             stores,
             diagnostic_effects,
-            geometry,
             &diagnostic_context.packing(),
             split_list,
             PackSpec::Exactly(height),
@@ -188,7 +185,6 @@ fn normalize_split_infinite_shrink(
 fn replace_split_source(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     index: u16,
     remainder: tex_state::page_node_arena::PageListId,
@@ -206,7 +202,6 @@ fn replace_split_source(
     let packed = vpack_natural(
         stores,
         diagnostic_effects,
-        geometry,
         diagnostic_context,
         pruned,
     );

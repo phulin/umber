@@ -3,10 +3,9 @@
 use std::fmt::Write as _;
 
 use posix_regex::{PosixRegexBuilder, compile::Error as PosixRegexError};
-use tex_state::token::{Catcode, OriginId, Token, TracedTokenWord};
+use tex_state::token::OriginId;
 
 use crate::CommandError;
-use crate::observation::{CommandObservation, TokenListRecord};
 
 use super::CommandProcessor;
 
@@ -103,25 +102,6 @@ impl CommandProcessor<'_> {
         let scanned = self.scan_toks(crate::scan_toks::ScanToksMode::General { expanded: true })?;
         let text = self.token_words_string_text(&scanned.replacement_text);
         let escaped = escape_pdf_literal_string(&text);
-        observe!(
-            self,
-            CommandObservation::TokenList(TokenListRecord {
-                transition: "complete",
-                purpose: "pdf_escape_string",
-                tokens: escaped
-                    .chars()
-                    .map(|ch| {
-                        self.observed_token(TracedTokenWord::pack(
-                            Token::Char {
-                                ch,
-                                cat: Catcode::Other,
-                            },
-                            OriginId::UNKNOWN,
-                        ))
-                    })
-                    .collect(),
-            }),
-        );
         self.push_rendered_text(&escaped, opener);
         Ok(())
     }
@@ -136,25 +116,6 @@ impl CommandProcessor<'_> {
         let scanned = self.scan_toks(crate::scan_toks::ScanToksMode::General { expanded: true })?;
         let bytes = self.token_words_bytes(&scanned.replacement_text);
         let escaped = escape_pdf_hex(&bytes);
-        observe!(
-            self,
-            CommandObservation::TokenList(TokenListRecord {
-                transition: "complete",
-                purpose: "pdf_escape_hex",
-                tokens: escaped
-                    .chars()
-                    .map(|ch| {
-                        self.observed_token(TracedTokenWord::pack(
-                            Token::Char {
-                                ch,
-                                cat: Catcode::Other,
-                            },
-                            OriginId::UNKNOWN,
-                        ))
-                    })
-                    .collect(),
-            }),
-        );
         self.push_rendered_text(&escaped, opener);
         Ok(())
     }
@@ -170,29 +131,6 @@ impl CommandProcessor<'_> {
         let scanned = self.scan_toks(crate::scan_toks::ScanToksMode::General { expanded: true })?;
         let bytes = self.token_words_bytes(&scanned.replacement_text);
         let unescaped = unescape_pdf_hex(&bytes);
-        observe!(
-            self,
-            CommandObservation::TokenList(TokenListRecord {
-                transition: "complete",
-                purpose: "pdf_unescape_hex",
-                tokens: unescaped
-                    .chars()
-                    .map(|ch| {
-                        self.observed_token(TracedTokenWord::pack(
-                            Token::Char {
-                                ch,
-                                cat: if ch == ' ' {
-                                    Catcode::Space
-                                } else {
-                                    Catcode::Other
-                                },
-                            },
-                            OriginId::UNKNOWN,
-                        ))
-                    })
-                    .collect(),
-            }),
-        );
         self.push_rendered_text(&unescaped, opener);
         Ok(())
     }

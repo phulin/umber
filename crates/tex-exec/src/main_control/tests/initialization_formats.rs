@@ -390,54 +390,6 @@ fn tracingoutput_box_dump_precedes_deferred_write_expansion() {
     });
 }
 #[test]
-fn identical_local_let_is_profile_gated_and_global_let_always_commits() {
-    // TeX82 §§277/1221 execute both identical local `eq_define` calls. e-TeX
-    // change [19.277] suppresses the second one in extended mode. The changed
-    // first assignment and identical global assignment are negative controls.
-    for (profile, expected) in [
-        (
-            CommandProfile::TEX82,
-            vec![
-                (Some("left_brace"), false),
-                (Some("left_brace"), false),
-                (Some("left_brace"), true),
-            ],
-        ),
-        (
-            CommandProfile::ETEX26,
-            vec![(Some("left_brace"), false), (Some("left_brace"), true)],
-        ),
-    ] {
-        crate::test_harness::with_nonstop_plain_universe(|stores| {
-            let mut control = if profile == CommandProfile::ETEX26 {
-                etex_initex(stores)
-            } else {
-                MainControl::tex82_initex(stores)
-            };
-            register_source(
-                &mut control,
-                br"\catcode123=1 \let\bgroup={ \let\bgroup={ \global\let\bgroup={ \end",
-            );
-            let mut observations = ObservationRecorder::default();
-            run_to_end_observed(&mut control, stores, &mut observations);
-
-            let mutations: Vec<_> = observations
-                .0
-                .iter()
-                .filter_map(|observation| match observation {
-                    CommandObservation::Mutation(record)
-                        if record.target == MutationTarget::Meaning =>
-                    {
-                        Some((observation_name(&record.value), record.global))
-                    }
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(mutations, expected, "profile: {profile:?}");
-        });
-    }
-}
-#[test]
 fn tex82_profile_leaves_numbered_marks_undefined() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let _control = MainControl::tex82_initex(stores);
@@ -467,34 +419,7 @@ fn show_meaning_reads_raw_token_and_formats_each_macro_meaning_kind() {
     });
 }
 #[test]
-fn final_cleanup_retires_inputs_reports_open_state_and_selects_end_or_dump() {
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = MainControl::tex82_initex(stores);
-        register_source(&mut control, br"\def\stop{\end}\stop");
-        let mut observations = ObservationRecorder::default();
-        loop {
-            if matches!(
-                control
-                    .advance_with_observer(stores, &mut observations)
-                    .expect("final cleanup"),
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput)
-            ) {
-                break;
-            }
-        }
-        assert!(observations.0.iter().any(|observation| matches!(
-            observation,
-            CommandObservation::Input(input)
-                if input.transition == tex_command::InputTransition::Retire
-        )));
-        assert!(observations.0.iter().any(|observation| matches!(
-            observation,
-            CommandObservation::Effect(effect) if effect.kind == ObservationEffectKind::Terminate
-        )));
-    });
-}
-#[test]
-fn end_and_dump_run_profile_specific_cleanup_in_observable_order() {
+fn end_and_dump_run_profile_specific_cleanup() {
     // TeX82 §§1330--1337 enter the selected profile before main control,
     // retire live input during `final_cleanup`, close numbered streams, and
     // only then expose termination.  A successful INITEX `\dump` additionally
@@ -517,40 +442,7 @@ fn end_and_dump_run_profile_specific_cleanup_in_observable_order() {
                     },
                 );
 
-                let mut observations = ObservationRecorder::default();
-                run_to_end_observed(&mut control, stores, &mut observations);
-                let ordered: Vec<_> = observations
-                    .0
-                    .iter()
-                    .filter_map(|observation| match observation {
-                        CommandObservation::Input(input)
-                            if input.transition == InputTransition::Retire =>
-                        {
-                            Some("retire")
-                        }
-                        CommandObservation::Effect(effect)
-                            if effect.kind == ObservationEffectKind::Close =>
-                        {
-                            Some("close")
-                        }
-                        CommandObservation::Effect(effect)
-                            if effect.kind == ObservationEffectKind::Terminate =>
-                        {
-                            Some("terminate")
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                let close = ordered
-                    .iter()
-                    .position(|event| *event == "close")
-                    .expect("cleanup closes the live numbered stream");
-                assert!(
-                    ordered[..close].iter().all(|event| *event == "retire"),
-                    "every live input level retires before stream cleanup: {ordered:?}"
-                );
-                assert!(!ordered[..close].is_empty());
-                assert_eq!(&ordered[close..], ["close", "terminate"]);
+                run_to_end(&mut control, stores);
 
                 let terminal = terminal_text(stores);
                 assert_eq!(
@@ -851,40 +743,9 @@ fn initex_late_patterns_absorbs_its_discarded_group() {
             &mut control,
             br"\nonstopmode\patterns{toolate}\count0=1\end",
         );
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
         assert_eq!(stores.count(0).expect("count register"), 1);
-        let absorbing = observations
-            .0
-            .iter()
-            .position(|event| {
-                matches!(
-                    event,
-                    CommandObservation::ScannerStatus(status)
-                        if status.from == "normal" && status.to == "absorbing"
-                )
-            })
-            .expect("late pattern recovery enters absorbing");
-        let opening = observations
-            .0
-            .iter()
-            .position(|event| {
-                matches!(
-                    event,
-                    CommandObservation::Command(command)
-                        if command.boundary == tex_command::CommandDeliveryBoundary::Raw
-                            && matches!(
-                                command.spelling,
-                                tex_command::ObservedToken::Character {
-                                    character: '{',
-                                    ..
-                                }
-                            )
-                )
-            })
-            .expect("late pattern group has an opening brace");
-        assert!(absorbing < opening, "{:?}", observations.0);
         assert!(
             terminal_text(stores).contains("! Too late for \\patterns."),
             "{}",
@@ -937,26 +798,9 @@ fn hyphenation_diagnostics_preserve_tex82_recovery_and_apply_order() {
            \patterns{a\relax b a!b a1b a2b}
            \count0=1\end",
         );
-        let mut observations = ObservationRecorder::default();
-        loop {
-            match control
-                .advance_with_observer(stores, &mut observations)
-                .expect("program executes")
-            {
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
-                StepResult::Progress(MainControlStep::Continue) => {}
-                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-            }
-        }
+        run_to_end(&mut control, stores);
 
         assert_eq!(stores.count(0).expect("count register"), 1);
-        assert!(
-            !observations
-                .0
-                .iter()
-                .any(|event| matches!(event, CommandObservation::Diagnostic(_))),
-            "§§936/961/963/966 have no schema-v1 diagnostic observation"
-        );
         let output = terminal_text(stores);
         for expected in [
             "! Improper \\hyphenation will be flushed.",

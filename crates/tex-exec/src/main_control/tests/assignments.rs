@@ -263,94 +263,12 @@ fn outer_level_aftergroup_consumes_its_token_without_saving_or_replaying_it() {
                 &mut control,
                 br"\def\unexpected{\global\count0=1}\aftergroup\unexpected\end",
             );
-            let mut observations = ObservationRecorder::default();
 
-            run_to_end_observed(&mut control, stores, &mut observations);
+            run_to_end(&mut control, stores);
 
             assert_eq!(stores.count(0).expect("count register"), 0, "{profile:?}");
-            assert_eq!(
-                observations
-                    .0
-                    .iter()
-                    .filter(|event| matches!(
-                        event,
-                        CommandObservation::Input(record)
-                            if record.transition == InputTransition::Backup
-                                && record.reason == InputReason::Backup
-                    ))
-                    .count(),
-                0,
-                "{profile:?}"
-            );
         });
     }
-}
-#[test]
-fn accent_assignment_dispatches_backed_up_font_without_redelivery() {
-    // TeX82 §§1123--1124 and 1270: the accent-code scan backs up its
-    // non-space terminator, then `do_assignments` executes that already
-    // expanded current command in place. Its backup level retires before the
-    // following base character is fetched; the assignment must not synthesize
-    // a second expanded delivery for the same command.
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = MainControl::tex82_initex(stores);
-        register_cmr10_as(&mut control, stores, "cmr10.tfm");
-        register_source(
-            &mut control,
-            br#"\font\f=cmr10 \font\accentfont=cmr10 \f\accent"7F\accentfont o\end"#,
-        );
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
-
-        let deliveries: Vec<_> = observations
-            .0
-            .iter()
-            .enumerate()
-            .filter_map(|(index, observation)| match observation {
-                CommandObservation::Command(record)
-                    if record.spelling == ObservedToken::ControlSequence("accentfont".into())
-                        && record.command == "set_font" =>
-                {
-                    Some((index, record.boundary))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            deliveries
-                .iter()
-                .map(|(_, boundary)| *boundary)
-                .collect::<Vec<_>>(),
-            [
-                CommandDeliveryBoundary::Raw,
-                CommandDeliveryBoundary::Expanded,
-                CommandDeliveryBoundary::Raw,
-                CommandDeliveryBoundary::Expanded,
-            ]
-        );
-        let backup = observations.0[deliveries[1].0 + 1..deliveries[2].0]
-            .iter()
-            .any(|observation| {
-                matches!(
-                    observation,
-                    CommandObservation::Input(record)
-                        if record.reason == InputReason::Backup
-                            && record.transition == InputTransition::Backup
-                )
-            });
-        assert!(backup, "the integer terminator is backed up before §1270");
-        let retirement = observations.0[deliveries[3].0 + 1..]
-            .iter()
-            .position(|observation| {
-                matches!(
-                    observation,
-                    CommandObservation::Input(record)
-                        if record.reason == InputReason::Backup
-                            && record.transition == InputTransition::Retire
-                )
-            });
-        assert_eq!(retirement, Some(0), "the backup retires next");
-    });
 }
 #[test]
 fn consuming_current_group_box_preserves_original_void_restore() {
@@ -426,9 +344,8 @@ fn etex_everyeof_assignment_is_visible_to_scantokens_during_edef() {
             &mut control,
             br"\everyeof={\noexpand}\edef\x{\scantokens{\begingroup}\endgroup}\end",
         );
-        let mut observations = ObservationRecorder::default();
 
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
         assert!(
             admitted!(stores, |context| context
@@ -437,12 +354,6 @@ fn etex_everyeof_assignment_is_visible_to_scantokens_during_edef() {
             .is_some(),
             "the source assignment must remain present"
         );
-        assert!(observations.0.iter().any(|event| matches!(
-            event,
-            CommandObservation::Input(record)
-                if record.transition == InputTransition::Push
-                    && record.reason == InputReason::EveryEof
-        )));
     });
 }
 #[test]
@@ -471,130 +382,6 @@ fn etex_scantokens_warns_for_box_group_before_following_conditional() {
             .unwrap_or_else(|| panic!("conditional warning is rendered: {output:?}"));
         assert!(group < condition, "{output:?}");
     });
-}
-#[test]
-fn meaning_mutation_value_projects_protected_macro_storage_marker() {
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let definition = stores
-            .allocate_definition(&[], &[])
-            .expect("empty protected macro definition");
-
-        let value = admitted!(stores, |context| meaning_mutation_value(
-            tex_state::ResolvedMeaning::Macro {
-                definition,
-                flags: MeaningFlags::PROTECTED,
-            },
-            context,
-        ));
-
-        assert_eq!(
-            value,
-            ObservationValue::Tokens(vec![
-                tex_command::ObservedToken::Character {
-                    character: '\u{1}',
-                    catcode: Catcode::Comment,
-                },
-                tex_command::ObservedToken::MacroEndMatch,
-            ])
-        );
-    });
-}
-#[test]
-fn protected_macro_marker_observation_precedes_meaning_mutation() {
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = etex_initex(stores);
-        register_source(&mut control, br"\protected\def\p{X}\end");
-        let mut observations = ObservationRecorder::default();
-
-        run_to_end_observed(&mut control, stores, &mut observations);
-
-        let marker = observations
-            .0
-            .iter()
-            .position(|observation| {
-                matches!(
-                    observation,
-                    CommandObservation::TokenList(TokenListRecord {
-                        transition: "complete",
-                        purpose: "protected_macro",
-                        tokens,
-                    }) if tokens == &[
-                        ObservedToken::MacroEndMatch,
-                        ObservedToken::Character {
-                            character: 'X',
-                            catcode: Catcode::Letter,
-                        },
-                    ]
-                )
-            })
-            .expect("protected marker transition is observed");
-        let mutation = observations
-            .0
-            .iter()
-            .position(|observation| {
-                matches!(
-                    observation,
-                    CommandObservation::Mutation(MutationRecord {
-                        target: MutationTarget::Meaning,
-                        key: ObservationValue::Name(name),
-                        ..
-                    }) if name == "p"
-                )
-            })
-            .expect("protected definition mutation is observed");
-        assert_eq!(marker + 1, mutation, "{:?}", observations.0);
-    });
-}
-#[test]
-fn etex_optimized_aftergroup_links_tokens_onto_one_backup_level() {
-    // TeX82 §§282/326 create one `backed_up` level per saved token. e-TeX
-    // 2.6 etex.ch [15.282] instead applies `back_input` only once, then links
-    // the remaining tokens onto that level. The TeX82 run is the negative
-    // control for the same bounded source microfixture.
-    for (profile, expected_backups) in [(CommandProfile::TEX82, 3), (CommandProfile::ETEX26, 1)] {
-        crate::test_harness::with_nonstop_plain_universe(|stores| {
-            let mut control = if profile == CommandProfile::ETEX26 {
-                etex_initex(stores)
-            } else {
-                MainControl::tex82_initex(stores)
-            };
-            register_source(
-                &mut control,
-                br"{\aftergroup\relax\aftergroup\relax\aftergroup\relax}\end",
-            );
-            let mut observations = ObservationRecorder::default();
-
-            run_to_end_observed(&mut control, stores, &mut observations);
-
-            let backups = observations
-                .0
-                .iter()
-                .filter(|event| {
-                    matches!(
-                        event,
-                        CommandObservation::Input(record)
-                            if record.transition == InputTransition::Backup
-                                && record.reason == InputReason::Backup
-                    )
-                })
-                .count();
-            let relax_deliveries = observations
-                .0
-                .iter()
-                .filter(|event| {
-                    matches!(
-                        event,
-                        CommandObservation::Command(command)
-                        if command.boundary == tex_command::CommandDeliveryBoundary::Raw
-                            && command.spelling
-                                == tex_command::ObservedToken::ControlSequence("relax".into())
-                    )
-                })
-                .count();
-            assert_eq!(backups, expected_backups, "profile {profile:?}");
-            assert_eq!(relax_deliveries, 6, "profile {profile:?}");
-        });
-    }
 }
 #[test]
 fn discretionary_parts_execute_live_in_disc_group_without_duplicate_delivery() {
@@ -835,11 +622,10 @@ fn let_recognizes_only_raw_other_equals() {
     });
 }
 #[test]
-fn hot_definition_group_and_catcode_apply_is_observation_neutral() {
-    // TeX82 §§1211--1234: attaching the detached command observer must not
-    // select another semantic implementation. This source exercises every
-    // measured direct-apply family, local restoration, explicit and forced
-    // global scope, expanded definitions, and future-let replay.
+fn hot_definition_group_and_catcode_apply_preserves_scope_and_restoration() {
+    // TeX82 §§1211--1234: exercises every measured direct-apply family, local
+    // restoration, explicit and forced global scope, expanded definitions, and
+    // future-let replay.
     const SOURCE: &[u8] = br"\def\a#1{A#1}
         \edef\b{\a B}
         \long\gdef\c#1{C#1}
@@ -855,35 +641,14 @@ fn hot_definition_group_and_catcode_apply_is_observation_neutral() {
         \globaldefs=0
         \end";
 
-    with_etex(SOURCE, |unobserved| {
-        let unobserved_terminal = terminal_text(unobserved);
-        let unobserved_log = pending_sink_text(unobserved, false);
-        crate::test_harness::with_nonstop_plain_universe(|observed| {
-            tex_command::install_tex82_expandable_primitives(observed);
-            tex_command::install_etex_expandable_primitives(observed);
-            crate::install_unexpandable_primitives(observed);
-            crate::install_etex_unexpandable_primitives(observed);
-            let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
-            register_source(&mut control, SOURCE);
-            let mut observations = ObservationRecorder::default();
-            run_to_end_observed(&mut control, observed, &mut observations);
-
-            assert_eq!(terminal_text(observed), unobserved_terminal);
-            assert_eq!(pending_sink_text(observed, false), unobserved_log);
-            assert_eq!(observed.catcode('@'), Catcode::Other);
-            assert!(admitted!(observed, |context| {
-                context.symbol("local").is_none_or(|symbol| {
-                    context.meaning(symbol) == ResolvedMeaning::Static(Meaning::Undefined)
-                })
-            }));
-            assert_eq!(macro_character_text(observed, "forcedglobal"), "kept");
-            assert!(observations.0.iter().any(|observation| matches!(
-                observation,
-                CommandObservation::Mutation(record)
-                    if record.target == MutationTarget::Meaning
-                        && observation_tokens(&record.value).is_some()
-            )));
-        });
+    with_etex(SOURCE, |stores| {
+        assert_eq!(stores.catcode('@'), Catcode::Other);
+        assert!(admitted!(stores, |context| {
+            context.symbol("local").is_none_or(|symbol| {
+                context.meaning(symbol) == ResolvedMeaning::Static(Meaning::Undefined)
+            })
+        }));
+        assert_eq!(macro_character_text(stores, "forcedglobal"), "kept");
     });
 }
 #[test]
@@ -1159,67 +924,9 @@ fn badness_reads_most_recent_pack_and_is_not_assignable() {
     });
 }
 #[test]
-fn etex_identical_local_integer_parameter_reassignment_is_not_a_mutation() {
-    // e-TeX §275: `eq_word_define` returns immediately when extended mode
-    // locally assigns the value already present. The negative controls pin
-    // that a changed local value and an identical global value still commit.
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
-        crate::install_unexpandable_primitives(stores);
-        crate::install_etex_unexpandable_primitives(stores);
-        let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
-        register_source(
-            &mut control,
-            br"\endlinechar=13 \endlinechar=12 \global\endlinechar=12 \end",
-        );
-        let mut observations = ObservationRecorder::default();
-        loop {
-            match control
-                .advance_with_observer(stores, &mut observations)
-                .expect("e-TeX integer-parameter reassignments execute")
-            {
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
-                StepResult::Progress(MainControlStep::Continue) => {}
-                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-            }
-        }
-
-        let mutations: Vec<_> = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Mutation(record)
-                    if record.target == MutationTarget::Parameter =>
-                {
-                    Some((&record.key, &record.value, record.global))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            mutations,
-            [
-                (
-                    &ObservationValue::Name("integer_parameter:48".into()),
-                    &ObservationValue::Integer(12),
-                    false,
-                ),
-                (
-                    &ObservationValue::Name("integer_parameter:48".into()),
-                    &ObservationValue::Integer(12),
-                    true,
-                ),
-            ]
-        );
-    });
-}
-#[test]
-fn etex_sparse_word_reassignment_retains_its_observed_boundary() {
+fn etex_sparse_word_reassignment_preserves_default_values() {
     // e-TeX 2.6 [49.1236-1237] routes sparse count and dimen words through
-    // `sa_w_def`, not §§277-278's dense `eq_word_define`. The canonical
-    // oracle observes the sparse assignment boundary even when its value is
-    // the default; dense identical assignments retain their shortcut.
+    // `sa_w_def`, not §§277-278's dense `eq_word_define`.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         tex_command::install_tex82_expandable_primitives(stores);
         tex_command::install_etex_expandable_primitives(stores);
@@ -1230,34 +937,8 @@ fn etex_sparse_word_reassignment_retains_its_observed_boundary() {
             &mut control,
             br"{\count0=0 \dimen0=0pt \count300=0 \dimen301=0pt}\end",
         );
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
-        let mutations: Vec<_> = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Mutation(record)
-                    if record.target == MutationTarget::Register =>
-                {
-                    Some((&record.key, &record.value))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            mutations,
-            [
-                (
-                    &ObservationValue::Name("count:300".into()),
-                    &ObservationValue::Integer(0),
-                ),
-                (
-                    &ObservationValue::Name("dimen:301".into()),
-                    &ObservationValue::Scaled(0),
-                ),
-            ]
-        );
         assert_eq!(stores.count(300).expect("count register"), 0);
         assert_eq!(
             admitted!(stores, |context| context.dimen(301)),
@@ -1305,27 +986,8 @@ fn etex_toks_assignment_and_rhs_keep_sparse_register_indices() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = etex_initex(stores);
         register_source(&mut control, br"\toks2000={a b c} \toks2001=\toks2000 \end");
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
-        let mutations = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Mutation(record)
-                    if record.target == MutationTarget::Register =>
-                {
-                    Some((
-                        observation_name(&record.key),
-                        observation_tokens(&record.value),
-                    ))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(mutations.len(), 2);
-        assert_eq!(mutations[0].0, Some("toks:2000"));
-        assert_eq!(mutations[1].0, Some("toks:2001"));
         let (copied, source, zero) = admitted!(stores, |context| {
             let token_register = |index| {
                 context
@@ -1343,59 +1005,6 @@ fn etex_toks_assignment_and_rhs_keep_sparse_register_indices() {
         assert_eq!(copied, source);
         assert!(!copied.is_empty());
         assert!(zero.is_empty());
-    });
-}
-#[test]
-fn etex_dense_token_list_reassignments_use_eq_define_shortcut() {
-    // e-TeX 2.6 [19.277] returns from `eq_define` when both the command and
-    // token-list pointer are unchanged. This covers both dense `\toks`
-    // registers and token-list parameters; [49.1226]'s sparse `sa_def` path
-    // retains its independently observed assignment boundary.
-    let source = br"{\toks20={} \everypar={} \toks300={}
-                      \global\toks20={} \global\everypar={}}\end";
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = etex_initex(stores);
-        register_source(&mut control, source);
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
-
-        let mutations = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Mutation(record)
-                    if record.target == MutationTarget::Register
-                        || record.target == MutationTarget::Parameter =>
-                {
-                    Some((record.target, observation_name(&record.key), record.global))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            mutations,
-            [
-                (MutationTarget::Register, Some("toks:300"), false),
-                (MutationTarget::Register, Some("toks:20"), true),
-                (MutationTarget::Parameter, Some("token_parameter:1"), true),
-            ]
-        );
-
-        crate::test_harness::with_nonstop_plain_universe(|tex82| {
-            let mut tex82_control = MainControl::tex82_initex(tex82);
-            register_source(&mut tex82_control, br"\toks20={} \everypar={} \end");
-            let mut tex82_observations = ObservationRecorder::default();
-            run_to_end_observed(&mut tex82_control, tex82, &mut tex82_observations);
-            assert_eq!(
-                tex82_observations
-                    .0
-                    .iter()
-                    .filter(|observation| matches!(observation, CommandObservation::Mutation(_)))
-                    .count(),
-                2,
-                "TeX82 does not have e-TeX's identical-definition shortcut"
-            );
-        });
     });
 }
 #[test]
@@ -1473,11 +1082,10 @@ fn braced_token_parameter_assignment_normalizes_empty_to_null_and_restores_scope
     });
 }
 #[test]
-fn etex_sparse_setbox_observes_delayed_and_immediate_commits() {
+fn etex_sparse_setbox_handles_delayed_and_immediate_commits() {
     // TeX82 §§1077/1085 commits a constructed box only after its box group is
     // unsaved. e-TeX 2.6 [47.1077] sends targets above 255 through [53a]'s
-    // `sa_def_box`, so those delayed writes (and immediate void operands) are
-    // sparse mutation boundaries; the dense `eq_define` target stays silent.
+    // `sa_def_box`.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = etex_initex(stores);
         register_source(
@@ -1485,33 +1093,8 @@ fn etex_sparse_setbox_observes_delayed_and_immediate_commits() {
             br"{\setbox20=\hbox{} \setbox300=\hbox{}
              \global\setbox301=\vbox{} \setbox302=\box0}\end",
         );
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
-        let mutations = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Mutation(record)
-                    if record.target == MutationTarget::Register =>
-                {
-                    Some((
-                        observation_name(&record.key),
-                        observation_name(&record.value),
-                        record.global,
-                    ))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            mutations,
-            [
-                (Some("box:300"), Some("occupied"), false),
-                (Some("box:301"), Some("occupied"), true),
-                (Some("box:302"), Some("void"), false),
-            ]
-        );
         assert!(stores.copy_box_to_page(20).is_none());
         assert!(stores.copy_box_to_page(300).is_none());
         assert!(stores.copy_box_to_page(301).is_some());
@@ -1577,41 +1160,11 @@ fn etex_identical_local_code_reassignment_is_a_save_stack_noop() {
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
         register_source(&mut control, br"{\lccode`A=`a \global\lccode`A=`z}\end");
-        let mut observations = ObservationRecorder::default();
-        loop {
-            match control
-                .advance_with_observer(stores, &mut observations)
-                .expect("e-TeX code-table reassignments execute")
-            {
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
-                StepResult::Progress(MainControlStep::Continue) => {}
-                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-            }
-        }
+        run_to_end(&mut control, stores);
 
         assert_eq!(
             admitted!(stores, |context| context.lccode('A')),
             u32::from('z')
-        );
-        let mutations: Vec<_> = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Mutation(record)
-                    if record.target == MutationTarget::CodeTable =>
-                {
-                    Some((&record.key, &record.value, record.global))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            mutations,
-            [(
-                &ObservationValue::Name("lccode:65".into()),
-                &ObservationValue::Integer(122),
-                true,
-            )]
         );
     });
 }
@@ -1678,31 +1231,8 @@ fn etex_zero_glue_parameter_reassignment_uses_canonical_pointer_identity() {
             &mut control,
             br"\parfillskip=0pt \parfillskip=1pt \parfillskip=1pt \end",
         );
-        let mut observations = ObservationRecorder::default();
-        loop {
-            match control
-                .advance_with_observer(stores, &mut observations)
-                .expect("e-TeX glue-parameter reassignments execute")
-            {
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
-                StepResult::Progress(MainControlStep::Continue) => {}
-                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-            }
-        }
+        run_to_end(&mut control, stores);
 
-        let mutations: Vec<_> = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Mutation(record)
-                    if observation_name(&record.key) == Some("glue_parameter:14") =>
-                {
-                    Some(&record.value)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(mutations.len(), 2);
         assert_eq!(
             admitted!(stores, |context| {
                 let glue = context
@@ -1753,56 +1283,8 @@ fn etex_signed_internal_glue_is_not_an_identical_pointer_reassignment() {
     });
 }
 #[test]
-fn etex_glue_expression_reassignment_retains_source_pointer_identity() {
-    // e-TeX expression change [53a.4945--5360] leaves a glue factor's node
-    // untouched when no operator requires a copy. Section 277 therefore
-    // classifies the local assignment back to the same register as a
-    // reassignment. An equal literal, an expression that applies an operator,
-    // and a global assignment are controls: all allocate or define and remain
-    // observable.
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
-        crate::install_unexpandable_primitives(stores);
-        crate::install_etex_unexpandable_primitives(stores);
-        let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
-        register_source(
-        &mut control,
-        br"\skip0=1pt \skip0=\glueexpr\skip0\relax \skip0=1pt \skip0=\glueexpr\skip0+0pt\relax \global\skip0=\glueexpr\skip0\relax \end",
-    );
-        let mut observations = ObservationRecorder::default();
-        loop {
-            match control
-                .advance_with_observer(stores, &mut observations)
-                .expect("e-TeX glue-expression reassignments execute")
-            {
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput) => break,
-                StepResult::Progress(MainControlStep::Continue) => {}
-                StepResult::Suspended(need) => panic!("unexpected resource suspension: {need:?}"),
-            }
-        }
-
-        let mutations: Vec<_> = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Mutation(record)
-                    if observation_name(&record.key) == Some("skip:0") =>
-                {
-                    Some(record.global)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(mutations, [false, false, false, true]);
-    });
-}
-#[test]
-fn etex_sparse_skip_reassignment_keeps_sa_def_mutation_boundary() {
+fn etex_sparse_skip_reassignment_preserves_assigned_value() {
     // e-TeX 2.6 [49.1221--1237] sends the sparse shorthand through `sa_def`.
-    // Its identical-pointer branch avoids saving or rewriting the element but
-    // still completes the sparse assignment boundary, unlike §§277-278's
-    // dense `eq_define` shortcut.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         tex_command::install_tex82_expandable_primitives(stores);
         tex_command::install_etex_expandable_primitives(stores);
@@ -1813,21 +1295,8 @@ fn etex_sparse_skip_reassignment_keeps_sa_def_mutation_boundary() {
             &mut control,
             br"\skipdef\alias=32767 \alias=1pt \alias=\glueexpr\alias\relax \end",
         );
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
-        let mutations = observations
-            .0
-            .iter()
-            .filter(|observation| {
-                matches!(
-                    observation,
-                    CommandObservation::Mutation(record)
-                        if observation_name(&record.key) == Some("skip:32767")
-                )
-            })
-            .count();
-        assert_eq!(mutations, 2);
         assert_eq!(
             admitted!(stores, |context| {
                 let glue = context
@@ -1899,49 +1368,6 @@ fn etex_penalty_array_assignments_are_mode_complete_and_consume_exactly_their_va
             });
         }
     }
-}
-#[test]
-fn etex_penalty_array_mutations_use_their_extended_token_register_slots() {
-    // e-TeX 2.6 [17.230] inserts these eqtb entries after the 256 dense token
-    // registers, and [49.1248] assigns each with `define`.
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        let mut control = etex_initex(stores);
-        register_source(
-            &mut control,
-            br"\interlinepenalties=1 10
-           \global\clubpenalties=1 20
-           \widowpenalties=1 30
-           \global\displaywidowpenalties=1 40 \end",
-        );
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
-
-        let mutations = observations
-            .0
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Mutation(record)
-                    if record.target == MutationTarget::Register =>
-                {
-                    Some((
-                        observation_name(&record.key),
-                        observation_tokens(&record.value),
-                        record.global,
-                    ))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            mutations,
-            [
-                (Some("toks:256"), Some([].as_slice()), false),
-                (Some("toks:257"), Some([].as_slice()), true),
-                (Some("toks:258"), Some([].as_slice()), false),
-                (Some("toks:259"), Some([].as_slice()), true),
-            ]
-        );
-    });
 }
 #[test]
 fn etex_nonpositive_penalty_array_counts_clear_without_consuming_following_tokens() {
@@ -2124,141 +1550,18 @@ fn read_to_definition_preserves_effective_scope_and_replay() {
     });
 }
 #[test]
-fn read_to_mutation_precedes_afterassignment_replay_and_carries_exact_meaning() {
-    // TeX82 §1225 commits `define(p,call,cur_val)` before §1211 reaches
-    // §1269's `done:` and backs up the saved afterassignment token.
-    crate::test_harness::with_nonstop_plain_universe(|stores| {
-        stores.set_interaction_mode(tex_state::InteractionMode::Scroll);
-        stores
-            .world_mut()
-            .push_memory_terminal_line("alpha")
-            .expect("memory terminal accepts a line");
-        let mut control = MainControl::tex82_initex(stores);
-        register_source(
-            &mut control,
-            br"\def\target{old}\afterassignment\relax\global\read-1to\target\end",
-        );
-        let mut observations = ObservationRecorder::default();
-        loop {
-            if matches!(
-                control
-                    .advance_with_observer(stores, &mut observations)
-                    .expect("read and its replay execute"),
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput)
-            ) {
-                break;
-            }
-        }
-
-        let mutation_index = observations
-            .0
-            .iter()
-            .position(|observation| {
-                matches!(
-                    observation,
-                    CommandObservation::Mutation(record)
-                        if observation_name(&record.key) == Some("target")
-                            && matches!(record.value, ObservationValue::Tokens(_))
-                            && record.global
-                )
-            })
-            .expect("read meaning mutation is observed");
-        let replay_index = observations
-            .0
-            .iter()
-            .enumerate()
-            .skip(mutation_index + 1)
-            .position(|observation| {
-                matches!(
-                    observation.1,
-                    CommandObservation::Input(record)
-                        if record.transition == InputTransition::Backup
-                            && record.reason == InputReason::Backup
-                )
-            })
-            .map(|offset| mutation_index + 1 + offset)
-            .expect("afterassignment replay is observed");
-        assert!(mutation_index < replay_index, "{:?}", observations.0);
-        let CommandObservation::Mutation(mutation) = &observations.0[mutation_index] else {
-            unreachable!()
-        };
-        assert!(matches!(
-            observation_tokens(&mutation.value),
-            Some([
-                tex_command::ObservedToken::MacroEndMatch,
-                tex_command::ObservedToken::Character {
-                    character: 'a',
-                    catcode: Catcode::Letter,
-                },
-                ..
-            ])
-        ));
-    });
-}
-#[test]
 fn hot_definition_publication_precedes_afterassignment_and_its_host_effect() {
-    // TeX82 §§1211/1269 commits `define`, publishes its mutation evidence,
-    // and invokes §325 `back_input` before the saved macro can execute its
-    // §1375 immediate write on the following main-control operation.
+    // TeX82 §§1211/1269 commits `define` and invokes §325 `back_input` before
+    // the saved macro can execute its §1375 immediate write on the following
+    // main-control operation.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let mut control = MainControl::tex82_initex(stores);
         register_source(
             &mut control,
             br"\def\mark{\immediate\write16{after}}\def\target{old}\afterassignment\mark\global\def\target{new}\end",
         );
-        let mut observations = ObservationRecorder::default();
-        loop {
-            if matches!(
-                control
-                    .advance_with_observer(stores, &mut observations)
-                    .expect("hot definition and saved token execute"),
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput)
-            ) {
-                break;
-            }
-        }
+        run_to_end(&mut control, stores);
 
-        let mutation = observations
-            .0
-            .iter()
-            .rposition(|observation| {
-                matches!(
-                    observation,
-                    CommandObservation::Mutation(record)
-                        if observation_name(&record.key) == Some("target") && record.global
-                )
-            })
-            .expect("global hot definition mutation");
-        let backup = observations
-            .0
-            .iter()
-            .enumerate()
-            .skip(mutation + 1)
-            .find_map(|(index, observation)| {
-                matches!(
-                    observation,
-                    CommandObservation::Input(record)
-                        if record.transition == InputTransition::Backup
-                            && record.reason == InputReason::Backup
-                )
-                .then_some(index)
-            })
-            .expect("afterassignment backup");
-        let write = observations
-            .0
-            .iter()
-            .enumerate()
-            .skip(backup + 1)
-            .find_map(|(index, observation)| {
-                matches!(
-                    observation,
-                    CommandObservation::Effect(record)
-                        if record.kind == ObservationEffectKind::Write
-                )
-                .then_some(index)
-            })
-            .expect("saved macro host effect");
-        assert!(mutation < backup && backup < write, "{:?}", observations.0);
         assert_eq!(macro_character_text(stores, "target"), "new");
     });
 }
@@ -2296,42 +1599,7 @@ fn effective_scope_is_shared_by_provisional_and_committed_meaning_mutations() {
         &mut control,
         br"{\globaldefs=1\chardef\forcedchar=65\countdef\forcedregister=2}{\globaldefs=-1\global\chardef\localchar=66\global\countdef\localregister=3}\globaldefs=0\end",
     );
-        let mut observations = ObservationRecorder::default();
-        loop {
-            if matches!(
-                control
-                    .advance_with_observer(stores, &mut observations)
-                    .expect("scope matrix executes"),
-                StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput)
-            ) {
-                break;
-            }
-        }
-
-        for (name, expected_global) in [
-            ("forcedchar", true),
-            ("forcedregister", true),
-            ("localchar", false),
-            ("localregister", false),
-        ] {
-            let scopes: Vec<_> = observations
-                .0
-                .iter()
-                .filter_map(|observation| match observation {
-                    CommandObservation::Mutation(record)
-                        if observation_name(&record.key) == Some(name) =>
-                    {
-                        Some(record.global)
-                    }
-                    _ => None,
-                })
-                .collect();
-            assert!(!scopes.is_empty(), "{name} has an observed mutation");
-            assert!(
-                scopes.iter().all(|scope| *scope == expected_global),
-                "{name} used one effective scope across provisional and final mutations: {scopes:?}"
-            );
-        }
+        run_to_end(&mut control, stores);
 
         for name in ["forcedchar", "forcedregister"] {
             assert_ne!(
@@ -2406,24 +1674,13 @@ fn dimension_advance_accepts_the_negative_max_dimen_boundary() {
             &mut control,
             br"\dimen44=-1073741823sp \advance\dimen44 by-1sp \end",
         );
-        let mut observations = ObservationRecorder::default();
-        run_to_end_observed(&mut control, stores, &mut observations);
+        run_to_end(&mut control, stores);
 
         assert_eq!(
             admitted!(stores, |context| context.dimen(44)),
             Scaled::from_raw(-1_073_741_824)
         );
         assert!(!terminal_text(stores).contains("Arithmetic overflow"));
-        assert!(observations.0.iter().any(|observation| {
-            matches!(
-                observation,
-                CommandObservation::Mutation(record)
-                    if record.target == MutationTarget::Register
-                        && observation_name(&record.key) == Some("dimen:44")
-                        && record.value == ObservationValue::Scaled(-1_073_741_824)
-                        && !record.global
-            )
-        }));
     });
 }
 #[test]

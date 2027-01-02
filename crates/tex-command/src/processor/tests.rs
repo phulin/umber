@@ -1,24 +1,10 @@
 use tex_state::meaning::Meaning;
-use tex_state::token::{Catcode, OriginId, Token, TokenWord, TracedTokenWord};
+use tex_state::token::{Catcode, OriginId, Token, TokenWord};
 
 use crate::input::{
     PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, StoredReplayReason, TokenBehavior,
 };
-use crate::{
-    AlignmentIdentity, CommandDeliveryBoundary, CommandHostCapabilities, CommandObservation,
-    CommandObserver, CommandState, DeliveryStatus, InputReason, InputTransition,
-};
-
-#[derive(Default)]
-struct RecordingObserver {
-    observations: Vec<CommandObservation>,
-}
-
-impl CommandObserver for RecordingObserver {
-    fn committed(&mut self, observation: CommandObservation) {
-        self.observations.push(observation);
-    }
-}
+use crate::{AlignmentIdentity, CommandHostCapabilities, CommandState, DeliveryStatus};
 
 #[test]
 fn replay_completion_is_published_by_its_direct_retirement() {
@@ -134,7 +120,6 @@ fn in_place_retirement_preserves_semantic_transition_order() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut observer = RecordingObserver::default();
         let context = &mut *universe;
         let mut destination = None;
         {
@@ -144,8 +129,7 @@ fn in_place_retirement_preserves_semantic_transition_order() {
                 &mut capabilities,
                 &mut fuel,
                 &mut diagnostic_effects,
-            )
-            .with_observer(&mut observer);
+            );
             assert_eq!(
                 processor
                     .get_next_into(&mut destination)
@@ -154,26 +138,6 @@ fn in_place_retirement_preserves_semantic_transition_order() {
             );
         }
 
-        let reasons = observer
-            .observations
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Input(record)
-                    if record.transition == InputTransition::Retire =>
-                {
-                    Some(record.reason)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            reasons,
-            [
-                InputReason::Recovery,
-                InputReason::Backup,
-                InputReason::EveryPar
-            ]
-        );
         assert_eq!(
             destination
                 .expect("delivered command")
@@ -202,7 +166,6 @@ fn awaiting_v_template_retires_in_resident_delivery_before_parent_token() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut observer = RecordingObserver::default();
         let context = &mut *universe;
         let mut destination = None;
         {
@@ -212,8 +175,7 @@ fn awaiting_v_template_retires_in_resident_delivery_before_parent_token() {
                 &mut capabilities,
                 &mut fuel,
                 &mut diagnostic_effects,
-            )
-            .with_observer(&mut observer);
+            );
             assert_eq!(
                 processor
                     .get_next_into(&mut destination)
@@ -222,19 +184,6 @@ fn awaiting_v_template_retires_in_resident_delivery_before_parent_token() {
             );
         }
 
-        let retirement_reasons = observer
-            .observations
-            .iter()
-            .filter_map(|observation| match observation {
-                CommandObservation::Input(record)
-                    if record.transition == InputTransition::Retire =>
-                {
-                    Some(record.reason)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(retirement_reasons, [InputReason::AlignmentVTemplate]);
         assert_eq!(
             destination
                 .expect("parent command delivered after v-template retirement")
@@ -313,7 +262,6 @@ fn unobserved_resident_delivery_leaves_sequence_metadata_untouched() {
             &mut diagnostic_effects,
         );
 
-        assert_eq!(processor.next_delivery_sequence, 0);
         assert_eq!(
             processor.delivery_authority,
             super::DeliveryAuthority::Unavailable
@@ -325,7 +273,6 @@ fn unobserved_resident_delivery_leaves_sequence_metadata_untouched() {
                     .semantic_token(),
                 token
             );
-            assert_eq!(processor.next_delivery_sequence, 0);
             assert_eq!(
                 processor.delivery_authority,
                 super::DeliveryAuthority::Resident
@@ -817,94 +764,6 @@ fn ordinary_raw_delivery_bypasses_out_parameter_interception() {
 }
 
 #[test]
-fn raw_observation_follows_alignment_and_borrows_direct_source_provenance() {
-    crate::test_harness::with_universe(|universe| {
-        universe
-            .assign_code(
-                tex_state::env::CodeTableKind::Catcode,
-                '{',
-                i64::from(Catcode::BeginGroup as u8),
-                tex_state::env::AssignmentScope::Global,
-            )
-            .expect("opening-brace catcode");
-        let mut command = CommandState::default();
-        command.begin_alignment(AlignmentIdentity::new(7));
-        let source = command
-            .register_source(
-                crate::SourceRegistration::new(crate::RegisteredSourceKind::Generated, &b"{"[..])
-                    .with_name("raw-order.tex"),
-            )
-            .expect("source registration");
-        command
-            .open_registered_source(source)
-            .expect("source opening");
-        let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = crate::CommandFuelLedger::default();
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut observer = RecordingObserver::default();
-        let (stamp, source_range, source_location) = {
-            let context = &mut *universe;
-            let mut processor = crate::test_harness::processor(
-                &mut command,
-                context,
-                &mut capabilities,
-                &mut fuel,
-                &mut diagnostic_effects,
-            )
-            .with_observer(&mut observer);
-
-            let mut destination = None;
-            assert_eq!(
-                processor
-                    .get_next_into(&mut destination)
-                    .expect("raw delivery"),
-                DeliveryStatus::Command
-            );
-            let delivered = destination.as_ref().expect("delivered command");
-            let provenance = processor
-                .source_provenance(delivered)
-                .expect("source provenance");
-            (
-                delivered.delivery_stamp(),
-                provenance.range(),
-                provenance.location(),
-            )
-        };
-
-        let alignment_index = observer
-            .observations
-            .iter()
-            .position(|observation| {
-                matches!(
-                    observation,
-                    CommandObservation::Alignment(record)
-                        if record.transition == "begin_group"
-                )
-            })
-            .expect("alignment observation");
-        let (raw_index, raw) = observer
-            .observations
-            .iter()
-            .enumerate()
-            .find_map(|(index, observation)| match observation {
-                CommandObservation::Command(record)
-                    if record.boundary == CommandDeliveryBoundary::Raw =>
-                {
-                    Some((index, record))
-                }
-                _ => None,
-            })
-            .expect("raw observation");
-        assert!(alignment_index < raw_index);
-        assert_eq!(raw.provenance.input_level, stamp.input_level());
-        assert_eq!(raw.provenance.position, stamp.position());
-        assert_eq!(raw.provenance.delivery_sequence, 0);
-        assert_eq!(raw.provenance.source_range, Some(source_range));
-        assert_eq!(raw.provenance.source_location, Some(source_location));
-    });
-}
-
-#[test]
 fn direct_source_command_captures_its_physical_line_before_retirement() {
     crate::test_harness::with_universe(|universe| {
         let mut command = CommandState::default();
@@ -960,7 +819,6 @@ fn empty_direct_source_registers_provenance_before_observed_retirement() {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut observer = RecordingObserver::default();
         let context = &mut *universe;
         {
             let mut processor = crate::test_harness::processor(
@@ -969,8 +827,7 @@ fn empty_direct_source_registers_provenance_before_observed_retirement() {
                 &mut capabilities,
                 &mut fuel,
                 &mut diagnostic_effects,
-            )
-            .with_observer(&mut observer);
+            );
             {
                 let mut destination = None;
                 assert_eq!(
@@ -990,15 +847,6 @@ fn empty_direct_source_registers_provenance_before_observed_retirement() {
             .expect("retired empty source remains registered for provenance");
         assert_eq!(recipe.logical_path, "empty-root.tex");
         assert_eq!((recipe.start, recipe.end), (0, 0));
-        assert!(observer.observations.iter().any(|observation| {
-            matches!(
-                observation,
-                CommandObservation::Input(record)
-                    if record.transition == InputTransition::Retire
-                        && record.reason == InputReason::Source
-                        && record.source == Some(source)
-            )
-        }));
     });
 }
 
@@ -1034,7 +882,6 @@ fn forced_eof_before_production_acquisition_registers_source_before_retirement()
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::default();
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut observer = RecordingObserver::default();
         let context = &mut *universe;
         {
             let mut processor = crate::test_harness::processor(
@@ -1043,8 +890,7 @@ fn forced_eof_before_production_acquisition_registers_source_before_retirement()
                 &mut capabilities,
                 &mut fuel,
                 &mut diagnostic_effects,
-            )
-            .with_observer(&mut observer);
+            );
             {
                 let mut destination = None;
                 assert_eq!(
@@ -1063,15 +909,6 @@ fn forced_eof_before_production_acquisition_registers_source_before_retirement()
             .expect("forced-EOF source is registered before retirement");
         assert_eq!(recipe.logical_path, "forced-eof.tex");
         assert_eq!((recipe.start, recipe.end), (0, 6));
-        assert!(observer.observations.iter().any(|observation| {
-            matches!(
-                observation,
-                CommandObservation::Input(record)
-                    if record.transition == InputTransition::Retire
-                        && record.reason == InputReason::Source
-                        && record.source == Some(source)
-            )
-        }));
     });
 }
 
@@ -1508,29 +1345,4 @@ fn superscript_control_words_share_literal_identity_in_exact_and_unicode_paths()
         crate::CommandProfile::unicode_extended(crate::CommandDialect::Tex82),
         r"\^^^^0061bc \abc \^^^^0061bc \abc",
     );
-}
-
-#[test]
-fn frozen_macro_primitive_observation_retains_endwrite_identity() {
-    crate::test_harness::with_universe(|universe| {
-        crate::install_tex82_unexpandable_primitives(universe);
-        let endwrite = universe.primitive_token("endwrite").expect("write stopper");
-        let mut command = CommandState::default();
-        let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = crate::CommandFuelLedger::default();
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let context = &mut *universe;
-        let processor = crate::test_harness::processor(
-            &mut command,
-            context,
-            &mut capabilities,
-            &mut fuel,
-            &mut diagnostic_effects,
-        );
-
-        assert_eq!(
-            processor.observed_token(TracedTokenWord::pack(endwrite, OriginId::UNKNOWN)),
-            crate::observation::ObservedToken::FrozenPrimitive("endwrite".into())
-        );
-    });
 }

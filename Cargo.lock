@@ -306,12 +306,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dyn-clone"
-version = "1.0.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
-
-[[package]]
 name = "encoding_rs"
 version = "0.8.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -678,9 +672,6 @@ dependencies = [
  "tempfile",
  "test-support",
  "tex-command",
- "tex-command-stream",
- "tex-observe",
- "tex-oracle",
  "tex-out",
 ]
 
@@ -865,26 +856,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ref-cast"
-version = "1.0.26"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "216e8f773d7923bcba9ceb86a86c93cabb3903a11872fc3f138c49630e50b96d"
-dependencies = [
- "ref-cast-impl",
-]
-
-[[package]]
-name = "ref-cast-impl"
-version = "1.0.26"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c9283685feec7d69af75fb0e858d5e7378f33fe4fc699383b2916ab9273e03c"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.3",
-]
-
-[[package]]
 name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1021,31 +992,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "schemars"
-version = "1.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "687274d293b6cdc6e73e0fee520bf2049650090d7164f87672d212a3c530cf4a"
-dependencies = [
- "dyn-clone",
- "ref-cast",
- "schemars_derive",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "schemars_derive"
-version = "1.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d98c67716b46af2f0b8cf752abc930f6f9aecfbf671ecfb531db8a31dbe4e2ba"
-dependencies = [
- "proc-macro2",
- "quote",
- "serde_derive_internals",
- "syn 3.0.3",
-]
-
-[[package]]
 name = "self_cell"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1100,17 +1046,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "serde_derive_internals"
-version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.3",
 ]
 
 [[package]]
@@ -1269,27 +1204,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tex-command-stream"
-version = "0.1.0"
-dependencies = [
- "schemars",
- "serde",
- "serde_json",
- "sha2",
- "similar",
- "tempfile",
- "test-support",
- "tex-command",
- "tex-exec",
- "tex-observe",
- "tex-oracle",
- "tex-out",
- "tex-state",
- "umber",
- "umber-fetch",
-]
-
-[[package]]
 name = "tex-content"
 version = "0.1.0"
 
@@ -1348,27 +1262,6 @@ dependencies = [
  "tex-fonts",
  "tex-out",
  "tex-state",
-]
-
-[[package]]
-name = "tex-observe"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "tex-command",
- "tex-oracle",
- "tex-state",
-]
-
-[[package]]
-name = "tex-oracle"
-version = "0.1.0"
-dependencies = [
- "memchr",
- "serde",
- "serde_json",
- "sha2",
- "test-support",
 ]
 
 [[package]]
@@ -1533,12 +1426,9 @@ dependencies = [
  "test-support",
  "tex-arith",
  "tex-command",
- "tex-command-stream",
  "tex-exec",
  "tex-fonts",
  "tex-incr",
- "tex-observe",
- "tex-oracle",
  "tex-out",
  "tex-state",
  "ttf-parser",

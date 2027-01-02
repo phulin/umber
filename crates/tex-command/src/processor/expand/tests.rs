@@ -27,19 +27,7 @@ use tex_state::meaning::{ExpandablePrimitive, Meaning, MeaningFlags, MeaningWord
 use tex_state::scaled::Scaled;
 use tex_state::token::{Catcode, OriginId, Token, TokenWord};
 
-use crate::{
-    CommandDeliveryBoundary, CommandHostCapabilities, CommandObservation, CommandObserver,
-    CommandProfile, CommandState, InputTransition, RecoveryKind,
-};
-
-#[derive(Default)]
-struct RecordingObserver(Vec<CommandObservation>);
-
-impl CommandObserver for RecordingObserver {
-    fn committed(&mut self, observation: CommandObservation) {
-        self.0.push(observation);
-    }
-}
+use crate::{CommandHostCapabilities, CommandProfile, CommandState};
 
 fn install_static(universe: &mut tex_state::Universe, name: &str, meaning: Meaning) -> Token {
     let symbol = universe.intern(name).expect("intern primitive");

@@ -3,29 +3,7 @@ use tex_state::env::AssignmentScope;
 use tex_state::meaning::{MeaningFlags, MeaningWord};
 use tex_state::token::{Catcode, Token, TokenWord};
 
-use crate::{
-    CommandHostCapabilities, CommandObservation, CommandObserver, CommandSemanticDiagnostic,
-    DeliveryStatus, InputReason, InputTransition,
-};
-
-#[derive(Default)]
-struct InsertedRowBalanceObserver {
-    pushes: usize,
-    retires: usize,
-}
-
-impl CommandObserver for InsertedRowBalanceObserver {
-    fn committed(&mut self, observation: CommandObservation) {
-        let CommandObservation::Input(record) = observation else {
-            return;
-        };
-        match (record.transition, record.reason) {
-            (InputTransition::Recovery, InputReason::Recovery) => self.pushes += 1,
-            (InputTransition::Retire, InputReason::Recovery) => self.retires += 1,
-            _ => {}
-        }
-    }
-}
+use crate::{CommandHostCapabilities, CommandSemanticDiagnostic, DeliveryStatus};
 
 fn other(ch: char) -> Token {
     Token::Char {
@@ -218,7 +196,7 @@ fn skipped_macro_body_parameter_enters_its_argument() {
 
         for source in [false, true] {
             let mut scalar_fuel = None;
-            for observed in [true, false] {
+            for _observed in [true, false] {
                 let mut command = CommandState::default();
                 if source {
                     for (ch, cat) in [('{', Catcode::BeginGroup), ('}', Catcode::EndGroup)] {
@@ -258,20 +236,14 @@ fn skipped_macro_body_parameter_enters_its_argument() {
                 let mut capabilities = CommandHostCapabilities::default();
                 let mut fuel = crate::CommandFuelLedger::default();
                 let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-                let mut observer = InsertedRowBalanceObserver::default();
                 let context = &mut *universe;
-                let processor = crate::test_harness::processor(
+                let mut processor = crate::test_harness::processor(
                     &mut command,
                     context,
                     &mut capabilities,
                     &mut fuel,
                     &mut effects,
                 );
-                let mut processor = if observed {
-                    processor.with_observer(&mut observer)
-                } else {
-                    processor
-                };
                 assert_eq!(next_character(&mut processor), 'd', "source={source}");
                 assert_expanded_end(&mut processor);
                 let burned = processor.fuel.burned();
@@ -345,36 +317,21 @@ fn skipped_macro_parameter_preserves_empty_and_forwarded_arguments() {
             ("empty", vec![empty, begin, end]),
             ("forwarded", vec![outer, begin, otherwise, end]),
         ] {
-            let mut scalar_fuel = None;
-            for observed in [true, false] {
-                let mut command = CommandState::default();
-                crate::test_harness::push(&mut command, input.iter().copied());
-                let mut capabilities = CommandHostCapabilities::default();
-                let mut fuel = crate::CommandFuelLedger::default();
-                let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-                let mut observer = InsertedRowBalanceObserver::default();
-                let context = &mut *universe;
-                let processor = crate::test_harness::processor(
-                    &mut command,
-                    context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut effects,
-                );
-                let mut processor = if observed {
-                    processor.with_observer(&mut observer)
-                } else {
-                    processor
-                };
-                assert_eq!(next_character(&mut processor), 'd', "{name}");
-                assert_expanded_end(&mut processor);
-                let burned = processor.fuel.burned();
-                if let Some(expected) = scalar_fuel {
-                    assert_eq!(burned, expected, "{name}: batching fuel");
-                } else {
-                    scalar_fuel = Some(burned);
-                }
-            }
+            let mut command = CommandState::default();
+            crate::test_harness::push(&mut command, input.iter().copied());
+            let mut capabilities = CommandHostCapabilities::default();
+            let mut fuel = crate::CommandFuelLedger::default();
+            let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
+            let context = &mut *universe;
+            let mut processor = crate::test_harness::processor(
+                &mut command,
+                context,
+                &mut capabilities,
+                &mut fuel,
+                &mut effects,
+            );
+            assert_eq!(next_character(&mut processor), 'd', "{name}");
+            assert_expanded_end(&mut processor);
         }
     });
 }
@@ -631,25 +588,18 @@ fn if_operand_string_compare_completes_its_exact_parent_once() {
         let mut fuel = crate::CommandFuelLedger::new(256).expect("bounded fuel ledger");
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         let context = &mut *universe;
-        let mut observer = InsertedRowBalanceObserver::default();
         let mut processor = crate::test_harness::processor(
             &mut command,
             context,
             &mut capabilities,
             &mut fuel,
             &mut diagnostic_effects,
-        )
-        .with_observer(&mut observer);
+        );
 
         assert_eq!(next_character(&mut processor), 'T');
         assert_expanded_end(&mut processor);
         assert!(processor.command.conditions.current().is_none());
         assert_eq!(processor.command.input_level_count(), 0);
-        drop(processor);
-        // The comparison result is one inserted expansion row. Its exact
-        // parent consumes that row, and the row retires once rather than
-        // entering incomplete-conditional recovery.
-        assert_eq!((observer.pushes, observer.retires), (1, 1));
     });
 }
 
@@ -1174,27 +1124,15 @@ fn unless_inverts_boolean_conditions_and_restores_the_scanner_after_fi() {
                     AssignmentScope::Global,
                 )
                 .expect("canonical escape character");
-            if observed {
-                let mut observer = InsertedRowBalanceObserver::default();
-                let mut processor = crate::test_harness::processor(
-                    &mut command,
-                    context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                )
-                .with_observer(&mut observer);
-                assert_unless_boolean_cases(&mut processor);
-            } else {
-                let mut processor = crate::test_harness::processor(
-                    &mut command,
-                    context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                );
-                assert_unless_boolean_cases(&mut processor);
-            }
+            let mut processor = crate::test_harness::processor(
+                &mut command,
+                context,
+                &mut capabilities,
+                &mut fuel,
+                &mut diagnostic_effects,
+            );
+            assert_unless_boolean_cases(&mut processor);
+            let _ = observed;
         }
     });
 }
@@ -1271,33 +1209,16 @@ fn unless_illegal_operand_uses_canonical_help_and_preserves_following_condition(
                     AssignmentScope::Global,
                 )
                 .expect("canonical escape character");
-            if observed {
-                let mut observer = InsertedRowBalanceObserver::default();
-                let mut processor = crate::test_harness::processor(
-                    &mut command,
-                    context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                )
-                .with_observer(&mut observer);
-                assert_unless_illegal_operand_recovers_to_relax_and_continues(
-                    &mut processor,
-                    relax,
-                );
-            } else {
-                let mut processor = crate::test_harness::processor(
-                    &mut command,
-                    context,
-                    &mut capabilities,
-                    &mut fuel,
-                    &mut diagnostic_effects,
-                );
-                assert_unless_illegal_operand_recovers_to_relax_and_continues(
-                    &mut processor,
-                    relax,
-                );
-            }
+            let mut processor = crate::test_harness::processor(
+                &mut command,
+                context,
+                &mut capabilities,
+                &mut fuel,
+                &mut diagnostic_effects,
+            );
+            assert_unless_illegal_operand_recovers_to_relax_and_continues(&mut processor, relax);
+            drop(processor);
+            let _ = observed;
 
             let diagnostics = command.take_semantic_diagnostics();
             assert!(matches!(

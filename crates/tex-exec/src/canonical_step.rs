@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tex_command::{CommandObserver, CommandSummaryError, ResourceProvider};
+use tex_command::{CommandSummaryError, ResourceProvider};
 use tex_state::Universe;
 
 use crate::{
@@ -508,7 +508,7 @@ impl<'a> CanonicalStepRunner<'a> {
         cancellation: &Cancellation,
         resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> CanonicalStepResult {
-        let result = self.step_inner(sink, cancellation, None, resource_provider);
+        let result = self.step_inner(sink, cancellation, resource_provider);
         if let Some(error) = self.control.captured_fatal_error() {
             CanonicalStepResult::Failed(CanonicalStepFailure::Execution(error))
         } else if let Some(fatal) = self.control.fatal_error() {
@@ -551,7 +551,7 @@ impl<'a> CanonicalStepRunner<'a> {
         cancellation: &Cancellation,
         resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> CanonicalStepResult {
-        let result = self.step_inner(sink, cancellation, None, resource_provider);
+        let result = self.step_inner(sink, cancellation, resource_provider);
         match result {
             CanonicalStepResult::Failed(CanonicalStepFailure::Execution(error)) => {
                 if let Some(fatal) = error.as_fatal() {
@@ -567,31 +567,10 @@ impl<'a> CanonicalStepRunner<'a> {
         }
     }
 
-    pub fn step_with_observer(
-        &mut self,
-        sink: &mut dyn CheckpointSink,
-        cancellation: &Cancellation,
-        observer: &mut dyn CommandObserver,
-    ) -> CanonicalStepResult {
-        self.step_inner(sink, cancellation, Some(observer), None)
-    }
-
-    /// Observed canonical operation with the cold resource provider enabled.
-    pub fn step_with_observer_and_resource_provider(
-        &mut self,
-        sink: &mut dyn CheckpointSink,
-        cancellation: &Cancellation,
-        observer: &mut dyn CommandObserver,
-        resource_provider: &mut dyn ResourceProvider,
-    ) -> CanonicalStepResult {
-        self.step_inner(sink, cancellation, Some(observer), Some(resource_provider))
-    }
-
     fn step_inner(
         &mut self,
         sink: &mut dyn CheckpointSink,
         cancellation: &Cancellation,
-        observer: Option<&mut dyn CommandObserver>,
         resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> CanonicalStepResult {
         if cancellation.is_cancelled() {
@@ -606,19 +585,11 @@ impl<'a> CanonicalStepRunner<'a> {
             wants_paragraph
                 .then(|| sink.wants_reachable_state_identity(EngineBoundary::OuterParagraphEnd)),
         );
-        let result = match (observer, resource_provider) {
-            (Some(observer), Some(resource_provider)) => {
-                self.control.advance_with_observer_and_resource_provider(
-                    self.universe,
-                    observer,
-                    resource_provider,
-                )
-            }
-            (Some(observer), None) => self.control.advance_with_observer(self.universe, observer),
-            (None, Some(resource_provider)) => self
+        let result = match resource_provider {
+            Some(resource_provider) => self
                 .control
                 .advance_episode_with_resource_provider(self.universe, resource_provider),
-            (None, None) => self.control.advance_episode(self.universe),
+            None => self.control.advance_episode(self.universe),
         };
         let step = match result {
             Ok(StepResult::Progress(step)) => step,

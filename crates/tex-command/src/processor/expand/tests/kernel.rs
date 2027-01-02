@@ -55,20 +55,14 @@ fn nested_readers(observed: bool, limit: u64) -> (String, u64, bool) {
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = crate::CommandFuelLedger::new(limit).expect("fuel");
         let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut observer = RecordingObserver::default();
         let context = &mut *universe;
-        let processor = crate::test_harness::processor(
+        let mut processor = crate::test_harness::processor(
             &mut command,
             context,
             &mut capabilities,
             &mut fuel,
             &mut effects,
         );
-        let mut processor = if observed {
-            processor.with_observer(&mut observer)
-        } else {
-            processor
-        };
         let mut output = String::new();
         let mut destination = None;
         let exhausted = loop {
@@ -94,85 +88,16 @@ fn nested_readers(observed: bool, limit: u64) -> (String, u64, bool) {
             }
         };
         let burned = processor.fuel.burned();
-        drop(processor);
-        if observed {
-            assert!(!observer.0.is_empty());
-        } else {
-            assert!(observer.0.is_empty());
-        }
+        let _ = observed;
         (output, burned, exhausted)
     })
 }
 
 #[test]
-fn input_frame_readers_resume_identically_with_and_without_observation() {
+fn input_frame_readers_resume_across_nested_macros() {
     let ordinary = nested_readers(false, 100);
     assert_eq!(ordinary.0, "ALBCRD");
     assert!(!ordinary.2);
-    assert_eq!(nested_readers(true, 100), ordinary);
-}
-
-#[test]
-fn observation_specialization_preserves_every_nested_fuel_cut() {
-    for limit in 1..=20 {
-        assert_eq!(
-            nested_readers(true, limit),
-            nested_readers(false, limit),
-            "fuel {limit}"
-        );
-    }
-}
-
-#[test]
-fn attaching_observer_between_deliveries_selects_the_new_episode() {
-    crate::test_harness::with_universe(|universe| {
-        let mut command = CommandState::default();
-        crate::test_harness::push(&mut command, [letter('A'), letter('B'), letter('C')]);
-        let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = crate::CommandFuelLedger::new(3).expect("fuel");
-        let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut observer = RecordingObserver::default();
-        let context = &mut *universe;
-        let mut processor = crate::test_harness::processor(
-            &mut command,
-            context,
-            &mut capabilities,
-            &mut fuel,
-            &mut effects,
-        );
-        assert_eq!(
-            crate::test_harness::expect_expanded_command(&mut processor)
-                .spelling()
-                .semantic_token(),
-            letter('A')
-        );
-        let mut processor = processor.with_observer(&mut observer);
-        for expected in ['B', 'C'] {
-            let current = crate::test_harness::expect_expanded_command(&mut processor);
-            assert_eq!(current.spelling().semantic_token(), letter(expected));
-        }
-        assert_eq!(processor.fuel.burned(), 3);
-        drop(processor);
-        let deliveries = observer
-            .0
-            .iter()
-            .filter_map(|record| {
-                let CommandObservation::Command(record) = record else {
-                    return None;
-                };
-                Some((record.boundary, record.provenance.delivery_sequence))
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            deliveries,
-            [
-                (CommandDeliveryBoundary::Raw, 0),
-                (CommandDeliveryBoundary::Expanded, 0),
-                (CommandDeliveryBoundary::Raw, 1),
-                (CommandDeliveryBoundary::Expanded, 1),
-            ]
-        );
-    });
 }
 
 #[test]

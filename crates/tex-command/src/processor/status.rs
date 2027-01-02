@@ -9,8 +9,6 @@ use tex_state::interner::Symbol;
 
 use crate::{CommandProcessor, CommandState};
 
-use crate::observation::{CommandObservation, ScannerStatusRecord};
-
 /// Persistent scanner status and the warning context owned by that status.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct ScannerState {
@@ -105,98 +103,37 @@ impl CommandProcessor<'_> {
     pub(crate) fn begin_scanner_episode(
         &mut self,
         status: ScannerStatus,
-        visibility: ScannerStatusVisibility,
+        _visibility: ScannerStatusVisibility,
     ) -> ScannerEpisode {
         let prior = self.command.begin_scanner_status(status);
-        let observed = visibility.is_observed() && self.is_observed();
-        if observed {
-            self.observe_scanner_status_transition(*prior.status(), *self.command.scanner.status());
-        }
         ScannerEpisode {
             installed: status,
             prior,
-            observed,
         }
     }
 
     /// Reasserts an episode cleared by nested outer-validity recovery.
     ///
     /// TeX82 §400 restores an enclosing collector after §394 aborts a
-    /// macro argument.  Keeping this on the episode prevents the collector
-    /// from reconstructing status or observation policy independently.
+    /// macro argument.
     pub(crate) fn resume_scanner_episode_after_recovery(&mut self, episode: &ScannerEpisode) {
         if !matches!(self.command.scanner.status(), ScannerStatus::Normal) {
             return;
         }
-        let displaced = self.command.begin_scanner_status(episode.installed);
-        if episode.observed {
-            self.observe_scanner_status_transition(
-                *displaced.status(),
-                *self.command.scanner.status(),
-            );
-        }
+        let _ = self.command.begin_scanner_status(episode.installed);
     }
 
-    /// Publishes an episode's recovery-aware exit and restores its complete
-    /// prior scanner state.
+    /// Restores an episode's complete prior scanner state.
     pub(crate) fn finish_scanner_episode(&mut self, episode: ScannerEpisode) {
-        if episode.observed {
-            self.restore_scanner_status_with_observation(episode.installed, episode.prior);
-        } else {
-            self.command.restore_scanner_status(episode.prior);
-        }
-    }
-
-    #[allow(unused_variables)]
-    pub(crate) fn observe_scanner_status_transition(
-        &mut self,
-        from: ScannerStatus,
-        to: ScannerStatus,
-    ) {
-        let from = crate::observation::canonical_names::scanner_status_name(&from);
-        let to = crate::observation::canonical_names::scanner_status_name(&to);
-        if from == to {
-            return;
-        }
-        observe!(
-            self,
-            CommandObservation::ScannerStatus(ScannerStatusRecord { from, to }),
-        );
-    }
-
-    /// Publishes a scoped scanner-status exit before restoring its complete
-    /// former state. Outer-validity recovery clears a live episode so that its
-    /// inserted token is delivered normally; that lexical cleanup must still
-    /// retain the episode's canonical exit transition.
-    pub(crate) fn restore_scanner_status_with_observation(
-        &mut self,
-        installed: ScannerStatus,
-        prior: ScannerState,
-    ) {
-        let current = *self.command.scanner.status();
-        let from = if matches!(current, ScannerStatus::Normal)
-            && !matches!(installed, ScannerStatus::Normal)
-        {
-            installed
-        } else {
-            current
-        };
-        self.observe_scanner_status_transition(from, *prior.status());
-        self.command.restore_scanner_status(prior);
+        self.command.restore_scanner_status(episode.prior);
     }
 }
 
-/// Whether a semantic scanner episode appears in the detached TeX observer.
+/// Legacy visibility marker retained at call sites.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum ScannerStatusVisibility {
     Observed,
     Hidden,
-}
-
-impl ScannerStatusVisibility {
-    const fn is_observed(self) -> bool {
-        matches!(self, Self::Observed)
-    }
 }
 
 /// Processor-owned lifetime of one live scanner-status installation.
@@ -204,9 +141,6 @@ impl ScannerStatusVisibility {
 pub(crate) struct ScannerEpisode {
     installed: ScannerStatus,
     prior: ScannerState,
-    /// Observation eligibility is settled once at admission. An ordinary
-    /// unobserved scan never enters name translation or observer dispatch.
-    observed: bool,
 }
 
 /// Typed shell for TeX's live `scanner_status`.
@@ -244,6 +178,17 @@ impl ScannerStatus {
             Self::Matching(_) => EofLegality::Runaway(RunawayKind::MacroArgument),
             Self::Aligning(_) => EofLegality::Runaway(RunawayKind::AlignmentPreamble),
             Self::Absorbing(_) => EofLegality::Runaway(RunawayKind::AbsorbedTokens),
+        }
+    }
+
+    pub(crate) const fn diagnostic_name(&self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Skipping(_) => "skipping",
+            Self::Defining(_) => "defining",
+            Self::Matching(_) => "matching",
+            Self::Aligning(_) => "aligning",
+            Self::Absorbing(_) => "absorbing",
         }
     }
 }

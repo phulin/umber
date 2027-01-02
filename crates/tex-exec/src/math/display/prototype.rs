@@ -70,7 +70,6 @@ pub(crate) fn display_line_prototype(stores: &mut Universe, last_line: BoxNode) 
 pub(super) fn package_directed_display_line(
     stores: &mut Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     display_line: BoxNode,
     prototype: Option<BoxNode>,
@@ -195,7 +194,6 @@ pub(super) fn package_directed_display_line(
     let mut boxed = hpack_nodes(
         stores,
         diagnostic_effects,
-        geometry,
         &diagnostic_context.packing(),
         list,
         PackSpec::Natural,

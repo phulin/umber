@@ -1,4 +1,4 @@
-use super::{RecordingObserver, install_static, letter, other};
+use super::{install_static, letter, other};
 use crate::processor::expansion_depth::EXPANSION_DEPTH_LIMIT;
 use crate::{CommandError, CommandFuelLedger, CommandHostCapabilities, CommandState, FatalError};
 use tex_state::meaning::{ExpandablePrimitive, Meaning, UnexpandablePrimitive};
@@ -93,7 +93,6 @@ fn check(family: Family, depth: usize, parent_depth: u32, should_overflow: bool,
         let mut capabilities = CommandHostCapabilities::default();
         let mut fuel = CommandFuelLedger::default();
         let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut observer = RecordingObserver::default();
         let context = &mut *universe;
         let mut processor = crate::test_harness::processor(
             &mut command,
@@ -102,9 +101,7 @@ fn check(family: Family, depth: usize, parent_depth: u32, should_overflow: bool,
             &mut fuel,
             &mut effects,
         );
-        if observed {
-            processor = processor.with_observer(&mut observer);
-        }
+        let _ = observed;
         // Model an already-active caller without requiring thousands of native
         // frames in the routine tier. Actual nested scans consume the remaining
         // capacity, including both expand and scan_expr for expression families.

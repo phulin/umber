@@ -16,8 +16,6 @@ mod expand_replay;
 pub(crate) mod expand_structural;
 pub(crate) mod expansion_depth;
 mod next;
-pub(crate) use end_input::stored_input_reason;
-mod observe;
 mod outer_recovery;
 mod recovery;
 pub(crate) use outer_recovery::RUNAWAY_SCAN_DIAGNOSTIC;
@@ -33,9 +31,7 @@ use crate::{
     ResourceNeed, ResourceOutcome, ResourceProvider,
 };
 
-use crate::input::{InputLevel, InputLevelId, input_level_identity};
-
-use crate::observation::CommandObserver;
+use crate::input::{InputLevel, input_level_identity};
 
 pub(crate) use alignment::CELL_ALIGN_STATE;
 pub use alignment::{
@@ -121,15 +117,9 @@ pub struct CommandProcessor<'episode> {
     pub(crate) facts: CommandHostFactAccess<'episode>,
     resource_provider: Option<&'episode mut dyn ResourceProvider>,
     attempted_resource: Option<&'episode mut Option<ResourceNeed>>,
-    observer: Option<&'episode mut dyn CommandObserver>,
     pub(crate) fuel: &'episode mut CommandFuel,
     pub(crate) diagnostic_effects: &'episode mut tex_state::diagnostic::DiagnosticEffects,
-    /// The §53 write scanner registers its replay level here solely to name
-    /// that level in detached observation. This is processor-local observer
-    /// metadata: raw delivery neither reads replay provenance nor lets this
-    /// value affect input semantics.
-    immediate_write_retirement: Option<InputLevelId>,
-    pending_file_warning_context: Option<(InputLevelId, String)>,
+    pending_file_warning_context: Option<(crate::input::InputLevelId, String)>,
     /// §391's `par_token`, cached once the interner knows `par`. A symbol
     /// never changes slot once interned, so only an absent lookup repeats.
     paragraph_word: Option<tex_state::token::TokenWord>,
@@ -145,7 +135,6 @@ pub struct CommandProcessor<'episode> {
     /// dimension scanning uses this semantic fact to decide whether that
     /// replay is a decimal point or a unit.
     pub(crate) last_integer_terminator: Option<tex_state::meaning::Meaning>,
-    next_delivery_sequence: u64,
     /// Set only by canonical outer-validity recovery while a scalar macro
     /// matcher owns `ScannerStatus::Matching`.
     /// tex.web §360 has just ended a `\\read` pseudo-file's only line.
@@ -207,21 +196,18 @@ impl Drop for CommandProcessor<'_> {
 /// Restoring it only keeps delivery sequence metadata continuous in the next
 /// borrow episode.
 #[derive(Clone, Copy, Debug)]
-pub struct CommandDeliveryCursor(u64);
+pub struct CommandDeliveryCursor;
 
 impl CommandProcessor<'_> {
-    /// Captures the next observation delivery sequence for the next episode.
+    /// Captures an opaque delivery cursor for resuming across preflight seams.
     #[must_use]
     pub const fn delivery_cursor(&self) -> CommandDeliveryCursor {
-        CommandDeliveryCursor(self.next_delivery_sequence)
+        CommandDeliveryCursor
     }
 
-    /// Restores observation ordering in a fresh borrow episode.
-    pub fn resume_delivery_cursor(&mut self, cursor: CommandDeliveryCursor) {
+    /// Invalidates delivery freshness when resuming in a fresh borrow episode.
+    pub fn resume_delivery_cursor(&mut self, _cursor: CommandDeliveryCursor) {
         self.invalidate_delivery_freshness();
-        if self.observer.is_some() {
-            self.next_delivery_sequence = cursor.0;
-        }
     }
 
     /// Continues scanning a settled command in a fresh borrow episode.
@@ -307,24 +293,6 @@ impl CommandProcessor<'_> {
         self.delivery_authority = DeliveryAuthority::Resident;
     }
 
-    /// Advances the observation-only delivery sequence. Ordinary unobserved
-    /// delivery does not maintain this metadata at all.
-    #[inline(always)]
-    pub(super) fn advance_delivery_sequence(&mut self) {
-        if self.observer.is_some() {
-            self.next_delivery_sequence = self.next_delivery_sequence.wrapping_add(1);
-        }
-    }
-
-    #[inline(always)]
-    pub(super) const fn current_delivery_sequence(&self) -> u64 {
-        // Outer-validity recovery can consume backup freshness before raw
-        // observation publishes the offending command. No later delivery has
-        // occurred, so observation order is still exactly the cursor's
-        // preceding position and does not depend on freshness ownership.
-        self.next_delivery_sequence.wrapping_sub(1)
-    }
-
     /// Captures TeX82 §82's `show_context` while this processor still owns
     /// the live command input cursor.
     #[must_use]
@@ -357,34 +325,6 @@ impl CommandProcessor<'_> {
         &self,
         command: &crate::CurrentCommand,
     ) -> Option<crate::SourceProvenance> {
-        let range = self.state.origin_source_range(command.origin())?;
-        Some(crate::SourceProvenance::from_range(
-            crate::SourceRange::new(range.source(), range.start(), range.end()),
-        ))
-    }
-
-    #[must_use]
-    pub(crate) fn direct_source_provenance(
-        &self,
-        command: &crate::CurrentCommand,
-    ) -> Option<crate::SourceProvenance> {
-        command
-            .is_direct_source_delivery()
-            .then(|| self.source_provenance(command))
-            .flatten()
-    }
-
-    /// Compact counterpart of [`Self::direct_source_provenance`].  A hot
-    /// delivery keeps only its origin until an observation or diagnostic
-    /// boundary needs the source range, so resolve that range directly from
-    /// the origin without materializing `CurrentCommand`.
-    pub(crate) fn direct_source_provenance_hot(
-        &self,
-        command: &crate::command::HotCommand,
-    ) -> Option<crate::SourceProvenance> {
-        if !command.is_direct_source_delivery() {
-            return None;
-        }
         let range = self.state.origin_source_range(command.origin())?;
         Some(crate::SourceProvenance::from_range(
             crate::SourceRange::new(range.source(), range.start(), range.end()),
@@ -585,13 +525,11 @@ impl<'episode> CommandProcessor<'episode> {
         state: &'episode mut Universe,
         capabilities: &'episode mut CommandHostCapabilities,
         fuel: &'episode mut CommandFuel,
-        observer: Option<&'episode mut dyn CommandObserver>,
         diagnostic_effects: &'episode mut tex_state::diagnostic::DiagnosticEffects,
     ) -> Self {
-        command.delivery_mode.begin_episode(
-            observer.is_some(),
-            state.int_param(tex_state::env::banks::IntParam::TRACING_COMMANDS) > 1,
-        );
+        command
+            .delivery_mode
+            .begin_episode(state.int_param(tex_state::env::banks::IntParam::TRACING_COMMANDS) > 1);
         Self {
             command,
             state,
@@ -599,16 +537,13 @@ impl<'episode> CommandProcessor<'episode> {
             facts: CommandHostFactAccess::Initial(InitialCommandHostFacts),
             resource_provider: None,
             attempted_resource: None,
-            observer,
             fuel,
             diagnostic_effects,
-            immediate_write_retirement: None,
             pending_file_warning_context: None,
             paragraph_word: None,
             pending_diagnostic_location: None,
             delivery_authority: DeliveryAuthority::Unavailable,
             last_integer_terminator: None,
-            next_delivery_sequence: 0,
             read_line_ended: false,
             outer_recovered_while_matching: false,
             outer_recovered_while_absorbing: false,
@@ -712,43 +647,5 @@ impl<'episode> CommandProcessor<'episode> {
     #[must_use]
     pub fn int_param(&self, parameter: tex_state::env::banks::IntParam) -> i32 {
         self.state.untracked_int_param(parameter)
-    }
-
-    /// Installs a non-fallible external semantic observer for this bounded
-    /// processor episode.
-    ///
-    /// An episode without an external observer builds no records: every site goes through the
-    /// `observe!` macro, which does not evaluate its payload unless the shared
-    /// runtime predicate returns true.
-    #[must_use]
-    pub fn with_observer(mut self, observer: &'episode mut dyn CommandObserver) -> Self {
-        self.observer = Some(observer);
-        self.command.delivery_mode.set_observing(true);
-        self
-    }
-
-    /// Whether this episode has an observation consumer active.
-    ///
-    /// Observation-only: no delivery, expansion, scanner, conditional, or
-    /// alignment decision may branch on this, and no committed artifact may
-    /// differ by it.
-    #[must_use]
-    pub(crate) fn is_observed(&self) -> bool {
-        self.observer.is_some()
-    }
-
-    /// Offers a constructed record to the attached external observer.
-    pub(crate) fn observe(&mut self, observation: crate::observation::CommandObservation) {
-        if let Some(observer) = self.observer.as_deref_mut() {
-            observer.committed(observation);
-        }
-    }
-
-    /// Registers the write-list lifetime established by TeX82 §53's
-    /// `write_out`. The scanner owns this classification; raw delivery only
-    /// consumes the already-registered observer identity when the level ends.
-    pub(crate) fn observe_immediate_write_retirement(&mut self, level: InputLevelId) {
-        debug_assert!(self.immediate_write_retirement.is_none());
-        self.immediate_write_retirement = Some(level);
     }
 }

@@ -12,7 +12,6 @@ use crate::EngineBoundary;
 pub enum SemanticEpisodeBarrier {
     Resource,
     Effect,
-    Observer,
     Diagnostic,
     Checkpoint,
     Format,
@@ -23,7 +22,7 @@ pub enum SemanticEpisodeBarrier {
 }
 
 impl SemanticEpisodeBarrier {
-    const COUNT: usize = 10;
+    const COUNT: usize = 9;
 
     const fn index(self) -> usize {
         self as usize

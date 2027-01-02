@@ -66,30 +66,6 @@ fn standard_pdftex_does_not_advertise_optional_enctex() {
 }
 
 #[test]
-fn observation_view_is_exhaustive_for_every_dialect() {
-    for dialect in [
-        CommandDialect::Tex82,
-        CommandDialect::Etex26,
-        CommandDialect::Pdftex14029,
-    ] {
-        for view in enum_primitive_views() {
-            assert_eq!(
-                primitive_observation_identity(dialect, view.meaning),
-                Some(match view.meaning {
-                    Meaning::ExpandablePrimitive(primitive) => {
-                        super::super::metadata::expandable_identity(dialect, primitive)
-                    }
-                    Meaning::UnexpandablePrimitive(primitive) => {
-                        super::super::metadata::unexpandable_identity(dialect, primitive)
-                    }
-                    _ => unreachable!(),
-                })
-            );
-        }
-    }
-}
-
-#[test]
 fn documentation_rows_are_a_lossless_profile_projection() {
     for profile in [
         PrimitiveProfile::Tex82,

@@ -7,18 +7,12 @@ use tex_state::token::{Catcode, OriginId, Token, TokenWord, TracedTokenWord};
 use tex_state::{DefinitionRef, ResidentMacroBody};
 
 use crate::command::HotCommand;
-use crate::execution_scratch::{
-    ArgumentRunAdmission, ArgumentSetId, MacroArgumentWriter, PendingArgumentSet,
-};
+use crate::execution_scratch::{ArgumentRunAdmission, MacroArgumentWriter, PendingArgumentSet};
 use crate::processor::status::{
     ArgumentBuilderId, MatchingContext, ScannerEpisode, ScannerStatus, ScannerStatusVisibility,
     ScannerWarning,
 };
 use crate::{CommandError, CommandProcessor};
-
-use crate::observation::{
-    CommandObservation, InputReason, InputRecord, InputTransition, MacroRecord, TokenListRecord,
-};
 
 const EXTRA_RIGHT_BRACE_ARGUMENT_DIAGNOSTIC: u64 = 0x6d61_6372_0000_0395;
 pub(crate) const RUNAWAY_ARGUMENT_DIAGNOSTIC: u64 = 0x6d61_6372_0000_0396;
@@ -296,27 +290,6 @@ impl CommandProcessor<'_> {
         let call_origin = plan.call_origin;
         let body = plan.body;
         let _level = self.push_macro_activation(macro_name, body, call_origin, arguments);
-        observe!(
-            self,
-            CommandObservation::Input(InputRecord {
-                transition: InputTransition::Push,
-                reason: InputReason::Macro,
-                source_name: None,
-                source: None,
-                level: _level.0,
-                position: 0,
-            }),
-        );
-        observe!(
-            self,
-            CommandObservation::Macro(MacroRecord::Activation {
-                control_sequence: self.state.resolve(macro_name).to_owned(),
-                argument_count: parameter_count as u8,
-                token_count: arguments.map_or(0, |arguments| {
-                    self.argument_token_count(arguments) as u64
-                }),
-            }),
-        );
         if let Some(episode) = episode {
             self.finish_scanner_episode(episode);
         }
@@ -355,10 +328,6 @@ impl CommandProcessor<'_> {
     pub(crate) fn report_macro_prefix_mismatch(&mut self, call: &crate::command::HotCommand) {
         let site = self.capture_hot_diagnostic_site(call);
         self.queue_macro_prefix_mismatch(call.control_sequence().expect("macro name"), site);
-        if self.is_observed() {
-            let observed_call = call.materialize();
-            self.observe_command_diagnostic("macro_prefix_mismatch", &observed_call);
-        }
     }
 
     #[cold]
@@ -524,40 +493,6 @@ impl CommandProcessor<'_> {
                         }
                     })?;
             self.trace_macro_argument(marker, parameter + 1, &argument)?;
-            let argument_token_count = argument
-                .visible_len()
-                .map_err(|_| CommandError::input_invariant())?;
-            observe!(
-                self,
-                CommandObservation::TokenList(TokenListRecord {
-                    transition: "splice",
-                    purpose: "macro_delimiter_match",
-                    tokens: (0..delimiter.len)
-                        .filter_map(|index| plan.delimiter_word(delimiter, index).ok())
-                        .map(|word| {
-                            self.observed_token(TracedTokenWord::from_parts(
-                                word,
-                                OriginId::UNKNOWN,
-                            ))
-                        })
-                        .collect(),
-                }),
-            );
-            observe!(
-                self,
-                CommandObservation::Macro(MacroRecord::Argument {
-                    control_sequence: self.state.resolve(plan.macro_name).to_owned(),
-                    parameter: (parameter + 1) as u8,
-                    token_count: argument_token_count as u64,
-                    tokens: self
-                        .command
-                        .scratch
-                        .match_words(&argument)
-                        .expect("matched macro argument remains live until sealing")
-                        .map(|token| self.observed_token(token))
-                        .collect(),
-                }),
-            );
             self.command
                 .scratch
                 .publish_argument(argument)
@@ -778,17 +713,15 @@ impl CommandProcessor<'_> {
             // group, completing the argument without scalar delivery. It
             // stops before a leading space, a stray closing brace, and every
             // word needing ordinary settlement.
-            if !self.is_observed() {
-                let run = self.consume_argument_run(&mut tokens, paragraph_token, None)?;
-                if run.consumed != 0 {
-                    if tokens.brace_depth() == 0 {
-                        return self.strip_argument_outer_group(tokens);
-                    }
-                    break;
+            let run = self.consume_argument_run(&mut tokens, paragraph_token, None)?;
+            if run.consumed != 0 {
+                if tokens.brace_depth() == 0 {
+                    return self.strip_argument_outer_group(tokens);
                 }
-                if run.at_transition && self.settle_resident_run_boundary()? {
-                    continue;
-                }
+                break;
+            }
+            if run.at_transition && self.settle_resident_run_boundary()? {
+                continue;
             }
             if self.get_macro_match_token(&mut delivery)? != crate::DeliveryStatus::Command {
                 return Err(CommandError::ParagraphInMacroArgument);
@@ -819,14 +752,12 @@ impl CommandProcessor<'_> {
             break;
         }
         loop {
-            if !self.is_observed() {
-                let run = self.consume_argument_run(&mut tokens, paragraph_token, None)?;
-                if run.consumed != 0 && tokens.brace_depth() == 0 {
-                    return self.strip_argument_outer_group(tokens);
-                }
-                if run.at_transition && self.settle_resident_run_boundary()? {
-                    continue;
-                }
+            let run = self.consume_argument_run(&mut tokens, paragraph_token, None)?;
+            if run.consumed != 0 && tokens.brace_depth() == 0 {
+                return self.strip_argument_outer_group(tokens);
+            }
+            if run.at_transition && self.settle_resident_run_boundary()? {
+                continue;
             }
             if self.get_macro_match_token(&mut delivery)? != crate::DeliveryStatus::Command {
                 return Err(CommandError::ParagraphInMacroArgument);
@@ -898,13 +829,12 @@ impl CommandProcessor<'_> {
             // delimiter's first token cannot start a match. Consume such
             // ordinary words in place and return to scalar delivery only at a
             // semantic boundary. A held prefix exists only at depth zero.
-            if !self.is_observed()
-                && self
-                    .command
-                    .scratch
-                    .delimiter_prefix_len(&tokens)
-                    .map_err(|_| CommandError::input_invariant())?
-                    == 0
+            if self
+                .command
+                .scratch
+                .delimiter_prefix_len(&tokens)
+                .map_err(|_| CommandError::input_invariant())?
+                == 0
             {
                 let stop_word = plan.delimiter_word(delimiter, 0)?;
                 let run =
@@ -988,23 +918,6 @@ impl CommandProcessor<'_> {
                 } else {
                     prefix_len + 1 - retained
                 };
-                if self.is_observed() {
-                    for index in 0..committed {
-                        let prefix_token = self
-                            .command
-                            .scratch
-                            .delimiter_prefix_word(&tokens, index)
-                            .map_err(|_| CommandError::input_invariant())?;
-                        observe!(
-                            self,
-                            CommandObservation::TokenList(TokenListRecord {
-                                transition: "splice",
-                                purpose: "macro_delimiter_recovery",
-                                tokens: vec![self.observed_token(prefix_token)],
-                            }),
-                        );
-                    }
-                }
                 self.command
                     .scratch
                     .reveal_delimiter_words(&mut tokens, committed as u32)
@@ -1188,19 +1101,6 @@ impl CommandProcessor<'_> {
                 .map_err(|_| CommandError::input_invariant())?;
         }
         Ok(buffer)
-    }
-
-    fn argument_token_count(&self, arguments: ArgumentSetId) -> usize {
-        (1..=9)
-            .filter_map(|slot| {
-                self.command
-                    .scratch
-                    .argument_range(arguments, slot)
-                    .ok()
-                    .flatten()
-            })
-            .map(|range| range.len() as usize)
-            .sum()
     }
 }
 

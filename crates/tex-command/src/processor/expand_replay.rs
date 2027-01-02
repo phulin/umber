@@ -4,9 +4,6 @@ use tex_state::env::banks::IntParam;
 use tex_state::token::{OriginId, Token, TracedTokenWord};
 
 use crate::input::{PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, TokenBehavior};
-use crate::observation::{
-    CommandObservation, InputReason, InputRecord, InputTransition, RecoveryKind, RecoveryRecord,
-};
 
 use super::CommandProcessor;
 
@@ -97,56 +94,14 @@ impl CommandProcessor<'_> {
     pub(crate) fn insert_expansion_list<P: crate::input::PackedTokenSpanSource>(
         &mut self,
         payload: P,
-        first: Option<Token>,
-    ) {
-        self.insert_expansion_list_with_behavior(payload, first, TokenBehavior::Recovery);
-    }
-
-    fn insert_expansion_list_with_behavior<P: crate::input::PackedTokenSpanSource>(
-        &mut self,
-        payload: P,
-        first: Option<Token>,
-        behavior: TokenBehavior,
+        _first: Option<Token>,
     ) {
         self.invalidate_delivery_freshness();
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             payload,
-            behavior,
+            TokenBehavior::Recovery,
             RetirementBehavior::Pop,
             ReplayTrace::Inserted,
         );
-        if self.is_observed() {
-            self.observe(CommandObservation::Input(InputRecord {
-                transition: InputTransition::Recovery,
-                reason: InputReason::Recovery,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }));
-            if let Some(first) = first {
-                let observed = self.observed_token(TracedTokenWord::pack(first, OriginId::UNKNOWN));
-                self.observe(CommandObservation::Recovery(RecoveryRecord {
-                    kind: inserted_recovery_kind(&observed),
-                    tokens: vec![observed],
-                }));
-            }
-        }
-    }
-}
-
-fn inserted_recovery_kind(token: &crate::observation::ObservedToken) -> RecoveryKind {
-    use crate::observation::ObservedToken;
-    match token {
-        ObservedToken::Character { .. } | ObservedToken::Parameter(_) => {
-            RecoveryKind::InsertedToken
-        }
-        ObservedToken::ControlSequence(_)
-        | ObservedToken::MacroMatch
-        | ObservedToken::MacroEndMatch
-        | ObservedToken::FrozenEndTemplate
-        | ObservedToken::FrozenEndV
-        | ObservedToken::FrozenPrimitive(_)
-        | ObservedToken::FrozenOther => RecoveryKind::InsertedControlSequence,
     }
 }

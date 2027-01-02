@@ -600,7 +600,6 @@ pub(crate) fn break_current_paragraph(
     reset_paragraph: bool,
     diagnostic_context: crate::pack_report::ExecutionDiagnosticContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     fuel: &mut tex_command::CommandFuel,
 ) -> Result<ParagraphBreakResult, ExecError> {
     flush_pending_hchars_with_fuel(nest, stores, diagnostic_effects, fuel)?;
@@ -635,7 +634,6 @@ pub(crate) fn break_current_paragraph(
     let hlist = crate::math::finish_math_lists_owned(
         stores,
         diagnostic_effects,
-        geometry,
         original_source,
         true,
     );
@@ -733,7 +731,6 @@ pub(crate) fn break_current_paragraph(
         let line = crate::box_runtime::hpack_page_list_with_diagnostics(
             stores,
             diagnostic_effects,
-            geometry,
             &paragraph_diagnostic_context.packing(),
             broken.nodes,
             if needs_physical_diagnostic {

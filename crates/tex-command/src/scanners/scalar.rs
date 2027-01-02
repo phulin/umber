@@ -14,13 +14,11 @@ use tex_state::token::{Catcode, OriginId, Token, TracedTokenWord};
 use tex_state::{BoxDimension, PenaltyArrayKind, PrepareMagDiagnostic};
 
 use crate::command::HotCommand;
-use crate::observation::canonical_names::glue_order_name;
 use crate::scanners::RestrictedIntegerClass;
 use crate::{
     CommandError, CurrentCommand,
     processor::{CommandProcessor, DeliveryStatus, meaning_text},
 };
-use crate::{CommandObservation, ObservationValue, ScannerRecord};
 
 const IMPROPER_AUXILIARY_DIAGNOSTIC: u64 = 0x6175_785f_0000_0418;
 const IMPROPER_AUXILIARY_HELP: &[&str] = &[
@@ -77,16 +75,6 @@ impl MatchedKeywordPrefix {
 
     fn into_backed_up(self) -> impl Iterator<Item = crate::input::BackedUpToken> {
         self.inline.into_iter()
-    }
-}
-
-fn observed_glue_value(value: &GlueSpec) -> ObservationValue {
-    ObservationValue::Glue {
-        width: i64::from(value.width.raw()),
-        stretch: i64::from(value.stretch.raw()),
-        stretch_order: glue_order_name(value.stretch_order),
-        shrink: i64::from(value.shrink.raw()),
-        shrink_order: glue_order_name(value.shrink_order),
     }
 }
 
@@ -800,36 +788,20 @@ impl CommandProcessor<'_> {
                 primary: provenance,
             },
         };
-        self.observe_integer_value(scanned.value);
         scanned
-    }
-
-    /// Publishes the scanner event for a compact decimal conversion that
-    /// never enters the retained scalar scanner.  The direct expansion lane
-    /// still has the same observable scanner boundary as `finish_integer`.
-    pub(crate) fn observe_integer_value(&mut self, value: i32) {
-        observe!(
-            self,
-            CommandObservation::Scanner(ScannerRecord {
-                kind: "integer",
-                value: ObservationValue::Integer(i64::from(value)),
-            }),
-        );
     }
 
     /// TeX82 §416's and §446's shared outcome: the offending token has
     /// already been backed up, "Missing number, treated as zero" is reported,
     /// and the scan publishes zero.
     fn inserted_zero_integer(&mut self, provenance: OriginId) -> ScannedScalar<i32> {
-        let scanned = ScannedScalar {
+        ScannedScalar {
             value: 0,
             recovery: ScalarRecovery::InsertedZero,
             provenance: ScalarProvenance {
                 primary: provenance,
             },
-        };
-        self.observe_integer_value(scanned.value);
-        scanned
+        }
     }
 
     /// Scans a dimension or an internal dimension quantity.
@@ -1076,13 +1048,6 @@ impl CommandProcessor<'_> {
                 primary: provenance,
             },
         };
-        observe!(
-            self,
-            CommandObservation::Scanner(ScannerRecord {
-                kind: "dimension",
-                value: ObservationValue::Scaled(i64::from(scanned.value.raw())),
-            }),
-        );
         Ok((scanned, order))
     }
 
@@ -1182,13 +1147,6 @@ impl CommandProcessor<'_> {
                 Scaled::MAX_DIMEN
             };
         }
-        observe!(
-            self,
-            CommandObservation::Scanner(ScannerRecord {
-                kind: "dimension",
-                value: ObservationValue::Scaled(i64::from(value.raw())),
-            }),
-        );
         Ok(value)
     }
 
@@ -1447,13 +1405,6 @@ impl CommandProcessor<'_> {
                 primary: provenance,
             },
         };
-        observe!(
-            self,
-            CommandObservation::Scanner(ScannerRecord {
-                kind: "glue",
-                value: observed_glue_value(&scanned.value),
-            }),
-        );
         Ok(scanned)
     }
 
@@ -2188,12 +2139,6 @@ impl CommandProcessor<'_> {
             Some(self.complete_diagnostic_site(
                 site.unwrap_or_else(|| self.capture_diagnostic_site(None)),
             ));
-        self.observe_diagnostic_lifecycle(
-            crate::DiagnosticClass::RecoverableError,
-            "error",
-            "missing-number",
-            Vec::new(),
-        );
         // §380 performs an undefined-control-sequence expansion before §444
         // reaches its vacuous constant. Queue behind any already-detected
         // command report. §1370's nested deferred-write processor must also
@@ -2331,12 +2276,6 @@ impl CommandProcessor<'_> {
     /// pdfTeX 1.40.29 §459 with `nd`/`nc` even for a loaded TeX82 format.
     fn illegal_unit_pt_error(&mut self) -> Result<(), CommandError> {
         let context = self.command.output_open_context(self.state);
-        self.observe_diagnostic_lifecycle(
-            crate::DiagnosticClass::RecoverableError,
-            "error",
-            "illegal-unit",
-            vec![crate::DiagnosticArgument::Name("pt".into())],
-        );
         let mut report = self
             .state
             .print_err("Illegal unit of measure (pt inserted)");
@@ -2472,26 +2411,6 @@ impl CommandProcessor<'_> {
         } else {
             value
         };
-        // e-TeX 2.6 [53a.4965--4998] handles expression primitives and glue
-        // conversions in `Process an expression and return`: unlike the
-        // ordinary TeX82 cases, that branch returns before
-        // `scan_something_internal`'s generic result boundary. The expression
-        // or conversion scanner has already published its typed result, and
-        // the requesting `scan_int`/`scan_dimen`/`scan_glue` publishes the
-        // outer typed result.
-        if !matches!(
-            scalar_meaning(command.meaning()),
-            Meaning::UnexpandablePrimitive(
-                UnexpandablePrimitive::NumExpr
-                    | UnexpandablePrimitive::DimExpr
-                    | UnexpandablePrimitive::GlueExpr
-                    | UnexpandablePrimitive::MuExpr
-                    | UnexpandablePrimitive::GlueToMu
-                    | UnexpandablePrimitive::MuToGlue
-            )
-        ) {
-            self.observe_internal_value(value.clone());
-        }
         Ok(InternalScan::Value(value))
     }
 
@@ -2509,7 +2428,6 @@ impl CommandProcessor<'_> {
         let value = self
             .coerce_internal_value(InternalValue::Dimension(Scaled::from_raw(0)), level)?
             .expect("TeX82 §429 always lowers §416's dimen_val zero");
-        self.observe_internal_value(value.clone());
         Ok(InternalScan::Value(value))
     }
 
@@ -2766,20 +2684,7 @@ impl CommandProcessor<'_> {
                     ),
                     _ => unreachable!("outer match restricts primitive"),
                 };
-                // e-TeX 2.6 [53a.5362--5402] owns a typed enquiry result
-                // after extracting the component/order and before §413's
-                // common internal-value boundary.
-                let rendered = match value {
-                    InternalValue::Integer(value) => ObservationValue::Integer(i64::from(value)),
-                    InternalValue::Dimension(value) => {
-                        ObservationValue::Scaled(i64::from(value.raw()))
-                    }
-                    _ => unreachable!("glue enquiries return only integer or dimension values"),
-                };
-                self.observe(CommandObservation::Scanner(ScannerRecord {
-                    kind,
-                    value: rendered,
-                }));
+                let _ = kind;
                 value
             }
             // e-TeX 2.6 etex.ch [53a.4945--5360]: all four expression
@@ -2803,16 +2708,7 @@ impl CommandProcessor<'_> {
             // `interaction` scalar before the same primitive's assignment
             // form scans a replacement.
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::InteractionMode) => {
-                let value = self.state.interaction_mode_value();
-                // The e-TeX observer change records the chr_code=2 fetch at
-                // its own scanner boundary before §413 records the generic
-                // internal result. This is an observation of the same value,
-                // not a second scan or a second owner of interaction state.
-                self.observe(CommandObservation::Scanner(ScannerRecord {
-                    kind: "interaction_mode",
-                    value: ObservationValue::Integer(i64::from(value)),
-                }));
-                InternalValue::Integer(value)
+                InternalValue::Integer(self.state.interaction_mode_value())
             }
             Meaning::CountRegister(index) => {
                 InternalValue::Integer(self.state.count(index).unwrap_or(0))
@@ -2885,25 +2781,7 @@ impl CommandProcessor<'_> {
                 InternalValue::Tokens { tokens }
             }
             Meaning::InternalInteger(integer) => {
-                let value = self.fetch_internal_integer(integer);
-                // e-TeX 2.6 etex.ch [17.4750--4790] observes each current
-                // group and current-condition enquiry immediately after it
-                // commits its value, before §413's shared internal result.
-                let enquiry_kind = match integer {
-                    InternalInteger::CurrentGroupLevel => Some("current_group_level"),
-                    InternalInteger::CurrentGroupType => Some("current_group_type"),
-                    InternalInteger::CurrentIfLevel => Some("current_condition_level"),
-                    InternalInteger::CurrentIfType => Some("current_condition_type"),
-                    InternalInteger::CurrentIfBranch => Some("current_condition_branch"),
-                    _ => None,
-                };
-                if let Some(kind) = enquiry_kind {
-                    self.observe(CommandObservation::Scanner(ScannerRecord {
-                        kind,
-                        value: ObservationValue::Integer(i64::from(value)),
-                    }));
-                }
-                InternalValue::Integer(value)
+                InternalValue::Integer(self.fetch_internal_integer(integer))
             }
             // `space_factor` is owned by the executor's active horizontal
             // list, rather than durable command state.  The bounded host
@@ -3100,53 +2978,6 @@ impl CommandProcessor<'_> {
             self.state
                 .pdf_font_code(pdf_font_code_table(primitive), font, code),
         )
-    }
-
-    /// Commits TeX82 §413's single internal scanner result.
-    ///
-    /// `scan_something_internal` has exactly one exit, and every case above
-    /// reaches it, so exactly one internal result is committed per successful
-    /// internal scan -- never one per case. Emitting it per case instead left
-    /// most of §413's cases (every classical register, every named parameter,
-    /// the page quantities, the read-only integers, and the font identifiers)
-    /// committing no internal result at all, which does not merely mislabel
-    /// an event: it makes Umber emit one event FEWER than the oracle and
-    /// desynchronizes the whole remaining stream.
-    ///
-    /// The value committed here is the one §413 returns -- after §429's
-    /// lowering cascade and §430's negation -- so this must stay reachable
-    /// only from [`Self::scan_something_internal`]'s exits.
-    fn observe_internal_value(&mut self, value: InternalValue) {
-        let value = match value {
-            InternalValue::Integer(value) => ObservationValue::Integer(i64::from(value)),
-            InternalValue::Dimension(value) => ObservationValue::Scaled(i64::from(value.raw())),
-            InternalValue::Glue(glue) | InternalValue::MuGlue(glue) => observed_glue_value(&glue),
-            // TeX82 §413's `ident_val`: the font's own control-sequence
-            // spelling, never a font number or file name.
-            InternalValue::Font(symbol) => {
-                ObservationValue::Name(self.state.resolve(symbol).to_owned())
-            }
-            InternalValue::Tokens { tokens } => {
-                let words: Vec<tex_state::token::TokenWord> = tokens
-                    .map(|id| self.state.token_list(id).iter().collect())
-                    .unwrap_or_default();
-                ObservationValue::Tokens(
-                    words
-                        .into_iter()
-                        .map(|word| {
-                            self.observed_token(tex_state::token::TracedTokenWord::from_parts(
-                                word,
-                                OriginId::UNKNOWN,
-                            ))
-                        })
-                        .collect(),
-                )
-            }
-        };
-        self.observe(CommandObservation::Scanner(ScannerRecord {
-            kind: "internal",
-            value,
-        }));
     }
 
     fn font_identity(&mut self, font: FontId) -> InternalValue {

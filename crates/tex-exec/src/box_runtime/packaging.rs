@@ -126,14 +126,13 @@ fn report_cannot_take_last_box(
 pub(crate) fn hpack_with_overfull_rule(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     context: &crate::pack_report::PackDiagnosticContext,
     children: tex_state::page_node_arena::PageListId,
     spec: PackSpec,
 ) -> tex_state::node::BoxNode {
     let params = hpack_params(stores);
     let (mut packed, lr_problems) =
-        crate::packing_params::hpack_unreported(stores, geometry, children, spec, params);
+        crate::packing_params::hpack_unreported(stores, children, spec, params);
     if !packed.node.children.is_empty()
         && params.overfull_rule.raw() > 0
         && packed
@@ -166,7 +165,6 @@ pub(crate) fn hpack_with_overfull_rule(
 pub(crate) fn hpack_page_list_with_diagnostics(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    geometry: &mut dyn crate::geometry::PackGeometrySink,
     context: &crate::pack_report::PackDiagnosticContext,
     children: PageListId,
     diagnostic_children: Option<PageListId>,
@@ -182,7 +180,6 @@ pub(crate) fn hpack_page_list_with_diagnostics(
         .unzip();
     let mut packed = crate::packing_params::hpack_prepared_unreported(
         stores,
-        geometry,
         children.clone(),
         spec,
         params,

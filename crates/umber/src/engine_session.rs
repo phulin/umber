@@ -10,8 +10,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use tex_command::{
-    CommandDialect, CommandObservation, CommandObserver, CommandProfile, RegisteredSourceKind,
-    SourceRegistration, SourceRegistrationError,
+    CommandDialect, CommandProfile, RegisteredSourceKind, SourceRegistration,
+    SourceRegistrationError,
 };
 use tex_exec::{
     CanonicalStepFailure, CanonicalStepResult, CanonicalStepRunner, CheckpointSink, DiagnosticStep,
@@ -56,50 +56,6 @@ fn map_step_failure(error: CanonicalStepFailure) -> SessionError {
 
 /// Default bound for a host that repeatedly declines the same typed need.
 pub const DEFAULT_NO_PROGRESS_LIMIT: u8 = 8;
-
-/// Buffers observations from one candidate attempt until its result is known.
-/// A resource miss rewinds to an earlier full checkpoint, so publishing the
-/// attempt's prefix before that decision would duplicate it when replay runs.
-struct TransactionalObserver<'a> {
-    observer: &'a mut dyn CommandObserver,
-    observations: Vec<CommandObservation>,
-}
-
-impl<'a> TransactionalObserver<'a> {
-    fn new(observer: &'a mut dyn CommandObserver) -> Self {
-        Self {
-            observer,
-            observations: Vec::new(),
-        }
-    }
-
-    fn commit_prefix(&mut self) {
-        let observer = &mut *self.observer;
-        for observation in self.observations.drain(..) {
-            observer.committed(observation);
-        }
-    }
-
-    fn commit(self) {
-        for observation in self.observations {
-            self.observer.committed(observation);
-        }
-    }
-
-    fn discard(&mut self) {
-        self.observations.clear();
-    }
-}
-
-impl CommandObserver for TransactionalObserver<'_> {
-    fn observes_geometry(&self) -> bool {
-        self.observer.observes_geometry()
-    }
-
-    fn committed(&mut self, observation: CommandObservation) {
-        self.observations.push(observation);
-    }
-}
 
 fn same_run_input_fulfillment(name: &str, content: FileContent) -> ResourceFulfillment {
     ResourceFulfillment::Input {
@@ -638,30 +594,6 @@ impl<'a> EngineSession<'a> {
         host: &mut dyn ResourceHost,
         checkpoints: &mut dyn CheckpointSink,
     ) -> Result<RunResult, SessionError> {
-        self.run_inner(host, checkpoints, None)
-    }
-
-    /// Observed variant of [`Self::run`] over the same production session.
-    pub fn run_with_observer(
-        &mut self,
-        host: &mut dyn ResourceHost,
-        checkpoints: &mut dyn CheckpointSink,
-        observer: &mut dyn tex_command::CommandObserver,
-    ) -> Result<RunResult, SessionError> {
-        let mut transactional_observer = TransactionalObserver::new(observer);
-        let result = self.run_inner(host, checkpoints, Some(&mut transactional_observer));
-        if result.is_ok() {
-            transactional_observer.commit();
-        }
-        result
-    }
-
-    fn run_inner(
-        &mut self,
-        host: &mut dyn ResourceHost,
-        checkpoints: &mut dyn CheckpointSink,
-        mut observer: Option<&mut TransactionalObserver<'_>>,
-    ) -> Result<RunResult, SessionError> {
         let mut declined: u8 = 0;
         self.ensure_started(checkpoints)?;
         if self.terminated {
@@ -675,20 +607,11 @@ impl<'a> EngineSession<'a> {
                     self.stores,
                     &mut self.output_ledger,
                 );
-                if let Some(observer) = observer.as_deref_mut() {
-                    runner.step_with_observer_and_resource_provider(
-                        checkpoints,
-                        &tex_exec::Cancellation::new(),
-                        observer,
-                        &mut resource_provider,
-                    )
-                } else {
-                    runner.step_completing_fatal_with_resource_provider(
-                        checkpoints,
-                        &tex_exec::Cancellation::new(),
-                        &mut resource_provider,
-                    )
-                }
+                runner.step_completing_fatal_with_resource_provider(
+                    checkpoints,
+                    &tex_exec::Cancellation::new(),
+                    &mut resource_provider,
+                )
             };
             if let Some(checkpoint) = self.retry_materialization.take()
                 && !self
@@ -700,15 +623,9 @@ impl<'a> EngineSession<'a> {
             }
             match result {
                 CanonicalStepResult::ResourceNeed(need) => {
-                    if let Some(observer) = observer.as_deref_mut() {
-                        observer.discard();
-                    }
                     return Err(SessionError::NoProgress { need, attempts: 1 });
                 }
                 CanonicalStepResult::ResourceSuspended(need) => {
-                    if let Some(observer) = observer.as_deref_mut() {
-                        observer.discard();
-                    }
                     self.retry_materialization =
                         self.stores.world().memory_materialization_checkpoint();
                     let progressed = self.restore_for_retry(checkpoints, &need)?;
@@ -730,9 +647,6 @@ impl<'a> EngineSession<'a> {
                         self.replay_mode_transition_len = checkpoints
                             .latest_replay_checkpoint()
                             .map(|_| self.mode_transitions.len());
-                        if let Some(observer) = observer.as_deref_mut() {
-                            observer.commit_prefix();
-                        }
                     }
                     if checkpoints.stop_requested() {
                         return Err(SessionError::CooperativeStopRequested);
@@ -740,23 +654,11 @@ impl<'a> EngineSession<'a> {
                 }
                 CanonicalStepResult::Completed(step) => {
                     self.record_current_mode();
-                    if matches!(step, tex_exec::MainControlStep::EndOfInput)
-                        && let Some(observer) = observer.as_deref_mut()
-                    {
-                        observer.committed(engine_termination_observation());
-                    }
                     self.terminated = true;
                     self.terminal_step = Some(step);
                     return self.finish();
                 }
                 CanonicalStepResult::Failed(error) => {
-                    if let Some(observer) = observer.as_deref_mut() {
-                        if self.control.error_operation_committed() {
-                            observer.commit_prefix();
-                        } else {
-                            observer.discard();
-                        }
-                    }
                     return Err(map_step_failure(error));
                 }
             }
@@ -991,21 +893,12 @@ impl<'a> EngineSession<'a> {
     }
 }
 
-fn engine_termination_observation() -> tex_command::CommandObservation {
-    tex_command::CommandObservation::Effect(tex_command::EffectRecord {
-        kind: tex_command::ObservationEffectKind::Terminate,
-        channel: "engine".into(),
-        value: tex_command::ObservationValue::None,
-        source: None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
     use super::*;
-    use tex_command::{CommandObservation, CommandObserver, FontResource, PdfImageResource};
+    use tex_command::{FontResource, PdfImageResource};
     use tex_exec::{EngineBoundary, ResourceOutcome, ResourceWorld, canonical_font_resource_path};
     use tex_state::World;
 
@@ -1033,15 +926,6 @@ mod tests {
     }
 
     struct WorldHost;
-
-    #[derive(Default)]
-    struct ObservationRecorder(Vec<CommandObservation>);
-
-    impl CommandObserver for ObservationRecorder {
-        fn committed(&mut self, observation: CommandObservation) {
-            self.0.push(observation);
-        }
-    }
 
     impl ResourceHost for WorldHost {
         fn fulfill(
@@ -1391,73 +1275,10 @@ mod tests {
         stores.hyphen_positions_for_language(0, word, 2, 3)
     }
 
-    #[test]
-    fn retained_observer_captures_fresh_and_format_loaded_production_runs() {
-        let source: Arc<[u8]> = Arc::from(&b"\\message{observed}\\end"[..]);
-        let format = tex82_format_image();
-
-        for loaded in [false, true] {
-            with_fresh_or_loaded(loaded, &format, |stores| {
-                let mut session = EngineSession::new(stores, CommandProfile::TEX82);
-                session
-                    .register_authored_job("observer", Arc::clone(&source))
-                    .expect("root registers");
-                let mut observations = ObservationRecorder::default();
-                let run = session
-                    .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
-                    .expect("observed run completes");
-
-                assert_eq!(run.terminal_text, "(observer observed )");
-                assert!(
-                    observations
-                        .0
-                        .iter()
-                        .any(|event| matches!(event, CommandObservation::Command(_))),
-                    "loaded={loaded}: command delivery is observed"
-                );
-                assert!(
-                    observations
-                        .0
-                        .iter()
-                        .any(|event| matches!(event, CommandObservation::Effect(_))),
-                    "loaded={loaded}: committed effects are observed"
-                );
-                assert!(matches!(
-                    observations.0.last(),
-                    Some(CommandObservation::Effect(effect))
-                        if effect.kind == tex_command::ObservationEffectKind::Terminate
-                ));
-                assert_eq!(
-                    observations
-                        .0
-                        .iter()
-                        .filter(|event| matches!(
-                            event,
-                            CommandObservation::Effect(effect)
-                                if effect.kind == tex_command::ObservationEffectKind::Terminate
-                        ))
-                        .count(),
-                    1,
-                    "loaded={loaded}: the retained session owns one terminal observation"
-                );
-            });
-        }
-    }
-
     /// tex.web §82 ends *every* recoverable error with the same 100-error
     /// branch, not just the handful of sites that happen to inspect it.
-    ///
-    /// `\insert255`, exercised by the test below, was one of only three call
-    /// sites in the engine that read `error`'s verdict; the other 55 dropped
-    /// it, so a document raising a hundred of any other error ran straight
-    /// past the point tex.web stops (`umber2-er8c`). §370's undefined control
-    /// sequence is one of those 55 and reaches the limit through
-    /// `diagnostics::report_undefined_control_sequence`, which now propagates
-    /// §81's `jump_out` like the rest.
     #[test]
     fn the_hundredth_undefined_control_sequence_ends_the_job() {
-        // Five past the limit: §82 stops at the hundredth, so reaching the
-        // end of this source at all would mean the branch never fired.
         let mut source = String::new();
         for index in 0..105 {
             source.push_str(&format!("\\undefined{index}"));
@@ -1474,15 +1295,10 @@ mod tests {
                 .expect("root registers");
 
             let run = session
-                .run_with_observer(
-                    &mut WorldHost,
-                    &mut Vec::new(),
-                    &mut ObservationRecorder::default(),
-                )
+                .run(&mut WorldHost, &mut Vec::new())
                 .expect("TeX fatal stop reaches engine termination");
 
             assert_eq!(run.status, TexRunStatus::Fatal);
-
             assert_eq!(
                 session.control.fatal_error(),
                 Some(tex_command::FatalError::TooManyErrors)
@@ -1515,10 +1331,9 @@ mod tests {
             session
                 .register_authored_job("fatal.tex", Arc::from(source.into_bytes()))
                 .expect("root registers");
-            let mut observations = ObservationRecorder::default();
 
             session
-                .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
+                .run(&mut WorldHost, &mut Vec::new())
                 .expect("TeX fatal stop reaches engine termination");
 
             assert_eq!(
@@ -1528,50 +1343,6 @@ mod tests {
             assert_eq!(
                 session.stores().world().error_channel().history(),
                 tex_state::print::ErrorHistory::FatalErrorStop
-            );
-            assert!(matches!(
-                observations.0.as_slice(),
-                [.., CommandObservation::Diagnostic(_), CommandObservation::Effect(effect)]
-                    if effect.kind == tex_command::ObservationEffectKind::Terminate
-            ));
-            assert_eq!(
-                observations
-                    .0
-                    .iter()
-                    .filter(|event| matches!(
-                        event,
-                        CommandObservation::Effect(effect)
-                            if effect.kind == tex_command::ObservationEffectKind::Terminate
-                    ))
-                    .count(),
-                1
-            );
-        });
-    }
-
-    #[test]
-    fn observed_terminal_output_error_publishes_committed_receipt() {
-        with_fresh_stores(|stores| {
-            crate::prepare_pdftex_run_stores(stores);
-            let mut session = EngineSession::new(stores, CommandProfile::PDFTEX14029);
-            session
-                .register_authored_job(
-                    "thread-error.tex",
-                    Arc::from(&br"\pdfoutput=1\shipout\hbox{\pdfstartthread name{bad}}\end"[..]),
-                )
-                .expect("root registers");
-            let mut observations = ObservationRecorder::default();
-            let error = session
-                .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
-                .expect_err("invalid thread traversal is a terminal output error");
-
-            assert!(matches!(
-                error,
-                SessionError::Execution(tex_exec::ExecError::PdfNavigation(_))
-            ));
-            assert!(
-                !observations.0.is_empty(),
-                "a committed terminal error still publishes its receipt"
             );
         });
     }
@@ -1584,81 +1355,36 @@ mod tests {
             session
                 .register_authored_job("recovered.tex", root)
                 .expect("root registers");
-            let mut observations = ObservationRecorder::default();
 
             let run = session
-                .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
+                .run(&mut WorldHost, &mut Vec::new())
                 .expect("recoverable diagnostic does not abort execution");
 
             assert_eq!(run.status, TexRunStatus::CompletedWithErrors);
             assert!(run.fatal.is_none());
             assert!(run.terminal_text.contains("Undefined control sequence"));
-            assert!(matches!(
-                observations.0.last(),
-                Some(CommandObservation::Effect(effect))
-                    if effect.kind == tex_command::ObservationEffectKind::Terminate
-            ));
         });
     }
 
     #[test]
-    fn source_exhaustion_terminates_once_after_stop_under_finite_fuel() {
+    fn source_exhaustion_terminates_once_under_finite_fuel() {
         with_prepared_session(b"", |stores, root| {
             let mut session = EngineSession::new(stores, CommandProfile::TEX82);
             session.set_fuel_limit(16).expect("finite fuel");
             session
                 .register_authored_fragment("empty.tex", root)
                 .expect("root registers");
-            let mut observations = ObservationRecorder::default();
 
             session
-                .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
+                .run(&mut WorldHost, &mut Vec::new())
                 .expect("empty source completes");
-            let stop = observations
-                .0
-                .iter()
-                .position(|observation| {
-                    matches!(
-                        observation,
-                        CommandObservation::Input(input)
-                            if input.transition == tex_command::InputTransition::Stop
-                                && input.reason == tex_command::InputReason::Source
-                    )
-                })
-                .expect("terminal source stop");
-            let terminations = observations
-                .0
-                .iter()
-                .enumerate()
-                .filter(|(_, observation)| {
-                    matches!(
-                        observation,
-                        CommandObservation::Effect(effect)
-                            if effect.kind == tex_command::ObservationEffectKind::Terminate
-                    )
-                })
-                .map(|(index, _)| index)
-                .collect::<Vec<_>>();
-            assert_eq!(terminations, vec![stop + 1]);
             let burned = session.fuel_burned();
             assert!(burned <= session.fuel_limit());
 
             session
-                .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
+                .run(&mut WorldHost, &mut Vec::new())
                 .expect("completed session remains complete");
             assert_eq!(session.fuel_burned(), burned);
-            assert_eq!(
-                observations
-                    .0
-                    .iter()
-                    .filter(|observation| matches!(
-                        observation,
-                        CommandObservation::Effect(effect)
-                            if effect.kind == tex_command::ObservationEffectKind::Terminate
-                    ))
-                    .count(),
-                1
-            );
         });
     }
 
@@ -1755,10 +1481,9 @@ mod tests {
                 session
                     .register_authored_job("terminal-end.tex", root)
                     .expect("job registers");
-                let mut observations = ObservationRecorder::default();
 
                 let run = session
-                    .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
+                    .run(&mut WorldHost, &mut Vec::new())
                     .expect("terminal end completes the job");
 
                 assert!(run.fatal.is_none(), "interaction {interaction:?}");
@@ -1767,89 +1492,15 @@ mod tests {
                     session.stores().world().stream_bufs().terminal_input_next(),
                     2
                 );
-                assert!(observations.0.iter().any(|observation| matches!(
-                    observation,
-                    CommandObservation::Input(input)
-                        if input.source_name == Some(tex_command::SourceNameClass::Terminal)
-                )));
                 assert!(session.fuel_burned() <= session.fuel_limit());
             });
         }
     }
 
     #[test]
-    fn unobserved_completion_does_not_republish_termination() {
-        with_prepared_session(b"", |stores, root| {
-            let mut session = EngineSession::new(stores, CommandProfile::TEX82);
-            session
-                .register_authored_fragment("empty.tex", root)
-                .expect("root registers");
-
-            session
-                .run(&mut WorldHost, &mut Vec::new())
-                .expect("unobserved source completes");
-            let mut observations = ObservationRecorder::default();
-            let repeated = session
-                .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
-                .expect("completion remains latched");
-            assert!(repeated.effects.is_empty());
-            assert!(repeated.artifacts.is_empty());
-            assert!(repeated.committed_artifacts.is_empty());
-            assert!(observations.0.is_empty());
-        });
-    }
-
-    #[test]
-    fn declined_resource_replay_discards_observations_before_retry() {
-        with_prepared_session(br"\message{once}\input child\end", |stores, root| {
-            let mut session = EngineSession::new(stores, CommandProfile::TEX82);
-            session
-                .register_authored_job("job.tex", root)
-                .expect("root registers");
-            let mut host = DeclineThenInputHost { calls: 0 };
-            let mut checkpoints = Vec::new();
-            let mut observations = ObservationRecorder::default();
-            session
-                .run_with_observer(&mut host, &mut checkpoints, &mut observations)
-                .expect("decline is retried and input then completes");
-
-            assert_eq!(
-                host.calls, 2,
-                "one decline and one fulfillment are attempted"
-            );
-            assert_eq!(
-                observations
-                    .0
-                    .iter()
-                    .filter(|observation| matches!(
-                        observation,
-                        CommandObservation::Effect(effect)
-                            if effect.kind == tex_command::ObservationEffectKind::Message
-                    ))
-                    .count(),
-                1,
-                "the declined attempt's observations are not replayed as duplicates"
-            );
-            assert_eq!(
-                observations
-                    .0
-                    .iter()
-                    .filter(|observation| matches!(
-                        observation,
-                        CommandObservation::Effect(effect)
-                            if effect.kind == tex_command::ObservationEffectKind::Terminate
-                    ))
-                    .count(),
-                1,
-                "successful replay owns the only terminal observation"
-            );
-        });
-    }
-
-    #[test]
-    fn declined_resource_replay_preserves_checkpoint_prefix_and_suffix_once() {
+    fn declined_resource_replay_preserves_checkpoint_prefix_and_suffix() {
         with_prepared_session(
-            br"\message{prefix}\count0=1 A\par\message{suffix}\input child\end",
+            br"\message{prefix}\count0=1 A\message{in-hmode}\par\message{suffix}\input child\end",
             |stores, root| {
                 let mut session = EngineSession::new(stores, CommandProfile::TEX82);
                 let context = &mut session.stores;
@@ -1862,9 +1513,8 @@ mod tests {
                     .expect("root registers");
                 let mut host = DeclineThenInputHost { calls: 0 };
                 let mut checkpoints = Vec::new();
-                let mut observations = ObservationRecorder::default();
                 let run = session
-                    .run_with_observer(&mut host, &mut checkpoints, &mut observations)
+                    .run(&mut host, &mut checkpoints)
                     .expect("decline is replayed from paragraph checkpoint");
 
                 assert_eq!(
@@ -1887,66 +1537,8 @@ mod tests {
                         .collect::<Vec<_>>(),
                     [EngineBoundary::JobStart, EngineBoundary::OuterParagraphEnd]
                 );
-                for (text, expected) in [(b"prefix" as &[u8], 1), (b"suffix", 1)] {
-                    assert_eq!(
-                        observations
-                            .0
-                            .iter()
-                            .filter(|observation| matches!(
-                                observation,
-                                CommandObservation::Effect(effect)
-                                    if effect.kind == tex_command::ObservationEffectKind::Message
-                                        && effect.value
-                                            == tex_command::ObservationValue::Bytes(text.to_vec())
-                            ))
-                            .count(),
-                        expected,
-                        "message {text:?} is observed exactly once"
-                    );
-                }
             },
         );
-    }
-
-    #[test]
-    fn etex_alphabetic_constants_preserve_control_symbol_spelling() {
-        let source: Arc<[u8]> = Arc::from(&br"\endlinechar=`\^^M \newlinechar=`\^^J \end"[..]);
-        with_fresh_stores(|stores| {
-            crate::prepare_etex_run_stores(stores);
-            let mut session = EngineSession::new(stores, CommandProfile::ETEX26);
-            session
-                .register_authored_job("alphabetic.tex", source)
-                .expect("root registers");
-            let mut observations = ObservationRecorder::default();
-            session
-                .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
-                .expect("assignment microfixture completes");
-
-            let spellings = observations
-                .0
-                .iter()
-                .filter_map(|event| match event {
-                    CommandObservation::Command(record)
-                        if record.boundary == tex_command::CommandDeliveryBoundary::Raw =>
-                    {
-                        Some(&record.spelling)
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            assert!(spellings.iter().any(|spelling| {
-                matches!(
-                    spelling,
-                    tex_command::ObservedToken::ControlSequence(name) if name == "\r"
-                )
-            }));
-            assert!(spellings.iter().any(|spelling| {
-                matches!(
-                    spelling,
-                    tex_command::ObservedToken::ControlSequence(name) if name == "\n"
-                )
-            }));
-        });
     }
 
     #[test]
@@ -2626,51 +2218,28 @@ mod tests {
 
     #[test]
     fn tiny_limit_stops_a_cyclic_run_with_typed_error() {
-        fn run(observed: bool) -> (SessionError, u64) {
-            with_prepared_session(b"\\def\\cycle{\\cycle}\\cycle", |stores, root| {
-                let mut session = EngineSession::new(stores, CommandProfile::TEX82);
-                session
-                    .register_authored_job("cycle.tex", root)
-                    .expect("root registers");
-                session.set_fuel_limit(19).expect("valid tiny limit");
-                let mut observations = ObservationRecorder::default();
-                let error = if observed {
-                    session
-                        .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
-                        .expect_err("observed cyclic run exhausts fuel")
-                } else {
-                    session
-                        .run(&mut WorldHost, &mut Vec::new())
-                        .expect_err("cyclic run exhausts fuel")
-                };
-                assert!(
-                    !observations.0.iter().any(|event| matches!(
-                        event,
-                        CommandObservation::Effect(effect)
-                            if effect.kind == tex_command::ObservationEffectKind::Terminate
-                    )),
-                    "fuel exhaustion is an aborted outcome, not engine completion"
-                );
-                let burned = session.fuel_burned();
-                (error, burned)
-            })
-        }
-
-        let (unobserved_error, unobserved_burned) = run(false);
-        let (observed_error, observed_burned) = run(true);
-        for error in [&unobserved_error, &observed_error] {
-            assert!(matches!(
-                error,
-                SessionError::Execution(tex_exec::ExecError::Command(
-                    tex_command::CommandError::FuelExhausted {
-                        limit: 19,
-                        burned: 19,
-                        ..
-                    }
-                ))
-            ));
-        }
-        assert_eq!(unobserved_burned, 19);
-        assert_eq!(observed_burned, unobserved_burned);
+        let (error, burned) = with_prepared_session(b"\\def\\cycle{\\cycle}\\cycle", |stores, root| {
+            let mut session = EngineSession::new(stores, CommandProfile::TEX82);
+            session
+                .register_authored_job("cycle.tex", root)
+                .expect("root registers");
+            session.set_fuel_limit(19).expect("valid tiny limit");
+            let error = session
+                .run(&mut WorldHost, &mut Vec::new())
+                .expect_err("cyclic run exhausts fuel");
+            let burned = session.fuel_burned();
+            (error, burned)
+        });
+        assert!(matches!(
+            error,
+            SessionError::Execution(tex_exec::ExecError::Command(
+                tex_command::CommandError::FuelExhausted {
+                    limit: 19,
+                    burned: 19,
+                    ..
+                }
+            ))
+        ));
+        assert_eq!(burned, 19);
     }
 }

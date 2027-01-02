@@ -1,27 +1,16 @@
-//! Batched `\csname` character runs against the scalar observed scan.
+//! Batched `\csname` character runs.
 
 use super::*;
 
-/// Runs `source` unobserved (batched resident runs) and observed (scalar
-/// delivery only), returning each run's terminal text and `\count1`–`\count3`.
+/// Runs `source` and returns its terminal text and `\count1`–`\count3`.
 fn csname_parity(source: &[u8]) -> (String, [i32; 3]) {
-    let run = |observed: bool| {
-        crate::test_harness::with_nonstop_plain_universe(|stores| {
-            let mut control = MainControl::tex82_initex(stores);
-            register_source(&mut control, source);
-            if observed {
-                let mut observations = ObservationRecorder::default();
-                run_to_end_observed(&mut control, stores, &mut observations);
-            } else {
-                run_to_end(&mut control, stores);
-            }
-            let count = |index| stores.count(index).expect("count register");
-            (terminal_text(stores), [count(1), count(2), count(3)])
-        })
-    };
-    let unobserved = run(false);
-    assert_eq!(run(true), unobserved);
-    unobserved
+    crate::test_harness::with_nonstop_plain_universe(|stores| {
+        let mut control = MainControl::tex82_initex(stores);
+        register_source(&mut control, source);
+        run_to_end(&mut control, stores);
+        let count = |index| stores.count(index).expect("count register");
+        (terminal_text(stores), [count(1), count(2), count(3)])
+    })
 }
 
 #[test]

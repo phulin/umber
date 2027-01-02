@@ -138,7 +138,6 @@ pub(super) fn run_file_with_plain_format(path: &Path) -> Result<InProcessRun, St
     let input = plain_job_input(path)?;
     let source_name = input.source_name.clone();
     let source = input.source.clone();
-    let mut observers = CapturedObservations::default();
     let loaded = provider
         .run(
             &prepared,
@@ -153,16 +152,15 @@ pub(super) fn run_file_with_plain_format(path: &Path) -> Result<InProcessRun, St
                 provenance_demand: ProvenanceDemand::DIAGNOSTICS_AND_RENDERED_SOURCE,
                 guards: plain_guards(),
                 startup_line: source_name.clone(),
-                source_name: source_name.clone(),
+                source_name,
                 source_kind: RegisteredSourceKind::Generated,
-                source: source.clone(),
+                source,
                 resources: input.resources,
                 terminal_input: Vec::new(),
                 projection: LoadedFormatProjectionDemand {
                     channels: true,
                     ..LoadedFormatProjectionDemand::default()
                 },
-                observer: &mut observers,
             },
         )
         .map_err(|error| format!("Plain loaded job failed: {error}"))?;
@@ -178,15 +176,6 @@ pub(super) fn run_file_with_plain_format(path: &Path) -> Result<InProcessRun, St
         dvi,
         terminal: channels.terminal,
         log: channels.log,
-        capture: PhaseCapture::Live(LiveCapture {
-            root: LiveSource {
-                name: source_name,
-                source: tex_state::SourceId::new(0),
-                bytes: Arc::<[u8]>::from(source).into(),
-            },
-            observations: observers.into_captured(),
-            outcome: LiveSessionOutcome::Completed,
-        }),
     })
 }
 
@@ -242,7 +231,6 @@ pub(super) fn run_file_with_raw_tex82_format(path: &Path) -> Result<InProcessRun
     let prepared = provider
         .prepare(&recipe)
         .map_err(|error| format!("raw TeX82 format preparation failed: {error}"))?;
-    let mut observers = CapturedObservations::default();
     let loaded = provider
         .run(
             &prepared,
@@ -257,16 +245,15 @@ pub(super) fn run_file_with_raw_tex82_format(path: &Path) -> Result<InProcessRun
                 provenance_demand: ProvenanceDemand::DIAGNOSTICS_AND_RENDERED_SOURCE,
                 guards: plain_guards(),
                 startup_line: source_name.clone(),
-                source_name: source_name.clone(),
+                source_name,
                 source_kind: RegisteredSourceKind::Generated,
-                source: source.clone(),
+                source,
                 resources,
                 terminal_input: Vec::new(),
                 projection: LoadedFormatProjectionDemand {
                     channels: true,
                     ..LoadedFormatProjectionDemand::default()
                 },
-                observer: &mut observers,
             },
         )
         .map_err(|error| format!("raw TeX82 loaded job failed: {error}"))?;
@@ -282,14 +269,5 @@ pub(super) fn run_file_with_raw_tex82_format(path: &Path) -> Result<InProcessRun
         dvi,
         terminal: channels.terminal,
         log: channels.log,
-        capture: PhaseCapture::Live(LiveCapture {
-            root: LiveSource {
-                name: source_name,
-                source: tex_state::SourceId::new(0),
-                bytes: Arc::<[u8]>::from(source).into(),
-            },
-            observations: observers.into_captured(),
-            outcome: LiveSessionOutcome::Completed,
-        }),
     })
 }

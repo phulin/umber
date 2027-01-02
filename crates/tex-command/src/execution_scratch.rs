@@ -92,14 +92,6 @@ impl MacroArgumentWriter {
         }
     }
 
-    pub(crate) fn visible_len(&self) -> Result<usize, ScratchError> {
-        self.visible_end
-            .checked_sub(self.start)
-            .and_then(|len| len.checked_sub(u32::from(self.end_trim)))
-            .map(|len| len as usize)
-            .ok_or(ScratchError::InvalidCoordinate)
-    }
-
     pub(crate) fn strip_outer_group(&mut self) -> Result<(), ScratchError> {
         let collected = self
             .visible_end
@@ -621,26 +613,6 @@ impl ExecutionScratch {
         writer: &MacroArgumentWriter,
     ) -> Result<usize, ScratchError> {
         usize::try_from(writer.holdback_len).map_err(|_| ScratchError::CapacityOverflow)
-    }
-
-    pub(crate) fn delimiter_prefix_word(
-        &self,
-        writer: &MacroArgumentWriter,
-        index: usize,
-    ) -> Result<TracedTokenWord, ScratchError> {
-        if index
-            >= usize::try_from(writer.holdback_len).map_err(|_| ScratchError::CapacityOverflow)?
-        {
-            return Err(ScratchError::InvalidCoordinate);
-        }
-        let absolute = writer
-            .holdback_start
-            .checked_add(u32::try_from(index).map_err(|_| ScratchError::CapacityOverflow)?)
-            .ok_or(ScratchError::CapacityOverflow)?;
-        self.words
-            .get(absolute as usize)
-            .copied()
-            .ok_or(ScratchError::InvalidCoordinate)
     }
 
     pub(crate) fn delimiter_prefix_words<'a>(

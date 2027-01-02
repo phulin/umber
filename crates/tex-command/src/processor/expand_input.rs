@@ -8,10 +8,7 @@ use crate::input::{
     BackedUpToken, BackupTreatment, PackedTokenSpanHandle, ReplayTrace, RetirementBehavior,
     TokenBehavior,
 };
-use crate::observation::{
-    CommandObservation, EffectRecord, InputReason, InputRecord, InputTransition,
-};
-use crate::{CommandError, RegisteredSourceKind, SourceNameClass, SourceRegistration};
+use crate::{CommandError, RegisteredSourceKind, SourceRegistration};
 
 use super::CommandProcessor;
 
@@ -42,7 +39,7 @@ impl CommandProcessor<'_> {
         let tracing_scantokens = self.state.int_param(IntParam::TRACING_SCAN_TOKENS);
         let open_depths = self.capture_source_open_depths();
         self.invalidate_delivery_freshness();
-        let (level, framing_name) = self
+        let (_level, framing_name) = self
             .command
             .open_scantokens(
                 SourceRegistration::new(RegisteredSourceKind::Generated, text.into_bytes())
@@ -55,36 +52,6 @@ impl CommandProcessor<'_> {
         if let Some(name) = framing_name {
             self.print_file_open(&name);
         }
-        let source = self
-            .command
-            .active_source_snapshot()
-            .ok_or_else(|| CommandError::input_invariant())?;
-        // e-TeX 2.6 etex.ch §53a assigns `name=19` while
-        // `\tracingscantokens>0`, and `name=18` otherwise. TeX82 §48's
-        // initial character strings render those names as `^^S` and `^^R`.
-        let source_name = scantokens_source_name(tracing_scantokens);
-        let source_id = source.id;
-        self.observe(CommandObservation::GeneratedSource(
-            crate::GeneratedSourceRecord {
-                name: source_name.to_owned(),
-                source,
-            },
-        ));
-        self.observe(CommandObservation::Input(InputRecord {
-            transition: InputTransition::Push,
-            reason: InputReason::Source,
-            // e-TeX 2.6 etex.ch §53a `pseudo_start` first calls
-            // `begin_file_reading`, which establishes and observes the new
-            // level while its §328 default is still `name=0`. Only after
-            // that transition does e-TeX assign the pseudo-file name used
-            // during tokenization and retirement. The level remains
-            // file-like in command state, but its push is the transient
-            // terminal-class transition the reference engine performs.
-            source_name: Some(SourceNameClass::Terminal),
-            source: Some(source_id),
-            level: level.0,
-            position: 0,
-        }));
         Ok(())
     }
 
@@ -98,7 +65,7 @@ impl CommandProcessor<'_> {
         if self.command.name_in_progress() {
             self.back_input_hot(*opener)?;
             let frozen_relax = TracedTokenWord::pack(Token::frozen_relax(), opener_origin);
-            let level = self.command.push_token_level(
+            let _ = self.command.push_token_level(
                 PackedTokenSpanHandle::backed_up([BackedUpToken {
                     spelling: frozen_relax,
                 }]),
@@ -106,24 +73,11 @@ impl CommandProcessor<'_> {
                 RetirementBehavior::Pop,
                 ReplayTrace::Inserted,
             );
-            self.observe_inserted_token_recovery(level, Token::frozen_relax());
             return Ok(());
         }
         let _input = self
             .open_registered_input()
             .map_err(|error| error.at_origin_unless_resource(opener_origin))?;
-        observe!(
-            self,
-            CommandObservation::Effect(EffectRecord {
-                kind: crate::ObservationEffectKind::Input,
-                channel: _input.file_name.packed(),
-                value: crate::ObservationValue::None,
-                source: Some(crate::observation::OpenedSourceSnapshot {
-                    id: _input.source,
-                    bytes: _input.bytes,
-                }),
-            }),
-        );
         Ok(())
     }
 
@@ -134,12 +88,6 @@ impl CommandProcessor<'_> {
             .then_some(())
             .ok_or_else(|| CommandError::input_invariant())
     }
-}
-
-/// e-TeX 2.6 etex.ch §53a's two pseudo-file names, rendered through TeX82
-/// §48's initial character strings.
-fn scantokens_source_name(tracing_scantokens: i32) -> &'static str {
-    if tracing_scantokens > 0 { "^^S" } else { "^^R" }
 }
 
 fn scantokens_numeric_name(tracing_scantokens: i32) -> u8 {

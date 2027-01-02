@@ -58,10 +58,6 @@ fn plain_provider_reuses_one_verified_construction_with_fresh_jobs() {
     );
     assert_eq!(first.image(), second.image());
     assert_eq!(
-        first.construction_evidence(),
-        second.construction_evidence()
-    );
-    assert_eq!(
         fs::read_dir(cache.path().join("blobs-v2"))
             .expect("Plain provider namespace")
             .filter_map(Result::ok)
@@ -77,7 +73,6 @@ fn plain_provider_reuses_one_verified_construction_with_fresh_jobs() {
         (b"\\count0=41\\end\n".as_slice(), 41),
         (b"\\end\n".as_slice(), 1),
     ] {
-        let mut observer = CapturedObservations::default();
         let run = second_provider
             .run(
                 &second,
@@ -100,11 +95,9 @@ fn plain_provider_reuses_one_verified_construction_with_fresh_jobs() {
                         count_registers: vec![0],
                         ..LoadedFormatProjectionDemand::default()
                     },
-                    observer: &mut observer,
                 },
             )
             .expect("fresh Plain loaded job");
         assert_eq!(run.projection.counts, [(0, expected)]);
-        assert!(!observer.into_captured().is_empty());
     }
 }

@@ -5,18 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parity_harness::run_named_fixture_document;
-use parity_harness::{
-    ManifestBoundSource, TripTriageChannels, TripTriageInput, TripTriageSource, compare_dvi_files,
-    write_trip_triage_artifact,
-};
-use sha2::{Digest, Sha256};
+use parity_harness::{ManifestBoundSource, compare_dvi_files};
 use test_support::dvi::normalized_dvi_for_comparison;
 use tex_command::RegisteredSourceKind;
-use tex_observe::{
-    CapturedObservations, GeometryEvidenceProfile, LiveSessionOutcome, LiveSessionStreams,
-    LiveSessionTranslator, LiveSource, SemanticEvidenceProfile,
-};
-use tex_oracle::{ObservationStream, SchemaVersion};
 use tex_state::{EffectRecord, PrintSink, ProvenanceDemand};
 use tex_state::{JobClock, World};
 
@@ -40,12 +31,8 @@ mod canonical_dvi;
 mod loaded_diagnostics;
 #[path = "e2e_conformance/loaded_math.rs"]
 mod loaded_math;
-#[path = "e2e_conformance/phase_channels.rs"]
-mod phase_channels;
 #[path = "e2e_conformance/plain_format.rs"]
 mod plain_format;
-#[path = "e2e_conformance/trip_recipe.rs"]
-mod trip_recipe;
 
 #[path = "e2e_conformance/trip_support.rs"]
 mod trip_support;

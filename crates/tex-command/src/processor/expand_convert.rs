@@ -5,7 +5,6 @@ use tex_state::token::{OriginId, Token};
 
 use crate::CommandError;
 use crate::input::{PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, TokenBehavior};
-use crate::observation::{CommandObservation, InputReason, InputRecord, InputTransition};
 
 use super::expand_render::{
     append_scaled_without_unit, format_scaled, meaning_text, page_mark, render_the_value,
@@ -244,22 +243,11 @@ impl CommandProcessor<'_> {
             .state
             .node_token_words(*tokens)
             .expect("page mark token key belongs to the admitted generation");
-        let level = self.command.push_token_level(
+        let _ = self.command.push_token_level(
             PackedTokenSpanHandle::stored_semantic(&words),
             TokenBehavior::Ordinary,
             RetirementBehavior::Pop,
             ReplayTrace::Stored(crate::input::StoredReplayReason::Mark),
-        );
-        observe!(
-            self,
-            CommandObservation::Input(InputRecord {
-                transition: InputTransition::Push,
-                reason: InputReason::Mark,
-                source_name: None,
-                source: None,
-                level: level.0,
-                position: 0,
-            }),
         );
     }
 }

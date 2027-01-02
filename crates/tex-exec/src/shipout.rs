@@ -22,23 +22,6 @@ pub(crate) struct ShipoutOrigin {
     pub(crate) announce_openout: bool,
 }
 
-/// Handle-free geometry emitted only after a page publication commits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ShipoutGeometry {
-    pub(crate) page_width_sp: i64,
-    pub(crate) page_height_sp: i64,
-    pub(crate) counts: [i32; 10],
-}
-
-/// Publication callback owned by the surrounding execution boundary.
-///
-/// Main control may attach its live line/source attribution while forwarding
-/// this DTO to an in-process observer. Shipout never stores those runtime
-/// coordinates in the committed output.
-pub(crate) trait ShipoutGeometrySink {
-    fn committed_shipout_geometry(&mut self, geometry: ShipoutGeometry);
-}
-
 pub(crate) struct ExpandedWrite {
     pub(crate) text: String,
     pub(crate) encoded: Option<Vec<u8>>,
@@ -85,7 +68,6 @@ pub(crate) struct ShipoutTransaction<'a> {
     source_resolver: &'a dyn crate::output_provenance::ArtifactSourceResolver,
     provenance_demand: tex_state::ProvenanceDemand,
     provenance_budget_bytes: usize,
-    geometry_sink: &'a mut dyn ShipoutGeometrySink,
     diagnostic_effects: tex_state::diagnostic::DiagnosticEffects,
 }
 
@@ -96,7 +78,6 @@ impl<'a> ShipoutTransaction<'a> {
         source_resolver: &'a dyn crate::output_provenance::ArtifactSourceResolver,
         provenance_demand: tex_state::ProvenanceDemand,
         provenance_budget_bytes: usize,
-        geometry_sink: &'a mut dyn ShipoutGeometrySink,
     ) -> Self {
         Self {
             write,
@@ -104,7 +85,6 @@ impl<'a> ShipoutTransaction<'a> {
             source_resolver,
             provenance_demand,
             provenance_budget_bytes,
-            geometry_sink,
             diagnostic_effects: tex_state::diagnostic::DiagnosticEffects::new(),
         }
     }
@@ -130,7 +110,6 @@ impl<'a> ShipoutTransaction<'a> {
             self.source_resolver,
             self.provenance_demand,
             self.provenance_budget_bytes,
-            self.geometry_sink,
             emit_dvi,
             self.write,
             self.replay,

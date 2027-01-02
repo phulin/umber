@@ -1823,26 +1823,6 @@ impl CommandState {
         })?
     }
 
-    /// Captures the active source's immutable identity and bytes for detached
-    /// observation without exposing the live source level.
-    pub(crate) fn active_source_snapshot(
-        &self,
-    ) -> Option<crate::observation::OpenedSourceSnapshot> {
-        let Some(InputLevel::Source(level)) = self.input.levels.last() else {
-            return None;
-        };
-        let backing = self
-            .input
-            .levels
-            .source_level_slot(level)
-            .cursor
-            .current_backing();
-        Some(crate::observation::OpenedSourceSnapshot {
-            id: backing.id,
-            bytes: backing.bytes.clone(),
-        })
-    }
-
     /// Retires the active normalized line so the next physical line may load.
     pub fn finish_source_line(&mut self) {
         let _ = self.input.levels.mutate_top_source_cursor(|_, slot| {

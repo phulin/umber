@@ -4,7 +4,6 @@ use super::{CommandGroupError, CommandSemanticDiagnostic, CommandState};
 use crate::execution_scratch::ArgumentSetId;
 use crate::processor::AlignmentIdentity;
 use crate::token_collector::ClassifiedToken;
-use crate::{CommandObservation, CommandObserver, InputReason, InputTransition};
 
 fn admit_braced_macro_frame(state: &mut CommandState) -> ArgumentSetId {
     let matching = state.scratch.begin_macro_match().expect("macro match");
@@ -103,49 +102,6 @@ fn semantic_diagnostic_transfer_moves_the_ordered_allocation_without_allocating(
             CommandSemanticDiagnostic::PdfExpansionMessage { text: pdf_text },
         ] if text == "first" && context == "second" && pdf_text == "third"
     ));
-}
-
-#[derive(Default)]
-struct NamedPushObserver(Vec<CommandObservation>);
-
-impl CommandObserver for NamedPushObserver {
-    fn committed(&mut self, observation: CommandObservation) {
-        self.0.push(observation);
-    }
-}
-
-#[test]
-fn named_token_list_pushes_publish_directly_to_the_optional_observer_in_order() {
-    crate::test_harness::with_universe(|universe| {
-        let tokens = universe
-            .allocate_token_list(&[word('x').token_word()])
-            .expect("named-push token list");
-        let mut state = CommandState::default();
-        state.push_everypar(universe, tokens.clone());
-        state.push_everymath(universe, tokens, false);
-
-        let mut observer = NamedPushObserver::default();
-        let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
-        state.publish_named_token_list_pushes(
-            universe,
-            &mut diagnostic_effects,
-            Some(&mut observer),
-        );
-
-        let reasons: Vec<_> = observer
-            .0
-            .iter()
-            .map(|observation| match observation {
-                CommandObservation::Input(record) => {
-                    assert_eq!(record.transition, InputTransition::Push);
-                    record.reason
-                }
-                other => panic!("named push emitted non-input observation: {other:?}"),
-            })
-            .collect();
-        assert_eq!(reasons, [InputReason::EveryPar, InputReason::EveryMath]);
-        assert!(state.named_token_list_pushes.is_empty());
-    });
 }
 
 #[test]
