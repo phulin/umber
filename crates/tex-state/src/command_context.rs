@@ -358,20 +358,6 @@ mod main_memory_tests {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct EngineUsageOperationMark {
-    profile: crate::EngineCapacityProfile,
-    strings: usize,
-    characters: usize,
-    init_str_ptr: usize,
-    init_pool_ptr: usize,
-    max_strings: usize,
-    pool_size: usize,
-    recycled: crate::string_pool::RecycledStringPoolMark,
-    operation_depth: usize,
-    memory: MainMemoryRuntime,
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct EngineUsageCheckpoint(std::sync::Arc<EngineUsageRuntime>);
 
@@ -385,7 +371,6 @@ pub(crate) struct EngineUsageRuntime {
     max_strings: usize,
     pool_size: usize,
     recycled: crate::string_pool::RecycledStringPool,
-    operation_depth: usize,
     memory: MainMemoryRuntime,
 }
 
@@ -402,7 +387,6 @@ impl Default for EngineUsageRuntime {
             max_strings: capacities.max_strings,
             pool_size: capacities.pool_size,
             recycled: crate::string_pool::RecycledStringPool::default(),
-            operation_depth: 0,
             memory: MainMemoryRuntime::default(),
         }
     }
@@ -435,54 +419,6 @@ impl EngineUsageRuntime {
         if self.recycled.insert(value) {
             self.allocate_strings(1, value.len());
         }
-    }
-
-    pub(crate) fn begin_operation(&mut self) -> EngineUsageOperationMark {
-        let mark = EngineUsageOperationMark {
-            profile: self.profile,
-            strings: self.strings,
-            characters: self.characters,
-            init_str_ptr: self.init_str_ptr,
-            init_pool_ptr: self.init_pool_ptr,
-            max_strings: self.max_strings,
-            pool_size: self.pool_size,
-            recycled: self.recycled.mark(),
-            operation_depth: self.operation_depth,
-            memory: self.memory,
-        };
-        self.operation_depth = self
-            .operation_depth
-            .checked_add(1)
-            .expect("engine-usage operation nesting overflow");
-        mark
-    }
-
-    fn validate_operation(&self, mark: EngineUsageOperationMark) {
-        assert_eq!(
-            self.operation_depth,
-            mark.operation_depth + 1,
-            "engine-usage operations settle in strict nesting order"
-        );
-        self.recycled.assert_contains_mark(mark.recycled);
-    }
-
-    pub(crate) fn commit_operation(&mut self, mark: EngineUsageOperationMark) {
-        self.validate_operation(mark);
-        self.operation_depth = mark.operation_depth;
-    }
-
-    pub(crate) fn rollback_operation(&mut self, mark: EngineUsageOperationMark) {
-        self.validate_operation(mark);
-        self.recycled.rollback_to(mark.recycled);
-        self.profile = mark.profile;
-        self.strings = mark.strings;
-        self.characters = mark.characters;
-        self.init_str_ptr = mark.init_str_ptr;
-        self.init_pool_ptr = mark.init_pool_ptr;
-        self.max_strings = mark.max_strings;
-        self.pool_size = mark.pool_size;
-        self.memory = mark.memory;
-        self.operation_depth = mark.operation_depth;
     }
 
     pub(crate) fn select_etex26_profile(&mut self) {
@@ -579,7 +515,6 @@ impl EngineUsageRuntime {
             max_strings: state.max_strings,
             pool_size: state.pool_size,
             recycled: crate::string_pool::RecycledStringPool::from_format_strings(&state.recycled),
-            operation_depth: 0,
             memory,
         })
     }
@@ -602,33 +537,11 @@ impl EngineUsageRuntime {
 }
 
 impl crate::Universe {
-    pub fn begin_state_operation(&mut self) -> crate::StateOperation {
-        let mut operation = self.core_mut().state_mut().begin_state_transaction();
-        operation.attach_durable_box(self.durable_boxes.begin_operation());
-        operation
-    }
-
     pub fn with_input_read_state<T>(
         &mut self,
         operation: impl FnOnce(&mut dyn crate::InputReadState) -> T,
     ) -> T {
         operation(&mut self.command_retained.world.input_open_context())
-    }
-
-    pub fn commit_state_operation(&mut self, mut operation: crate::StateOperation) {
-        let durable = operation.take_durable_box();
-        self.durable_boxes.commit_operation(durable);
-        self.core_mut()
-            .state_mut()
-            .commit_state_transaction(operation.transaction_position());
-    }
-
-    pub fn roll_state_operation(&mut self, operation: &mut crate::StateOperation) {
-        self.durable_boxes
-            .roll_operation(operation.durable_box_mut());
-        self.core_mut()
-            .state_mut()
-            .roll_state_transaction(operation);
     }
 
     /// Records scanner-owned one-word nodes while their owners coexist.

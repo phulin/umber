@@ -71,24 +71,14 @@ impl MainControl {
         request: MathRequest,
         env: &mut StepEnv<'_, '_>,
     ) -> Result<StepOutcome, TypedOperationError> {
-        let step = if matches!(request, MathRequest::Choice) {
-            self.with_transient_command_snapshot(env.stores, |this, stores| {
-                this.apply_math_request(
-                    request,
-                    stores,
-                    env.diagnostic_effects,
-                    env.resource_provider,
-                )
-            })
-        } else {
-            self.apply_math_request(
+        let step = self
+            .apply_math_request(
                 request,
                 env.stores,
                 env.diagnostic_effects,
                 env.resource_provider,
             )
-        }
-        .map_err(TypedOperationError::Application)?;
+            .map_err(TypedOperationError::Application)?;
         Ok(StepOutcome::step(step))
     }
 
@@ -651,14 +641,12 @@ impl MainControl {
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::Accent) => {
                 let accent = self.scan_cmd(env, Some(&command), origin, |p| p.scan_accent())?;
                 let step = self
-                    .with_transient_command_snapshot(env.stores, |this, stores| {
-                        this.apply_accent(
-                            accent,
-                            stores,
-                            env.diagnostic_effects,
-                            env.resource_provider,
-                        )
-                    })
+                    .apply_accent(
+                        accent,
+                        env.stores,
+                        env.diagnostic_effects,
+                        env.resource_provider,
+                    )
                     .map_err(TypedOperationError::Application)?;
                 Ok(StepOutcome::step(step))
             }

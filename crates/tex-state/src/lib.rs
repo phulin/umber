@@ -166,7 +166,7 @@ pub use env::{
 };
 pub use font::PdfFontCode;
 pub use input::{AlignmentScannerPhase, LiteralSpanPolicy, SourceId, TokenListReplayKind};
-pub use journal::{JournalCursor, StateOperation};
+pub use journal::JournalCursor;
 pub use meaning::{MeaningWord, ResolvedMeaning};
 pub use node_destination::NodeDestination;
 pub use node_view::NodeView;

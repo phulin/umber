@@ -114,10 +114,6 @@ impl CommandTimeline {
         true
     }
 
-    fn truncate_after_transient(&mut self, serial: u32) {
-        self.active_serials.retain(|&s| s <= serial);
-    }
-
     fn fork_at(&self, serial: u32) -> Self {
         let pos = self
             .active_serials
@@ -274,77 +270,15 @@ impl CommandSnapshotCursor {
     }
 }
 
-/// Exact in-session command snapshot for one admitted generation.
-pub struct CommandStateSnapshot<Owner = CommandGenerationOwner> {
-    generation: Owner,
-    cursor: CommandSnapshotCursor,
-}
-
-impl<Owner: Clone> Clone for CommandStateSnapshot<Owner> {
-    fn clone(&self) -> Self {
-        Self {
-            generation: self.generation.clone(),
-            cursor: self.cursor,
-        }
-    }
-}
-
-impl<Owner: fmt::Debug> fmt::Debug for CommandStateSnapshot<Owner> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CommandStateSnapshot")
-            .field("generation", &self.generation)
-            .field("cursor", &self.cursor)
-            .finish()
-    }
-}
-
-impl<Owner> CommandStateSnapshot<Owner> {
-    #[must_use]
-    pub(crate) const fn new(generation: Owner, cursor: CommandSnapshotCursor) -> Self {
-        Self { generation, cursor }
-    }
-
-    #[must_use]
-    pub const fn cursor(&self) -> CommandSnapshotCursor {
-        self.cursor
-    }
-
-    #[must_use]
-    pub(crate) const fn generation(&self) -> &Owner {
-        &self.generation
-    }
-}
-
-impl CommandStateSnapshot {
-    #[must_use]
-    pub(crate) fn addresses(&self, generation: &GenerationOwner, timeline_owner: u64) -> bool {
-        self.generation.addresses(generation, timeline_owner)
-    }
-}
-
-/// Move-only rollback point for a synchronous nested command episode.
-pub struct TransientCommandSnapshot {
-    generation: GenerationOwner,
-    timeline_owner: u64,
-    serial: u32,
+/// Saved command roots and scratch for a shipout-local isolated replay.
+pub struct IsolatedReplayGuard {
     roots: Box<CommandStateRoots>,
-    scratch: crate::execution_scratch::ExecutionScratchTransientMark,
+    scratch: crate::execution_scratch::ExecutionScratch,
 }
 
-impl fmt::Debug for TransientCommandSnapshot {
+impl fmt::Debug for IsolatedReplayGuard {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("TransientCommandSnapshot")
-            .field("timeline_owner", &self.timeline_owner)
-            .field("serial", &self.serial)
-            .finish()
-    }
-}
-
-impl TransientCommandSnapshot {
-    fn addresses(&self, generation: &GenerationOwner, timeline_owner: u64) -> bool {
-        self.generation.same_generation(generation) && self.timeline_owner == timeline_owner
+        formatter.write_str("IsolatedReplayGuard(..)")
     }
 }
 

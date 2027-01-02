@@ -887,12 +887,7 @@ impl MainControl {
         tokens: tex_state::ShipoutTokenSource,
         diagnostics: &mut Vec<PendingDiagnostic>,
     ) -> Result<Vec<u8>, ExecError> {
-        let snapshot =
-            self.command
-                .transient_snapshot(stores)
-                .map_err(|_| ExecError::MissingToken {
-                    context: "output replay snapshot",
-                })?;
+        let guard = self.command.begin_isolated_replay();
         let tokens = stores
             .admit_shipout_tokens(tokens)
             .expect("output replay fits admitted durable storage");
@@ -904,11 +899,7 @@ impl MainControl {
             tokens,
             diagnostics,
         );
-        self.command
-            .rollback_transient(snapshot, stores)
-            .map_err(|_| ExecError::MissingToken {
-                context: "output replay rollback",
-            })?;
+        self.command.end_isolated_replay(guard);
         result
     }
 
@@ -920,12 +911,7 @@ impl MainControl {
         tokens: tex_state::ShipoutTokenSource,
         diagnostics: &mut Vec<PendingDiagnostic>,
     ) -> Result<crate::shipout::ExpandedWrite, ExecError> {
-        let snapshot =
-            self.command
-                .transient_snapshot(stores)
-                .map_err(|_| ExecError::MissingToken {
-                    context: "write replay snapshot",
-                })?;
+        let guard = self.command.begin_isolated_replay();
         let tokens = stores
             .admit_shipout_tokens(tokens)
             .expect("write replay fits admitted durable storage");
@@ -936,11 +922,7 @@ impl MainControl {
             tokens,
             diagnostics,
         );
-        self.command
-            .rollback_transient(snapshot, stores)
-            .map_err(|_| ExecError::MissingToken {
-                context: "write replay rollback",
-            })?;
+        self.command.end_isolated_replay(guard);
         result
     }
 }

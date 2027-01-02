@@ -104,9 +104,8 @@ pub use scanners::{
     ScannedTokenRegisterAssignment, ScannedVSplit, StructuredProvenance, WriteStreamSelector,
 };
 pub use snapshot::{
-    CommandCheckpointReleaseReceipt, CommandGenerationOwner, CommandRestoreError,
-    CommandStateSnapshot, CommandSummary, CommandSummaryError, PreparedCommandRestore,
-    TransientCommandSnapshot,
+    CommandCheckpointReleaseReceipt, CommandGenerationOwner, CommandRestoreError, CommandSummary,
+    CommandSummaryError, IsolatedReplayGuard, PreparedCommandRestore,
 };
 pub use state::{
     CommandGroupError, CommandGroupExit, CommandReplayEpisode, CommandSemanticDiagnostic,

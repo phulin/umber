@@ -148,43 +148,23 @@ impl CommandState {
         forked
     }
 
-    /// Captures one exact in-session command position.
-    pub fn snapshot(
-        &mut self,
-        universe: &Universe,
-    ) -> Result<CommandStateSnapshot, CommandSummaryError> {
-        let generation = universe
-            .generation_owner()
-            .map_err(|_| CommandSummaryError::GenerationUnavailable)?;
-        let cursor = self.timeline.retain()?;
-        let roots = Rc::new(self.roots.clone());
-        Ok(CommandStateSnapshot::new(
-            CommandGenerationOwner::new(
-                generation,
-                self.timeline.owner,
-                cursor.timeline_serial(),
-                roots,
-            ),
-            cursor,
-        ))
+    /// Saves command roots and swaps out live scratch for a shipout-local
+    /// isolated expansion (`\write`, `\special`, `\pdfliteral`).
+    #[must_use]
+    pub fn begin_isolated_replay(&mut self) -> IsolatedReplayGuard {
+        IsolatedReplayGuard {
+            roots: Box::new(self.roots.clone()),
+            scratch: std::mem::take(&mut self.scratch),
+        }
     }
 
-    /// Captures a move-only rollback point inside one live operation.
-    pub fn transient_snapshot(
-        &mut self,
-        universe: &Universe,
-    ) -> Result<TransientCommandSnapshot, CommandSummaryError> {
-        let generation = universe
-            .generation_owner()
-            .map_err(|_| CommandSummaryError::GenerationUnavailable)?;
-        let scratch = self.scratch.begin_transient();
-        Ok(TransientCommandSnapshot {
-            generation,
-            timeline_owner: self.timeline.owner,
-            serial: self.timeline.next_serial,
-            roots: Box::new(self.roots.clone()),
-            scratch,
-        })
+    /// Restores the saved command roots and scratch after an isolated replay.
+    pub fn end_isolated_replay(&mut self, guard: IsolatedReplayGuard) {
+        let restores = self.roots.input.levels.restores.saturating_add(1);
+        self.roots = *guard.roots;
+        self.roots.input.levels.restores = restores;
+        self.scratch = guard.scratch;
+        self.synchronize_delivery_mode_roots();
     }
 
     /// Publishes a named-boundary summary.
@@ -326,78 +306,5 @@ impl CommandState {
             command_journal_chunks_released: 0,
             logical_stack_chunks_released: 0,
         })
-    }
-
-    /// Validates an exact operation snapshot without changing live command
-    /// roots or attempt storage.
-    pub fn prepare_snapshot_restore(
-        &self,
-        snapshot: &CommandStateSnapshot,
-        universe: &Universe,
-    ) -> Result<PreparedCommandRestore, CommandRestoreError> {
-        let generation = universe
-            .generation_owner()
-            .map_err(|_| CommandRestoreError::ForeignGeneration)?;
-        if !snapshot.addresses(&generation, self.timeline.owner) {
-            return Err(CommandRestoreError::ForeignGeneration);
-        }
-        let restore = self.resolve_restore(snapshot.generation(), snapshot.cursor())?;
-        self.profile()
-            .validate_fingerprint(CommandProfileBoundary::Snapshot, self.profile.fingerprint())
-            .map_err(CommandRestoreError::Profile)?;
-        Ok(restore)
-    }
-
-    /// Restores one exact operation snapshot after complete validation.
-    pub fn rollback(
-        &mut self,
-        snapshot: &CommandStateSnapshot,
-        universe: &Universe,
-    ) -> Result<(), CommandRestoreError> {
-        let restore = self.prepare_snapshot_restore(snapshot, universe)?;
-        self.apply_prepared_restore(restore)
-    }
-
-    /// Consumes and restores one synchronous nested-episode rollback point.
-    pub fn rollback_transient(
-        &mut self,
-        snapshot: TransientCommandSnapshot,
-        universe: &Universe,
-    ) -> Result<(), CommandRestoreError> {
-        let generation = universe
-            .generation_owner()
-            .map_err(|_| CommandRestoreError::ForeignGeneration)?;
-        if !snapshot.addresses(&generation, self.timeline.owner) {
-            return Err(CommandRestoreError::ForeignGeneration);
-        }
-        self.profile()
-            .validate_fingerprint(CommandProfileBoundary::Snapshot, self.profile.fingerprint())
-            .map_err(CommandRestoreError::Profile)?;
-        let restores = self.roots.input.levels.restores.saturating_add(1);
-        self.roots = *snapshot.roots;
-        self.roots.input.levels.restores = restores;
-        self.timeline.truncate_after_transient(snapshot.serial);
-        self.synchronize_delivery_mode_roots();
-        self.scratch
-            .rollback_transient(snapshot.scratch)
-            .map_err(|_| CommandRestoreError::InvalidCursor)
-    }
-
-    /// Consumes one synchronous nested-episode rollback point after its
-    /// mutations have committed.
-    pub fn commit_transient(
-        &mut self,
-        snapshot: TransientCommandSnapshot,
-        universe: &Universe,
-    ) -> Result<(), CommandRestoreError> {
-        let generation = universe
-            .generation_owner()
-            .map_err(|_| CommandRestoreError::ForeignGeneration)?;
-        if !snapshot.addresses(&generation, self.timeline.owner) {
-            return Err(CommandRestoreError::InvalidCursor);
-        }
-        self.scratch
-            .commit_transient(snapshot.scratch)
-            .map_err(|_| CommandRestoreError::InvalidCursor)
     }
 }

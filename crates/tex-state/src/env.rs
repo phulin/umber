@@ -7,9 +7,7 @@ mod durable_boxes;
 mod meaning_bank;
 mod restoration;
 pub use durable_boxes::DurableNodeMetadata;
-pub(crate) use durable_boxes::{
-    DurableBoxCheckpoint, DurableBoxOperation, DurableBoxState, DurableFormState,
-};
+pub(crate) use durable_boxes::{DurableBoxCheckpoint, DurableBoxState, DurableFormState};
 mod font_runtime;
 #[path = "env/group.rs"]
 pub(crate) mod group;
@@ -30,7 +28,7 @@ use meaning_bank::MeaningBank;
 use crate::durable_arena::{GlueId, TokenListId};
 use crate::ids::FontId;
 use crate::interner::Symbol;
-use crate::journal::{JournalCursor, JournalEntry, Mutation, SaveJournal, StateOperation};
+use crate::journal::{JournalCursor, JournalEntry, Mutation, SaveJournal};
 use crate::meaning::{MeaningWord, ResolvedMeaning};
 use crate::scaled::Scaled;
 use crate::world::JobClock;
@@ -454,6 +452,7 @@ impl From<BankError> for StateError {
 }
 
 /// All eqtb-equivalent current-value banks for one revision generation.
+#[derive(Clone)]
 pub(crate) struct DenseState {
     owner: u64,
     /// Hot meaning words indexed directly by compact session Symbols.
@@ -1273,7 +1272,7 @@ impl DenseState {
             && current_level != LEVEL_ONE
             && before_level != current_level)
             .then_some(current_level);
-        if self.journal().needs_mutation(saved_at) {
+        if saved_at.is_some() {
             self.journal_mut().record_mutation(Mutation::new(
                 StateCell::Meaning(index),
                 StateWord::Meaning(before_value),
@@ -1817,14 +1816,6 @@ impl DenseState {
                 cell,
                 BankCell::new(saved.before.clone(), saved.before_level),
             )?;
-            if self.journal().needs_mutation(None) {
-                self.journal_mut().record_mutation(Mutation::new(
-                    cell,
-                    current.value,
-                    current.level,
-                    None,
-                ));
-            }
             (saved.before.clone(), GroupRestorationOutcome::Restored)
         };
         entries.push(GroupRestorationEntry {
@@ -1908,79 +1899,6 @@ impl DenseState {
         })
     }
 
-    pub(crate) fn begin_state_transaction(&mut self) -> StateOperation {
-        let group_depth = self.groups.len();
-        let save_stack = self.journal().current_save_stack();
-        let save_position = self.journal().current_save_position();
-        let (group_entries, group_sparse_start) = self.journal().current_group_save_metadata();
-        let mutation_version = self.mutation_version;
-        let position = self.journal_mut().begin_transaction();
-        StateOperation::transaction(
-            position,
-            group_depth,
-            save_stack,
-            save_position,
-            group_entries,
-            group_sparse_start,
-            mutation_version,
-        )
-    }
-
-    /// Settles the operation's state suffix and reopens it in place at the
-    /// current group coordinate, without ending the enclosing transaction.
-    #[inline]
-    pub(crate) fn roll_state_transaction(&mut self, operation: &mut StateOperation) {
-        let group_depth = self.groups.len();
-        let mutation_version = self.mutation_version;
-        let journal = self.journal_mut();
-        let position = journal.roll_transaction();
-        let (group_entries, group_sparse_start) = journal.current_group_save_metadata();
-        operation.reopen(
-            position,
-            group_depth,
-            journal.current_save_stack(),
-            journal.current_save_position(),
-            group_entries,
-            group_sparse_start,
-            mutation_version,
-        );
-    }
-
-    pub(crate) fn commit_state_transaction(&mut self, position: usize) {
-        self.journal_mut().commit_transaction(position);
-    }
-
-    pub(crate) fn rollback_state_transaction(
-        &mut self,
-        operation: &StateOperation,
-    ) -> Result<(), StateError> {
-        let position = operation.transaction_position();
-        let suffix_len = self.journal().transaction_len();
-        for index in (position..suffix_len).rev() {
-            let mutation = self
-                .journal()
-                .transaction_entry(index)
-                .expect("transaction suffix length remains stable");
-            self.write_cell(
-                mutation.cell(),
-                BankCell::new(mutation.before, mutation.before_level),
-            )?;
-        }
-        if !self.journal_mut().rollback_group_suffix(
-            operation.group_depth(),
-            operation.save_stack(),
-            operation.save_position(),
-            operation.group_entries(),
-            operation.group_sparse_start(),
-        ) {
-            return Err(StateError::InvalidCursor);
-        }
-        self.groups.truncate(operation.group_depth());
-        self.mutation_version = operation.mutation_version();
-        self.journal_mut().finish_transaction_rollback(position);
-        Ok(())
-    }
-
     #[must_use]
     pub(crate) fn journal_len(&self) -> usize {
         self.journal().retained_len()
@@ -2020,9 +1938,8 @@ impl DenseState {
             && current_level != LEVEL_ONE
             && before.level != current_level)
             .then_some(current_level);
-        let needs_mutation = self.journal().needs_mutation(saved_at);
         self.write_cell(cell, BankCell::new(value, after_level))?;
-        if needs_mutation {
+        if saved_at.is_some() {
             self.journal_mut().record_mutation(Mutation::new(
                 cell,
                 before.value,
@@ -2159,9 +2076,6 @@ impl DenseState {
         &self,
         checkpoint: &DenseStateCheckpoint,
     ) -> Result<(), StateError> {
-        if !self.journal().transaction_idle() {
-            return Err(StateError::CheckpointIneligible);
-        }
         if self.owner != checkpoint.owner {
             return Err(StateError::InvalidCursor);
         }
@@ -2169,7 +2083,7 @@ impl DenseState {
     }
 
     pub(crate) fn validate_checkpoint_release(&self, checkpoint: &DenseStateCheckpoint) -> bool {
-        self.owner == checkpoint.owner && self.journal().transaction_idle()
+        self.owner == checkpoint.owner
     }
 
     fn code_bank(&self, kind: CodeTableKind) -> &PagedDenseBank<i64> {

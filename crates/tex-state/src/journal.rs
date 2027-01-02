@@ -1,4 +1,4 @@
-//! TeX group-save and operation-undo journals.
+//! TeX group-save journal.
 //!
 //! The group-save lane is one fixed-chunk sequence of ordered records. A
 //! group keeps only a scalar mark into that sequence; entering a group does
@@ -64,123 +64,7 @@ impl JournalCursor {
     }
 }
 
-/// Aggregate operation token for transactional state and durable-box undo.
-pub struct StateOperation {
-    transaction_position: usize,
-    group_depth: usize,
-    save_stack: SaveStackProjection,
-    save_position: u32,
-    group_entries: usize,
-    group_sparse_start: Option<usize>,
-    mutation_version: u64,
-    durable_box: Option<crate::env::DurableBoxOperation>,
-}
-
-impl core::fmt::Debug for StateOperation {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str("StateOperation(..)")
-    }
-}
-
-impl StateOperation {
-    pub(crate) const fn transaction(
-        position: usize,
-        group_depth: usize,
-        save_stack: SaveStackProjection,
-        save_position: u32,
-        group_entries: usize,
-        group_sparse_start: Option<usize>,
-        mutation_version: u64,
-    ) -> Self {
-        Self {
-            transaction_position: position,
-            group_depth,
-            save_stack,
-            save_position,
-            group_entries,
-            group_sparse_start,
-            mutation_version,
-            durable_box: None,
-        }
-    }
-
-    /// Reopens this operation in place at a new transaction position and
-    /// group coordinate, keeping its durable-box token.
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn reopen(
-        &mut self,
-        position: usize,
-        group_depth: usize,
-        save_stack: SaveStackProjection,
-        save_position: u32,
-        group_entries: usize,
-        group_sparse_start: Option<usize>,
-        mutation_version: u64,
-    ) {
-        self.transaction_position = position;
-        self.group_depth = group_depth;
-        self.save_stack = save_stack;
-        self.save_position = save_position;
-        self.group_entries = group_entries;
-        self.group_sparse_start = group_sparse_start;
-        self.mutation_version = mutation_version;
-    }
-
-    pub(crate) fn durable_box_mut(&mut self) -> &mut crate::env::DurableBoxOperation {
-        self.durable_box
-            .as_mut()
-            .expect("aggregate operation carries its durable box lane")
-    }
-
-    pub(crate) const fn transaction_position(&self) -> usize {
-        self.transaction_position
-    }
-
-    pub(crate) const fn group_depth(&self) -> usize {
-        self.group_depth
-    }
-
-    /// The execution-group depth at which this operation opened. Restoring
-    /// the operation cannot reopen a group closed below this depth, so an
-    /// owner that closes one must settle the operation first.
-    #[must_use]
-    pub const fn opening_group_depth(&self) -> usize {
-        self.group_depth
-    }
-
-    pub(crate) const fn save_stack(&self) -> SaveStackProjection {
-        self.save_stack
-    }
-
-    pub(crate) const fn save_position(&self) -> u32 {
-        self.save_position
-    }
-
-    pub(crate) const fn group_entries(&self) -> usize {
-        self.group_entries
-    }
-
-    pub(crate) const fn group_sparse_start(&self) -> Option<usize> {
-        self.group_sparse_start
-    }
-
-    pub(crate) const fn mutation_version(&self) -> u64 {
-        self.mutation_version
-    }
-
-    pub(crate) fn attach_durable_box(&mut self, operation: crate::env::DurableBoxOperation) {
-        assert!(self.durable_box.replace(operation).is_none());
-    }
-
-    pub(crate) fn take_durable_box(&mut self) -> crate::env::DurableBoxOperation {
-        self.durable_box
-            .take()
-            .expect("aggregate operation carries its durable box lane")
-    }
-}
-
-/// One exact prior cell value for group or operation rollback.
+/// One exact prior cell value for TeX group restoration.
 pub(crate) struct Mutation {
     cell: JournalCell,
     pub(crate) before: StateWord,
@@ -279,12 +163,13 @@ struct GroupMark {
     sparse_start: Option<usize>,
 }
 
+#[derive(Clone)]
 struct SaveChunk {
     entries: Vec<JournalEntry>,
 }
 
 /// Reusable fixed-chunk storage for one append/truncate sequence.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SaveSequence {
     chunks: Vec<SaveChunk>,
     len: usize,
@@ -385,12 +270,11 @@ impl SaveStackProjection {
     }
 }
 
-/// Group-save and operation-undo journal for one live revision generation.
+/// Group-save journal for one live revision generation.
+#[derive(Clone)]
 pub(crate) struct SaveJournal {
     active_sequence: SaveSequence,
     active_groups: Vec<GroupMark>,
-    transaction_entries: Vec<Mutation>,
-    transaction_depth: usize,
     save_stack: SaveStackProjection,
     save_position: u32,
     /// Reusable scratch for sparse-array records deferred to the restore
@@ -407,8 +291,6 @@ impl SaveJournal {
         Self {
             active_sequence: SaveSequence::default(),
             active_groups: Vec::new(),
-            transaction_entries: Vec::new(),
-            transaction_depth: 0,
             save_stack: SaveStackProjection::default(),
             save_position: 0,
             sparse_scratch: Vec::new(),
@@ -420,15 +302,7 @@ impl SaveJournal {
 
     #[must_use]
     pub(crate) fn checkpoint_eligible(&self) -> bool {
-        self.active_groups.is_empty()
-            && self.active_sequence.len == 0
-            && self.transaction_depth == 0
-            && self.transaction_entries.is_empty()
-    }
-
-    #[must_use]
-    pub(crate) fn transaction_idle(&self) -> bool {
-        self.transaction_depth == 0 && self.transaction_entries.is_empty()
+        self.active_groups.is_empty() && self.active_sequence.len == 0
     }
 
     pub(crate) fn reset_groups(&mut self) {
@@ -441,63 +315,27 @@ impl SaveJournal {
 
     pub(crate) fn record_mutation(&mut self, mutation: Mutation) {
         let cell = mutation.cell();
-        let saved_at = mutation.saved_at();
-        if saved_at.is_some() {
-            let position = self
-                .active_sequence
-                .len
-                .checked_add(1)
-                .and_then(|position| u32::try_from(position).ok())
-                .expect("group save stack exceeds u32 entries");
-            let entry = JournalEntry::Mutation(mutation);
-            self.save_stack.push(&entry, position);
-            if self.transaction_depth != 0 {
-                let JournalEntry::Mutation(mutation) = &entry else {
-                    unreachable!("group save entry is a mutation")
-                };
-                self.transaction_entries.push(mutation.clone());
-            }
-            self.active_sequence.append(entry);
-            let group = self
-                .active_groups
-                .last_mut()
-                .expect("a TeX save has an active group");
-            group.entries = group.entries.saturating_add(1);
-            let index = self.active_sequence.len.saturating_sub(1);
-            if group.sparse_start.is_none() && is_extended_register_cell(cell) {
-                group.sparse_start = Some(index);
-            }
-            self.save_position = position;
-        } else if self.transaction_depth != 0 {
-            self.transaction_entries.push(mutation);
+        debug_assert!(mutation.saved_at().is_some());
+        let position = self
+            .active_sequence
+            .len
+            .checked_add(1)
+            .and_then(|position| u32::try_from(position).ok())
+            .expect("group save stack exceeds u32 entries");
+        let entry = JournalEntry::Mutation(mutation);
+        self.save_stack.push(&entry, position);
+        self.active_sequence.append(entry);
+        let group = self
+            .active_groups
+            .last_mut()
+            .expect("a TeX save has an active group");
+        group.entries = group.entries.saturating_add(1);
+        let index = self.active_sequence.len.saturating_sub(1);
+        if group.sparse_start.is_none() && is_extended_register_cell(cell) {
+            group.sparse_start = Some(index);
         }
+        self.save_position = position;
         self.refresh_group_capacity_bytes();
-    }
-
-    /// Whether this assignment needs any retained inverse at all.
-    #[inline(always)]
-    pub(crate) const fn needs_mutation(&self, saved_at: Option<u32>) -> bool {
-        saved_at.is_some() || self.transaction_depth != 0
-    }
-
-    pub(crate) fn begin_transaction(&mut self) -> usize {
-        let position = self.transaction_entries.len();
-        self.transaction_depth = self.transaction_depth.saturating_add(1);
-        position
-    }
-
-    pub(crate) const fn current_save_stack(&self) -> SaveStackProjection {
-        self.save_stack
-    }
-
-    pub(crate) const fn current_save_position(&self) -> u32 {
-        self.save_position
-    }
-
-    pub(crate) fn current_group_save_metadata(&self) -> (usize, Option<usize>) {
-        self.active_groups
-            .last()
-            .map_or((0, None), |group| (group.entries, group.sparse_start))
     }
 
     pub(crate) fn take_sparse_scratch(&mut self) -> Vec<(usize, Mutation)> {
@@ -508,74 +346,6 @@ impl SaveJournal {
         scratch.clear();
         self.sparse_scratch = scratch;
         self.refresh_group_capacity_bytes();
-    }
-
-    /// Settles the innermost transaction's suffix and reopens it in place,
-    /// keeping the transaction depth.
-    #[inline]
-    pub(crate) fn roll_transaction(&mut self) -> usize {
-        debug_assert!(self.transaction_depth != 0, "state transaction is active");
-        if self.transaction_depth == 1 {
-            self.transaction_entries.clear();
-        }
-        self.transaction_entries.len()
-    }
-
-    pub(crate) fn commit_transaction(&mut self, position: usize) {
-        assert!(self.transaction_depth != 0, "state transaction is active");
-        assert!(position <= self.transaction_entries.len());
-        self.transaction_depth -= 1;
-        if self.transaction_depth == 0 {
-            self.transaction_entries.clear();
-        }
-    }
-
-    pub(crate) fn transaction_entry(&self, index: usize) -> Option<Mutation> {
-        self.transaction_entries.get(index).cloned()
-    }
-
-    pub(crate) fn transaction_len(&self) -> usize {
-        self.transaction_entries.len()
-    }
-
-    pub(crate) fn finish_transaction_rollback(&mut self, position: usize) {
-        assert!(self.transaction_depth != 0, "state transaction is active");
-        self.transaction_entries.truncate(position);
-        self.transaction_depth -= 1;
-    }
-
-    pub(crate) fn rollback_group_suffix(
-        &mut self,
-        group_depth: usize,
-        save_stack: SaveStackProjection,
-        save_position: u32,
-        group_entries: usize,
-        group_sparse_start: Option<usize>,
-    ) -> bool {
-        if self.active_groups.len() < group_depth {
-            return false;
-        }
-        while self.active_groups.len() > group_depth {
-            let group = self.active_groups.pop().expect("group suffix is nonempty");
-            self.active_sequence.truncate(group.start);
-        }
-        let save_position = usize::try_from(save_position).ok();
-        let Some(save_position) = save_position else {
-            return false;
-        };
-        if save_position > self.active_sequence.len {
-            return false;
-        }
-        self.active_sequence.truncate(save_position);
-        if let Some(group) = self.active_groups.last_mut() {
-            group.entries = group_entries;
-            group.sparse_start = group_sparse_start;
-        }
-        self.save_stack = save_stack;
-        self.save_position =
-            u32::try_from(save_position).expect("group save stack position fits u32");
-        self.refresh_group_capacity_bytes();
-        true
     }
 
     pub(crate) fn record_group_enter(&mut self, frame: GroupFrame) {
@@ -629,16 +399,11 @@ impl SaveJournal {
     #[must_use]
     pub(crate) fn retained_len(&self) -> usize {
         self.group_save_len()
-            .saturating_add(self.transaction_entries.len())
     }
 
     #[must_use]
     pub(crate) const fn retained_bytes(&self) -> usize {
-        self.group_capacity_bytes.saturating_add(
-            self.transaction_entries
-                .capacity()
-                .saturating_mul(core::mem::size_of::<Mutation>()),
-        )
+        self.group_capacity_bytes
     }
 
     pub(crate) fn entry(&self, index: usize) -> JournalEntry {
@@ -676,11 +441,7 @@ impl SaveJournal {
 
     #[cfg(test)]
     fn retained_bytes_census(&self) -> usize {
-        self.group_capacity_bytes_census().saturating_add(
-            self.transaction_entries
-                .capacity()
-                .saturating_mul(core::mem::size_of::<Mutation>()),
-        )
+        self.group_capacity_bytes_census()
     }
 
     #[cfg(test)]

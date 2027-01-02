@@ -30,18 +30,6 @@ pub(super) struct DirectFailureContext {
     pub(super) initial_effect_pos: tex_state::EffectPos,
 }
 
-/// Fixed-size rollback coordinates for one direct command operation.
-///
-/// Mode roots are restored first; only then may the attempt and page-arena
-/// suffixes be truncated.
-#[derive(Debug)]
-pub(super) struct DirectOperationMark {
-    pub(super) state: tex_state::StateOperation,
-    pub(super) mode: crate::mode::ModeJournalCursor,
-    pub(super) scratch_macro_depth: usize,
-    pub(super) active_box_len: usize,
-}
-
 impl MainControl {
     /// Promotes one operation-local recoverable report at its commit seam.
     ///
@@ -278,61 +266,6 @@ impl MainControl {
         self.advance_telemetry.commits += 1;
     }
 
-    pub(super) fn begin_direct_operation(&mut self, stores: &mut Universe) -> DirectOperationMark {
-        DirectOperationMark {
-            state: stores.begin_state_operation(),
-            mode: self.modes.begin_journal(),
-            scratch_macro_depth: self.command.scratch_macro_depth(),
-            active_box_len: self.boxes.active_boxes.len(),
-        }
-    }
-
-    /// Settles an ordinary admitted operation and opens the next one in
-    /// place. Each journal keeps its current frame when the settled operation
-    /// left nothing to discard, so a run of commands that only read input or
-    /// assign scalars does not re-capture every coordinate per command.
-    pub(super) fn roll_admitted_direct_operation(
-        &mut self,
-        stores: &mut Universe,
-        mark: &mut DirectOperationMark,
-    ) {
-        stores.roll_state_operation(&mut mark.state);
-        self.modes
-            .roll_journal(&mut mark.mode)
-            .expect("direct operation owns the top mode journal frame");
-        mark.scratch_macro_depth = self.command.scratch_macro_depth();
-        mark.active_box_len = self.boxes.active_boxes.len();
-    }
-
-    pub(super) fn commit_direct_operation(
-        &mut self,
-        stores: &mut Universe,
-        mark: DirectOperationMark,
-        diagnostic_effects: &mut DiagnosticEffects,
-    ) {
-        self.promote_first_recoverable(stores, diagnostic_effects);
-        let DirectOperationMark { state, mode, .. } = mark;
-        stores.commit_state_operation(state);
-        self.modes
-            .commit_journal(mode)
-            .expect("direct operation owns the top mode journal frame");
-    }
-
-    pub(super) fn discard_direct_operation(
-        &mut self,
-        stores: &mut Universe,
-        mark: DirectOperationMark,
-    ) {
-        stores
-            .restore_state(mark.state)
-            .expect("direct operation state cursor belongs to the live generation");
-        self.modes
-            .rollback_journal(mark.mode)
-            .expect("direct operation owns the top mode journal frame");
-        self.boxes.active_boxes.truncate(mark.active_box_len);
-        self.command.rollback_scratch_to(mark.scratch_macro_depth);
-    }
-
     fn record_and_report_fatal(
         &mut self,
         stores: &mut Universe,
@@ -364,7 +297,6 @@ impl MainControl {
     pub(super) fn finish_direct_failure(
         &mut self,
         stores: &mut Universe,
-        operation_mark: DirectOperationMark,
         error: ExecError,
         context: DirectFailureContext,
         mut diagnostic_effects: DiagnosticEffects,
@@ -380,7 +312,7 @@ impl MainControl {
             if error.is_pdftex_output_fatal() {
                 Self::publish_pdf_fatal_error(stores, &error)?;
             }
-            self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
+            self.promote_first_recoverable(stores, &mut diagnostic_effects);
             self.record_direct_episode_commit(
                 stores,
                 operations,
@@ -391,14 +323,13 @@ impl MainControl {
             return Err(error);
         }
         let Some(fatal) = error.as_fatal() else {
-            self.discard_direct_operation(stores, operation_mark);
             return Err(error);
         };
         self.record_and_report_fatal(stores, &mut diagnostic_effects, fatal, &error);
         stores
             .world_mut()
             .publish_diagnostic_effects_preserving(&mut diagnostic_effects);
-        self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
+        self.promote_first_recoverable(stores, &mut diagnostic_effects);
         self.record_direct_episode_commit(
             stores,
             operations,
@@ -469,32 +400,6 @@ pub(super) struct StepSettlement {
 }
 
 impl MainControl {
-    /// Captures a transient command snapshot around a nested-operation body
-    /// (`\accent` assignments or `\mathchoice` branches), rolling back on a
-    /// resource suspension and committing otherwise.
-    pub(super) fn with_transient_command_snapshot<R>(
-        &mut self,
-        stores: &mut Universe,
-        f: impl FnOnce(&mut Self, &mut Universe) -> Result<R, ExecError>,
-    ) -> Result<R, ExecError> {
-        let snapshot =
-            self.command
-                .transient_snapshot(stores)
-                .map_err(|_| ExecError::MissingToken {
-                    context: "nested operation rollback snapshot",
-                })?;
-        let result = f(self, stores);
-        let settled = if result.as_ref().is_err_and(execution_error_is_resource) {
-            self.command.rollback_transient(snapshot, stores)
-        } else {
-            self.command.commit_transient(snapshot, stores)
-        };
-        settled.map_err(|_| ExecError::MissingToken {
-            context: "nested operation command settlement",
-        })?;
-        result
-    }
-
     /// Runs a single synchronous command-processor scan closure, updating the
     /// delivery cursor, draining and reporting semantic diagnostics, and
     /// tagging failures as scan errors.

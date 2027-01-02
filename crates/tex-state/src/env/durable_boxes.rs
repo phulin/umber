@@ -81,12 +81,6 @@ impl core::fmt::Debug for DurableBoxCheckpoint {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct DurableBoxOperation {
-    depth: usize,
-    position: usize,
-}
-
 pub(crate) struct DurableGroupRestoration {
     pub(crate) index: u16,
     pub(crate) saved: Option<DurableNodeMetadata>,
@@ -173,8 +167,6 @@ pub(crate) struct DurableBoxState {
     overflow: HashMap<u16, DurableBoxCell>,
     groups: Vec<DurableGroup>,
     semantic_identity: Option<crate::state_hash::SemanticMapIdentity>,
-    operation_entries: Vec<DurableMutation>,
-    operation_depth: usize,
 }
 
 impl Default for DurableBoxState {
@@ -191,13 +183,11 @@ impl DurableBoxState {
             overflow: HashMap::new(),
             groups: Vec::new(),
             semantic_identity: None,
-            operation_entries: Vec::new(),
-            operation_depth: 0,
         }
     }
 
     pub(crate) fn checkpoint_eligible(&self) -> bool {
-        self.groups.is_empty() && self.operation_depth == 0
+        self.groups.is_empty()
     }
 
     pub(crate) fn capture_checkpoint(&self) -> DurableBoxCheckpoint {
@@ -354,14 +344,6 @@ impl DurableBoxState {
     ) {
         let old_value = self.cell(index).value.clone();
         let old_level = self.cell(index).level;
-        if self.operation_depth != 0 {
-            self.operation_entries.push(DurableMutation {
-                index,
-                alternate: old_value.clone(),
-                alternate_level: old_level,
-                group_save_position,
-            });
-        }
         if target_level > LEVEL_ONE
             && old_level < target_level
             && let Some(group) = self.groups.last_mut()
@@ -393,16 +375,7 @@ impl DurableBoxState {
     /// preserving its current save level (so an enclosing local binding is not
     /// overridden to global).
     pub(crate) fn replace(&mut self, index: u16, value: Option<PageListId>) {
-        let old_value = self.cell(index).value.clone();
         let old_level = self.cell(index).level;
-        if self.operation_depth != 0 {
-            self.operation_entries.push(DurableMutation {
-                index,
-                alternate: old_value,
-                alternate_level: old_level,
-                group_save_position: 0,
-            });
-        }
         self.install_raw(index, value, old_level);
     }
 
@@ -452,51 +425,6 @@ impl DurableBoxState {
             dense,
             sparse,
         })
-    }
-
-    pub(crate) fn begin_operation(&mut self) -> DurableBoxOperation {
-        let position = self.operation_entries.len();
-        self.operation_depth += 1;
-        DurableBoxOperation {
-            depth: self.groups.len(),
-            position,
-        }
-    }
-
-    pub(crate) fn roll_operation(&mut self, operation: &mut DurableBoxOperation) {
-        debug_assert!(self.operation_depth != 0);
-        if self.operation_depth == 1 {
-            self.operation_entries.clear();
-        }
-        operation.depth = self.groups.len();
-        operation.position = self.operation_entries.len();
-    }
-
-    pub(crate) fn commit_operation(&mut self, operation: DurableBoxOperation) {
-        assert!(self.operation_depth != 0);
-        assert!(operation.position <= self.operation_entries.len());
-        self.operation_depth -= 1;
-        if self.operation_depth == 0 {
-            self.operation_entries.clear();
-        }
-    }
-
-    pub(crate) fn rollback_operation(&mut self, operation: DurableBoxOperation) {
-        assert!(self.operation_depth != 0);
-        while self.operation_entries.len() > operation.position {
-            let entry = self
-                .operation_entries
-                .pop()
-                .expect("operation entry exists");
-            self.install_raw(entry.index, entry.alternate, entry.alternate_level);
-        }
-        while self.groups.len() > operation.depth {
-            self.groups.pop();
-        }
-        self.operation_depth -= 1;
-        if self.operation_depth == 0 {
-            self.operation_entries.clear();
-        }
     }
 }
 

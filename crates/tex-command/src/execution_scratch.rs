@@ -185,8 +185,6 @@ pub(crate) struct ExecutionScratch {
     pending: Option<MacroFrame>,
     words: Vec<TracedTokenWord>,
     next_serial: u64,
-    transient_depth: u32,
-    transient_retired_reclaim: Option<u32>,
     expression_frames: Vec<crate::scanners::ExpressionFrame>,
     #[cfg(test)]
     match_writer_admissions: u64,
@@ -211,8 +209,6 @@ impl Default for ExecutionScratch {
             pending: None,
             words: Vec::new(),
             next_serial: 1,
-            transient_depth: 0,
-            transient_retired_reclaim: None,
             expression_frames: Vec::new(),
             #[cfg(test)]
             match_writer_admissions: 0,
@@ -228,16 +224,6 @@ impl Default for ExecutionScratch {
             match_word_reads: Cell::new(0),
         }
     }
-}
-
-#[derive(Debug)]
-pub(crate) struct ExecutionScratchTransientMark {
-    depth: u32,
-    frames: Vec<MacroFrame>,
-    pending: Option<MacroFrame>,
-    words_len: usize,
-    next_serial: u64,
-    transient_retired_reclaim: Option<u32>,
 }
 
 impl ExecutionScratch {
@@ -790,58 +776,6 @@ impl ExecutionScratch {
         self.frames.last().map(|frame| frame.id)
     }
 
-    pub(crate) fn begin_transient(&mut self) -> ExecutionScratchTransientMark {
-        self.transient_depth = self
-            .transient_depth
-            .checked_add(1)
-            .expect("nested scratch rollback depth is bounded");
-        ExecutionScratchTransientMark {
-            depth: self.transient_depth,
-            frames: self.frames.clone(),
-            pending: self.pending.clone(),
-            words_len: self.words.len(),
-            next_serial: self.next_serial,
-            transient_retired_reclaim: self.transient_retired_reclaim,
-        }
-    }
-
-    pub(crate) fn rollback_transient(
-        &mut self,
-        mark: ExecutionScratchTransientMark,
-    ) -> Result<(), ScratchError> {
-        if mark.depth != self.transient_depth || mark.words_len > self.words.len() {
-            return Err(ScratchError::InvalidCoordinate);
-        }
-        self.words.truncate(mark.words_len);
-        self.frames = mark.frames;
-        self.pending = mark.pending;
-        self.next_serial = mark.next_serial;
-        self.transient_retired_reclaim = mark.transient_retired_reclaim;
-        self.transient_depth -= 1;
-        Ok(())
-    }
-
-    pub(crate) fn commit_transient(
-        &mut self,
-        mark: ExecutionScratchTransientMark,
-    ) -> Result<(), ScratchError> {
-        if mark.depth != self.transient_depth {
-            return Err(ScratchError::InvalidCoordinate);
-        }
-        self.transient_depth -= 1;
-        if self.transient_depth == 0
-            && let Some(reclaim_mark) = self.transient_retired_reclaim.take()
-            && self
-                .frames
-                .iter()
-                .chain(&self.pending)
-                .all(|frame| frame.lane_mark < reclaim_mark)
-        {
-            self.words.truncate(reclaim_mark as usize);
-        }
-        Ok(())
-    }
-
     #[cfg(test)]
     pub(crate) fn retained_slot_len(&self) -> usize {
         self.frames.len() + usize::from(self.pending.is_some())
@@ -906,14 +840,7 @@ impl ExecutionScratch {
     }
 
     fn reclaim_words_to(&mut self, mark: u32) {
-        if self.transient_depth == 0 {
-            self.words.truncate(mark as usize);
-        } else {
-            self.transient_retired_reclaim = Some(
-                self.transient_retired_reclaim
-                    .map_or(mark, |prev| prev.min(mark)),
-            );
-        }
+        self.words.truncate(mark as usize);
     }
 
     fn pending_for(&self, frame: ArgumentSetId) -> Result<&MacroFrame, ScratchError> {

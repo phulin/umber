@@ -89,7 +89,7 @@ fn canonical_push_keeps_runtime_maximum_across_root_rollback() {
             ))
             .expect("source registers");
         state.open_registered_source(source).expect("source opens");
-        let checkpoint = state.snapshot(universe).expect("command checkpoint");
+        let checkpoint = state.publish_summary(universe).expect("command summary");
         state.push_token_level(
             PackedTokenSpanHandle::transient([]),
             TokenBehavior::Ordinary,
@@ -105,8 +105,8 @@ fn canonical_push_keeps_runtime_maximum_across_root_rollback() {
         assert_eq!(state.stack_usage().input_stack, 2);
 
         state
-            .rollback(&checkpoint, universe)
-            .expect("command rollback");
+            .restore_summary(&checkpoint, universe)
+            .expect("command restore");
         assert_eq!(state.input_level_count(), 1);
         assert_eq!(state.stack_usage().input_stack, 2);
     });

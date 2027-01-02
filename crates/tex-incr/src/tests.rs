@@ -179,7 +179,7 @@ fn terminal_budget_failure_retains_attempted_fuel_telemetry() {
 
 #[test]
 fn environment_journal_budget_rejects_the_first_capacity_growth() {
-    let mut session = session(RevisionId::new(1), "\\count0=1\\indent\\par\\end");
+    let mut session = session(RevisionId::new(1), "{\\count0=1}\\indent\\par\\end");
     let mut candidate = session.start_cold_candidate().expect("candidate");
     candidate.set_execution_budgets(tex_exec::ExecutionBudgets {
         journal_bytes: 0,

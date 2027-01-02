@@ -60,18 +60,14 @@ fn pending_source_capacity_recycles_across_commit_and_rollback() {
             .capacity();
         assert!(pending_capacity > 0);
     }
-    let commit = nest.begin_journal();
     {
         let mut list = nest.current_list_mutation();
         assert!(list.clear_pending_hchars());
     }
-    nest.commit_journal(commit).expect("commit pending flush");
     let recycled_capacity = nest.storage.scratch.pending_source.capacity();
     assert!(recycled_capacity > 0);
     assert!(nest.storage.scratch.pending_source.is_empty());
 
-    let before = nest.summary();
-    let rollback = nest.begin_journal();
     nest.current_list_mutation().begin_pending_hchars(
         FontId::testing_new(3),
         'x',
@@ -85,9 +81,7 @@ fn pending_source_capacity_recycles_across_commit_and_rollback() {
             .capacity(),
         recycled_capacity
     );
-    nest.rollback_journal(rollback)
-        .expect("rollback pending run");
-    assert_eq!(nest.summary(), before);
+    assert!(nest.current_list_mutation().clear_pending_hchars());
     assert!(nest.current_list().pending_hchars().is_none());
     assert!(nest.storage.scratch.pending_source.capacity() >= recycled_capacity);
     assert!(nest.storage.scratch.pending_source.is_empty());
@@ -360,14 +354,12 @@ fn semantic_nest_capacity_and_bottom_pop_recovery_match_tex82() {
 }
 
 #[test]
-fn semantic_nest_capacity_rejection_does_not_record_a_journal_push() {
+fn semantic_nest_capacity_rejection_leaves_nest_unchanged() {
     let mut nest = ModeNest::new();
     for _ in 0..ModeNest::TEX82_NEST_SIZE {
         nest.push(Mode::Math).expect("push within TeX82 limit");
     }
     let full = nest.summary();
-    nest.reset_journal_for_test();
-    let cursor = nest.begin_journal();
 
     let error = nest.push(Mode::Horizontal).expect_err("nest_size overflow");
     assert_eq!(
@@ -377,15 +369,6 @@ fn semantic_nest_capacity_rejection_does_not_record_a_journal_push() {
             amount: 40,
         })
     );
-    assert!(
-        nest.storage
-            .journal_frames
-            .last()
-            .expect("journal frame")
-            .saved
-            .is_none()
-    );
-    nest.rollback_journal(cursor).expect("empty rollback");
     assert_eq!(nest.summary(), full);
 }
 
@@ -424,340 +407,15 @@ fn semantic_nest_summary_cannot_bypass_tex82_capacity() {
 }
 
 #[test]
-fn journal_restores_nodes_scalars_and_payloads_on_rollback() {
-    with_context(|context| {
-        let mut nest = ModeNest::new();
-        nest.current_list_mutation().push(context, kern(1));
-        let before = nest.summary();
-        nest.reset_journal_for_test();
-        let cursor = nest.begin_journal();
-
-        {
-            let mut list = nest.current_list_mutation();
-            list.push(context, kern(2));
-            list.append(context, [kern(3), kern(4)]);
-            list.push_reconstituted(context, None, kern(5), Some(kern(6)), Some(kern(7)));
-            list.set_space_factor(777);
-            list.set_no_boundary(true);
-            list.set_hyphen_language(9);
-            list.set_prev_depth(Scaled::from_raw(11));
-            list.set_prev_graf(12);
-            list.begin_pending_hchars(
-                FontId::testing_new(2),
-                'x',
-                tex_state::token::OriginId::UNKNOWN,
-            );
-            list.set_incomplete_fraction(
-                context,
-                IncompleteFraction {
-                    numerator: tex_state::page_node_arena::PageListId::empty(),
-                    thickness: FractionThickness::Explicit(Scaled::from_raw(4)),
-                    left_delimiter: Some(5),
-                    right_delimiter: Some(6),
-                },
-            );
-            list.set_display_interrupt(
-                context,
-                DisplayInterrupt {
-                    active_directions: Vec::new(),
-                    prototype: None,
-                },
-            );
-            list.set_display_eq_no(
-                context,
-                DisplayEqNo {
-                    side: EqNoSide::Right,
-                    display: tex_state::page_node_arena::PageListId::empty(),
-                },
-            );
-
-            list.set_space_factor(778);
-            list.set_no_boundary(false);
-            list.set_hyphen_language(10);
-            list.set_prev_depth(Scaled::from_raw(13));
-            list.set_prev_graf(14);
-            list.set_incomplete_fraction(
-                context,
-                IncompleteFraction {
-                    numerator: tex_state::page_node_arena::PageListId::empty(),
-                    thickness: FractionThickness::Default,
-                    left_delimiter: None,
-                    right_delimiter: None,
-                },
-            );
-            list.set_display_interrupt(
-                context,
-                DisplayInterrupt {
-                    active_directions: vec![tex_state::node::Direction::BeginR],
-                    prototype: None,
-                },
-            );
-            list.set_display_eq_no(
-                context,
-                DisplayEqNo {
-                    side: EqNoSide::Left,
-                    display: tex_state::page_node_arena::PageListId::empty(),
-                },
-            );
-        }
-
-        nest.rollback_journal(cursor).expect("rollback");
-        assert_eq!(nest.summary(), before);
-    });
-}
-
-#[test]
-fn pending_mutation_and_clear_restore_on_rollback() {
-    let mut nest = ModeNest::new();
-    nest.current_list_mutation().begin_pending_hchars(
-        FontId::testing_new(2),
-        'a',
-        tex_state::token::OriginId::UNKNOWN,
-    );
-    nest.current_list_mutation().append_pending_hchar(
-        FontId::testing_new(2),
-        'b',
-        tex_state::token::OriginId::UNKNOWN,
-        None,
-    );
-    let before = nest.current_list().pending_hchars().cloned();
-    nest.reset_journal_for_test();
-    let cursor = nest.begin_journal();
-
-    nest.current_list_mutation().append_pending_hchar(
-        FontId::testing_new(2),
-        'c',
-        tex_state::token::OriginId::UNKNOWN,
-        None,
-    );
-    assert!(nest.current_list_mutation().clear_pending_hchars());
-    nest.current_list_mutation().begin_pending_hchars(
-        FontId::testing_new(3),
-        'x',
-        tex_state::token::OriginId::UNKNOWN,
-    );
-    assert!(nest.current_list_mutation().clear_pending_hchars());
-
-    nest.rollback_journal(cursor).expect("pending rollback");
-    assert_eq!(nest.current_list().pending_hchars(), before.as_ref());
-}
-
-#[test]
-fn journal_destructive_node_reconstitution_and_transfers_restore() {
-    with_context(|context| {
-        let mut nest = ModeNest::new();
-        nest.current_list_mutation()
-            .append(context, [kern(10), kern(20), kern(30)]);
-        let before = nest.summary();
-        nest.reset_journal_for_test();
-        let cursor = nest.begin_journal();
-
-        nest.current_list_mutation()
-            .with_node_mut(context, 0, |node| *node = kern(11));
-        nest.current_list_mutation()
-            .with_last_node_mut(context, |node| *node = kern(31));
-        nest.current_list_mutation()
-            .with_reconstitution_target(context, |nodes| {
-                nodes.remove(1);
-                nodes.insert(0, kern(99));
-            });
-        nest.current_list_mutation().push_reconstituted(
-            context,
-            Some((1, kern(88))),
-            kern(77),
-            None,
-            None,
-        );
-        let _ = nest.current_list_mutation().pop_last_node(context);
-        let _ = nest.current_list_mutation().take_nodes();
-
-        nest.rollback_journal(cursor).expect("rollback");
-        assert_eq!(nest.summary(), before);
-    });
-}
-
-#[test]
-fn journal_math_and_display_ownership_transfers_restore() {
-    with_context(|context| {
-        let mut nest = ModeNest::new();
-        {
-            let mut list = nest.current_list_mutation();
-            list.set_incomplete_fraction(
-                context,
-                IncompleteFraction {
-                    numerator: tex_state::page_node_arena::PageListId::empty(),
-                    thickness: FractionThickness::Default,
-                    left_delimiter: None,
-                    right_delimiter: Some(9),
-                },
-            );
-            list.set_display_interrupt(
-                context,
-                DisplayInterrupt {
-                    active_directions: vec![tex_state::node::Direction::BeginR],
-                    prototype: None,
-                },
-            );
-            list.set_display_eq_no(
-                context,
-                DisplayEqNo {
-                    side: EqNoSide::Left,
-                    display: tex_state::page_node_arena::PageListId::empty(),
-                },
-            );
-        }
-        let before = nest.summary();
-        nest.reset_journal_for_test();
-        let cursor = nest.begin_journal();
-        {
-            let mut list = nest.current_list_mutation();
-            assert!(list.take_incomplete_fraction().is_some());
-            assert!(list.take_display_interrupt().is_some());
-            assert!(list.take_display_eq_no().is_some());
-        }
-        nest.rollback_journal(cursor).expect("rollback");
-        assert_eq!(nest.summary(), before);
-
-        let mut display = ModeNest::new();
-        let display_nodes = context.publish_page_nodes(vec![kern(7), kern(8)]);
-        display.current_list_mutation().set_display_alignment(
-            context,
-            display_nodes,
-            Some(Scaled::from_raw(9)),
-        );
-        let before = display.summary();
-        display.reset_journal_for_test();
-        let cursor = display.begin_journal();
-        let restored_nodes = display
-            .current_list_mutation()
-            .take_display_alignment()
-            .expect("display alignment")
-            .0;
-        assert_eq!(
-            context
-                .page_node_list(&restored_nodes)
-                .expect("display alignment remains live")
-                .nodes()
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>(),
-            [kern(7), kern(8)]
-        );
-        display.rollback_journal(cursor).expect("display rollback");
-        assert_eq!(display.summary(), before);
-    });
-}
-
-#[test]
-fn journal_nested_commit_and_rollback_compose() {
-    with_context(|context| {
-        let mut outer_rollback = ModeNest::new();
-        outer_rollback.reset_journal_for_test();
-        let outer = outer_rollback.begin_journal();
-        outer_rollback
-            .current_list_mutation()
-            .push(context, kern(1));
-        let inner = outer_rollback.begin_journal();
-        outer_rollback
-            .current_list_mutation()
-            .push(context, kern(2));
-        outer_rollback.commit_journal(inner).expect("inner commit");
-        outer_rollback
-            .rollback_journal(outer)
-            .expect("outer rollback");
-        assert!(outer_rollback.current_list().is_empty());
-
-        let mut outer_commit = ModeNest::new();
-        outer_commit.reset_journal_for_test();
-        let outer = outer_commit.begin_journal();
-        outer_commit.current_list_mutation().push(context, kern(1));
-        let inner = outer_commit.begin_journal();
-        outer_commit.current_list_mutation().push(context, kern(2));
-        outer_commit
-            .rollback_journal(inner)
-            .expect("inner rollback");
-        outer_commit.commit_journal(outer).expect("outer commit");
-        assert_eq!(nest_nodes(&outer_commit, context), [kern(1)]);
-    });
-}
-
-#[test]
-fn journal_level_identity_handles_push_pop_replacement_and_nested_edits() {
-    with_context(|context| {
-        let mut nest = ModeNest::new();
-        nest.push(Mode::Horizontal).expect("test mode push");
-        nest.current_list_mutation().push(context, kern(1));
-        let before = nest.summary();
-        nest.reset_journal_for_test();
-        let outer = nest.begin_journal();
-
-        let removed = nest.pop().expect("pop horizontal");
-        nest.push(Mode::Math).expect("test mode push");
-        nest.current_list_mutation().push(context, kern(2));
-        let inner = nest.begin_journal();
-        nest.push(Mode::InternalVertical).expect("test mode push");
-        nest.current_list_mutation().push(context, kern(3));
-        nest.rollback_journal(inner).expect("inner rollback");
-        assert_eq!(nest.current_mode(), Mode::Math);
-        drop(removed);
-        nest.rollback_journal(outer).expect("outer rollback");
-        assert_eq!(nest.summary(), before);
-    });
-}
-
-#[test]
-fn mode_entry_lines_survive_summary_restore_and_journal_rollback() {
+fn mode_entry_lines_survive_summary_restore() {
     let mut nest = ModeNest::new();
     nest.push_at_line(Mode::Horizontal, 7)
         .expect("horizontal mode push");
     let saved = nest.summary();
 
-    let mut restored = ModeNest::from_summary(saved.clone()).expect("restore mode summary");
-    assert_eq!(restored.summary().levels()[1].entry_line(), 7);
-
-    restored.reset_journal_for_test();
-    let cursor = restored.begin_journal();
-    restored.pop().expect("pop restored horizontal mode");
-    restored
-        .push_at_line(Mode::Math, 11)
-        .expect("replacement math mode push");
-    restored.rollback_journal(cursor).expect("rollback");
-
+    let restored = ModeNest::from_summary(saved.clone()).expect("restore mode summary");
     assert_eq!(restored.summary(), saved);
     assert_eq!(restored.summary().levels()[1].entry_line(), 7);
-}
-
-#[test]
-fn journal_rejects_a_non_innermost_cursor_without_state_drift() {
-    use super::ModeJournalError;
-
-    let mut nest = ModeNest::new();
-    nest.reset_journal_for_test();
-    let outer = nest.begin_journal();
-    let inner = nest.begin_journal();
-    assert_eq!(
-        nest.commit_journal(outer),
-        Err(ModeJournalError::NotInnermost)
-    );
-    nest.rollback_journal(inner).expect("inner rollback");
-    nest.commit_journal(outer).expect("outer commit");
-    assert_eq!(nest.summary(), ModeNest::new().summary());
-}
-
-#[test]
-fn journal_fatal_commit_model_and_operational_invisibility_hold() {
-    with_context(|context| {
-        let mut nest = ModeNest::new();
-        nest.reset_journal_for_test();
-        let cursor = nest.begin_journal();
-        let debug_before = format!("{nest:?}");
-        nest.current_list_mutation().push(context, kern(42));
-        nest.commit_journal(cursor)
-            .expect("fatal path commits partial semantic state");
-
-        assert_ne!(format!("{nest:?}"), debug_before);
-        assert_eq!(nest_nodes(&nest, context), [kern(42)]);
-    });
 }
 
 #[test]

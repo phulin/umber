@@ -22,24 +22,6 @@ thread_local! {
     static MODE_IDENTITY_CAPTURE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ModeJournalCursor {
-    generation: u64,
-    frame_id: u64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ModeJournalError {
-    NotInnermost,
-    WrongGeneration,
-}
-
-struct ModeJournalFrame {
-    generation: u64,
-    frame_id: u64,
-    saved: Option<Vec<ModeLevelSummary>>,
-}
-
 /// TeX's sentinel depth used before any vertical-list box has established a baseline.
 pub const IGNORE_DEPTH: Scaled = Scaled::from_raw(-65_536_000);
 
@@ -313,47 +295,6 @@ impl ModeList {
         let suffix = stores.slice_page_node_sequence(&self.nodes, index + 1..self.nodes.len());
         self.nodes = stores.compose_page_node_sequences(&[prefix, middle, suffix]);
         Some(result)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_reconstitution_target<R>(
-        &mut self,
-        stores: &mut Universe,
-        mutate: impl for<'a> FnOnce(&'a mut Vec<Node>) -> R,
-    ) -> R {
-        let mut nodes = self.nodes.as_slice().to_vec();
-        let result = mutate(&mut nodes);
-        self.nodes = stores.publish_page_nodes(nodes);
-        result
-    }
-
-    #[cfg(test)]
-    pub(crate) fn push_reconstituted(
-        &mut self,
-        stores: &mut Universe,
-        insertion: Option<(usize, Node)>,
-        first: Node,
-        second: Option<Node>,
-        third: Option<Node>,
-    ) {
-        self.with_reconstitution_target(stores, |target| {
-            target.reserve(
-                usize::from(insertion.is_some())
-                    + 1
-                    + usize::from(second.is_some())
-                    + usize::from(third.is_some()),
-            );
-            if let Some((index, node)) = insertion {
-                target.insert(index, node);
-            }
-            target.push(first);
-            if let Some(node) = second {
-                target.push(node);
-            }
-            if let Some(node) = third {
-                target.push(node);
-            }
-        });
     }
 
     fn begin_pending_hchars(
@@ -679,28 +620,6 @@ impl ModeListMutation<'_> {
         self.list.with_last_node_mut(stores, mutate)
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_reconstitution_target<R>(
-        &mut self,
-        stores: &mut Universe,
-        mutate: impl for<'a> FnOnce(&'a mut Vec<Node>) -> R,
-    ) -> R {
-        self.list.with_reconstitution_target(stores, mutate)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn push_reconstituted(
-        &mut self,
-        stores: &mut Universe,
-        insertion: Option<(usize, Node)>,
-        first: Node,
-        second: Option<Node>,
-        third: Option<Node>,
-    ) {
-        self.list
-            .push_reconstituted(stores, insertion, first, second, third);
-    }
-
     pub(crate) fn begin_pending_hchars(&mut self, font: FontId, ch: char, origin: OriginId) {
         let scratch = self
             .scratch
@@ -758,11 +677,6 @@ impl ModeListMutation<'_> {
     pub(crate) fn begin_paragraph_hyphen_context(&mut self, language: u8, left: u8, right: u8) {
         self.set_hyphen_context(language, left, right);
         self.list.initial_hyphen_context = (language, left, right);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_hyphen_language(&mut self, language: u8) {
-        self.list.set_hyphen_language(language);
     }
 
     pub(crate) fn set_prev_depth(&mut self, depth: Scaled) {
@@ -1182,6 +1096,7 @@ pub struct ModeLevelSummary {
 }
 
 impl ModeLevelSummary {
+    #[cfg(test)]
     fn clone_operation_projection(&self) -> Self {
         Self {
             mode: self.mode,
@@ -1502,13 +1417,9 @@ fn mode_nest_semantic_identity(levels: &[ModeLevelSummary]) -> u64 {
     hasher.finish()
 }
 
-/// Explicit stack of TeX mode levels with lazy-on-first-mutation rollback frames.
+/// Explicit stack of TeX mode levels.
 struct ModeNestStorage {
     levels: Vec<ModeLevelSummary>,
-    journal_generation: u64,
-    next_journal_frame_id: u64,
-    journal_frames: Vec<ModeJournalFrame>,
-    saved_levels_pool: Vec<Vec<ModeLevelSummary>>,
     scratch: HorizontalModeScratch,
 }
 
@@ -1516,10 +1427,6 @@ impl ModeNestStorage {
     fn new(levels: Vec<ModeLevelSummary>) -> Self {
         Self {
             levels,
-            journal_generation: 1,
-            next_journal_frame_id: 1,
-            journal_frames: Vec::new(),
-            saved_levels_pool: Vec::new(),
             scratch: HorizontalModeScratch::default(),
         }
     }
@@ -1535,108 +1442,8 @@ impl ModeNestStorage {
         }
     }
 
-    fn recycle_saved_levels(&mut self, mut saved: Vec<ModeLevelSummary>) {
-        Self::recycle_pending_sources_from(&mut self.scratch, &mut saved);
-        saved.clear();
-        self.saved_levels_pool.push(saved);
-    }
-
     fn recycle_level_pending_sources(&mut self) {
         Self::recycle_pending_sources_from(&mut self.scratch, &mut self.levels);
-    }
-
-    fn snapshot_before_mutation(&mut self) {
-        if let Some(frame) = self.journal_frames.last_mut()
-            && frame.saved.is_none()
-        {
-            let mut saved = self.saved_levels_pool.pop().unwrap_or_default();
-            saved.clear();
-            saved.extend(
-                self.levels
-                    .iter()
-                    .map(ModeLevelSummary::clone_operation_projection),
-            );
-            frame.saved = Some(saved);
-        }
-    }
-
-    fn validate_cursor(&self, cursor: ModeJournalCursor) -> Result<(), ModeJournalError> {
-        let Some(frame) = self.journal_frames.last() else {
-            return Err(ModeJournalError::NotInnermost);
-        };
-        if cursor.generation != self.journal_generation || cursor.generation != frame.generation {
-            return Err(ModeJournalError::WrongGeneration);
-        }
-        if cursor.frame_id != frame.frame_id {
-            return Err(ModeJournalError::NotInnermost);
-        }
-        Ok(())
-    }
-
-    fn begin_journal(&mut self) -> ModeJournalCursor {
-        let frame_id = self.next_journal_frame_id;
-        self.next_journal_frame_id = self
-            .next_journal_frame_id
-            .checked_add(1)
-            .expect("mode journal frame identity overflow");
-        self.journal_frames.push(ModeJournalFrame {
-            generation: self.journal_generation,
-            frame_id,
-            saved: None,
-        });
-        ModeJournalCursor {
-            generation: self.journal_generation,
-            frame_id,
-        }
-    }
-
-    fn commit_journal(&mut self, cursor: ModeJournalCursor) -> Result<(), ModeJournalError> {
-        self.validate_cursor(cursor)?;
-        let frame = self.journal_frames.pop().expect("validated frame exists");
-        if let Some(saved) = frame.saved {
-            if let Some(parent) = self.journal_frames.last_mut()
-                && parent.saved.is_none()
-            {
-                parent.saved = Some(saved);
-            } else {
-                self.recycle_saved_levels(saved);
-            }
-        }
-        if self.journal_frames.is_empty() {
-            self.scratch.clear();
-        }
-        Ok(())
-    }
-
-    fn roll_journal(&mut self, cursor: &mut ModeJournalCursor) -> Result<(), ModeJournalError> {
-        self.validate_cursor(*cursor)?;
-        let frame = self
-            .journal_frames
-            .last_mut()
-            .expect("validated frame exists");
-        if let Some(saved) = frame.saved.take() {
-            self.recycle_saved_levels(saved);
-        }
-        self.scratch.clear();
-        Ok(())
-    }
-
-    fn rollback_journal(&mut self, cursor: ModeJournalCursor) -> Result<(), ModeJournalError> {
-        self.validate_cursor(cursor)?;
-        let frame = self.journal_frames.pop().expect("validated frame exists");
-        if let Some(saved) = frame.saved {
-            self.recycle_level_pending_sources();
-            let old_levels = std::mem::replace(&mut self.levels, saved);
-            self.recycle_saved_levels(old_levels);
-        }
-        self.scratch.clear();
-        Ok(())
-    }
-
-    #[cfg(test)]
-    fn reset_journal_for_test(&mut self) {
-        assert!(self.journal_frames.is_empty());
-        self.journal_generation = self.journal_generation.wrapping_add(1);
     }
 }
 
@@ -1753,36 +1560,6 @@ impl ModeNest {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn reset_journal_for_test(&mut self) {
-        self.storage.reset_journal_for_test();
-    }
-
-    pub(crate) fn begin_journal(&mut self) -> ModeJournalCursor {
-        self.storage.begin_journal()
-    }
-
-    pub(crate) fn commit_journal(
-        &mut self,
-        cursor: ModeJournalCursor,
-    ) -> Result<(), ModeJournalError> {
-        self.storage.commit_journal(cursor)
-    }
-
-    pub(crate) fn roll_journal(
-        &mut self,
-        cursor: &mut ModeJournalCursor,
-    ) -> Result<(), ModeJournalError> {
-        self.storage.roll_journal(cursor)
-    }
-
-    pub(crate) fn rollback_journal(
-        &mut self,
-        cursor: ModeJournalCursor,
-    ) -> Result<(), ModeJournalError> {
-        self.storage.rollback_journal(cursor)
-    }
-
     #[must_use]
     pub fn summary(&self) -> ModeNestSummary {
         ModeNestSummary {
@@ -1844,8 +1621,6 @@ impl ModeNest {
         self.storage.recycle_level_pending_sources();
         self.storage.levels.clear();
         self.storage.levels.push(checkpoint.outer.clone_rootless());
-        self.storage.journal_frames.clear();
-        self.storage.journal_generation = self.storage.journal_generation.wrapping_add(1);
         self.storage.scratch.clear();
         Ok(())
     }
@@ -1896,7 +1671,6 @@ impl ModeNest {
             )));
         }
         self.max_nest_stack = self.max_nest_stack.max(depth.saturating_sub(1));
-        self.storage.snapshot_before_mutation();
         let mut level = ModeLevelSummary::new(mode);
         level.set_entry_line(entry_line);
         if matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal) {
@@ -1913,7 +1687,6 @@ impl ModeNest {
         if self.current_list().pending_hchars().is_some() {
             return Err(ExecError::UncommittedPendingHchars);
         }
-        self.storage.snapshot_before_mutation();
         let popped = self
             .storage
             .levels
@@ -1950,7 +1723,6 @@ impl ModeNest {
     }
 
     pub(crate) fn current_list_mutation(&mut self) -> ModeListMutation<'_> {
-        self.storage.snapshot_before_mutation();
         let (levels, scratch) = (&mut self.storage.levels, &mut self.storage.scratch);
         let list = &mut levels
             .last_mut()
@@ -1964,7 +1736,6 @@ impl ModeNest {
 
     pub(crate) fn list_mutation(&mut self, index: usize) -> Option<ModeListMutation<'_>> {
         self.storage.levels.get(index)?;
-        self.storage.snapshot_before_mutation();
         let (levels, scratch) = (&mut self.storage.levels, &mut self.storage.scratch);
         let list = &mut levels[index].list;
         Some(ModeListMutation {

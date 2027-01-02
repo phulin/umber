@@ -44,34 +44,6 @@ fn output_box_node(children: crate::page_node_arena::PageListId, width: i32) -> 
 }
 
 #[test]
-fn command_operation_restores_page_owned_box_dimension() {
-    with_universe(budget(), |universe| {
-        universe.enable_reachable_state_identity();
-        let context = &mut *universe;
-        let child = context.publish_page_nodes(vec![Node::Penalty(47)]);
-        let root = context.publish_page_nodes(vec![output_box_node(child, 10)]);
-        context.install_page_output_box(root);
-        let original = context.box_register(255).expect("box 255 metadata");
-        let operation = context.begin_state_operation();
-        assert!(context.set_box_dimension(255, BoxDimension::Width, Scaled::from_raw(40),));
-        assert_eq!(
-            context.box_dimension(255, BoxDimension::Width),
-            Some(Scaled::from_raw(40))
-        );
-        assert_ne!(context.box_register(255), Some(original));
-        context
-            .restore_state(operation)
-            .expect("command state rollback");
-        assert_eq!(context.box_register(255), Some(original));
-        assert_eq!(
-            context.box_dimension(255, BoxDimension::Width),
-            Some(Scaled::from_raw(10))
-        );
-    })
-    .expect("universe allocation");
-}
-
-#[test]
 fn shipout_rollback_restores_edited_output_box_after_take_or_replacement() {
     for replace in [false, true] {
         with_universe(budget(), |universe| {
@@ -946,13 +918,15 @@ fn null_font_and_scalar_meanings_keep_their_existing_round_trips() {
 fn rollback_never_recycles_an_interned_symbol() {
     with_universe(budget(), |universe| {
         let first = universe.intern("first").expect("intern first");
-        let cursor = universe.begin_state_operation();
+        let checkpoint = universe.state_checkpoint().expect("state checkpoint");
         let second = universe.intern("second").expect("intern second");
         assert_eq!(
             universe.detach_engine_usage_statistics().control_sequences,
             2
         );
-        universe.restore_state(cursor).expect("state rollback");
+        universe
+            .restore_state_checkpoint(&checkpoint)
+            .expect("state checkpoint rollback");
 
         assert_eq!(universe.resolve_symbol(first), Ok("first"));
         assert_eq!(universe.resolve_symbol(second), Ok("second"));

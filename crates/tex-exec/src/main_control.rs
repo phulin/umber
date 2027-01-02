@@ -1964,7 +1964,6 @@ impl MainControl {
     fn finish_preparation_failure(
         &mut self,
         stores: &mut Universe,
-        operation_mark: DirectOperationMark,
         error: ExecError,
         diagnostic_effects: &mut DiagnosticEffects,
         freeze_origin: bool,
@@ -1974,7 +1973,6 @@ impl MainControl {
         let result = self.finish_resource_preflight_failure(stores, error, diagnostic_effects);
         match result {
             Ok(step @ StepResult::Suspended(_)) => {
-                self.discard_direct_operation(stores, operation_mark);
                 if record_resource_rollback {
                     self.advance_telemetry.rollbacks += 1;
                     self.episode_telemetry
@@ -1983,12 +1981,11 @@ impl MainControl {
                 Ok(step)
             }
             Ok(step) => {
-                self.commit_direct_operation(stores, operation_mark, diagnostic_effects);
+                self.promote_first_recoverable(stores, diagnostic_effects);
                 Ok(step)
             }
             Err(error) => {
                 if discard_on_error {
-                    self.discard_direct_operation(stores, operation_mark);
                     Self::publish_pdf_fatal_error(stores, &error)?;
                     return Err(error);
                 }
@@ -2000,7 +1997,7 @@ impl MainControl {
                     error
                 };
                 Self::publish_pdf_fatal_error(stores, &error)?;
-                self.commit_direct_operation(stores, operation_mark, diagnostic_effects);
+                self.promote_first_recoverable(stores, diagnostic_effects);
                 Err(error)
             }
         }
@@ -2010,7 +2007,6 @@ impl MainControl {
     fn commit_direct_step(
         &mut self,
         stores: &mut Universe,
-        operation_mark: DirectOperationMark,
         step: ReplayStep,
         operations: usize,
         boundary: Option<crate::EpisodeCommitBoundary>,
@@ -2022,7 +2018,7 @@ impl MainControl {
         stores
             .world_mut()
             .publish_diagnostic_effects_preserving(diagnostic_effects);
-        self.commit_direct_operation(stores, operation_mark, diagnostic_effects);
+        self.promote_first_recoverable(stores, diagnostic_effects);
         let commit_boundary = if force_return {
             Some(boundary.unwrap_or(crate::EpisodeCommitBoundary::SliceLimit))
         } else {
@@ -2055,15 +2051,10 @@ impl MainControl {
         let initial_error_count = stores.world().error_channel().error_count();
         let mut operations = 0_usize;
         let mut direct_attempt_recorded = false;
-        let mut operation_mark = None;
-        let mut diagnostic_effects = DiagnosticEffects::new();
 
         loop {
-            let mut mark = operation_mark.take().unwrap_or_else(|| {
-                diagnostic_effects = DiagnosticEffects::new();
-                self.restore_first_recoverable_after_retry(&mut diagnostic_effects);
-                self.begin_direct_operation(stores)
-            });
+            let mut diagnostic_effects = DiagnosticEffects::new();
+            self.restore_first_recoverable_after_retry(&mut diagnostic_effects);
             let pending_page_output = if !self.boxes.output_routine_active {
                 PendingPageOutputFacts::capture(stores)
             } else {
@@ -2089,7 +2080,6 @@ impl MainControl {
                     Err(error) => {
                         return self.finish_direct_failure(
                             stores,
-                            mark,
                             error,
                             DirectFailureContext {
                                 operations: 1,
@@ -2103,7 +2093,6 @@ impl MainControl {
                 return Ok(self
                     .commit_direct_step(
                         stores,
-                        mark,
                         step,
                         1,
                         boundary,
@@ -2126,7 +2115,6 @@ impl MainControl {
                         }
                         return self.finish_preparation_failure(
                             stores,
-                            mark,
                             error,
                             &mut diagnostic_effects,
                             false,
@@ -2183,7 +2171,6 @@ impl MainControl {
                     Err(TypedOperationError::Scan(error)) => {
                         return self.finish_preparation_failure(
                             stores,
-                            mark,
                             error,
                             &mut diagnostic_effects,
                             false,
@@ -2194,7 +2181,6 @@ impl MainControl {
                     Err(TypedOperationError::Resource(error)) => {
                         return self.finish_preparation_failure(
                             stores,
-                            mark,
                             error,
                             &mut diagnostic_effects,
                             true,
@@ -2227,7 +2213,6 @@ impl MainControl {
                             && error.as_fatal().is_none()
                             && !error.requires_terminal_settlement()
                         {
-                            self.discard_direct_operation(stores, mark);
                             self.advance_telemetry.commits += 1;
                             let error = error.freeze_diagnostic_origin(
                                 stores,
@@ -2238,7 +2223,6 @@ impl MainControl {
                         }
                         return self.finish_direct_failure(
                             stores,
-                            mark,
                             error,
                             DirectFailureContext {
                                 operations: 1,
@@ -2252,7 +2236,6 @@ impl MainControl {
                 return Ok(self
                     .commit_direct_step(
                         stores,
-                        mark,
                         step,
                         1,
                         boundary,
@@ -2296,7 +2279,6 @@ impl MainControl {
                     }
                     return self.finish_preparation_failure(
                         stores,
-                        mark,
                         error,
                         &mut diagnostic_effects,
                         false,
@@ -2307,7 +2289,6 @@ impl MainControl {
                 Err(TypedOperationError::Resource(error)) => {
                     return self.finish_preparation_failure(
                         stores,
-                        mark,
                         error,
                         &mut diagnostic_effects,
                         true,
@@ -2343,7 +2324,6 @@ impl MainControl {
                             &mut diagnostic_effects,
                         );
                         if matches!(result, Ok(StepResult::Suspended(_))) {
-                            self.discard_direct_operation(stores, mark);
                             self.retain_first_recoverable_for_retry(&mut diagnostic_effects);
                             self.advance_telemetry.rollbacks += 1;
                             self.episode_telemetry
@@ -2353,7 +2333,6 @@ impl MainControl {
                     }
                     return self.finish_direct_failure(
                         stores,
-                        mark,
                         error,
                         DirectFailureContext {
                             operations,
@@ -2368,8 +2347,6 @@ impl MainControl {
                 && diagnostic_effects.is_empty()
                 && !diagnostic_effects.has_first_recoverable()
             {
-                self.roll_admitted_direct_operation(stores, &mut mark);
-                operation_mark = Some(mark);
                 continue;
             }
             if !direct_attempt_recorded {
@@ -2379,7 +2356,6 @@ impl MainControl {
             }
             if let Some(done) = self.commit_direct_step(
                 stores,
-                mark,
                 step,
                 operations,
                 boundary,
@@ -2469,7 +2445,6 @@ impl MainControl {
         mut resource_provider: Option<&mut dyn ResourceProvider>,
     ) -> Result<DiagnosticStepResult, ExecError> {
         self.ensure_resource_replay_boundary()?;
-        let operation_mark = self.begin_direct_operation(stores);
         let mut diagnostic_effects = DiagnosticEffects::new();
         self.restore_first_recoverable_after_retry(&mut diagnostic_effects);
         self.ensure_primitive_handles(stores);
@@ -2502,10 +2477,8 @@ impl MainControl {
             Err(error) => {
                 let result =
                     self.finish_resource_preflight_failure(stores, error, &mut diagnostic_effects);
-                if matches!(result, Ok(StepResult::Suspended(_))) {
-                    self.discard_direct_operation(stores, operation_mark);
-                } else {
-                    self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
+                if !matches!(result, Ok(StepResult::Suspended(_))) {
+                    self.promote_first_recoverable(stores, &mut diagnostic_effects);
                 }
                 return match result? {
                     StepResult::Suspended(need) => Ok(DiagnosticStepResult::Suspended(need)),
@@ -2521,7 +2494,7 @@ impl MainControl {
             }
             tex_command::DeliveryStatus::End => {
                 debug_assert!(destination.is_none());
-                self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
+                self.promote_first_recoverable(stores, &mut diagnostic_effects);
                 return Ok(DiagnosticStepResult::Progress(DiagnosticStep::EndOfInput));
             }
             _ => unreachable!("diagnostic expanded delivery returns command or end"),
@@ -2533,10 +2506,9 @@ impl MainControl {
                 control_sequence: command.control_sequence(),
                 source_provenance,
             };
-            self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
+            self.promote_first_recoverable(stores, &mut diagnostic_effects);
             return Ok(DiagnosticStepResult::Progress(step));
         }
-        let mode_mark = self.modes.begin_journal();
         let applied = match self.execute_fetched_step(
             stores,
             FetchedStep::Command {
@@ -2549,13 +2521,8 @@ impl MainControl {
             Err(TypedOperationError::Scan(error) | TypedOperationError::Resource(error)) => {
                 let result =
                     self.finish_resource_preflight_failure(stores, error, &mut diagnostic_effects);
-                self.modes
-                    .rollback_journal(mode_mark)
-                    .expect("diagnostic assignment owns the mode mark");
-                if matches!(result, Ok(StepResult::Suspended(_))) {
-                    self.discard_direct_operation(stores, operation_mark);
-                } else {
-                    self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
+                if !matches!(result, Ok(StepResult::Suspended(_))) {
+                    self.promote_first_recoverable(stores, &mut diagnostic_effects);
                 }
                 return match result? {
                     StepResult::Suspended(need) => Ok(DiagnosticStepResult::Suspended(need)),
@@ -2569,23 +2536,14 @@ impl MainControl {
         };
         match applied {
             Ok(_) => {
-                self.modes
-                    .commit_journal(mode_mark)
-                    .expect("diagnostic assignment owns the mode mark");
-                self.commit_direct_operation(stores, operation_mark, &mut diagnostic_effects);
+                self.promote_first_recoverable(stores, &mut diagnostic_effects);
                 stores
                     .world_mut()
                     .publish_diagnostic_effects_preserving(&mut diagnostic_effects);
                 Ok(DiagnosticStepResult::Progress(DiagnosticStep::Assignment))
             }
-            Err(error) => {
-                self.modes
-                    .rollback_journal(mode_mark)
-                    .expect("diagnostic assignment owns the mode mark");
-                self.discard_direct_operation(stores, operation_mark);
-                Err(error
-                    .freeze_diagnostic_origin(stores, self.command.diagnostic_input_context(8)))
-            }
+            Err(error) => Err(error
+                .freeze_diagnostic_origin(stores, self.command.diagnostic_input_context(8))),
         }
     }
 

@@ -49,6 +49,15 @@ fn math_choice_nested_pdf_image_rejects_direct_retry_after_need() {
             &mut control,
             br"\font\body=cmr10 \body $\mathchoice{\global\advance\count0 by1 \pdfximage{image.pdf}A}{B}{C}{D}$\global\count1=23\end",
         );
+        let mut ledger = crate::OutputLedger::default();
+        let mut checkpoint = control
+            .capture_checkpoint(
+                crate::EngineBoundary::JobStart,
+                stores,
+                crate::ExecutionBudgetCounters::default(),
+            )
+            .expect("job-start checkpoint");
+        checkpoint.set_output_ledger(ledger.checkpoint());
 
         let request = {
             let mut request = None;
@@ -66,7 +75,6 @@ fn math_choice_nested_pdf_image_rejects_direct_retry_after_need() {
             }
             request.expect("nested image resource need must be reached in bounds")
         };
-        assert_eq!(stores.count(0).expect("count register"), 0);
         control.capabilities_mut().register_pdf_image(
             request,
             PdfImageResource::Available(test_pdf_image_source()),
@@ -75,6 +83,9 @@ fn math_choice_nested_pdf_image_rejects_direct_retry_after_need() {
             control.advance_episode(stores),
             Err(ExecError::ResourceReplayRequired)
         ));
+        control
+            .restore_resource_replay(&checkpoint, stores, &mut ledger)
+            .expect("full-checkpoint replay restores clean state");
         assert_eq!(stores.count(0).expect("count register"), 0);
         assert_eq!(stores.count(1).expect("count register"), 0);
         assert_eq!(
@@ -83,6 +94,9 @@ fn math_choice_nested_pdf_image_rejects_direct_retry_after_need() {
                 .expect("last image integer")),
             0
         );
+        run_to_end(&mut control, stores);
+        assert_eq!(stores.count(0).expect("replayed count 0"), 1);
+        assert_eq!(stores.count(1).expect("replayed count 1"), 23);
     });
 }
 #[test]

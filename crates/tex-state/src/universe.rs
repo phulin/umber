@@ -20,7 +20,7 @@ use crate::interner::{
     Interner, InternerAccessError, InternerBudget, InternerError, InternerRetirement,
     InternerUsage, Symbol, SymbolId,
 };
-use crate::journal::{JournalCursor, StateOperation};
+use crate::journal::JournalCursor;
 use crate::meaning::{Meaning, MeaningWord};
 use crate::node::Node;
 use crate::page::{PageBuilderState, PageCheckpoint};
@@ -179,12 +179,13 @@ impl EngineBoundaryHasher<'_> {
 
 /// Aggregate rollback roots retained while one shipout is speculative.
 struct ShipoutRollback {
-    state: StateOperation,
+    state: Box<crate::env::DenseState>,
+    durable_boxes: DurableBoxState,
     page: PageCheckpoint,
     pdf: crate::pdf::PdfStateSnapshot,
     world: crate::world::WorldSnapshot,
     prepared_mag: Option<i32>,
-    engine_usage: crate::command_context::EngineUsageOperationMark,
+    engine_usage: crate::command_context::EngineUsageCheckpoint,
 }
 
 #[derive(Default)]
@@ -424,10 +425,12 @@ impl Drop for ShipoutTransaction<'_> {
             self.universe
                 .command_retained
                 .engine_usage
-                .rollback_operation(rollback.engine_usage);
-            self.universe
-                .restore_state(rollback.state)
-                .expect("validated shipout rollback remains restorable");
+                .restore_checkpoint(&rollback.engine_usage);
+            *self
+                .universe
+                .live_state_mut()
+                .expect("validated shipout rollback remains restorable") = *rollback.state;
+            self.universe.durable_boxes = rollback.durable_boxes;
         }
         self.universe.shipout_scratch.reset(
             self.scratch
@@ -1444,14 +1447,6 @@ impl Universe {
             .journal_retained_bytes())
     }
 
-    pub fn restore_state(&mut self, mut operation: StateOperation) -> Result<(), UniverseError> {
-        let durable = operation.take_durable_box();
-        self.durable_boxes.rollback_operation(durable);
-        self.live_state_mut()?
-            .rollback_state_transaction(&operation)?;
-        Ok(())
-    }
-
     /// Retains one coarse generation beside bounded state cursors.
     pub fn state_checkpoint(&mut self) -> Result<StateCheckpoint, UniverseError> {
         if !self.checkpoint_eligible() {
@@ -1821,14 +1816,19 @@ impl Universe {
     /// Begins one exclusive, rollback-capable artifact publication.
     #[must_use]
     pub fn begin_shipout(&mut self) -> ShipoutTransaction<'_> {
-        let engine_usage = self.command_retained.engine_usage.begin_operation();
+        let state = Box::new(
+            self.live_state()
+                .expect("live Universe can begin shipout")
+                .clone(),
+        );
         let rollback = ShipoutRollback {
-            state: self.begin_state_operation(),
+            state,
+            durable_boxes: self.durable_boxes.clone(),
             page: self.page.capture_checkpoint(),
             pdf: self.command_retained.pdf.snapshot(),
             world: self.command_retained.world.snapshot(),
             prepared_mag: self.command_retained.prepared_mag,
-            engine_usage,
+            engine_usage: self.command_retained.engine_usage.checkpoint(),
         };
         let empty_tokens = self
             .allocate_token_list(&[])
@@ -2007,15 +2007,9 @@ impl Universe {
 
 impl ShipoutTransaction<'_> {
     fn commit_state_operation(&mut self) {
-        let rollback = self
-            .rollback
+        self.rollback
             .take()
             .expect("shipout owns its rollback mark");
-        self.universe.commit_state_operation(rollback.state);
-        self.universe
-            .command_retained
-            .engine_usage
-            .commit_operation(rollback.engine_usage);
     }
 
     #[cfg(test)]
