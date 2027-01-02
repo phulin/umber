@@ -614,7 +614,6 @@ enum CliError {
     FormatCache(format_cache_cli::FormatCacheCliError),
     Exec(tex_exec::ExecError),
     Dvi(umber::DviBuildError),
-    Html(umber::HtmlBuildError),
     Pdf(umber::PdfBuildError),
     Format(FormatError),
     MissingFormatDump,
@@ -635,7 +634,6 @@ impl std::fmt::Display for CliError {
             Self::FormatCache(err) => write!(f, "{err}"),
             Self::Exec(err) => write!(f, "{err}"),
             Self::Dvi(err) => write!(f, "{err}"),
-            Self::Html(err) => write!(f, "{err}"),
             Self::Pdf(err) => write!(f, "{err}"),
             Self::Format(err) => write!(f, "{err}"),
             Self::MissingFormatDump => {
@@ -752,12 +750,6 @@ impl From<tex_exec::ExecError> for CliError {
 impl From<umber::DviBuildError> for CliError {
     fn from(value: umber::DviBuildError) -> Self {
         Self::Dvi(value)
-    }
-}
-
-impl From<umber::HtmlBuildError> for CliError {
-    fn from(value: umber::HtmlBuildError) -> Self {
-        Self::Html(value)
     }
 }
 

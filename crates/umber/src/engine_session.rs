@@ -11,12 +11,12 @@ use std::sync::Arc;
 
 use tex_command::{
     CommandDialect, CommandObservation, CommandObserver, CommandProfile, RegisteredSourceKind,
-    ResourceProvider, SourceRegistration, SourceRegistrationError,
+    SourceRegistration, SourceRegistrationError,
 };
 use tex_exec::{
     CanonicalStepFailure, CanonicalStepResult, CanonicalStepRunner, CheckpointSink, DiagnosticStep,
     DiagnosticStepResult, MainControl, ResourceFailure, ResourceFulfillment, ResourceHost,
-    ResourceHostProvider, ResourceNeed, ResourceOutcome, ResourceWorld,
+    ResourceHostProvider, ResourceNeed,
 };
 use tex_out::dvi::DviStreamWriter;
 use tex_state::print::{Printer, Selector};
@@ -101,92 +101,12 @@ impl CommandObserver for TransactionalObserver<'_> {
     }
 }
 
-/// Explicit driver adapter for TeX82's startup `**` line and any §530
-/// replacement filename lines.
-///
-/// Engine crates never read ambient stdin. Native, WebAssembly, and test
-/// drivers provide the bounded line source appropriate to their host.
-pub trait StartupInput {
-    /// Returns the next line after presenting `prompt`, or `None` at EOF.
-    fn read_line(&mut self, prompt: &str) -> Option<String>;
-}
-
 fn same_run_input_fulfillment(name: &str, content: FileContent) -> ResourceFulfillment {
     ResourceFulfillment::Input {
         name: name.to_owned(),
-        // TeX82 §537 prints the name of the file that was actually opened,
-        // not the spelling scanned after `\input`. The same-run fallback
-        // selects this job-local path directly, matching the `./name`
-        // resolved spelling supplied by the loaded-format host for other
-        // files beside the job.
         source: SourceRegistration::world(content)
             .with_name(format!("./{name}"))
             .with_role(tex_command::SourceRole::GeneratedInput),
-    }
-}
-
-/// Result of driving the retained engine until it either completes or awaits
-/// an immutable host response.
-#[derive(Debug)]
-pub enum SessionState {
-    NeedResource(ResourceNeed),
-    Complete(Box<RunResult>),
-}
-
-/// Cold host state retained while a direct engine operation is unwound.
-///
-/// The engine never parks a scanner or caller continuation here. A fulfilled
-/// answer is installed only after the aggregate checkpoint has restored the
-/// discarded operation's roots.
-enum PendingResource {
-    Awaiting {
-        need: ResourceNeed,
-        answer: Option<Box<PendingResourceAnswer>>,
-    },
-    RetryWithoutAnswer {
-        need: ResourceNeed,
-    },
-}
-
-enum PendingResourceAnswer {
-    Fulfilled {
-        fulfillment: ResourceFulfillment,
-        effects: Vec<tex_exec::ResourceReplayEffect>,
-    },
-    Unavailable {
-        effects: Vec<tex_exec::ResourceReplayEffect>,
-    },
-}
-
-impl PendingResource {
-    fn need(&self) -> &ResourceNeed {
-        match self {
-            Self::Awaiting { need, .. } | Self::RetryWithoutAnswer { need } => need,
-        }
-    }
-
-    fn is_waiting_for_answer(&self) -> bool {
-        matches!(self, Self::Awaiting { answer: None, .. })
-    }
-}
-
-fn fulfillment_matches_need(need: &ResourceNeed, fulfillment: &ResourceFulfillment) -> bool {
-    match (need, fulfillment) {
-        (ResourceNeed::Input { name: expected, .. }, ResourceFulfillment::Input { name, .. }) => {
-            expected == name
-        }
-        (
-            ResourceNeed::InputProbe { request: expected },
-            ResourceFulfillment::InputProbe { request, .. },
-        ) => expected == request,
-        (ResourceNeed::Font { request: expected }, ResourceFulfillment::Font { request, .. }) => {
-            expected == request
-        }
-        (
-            ResourceNeed::PdfImage { request: expected },
-            ResourceFulfillment::PdfImage { request, .. },
-        ) => expected == request,
-        _ => false,
     }
 }
 
@@ -195,10 +115,6 @@ fn fulfillment_matches_need(need: &ResourceNeed, fulfillment: &ResourceFulfillme
 pub enum SessionError {
     RootAlreadyRegistered,
     RootNotRegistered,
-    StartupInputExhausted,
-    StartupFileUnavailable {
-        name: String,
-    },
     UnexpectedFulfillment {
         need: Box<ResourceNeed>,
         fulfillment: Box<ResourceFulfillment>,
@@ -229,12 +145,6 @@ impl fmt::Display for SessionError {
         match self {
             Self::RootAlreadyRegistered => formatter.write_str("root is already registered"),
             Self::RootNotRegistered => formatter.write_str("root has not been registered"),
-            Self::StartupInputExhausted => {
-                formatter.write_str("startup terminal input was exhausted")
-            }
-            Self::StartupFileUnavailable { name } => {
-                write!(formatter, "startup input file is unavailable: {name}")
-            }
             Self::UnexpectedFulfillment { need, fulfillment } => write!(
                 formatter,
                 "resource fulfillment {fulfillment:?} does not answer pending need {need:?}"
@@ -351,7 +261,6 @@ pub struct EngineSession<'a> {
     replay_mode_transition_len: Option<usize>,
     output_ledger: tex_exec::OutputLedger,
     retry_materialization: Option<tex_state::MemoryMaterializationCheckpoint>,
-    pending_resource: Option<PendingResource>,
 }
 
 impl<'a> EngineSession<'a> {
@@ -401,7 +310,6 @@ impl<'a> EngineSession<'a> {
             replay_mode_transition_len: None,
             output_ledger: tex_exec::OutputLedger::default(),
             retry_materialization: None,
-            pending_resource: None,
         }
     }
 
@@ -611,7 +519,8 @@ impl<'a> EngineSession<'a> {
     }
 
     /// Registers an in-memory fragment which completes at its root EOF.
-    pub fn register_authored_fragment(
+    #[cfg(test)]
+    pub(crate) fn register_authored_fragment(
         &mut self,
         startup_input_name: &str,
         bytes: Arc<[u8]>,
@@ -621,123 +530,6 @@ impl<'a> EngineSession<'a> {
             startup_input_name,
             SourceRegistration::new(RegisteredSourceKind::Generated, bytes),
         )
-    }
-
-    /// Acquires TeX's startup filename and immutable root through explicit
-    /// driver adapters, including §530's interactive replacement loop.
-    ///
-    /// The resource host remains the sole owner of lookup policy. A missing
-    /// name is retried only in scroll/error-stop modes; batch/nonstop return
-    /// the canonical fatal file outcome without consulting another line.
-    pub fn acquire_startup_root(
-        &mut self,
-        input: &mut dyn StartupInput,
-        host: &mut dyn ResourceHost,
-    ) -> Result<tex_state::SourceId, SessionError> {
-        if self.root_registered {
-            return Err(SessionError::RootAlreadyRegistered);
-        }
-        self.print_startup_headline();
-        let mut prompt = "**";
-        loop {
-            let line = input
-                .read_line(prompt)
-                .ok_or(SessionError::StartupInputExhausted)?;
-            let name = startup_file_name(&line);
-            let need = ResourceNeed::Input {
-                name: name.clone(),
-                original_name: name.clone(),
-            };
-            let outcome = {
-                let mut world = ResourceWorld::new(self.stores);
-                host.fulfill(&mut world, &need)
-            };
-            if let ResourceOutcome::Failed(failure) = &outcome {
-                return Err(SessionError::ResourceFailure {
-                    need: Box::new(need),
-                    failure: failure.clone(),
-                });
-            }
-            if let ResourceOutcome::Fulfilled(fulfillment) = outcome {
-                let ResourceFulfillment::Input {
-                    name: fulfilled_name,
-                    source,
-                } = fulfillment
-                else {
-                    return Err(SessionError::UnexpectedFulfillment {
-                        need: Box::new(need),
-                        fulfillment: Box::new(fulfillment),
-                    });
-                };
-                if fulfilled_name != name {
-                    return Err(SessionError::UnexpectedFulfillment {
-                        need: Box::new(need),
-                        fulfillment: Box::new(ResourceFulfillment::Input {
-                            name: fulfilled_name,
-                            source,
-                        }),
-                    });
-                }
-                self.control
-                    .begin_job_after_terminal_headline_for_input(self.stores, &line, &name);
-                self.control.capabilities_mut().set_startup_job_name(&name);
-                let id = self
-                    .control
-                    .register_startup_root_source(self.stores, source, &name)?;
-                self.root_registered = true;
-                self.root_framing_is_command_owned = true;
-                self.startup_invocation_line = Some(line);
-                self.startup_input_name = Some(name);
-                return Ok(id);
-            }
-            let permits_terminal_input = self.stores.interaction_permits_terminal_input();
-            if !permits_terminal_input {
-                let mut report = self.stores.print_err("Emergency stop");
-                report.help(&["*** (job aborted, file error in nonstop mode)"]);
-                report.succumb();
-                return Err(SessionError::StartupFileUnavailable { name });
-            }
-            Printer::new(self.stores, Selector::TermOnly)
-                .print_nl(&format!("! I can't find file `{name}'."))
-                .print_ln()
-                .print("Please type another input file name: ");
-            prompt = "";
-        }
-    }
-
-    /// Drives committed aggregate operations until completion or a typed
-    /// suspension. Checkpoints are published solely from committed receipts.
-    pub fn advance_until_waiting(
-        &mut self,
-        checkpoints: &mut dyn CheckpointSink,
-    ) -> Result<SessionState, SessionError> {
-        self.advance_until_waiting_inner(checkpoints, None)
-    }
-
-    fn advance_until_waiting_inner(
-        &mut self,
-        checkpoints: &mut dyn CheckpointSink,
-        observer: Option<&mut dyn tex_command::CommandObserver>,
-    ) -> Result<SessionState, SessionError> {
-        self.ensure_started(checkpoints)?;
-        if let Some(pending) = self.pending_resource.as_ref() {
-            if pending.is_waiting_for_answer() {
-                return Ok(SessionState::NeedResource(pending.need().clone()));
-            }
-            self.restore_pending_resource(checkpoints)?;
-        }
-        let mut transactional_observer = observer.map(TransactionalObserver::new);
-        let result = {
-            let mut observer = transactional_observer.as_mut();
-            let mut resource_provider = None;
-            self.advance_inner(checkpoints, &mut observer, &mut resource_provider)
-        };
-        if matches!(result, Ok(SessionState::Complete(_)))
-            && let Some(transactional_observer) = transactional_observer
-        {
-            transactional_observer.commit();
-        }
-        result
     }
 
     fn ensure_started(&mut self, checkpoints: &mut dyn CheckpointSink) -> Result<(), SessionError> {
@@ -838,168 +630,9 @@ impl<'a> EngineSession<'a> {
         }
     }
 
-    /// Observed variant of [`Self::advance_until_waiting`].
-    ///
-    /// This drives the same retained production control and differs only by
-    /// forwarding its committed semantic observations to a non-fallible
-    /// observer. Resource suspensions remain atomic and therefore publish no
-    /// observations until their retry commits.
-    pub fn advance_until_waiting_with_observer(
-        &mut self,
-        checkpoints: &mut dyn CheckpointSink,
-        observer: &mut dyn tex_command::CommandObserver,
-    ) -> Result<SessionState, SessionError> {
-        self.advance_until_waiting_inner(checkpoints, Some(observer))
-    }
-
-    fn advance_inner(
-        &mut self,
-        checkpoints: &mut dyn CheckpointSink,
-        observer: &mut Option<&mut TransactionalObserver<'_>>,
-        resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Result<SessionState, SessionError> {
-        if self.terminated {
-            return self.finish();
-        }
-        loop {
-            let mut runner =
-                CanonicalStepRunner::new(&mut self.control, self.stores, &mut self.output_ledger);
-            let result = match (observer.as_deref_mut(), resource_provider.as_deref_mut()) {
-                (Some(observer), Some(resource_provider)) => runner
-                    .step_with_observer_and_resource_provider(
-                        checkpoints,
-                        &tex_exec::Cancellation::new(),
-                        observer,
-                        resource_provider,
-                    ),
-                (Some(observer), None) => {
-                    runner.step_with_observer(checkpoints, &tex_exec::Cancellation::new(), observer)
-                }
-                (None, Some(resource_provider)) => runner
-                    .step_completing_fatal_with_resource_provider(
-                        checkpoints,
-                        &tex_exec::Cancellation::new(),
-                        resource_provider,
-                    ),
-                (None, None) => {
-                    runner.step_completing_fatal(checkpoints, &tex_exec::Cancellation::new())
-                }
-            };
-            if let Some(checkpoint) = self.retry_materialization.take() {
-                let reconciled = self
-                    .stores
-                    .world_mut()
-                    .reconcile_memory_retry_materialization(&checkpoint);
-                if !reconciled {
-                    self.retry_materialization = Some(checkpoint);
-                }
-            }
-            match result {
-                CanonicalStepResult::ResourceNeed(need) => {
-                    if let Some(observer) = observer.as_deref_mut() {
-                        observer.discard();
-                    }
-                    debug_assert!(self.pending_resource.is_none());
-                    self.pending_resource = Some(PendingResource::Awaiting {
-                        need: need.clone(),
-                        answer: None,
-                    });
-                    self.retry_materialization =
-                        self.stores.world().memory_materialization_checkpoint();
-                    return Ok(SessionState::NeedResource(need));
-                }
-                CanonicalStepResult::ResourceSuspended(need) => {
-                    if let Some(observer) = observer.as_deref_mut() {
-                        observer.discard();
-                    }
-                    debug_assert!(self.pending_resource.is_none());
-                    self.pending_resource =
-                        Some(PendingResource::RetryWithoutAnswer { need: need.clone() });
-                    self.retry_materialization =
-                        self.stores.world().memory_materialization_checkpoint();
-                    return Ok(SessionState::NeedResource(need));
-                }
-                CanonicalStepResult::Progress(_) | CanonicalStepResult::Committed(_) => {
-                    self.record_current_mode();
-                    if matches!(result, CanonicalStepResult::Committed(_)) {
-                        self.replay_mode_transition_len = checkpoints
-                            .latest_replay_checkpoint()
-                            .map(|_| self.mode_transitions.len());
-                        if let Some(observer) = observer.as_deref_mut() {
-                            // A committed checkpoint makes this prefix durable.
-                            // If a later operation in this call suspends, only
-                            // the suffix after that anchor will be replayed.
-                            observer.commit_prefix();
-                        }
-                    }
-                    if checkpoints.stop_requested() {
-                        return Err(SessionError::CooperativeStopRequested);
-                    }
-                }
-                CanonicalStepResult::Completed(step) => {
-                    self.record_current_mode();
-                    if matches!(step, tex_exec::MainControlStep::EndOfInput)
-                        && let Some(observer) = observer.as_deref_mut()
-                    {
-                        observer.committed(engine_termination_observation());
-                    }
-                    self.terminated = true;
-                    self.terminal_step = Some(step);
-                    return self.finish();
-                }
-                CanonicalStepResult::Failed(error) => {
-                    if let Some(observer) = observer.as_deref_mut() {
-                        // Main control owns the exact receipt/terminal
-                        // settlement decision. Preserve records only after it
-                        // has committed the operation; resource, fuel, and
-                        // other rollbackable failures discard the unwound
-                        // suffix without classifying the error here.
-                        if self.control.error_operation_committed() {
-                            observer.commit_prefix();
-                        } else {
-                            observer.discard();
-                        }
-                    }
-                    return Err(map_step_failure(error));
-                }
-            }
-        }
-    }
-
-    /// Installs an answer only when it exactly matches the active suspension.
-    pub fn fulfill(
-        &mut self,
-        need: &ResourceNeed,
-        fulfillment: ResourceFulfillment,
-    ) -> Result<(), SessionError> {
-        let Some(PendingResource::Awaiting {
-            need: pending_need,
-            answer,
-        }) = self.pending_resource.as_mut()
-        else {
-            return Err(SessionError::UnexpectedFulfillment {
-                need: Box::new(need.clone()),
-                fulfillment: Box::new(fulfillment),
-            });
-        };
-        if pending_need != need || answer.is_some() || !fulfillment_matches_need(need, &fulfillment)
-        {
-            return Err(SessionError::UnexpectedFulfillment {
-                need: Box::new(need.clone()),
-                fulfillment: Box::new(fulfillment),
-            });
-        }
-        *answer = Some(Box::new(PendingResourceAnswer::Fulfilled {
-            fulfillment,
-            effects: Vec::new(),
-        }));
-        Ok(())
-    }
-
     /// Runs the engine using host policy only for typed immutable
-    /// needs. Repeated declines or definitive absences are bounded; successful
-    /// fulfillment resets the no-progress epoch because the next operation is
-    /// replayed atomically.
+    /// needs. Repeated declines are bounded; successful same-run output
+    /// fulfillment resets the no-progress counter.
     pub fn run(
         &mut self,
         host: &mut dyn ResourceHost,
@@ -1031,49 +664,54 @@ impl<'a> EngineSession<'a> {
     ) -> Result<RunResult, SessionError> {
         let mut declined: u8 = 0;
         self.ensure_started(checkpoints)?;
-        if let Some(pending) = self.pending_resource.as_ref() {
-            let need = pending.need().clone();
-            let progressed = if pending.is_waiting_for_answer() {
-                // A caller may switch from the public wait/fulfill driver to
-                // `run` while its cold request is still unanswered. Reuse
-                // that request slot; never drive the invalidated operation.
-                self.answer_need(host, checkpoints, &need)?
-            } else {
-                self.restore_pending_resource(checkpoints)?
-            };
-            if !progressed {
-                declined = 1;
-                if declined >= self.no_progress_limit {
-                    return Err(SessionError::NoProgress {
-                        need,
-                        attempts: declined,
-                    });
-                }
-            }
+        if self.terminated {
+            return self.finish();
         }
         loop {
-            let state = {
+            let result = {
                 let mut resource_provider = ResourceHostProvider::new(host);
-                let mut resource_provider: Option<&mut dyn ResourceProvider> =
-                    Some(&mut resource_provider);
-                self.advance_inner(checkpoints, &mut observer, &mut resource_provider)?
+                let mut runner = CanonicalStepRunner::new(
+                    &mut self.control,
+                    self.stores,
+                    &mut self.output_ledger,
+                );
+                if let Some(observer) = observer.as_deref_mut() {
+                    runner.step_with_observer_and_resource_provider(
+                        checkpoints,
+                        &tex_exec::Cancellation::new(),
+                        observer,
+                        &mut resource_provider,
+                    )
+                } else {
+                    runner.step_completing_fatal_with_resource_provider(
+                        checkpoints,
+                        &tex_exec::Cancellation::new(),
+                        &mut resource_provider,
+                    )
+                }
             };
-            match state {
-                SessionState::Complete(result) => return Ok(*result),
-                SessionState::NeedResource(need) => {
-                    let progressed = if matches!(
-                        self.pending_resource,
-                        Some(PendingResource::RetryWithoutAnswer { .. })
-                    ) {
-                        // ResourceHostProvider already called the host and
-                        // received a decline during the unwound operation.
-                        // Restore the full anchor before the next fresh
-                        // operation, and do not call the host a second time
-                        // for this same request.
-                        self.restore_pending_resource(checkpoints)?
-                    } else {
-                        self.answer_need(host, checkpoints, &need)?
-                    };
+            if let Some(checkpoint) = self.retry_materialization.take()
+                && !self
+                    .stores
+                    .world_mut()
+                    .reconcile_memory_retry_materialization(&checkpoint)
+            {
+                self.retry_materialization = Some(checkpoint);
+            }
+            match result {
+                CanonicalStepResult::ResourceNeed(need) => {
+                    if let Some(observer) = observer.as_deref_mut() {
+                        observer.discard();
+                    }
+                    return Err(SessionError::NoProgress { need, attempts: 1 });
+                }
+                CanonicalStepResult::ResourceSuspended(need) => {
+                    if let Some(observer) = observer.as_deref_mut() {
+                        observer.discard();
+                    }
+                    self.retry_materialization =
+                        self.stores.world().memory_materialization_checkpoint();
+                    let progressed = self.restore_for_retry(checkpoints, &need)?;
                     declined = if progressed {
                         0
                     } else {
@@ -1086,87 +724,50 @@ impl<'a> EngineSession<'a> {
                         });
                     }
                 }
+                CanonicalStepResult::Progress(_) | CanonicalStepResult::Committed(_) => {
+                    self.record_current_mode();
+                    if matches!(result, CanonicalStepResult::Committed(_)) {
+                        self.replay_mode_transition_len = checkpoints
+                            .latest_replay_checkpoint()
+                            .map(|_| self.mode_transitions.len());
+                        if let Some(observer) = observer.as_deref_mut() {
+                            observer.commit_prefix();
+                        }
+                    }
+                    if checkpoints.stop_requested() {
+                        return Err(SessionError::CooperativeStopRequested);
+                    }
+                }
+                CanonicalStepResult::Completed(step) => {
+                    self.record_current_mode();
+                    if matches!(step, tex_exec::MainControlStep::EndOfInput)
+                        && let Some(observer) = observer.as_deref_mut()
+                    {
+                        observer.committed(engine_termination_observation());
+                    }
+                    self.terminated = true;
+                    self.terminal_step = Some(step);
+                    return self.finish();
+                }
+                CanonicalStepResult::Failed(error) => {
+                    if let Some(observer) = observer.as_deref_mut() {
+                        if self.control.error_operation_committed() {
+                            observer.commit_prefix();
+                        } else {
+                            observer.discard();
+                        }
+                    }
+                    return Err(map_step_failure(error));
+                }
             }
         }
     }
 
-    fn answer_need(
+    fn restore_for_retry(
         &mut self,
-        host: &mut dyn ResourceHost,
         checkpoints: &mut dyn CheckpointSink,
         need: &ResourceNeed,
     ) -> Result<bool, SessionError> {
-        let (outcome, effects) = {
-            let mut world = ResourceWorld::new(self.stores);
-            let outcome = host.fulfill(&mut world, need);
-            let effects = world.take_replay_effects();
-            (outcome, effects)
-        };
-        if let ResourceOutcome::Failed(failure) = &outcome {
-            return Err(SessionError::ResourceFailure {
-                need: Box::new(need.clone()),
-                failure: failure.clone(),
-            });
-        }
-        if let ResourceOutcome::Fulfilled(fulfillment) = &outcome
-            && !fulfillment_matches_need(need, fulfillment)
-        {
-            return Err(SessionError::UnexpectedFulfillment {
-                need: Box::new(need.clone()),
-                fulfillment: Box::new(fulfillment.clone()),
-            });
-        }
-        let answer = match outcome {
-            ResourceOutcome::Fulfilled(fulfillment) => {
-                Some(Box::new(PendingResourceAnswer::Fulfilled {
-                    fulfillment,
-                    effects,
-                }))
-            }
-            ResourceOutcome::Unavailable => {
-                Some(Box::new(PendingResourceAnswer::Unavailable { effects }))
-            }
-            ResourceOutcome::Declined => None,
-            ResourceOutcome::Failed(_) => unreachable!("failed resource returned above"),
-        };
-        if let Some(pending) = self.pending_resource.as_mut() {
-            let PendingResource::Awaiting {
-                need: pending_need,
-                answer: pending_answer,
-            } = pending
-            else {
-                return Err(SessionError::Execution(
-                    tex_exec::ExecError::ResourceReplayRequired,
-                ));
-            };
-            if pending_need != need || pending_answer.is_some() {
-                return Err(SessionError::Execution(
-                    tex_exec::ExecError::ResourceReplayRequired,
-                ));
-            }
-            *pending_answer = answer;
-        } else {
-            self.pending_resource = Some(PendingResource::Awaiting {
-                need: need.clone(),
-                answer,
-            });
-        }
-        self.restore_pending_resource(checkpoints)
-    }
-
-    /// Restores the latest full checkpoint for a cold resource retry and then
-    /// applies the staged answer, if any. The pending operation is consumed
-    /// only after aggregate restore has succeeded, so no invalidated command
-    /// state can be entered again.
-    fn restore_pending_resource(
-        &mut self,
-        checkpoints: &mut dyn CheckpointSink,
-    ) -> Result<bool, SessionError> {
-        let pending = self
-            .pending_resource
-            .as_ref()
-            .ok_or_else(|| SessionError::Execution(tex_exec::ExecError::ResourceReplayRequired))?;
-        let need = pending.need().clone();
         let checkpoint = checkpoints.latest_replay_checkpoint().ok_or_else(|| {
             SessionError::ReplayCheckpointUnavailable {
                 need: Box::new(need.clone()),
@@ -1178,66 +779,24 @@ impl<'a> EngineSession<'a> {
         if let Some(transition_len) = self.replay_mode_transition_len {
             self.mode_transitions.truncate(transition_len.max(1));
         }
-
-        if let Some(materialization) = self.retry_materialization.take() {
-            let reconciled = self
+        if let Some(materialization) = self.retry_materialization.take()
+            && !self
                 .stores
                 .world_mut()
-                .reconcile_memory_retry_materialization(&materialization);
-            if !reconciled {
-                self.retry_materialization = Some(materialization);
-            }
-        }
-
-        let pending = self
-            .pending_resource
-            .take()
-            .expect("pending resource remains until its checkpoint restores");
-        let PendingResource::Awaiting { need, mut answer } = pending else {
-            return Ok(false);
-        };
-        if answer.is_none()
-            && let Some(fulfillment) = self.same_run_output(&need)
+                .reconcile_memory_retry_materialization(&materialization)
         {
-            answer = Some(Box::new(PendingResourceAnswer::Fulfilled {
-                fulfillment,
-                effects: Vec::new(),
-            }));
+            self.retry_materialization = Some(materialization);
         }
-        match answer.map(|answer| *answer) {
-            Some(PendingResourceAnswer::Fulfilled {
-                fulfillment,
-                effects,
-            }) => {
-                self.output_ledger
-                    .fulfill_with_effects(&mut self.control, &need, fulfillment, &effects)
-                    .map_err(|fulfillment| SessionError::UnexpectedFulfillment {
-                        need: Box::new(need),
-                        fulfillment,
-                    })?;
-                Ok(true)
-            }
-            Some(PendingResourceAnswer::Unavailable { effects }) => {
-                if let Some(fulfillment) = self.same_run_output(&need) {
-                    self.output_ledger
-                        .fulfill_with_effects(&mut self.control, &need, fulfillment, &effects)
-                        .map_err(|fulfillment| SessionError::UnexpectedFulfillment {
-                            need: Box::new(need),
-                            fulfillment,
-                        })?;
-                    Ok(true)
-                } else {
-                    self.output_ledger.mark_unavailable_with_effects(
-                        &mut self.control,
-                        &need,
-                        true,
-                        &effects,
-                    );
-                    Ok(true)
-                }
-            }
-            None => Ok(false),
+        if let Some(fulfillment) = self.same_run_output(need) {
+            self.output_ledger
+                .fulfill_with_effects(&mut self.control, need, fulfillment, &[])
+                .map_err(|fulfillment| SessionError::UnexpectedFulfillment {
+                    need: Box::new(need.clone()),
+                    fulfillment,
+                })?;
+            return Ok(true);
         }
+        Ok(false)
     }
 
     /// Resolves an exact input name from output already committed by this
@@ -1279,9 +838,9 @@ impl<'a> EngineSession<'a> {
         }
     }
 
-    fn finish(&mut self) -> Result<SessionState, SessionError> {
+    fn finish(&mut self) -> Result<RunResult, SessionError> {
         if self.finished {
-            return Ok(SessionState::Complete(Box::new(RunResult {
+            return Ok(RunResult {
                 terminal_text: String::new(),
                 status: TexRunStatus::from_error_history(
                     self.stores.world().error_channel().history(),
@@ -1295,7 +854,7 @@ impl<'a> EngineSession<'a> {
                 committed_artifacts: Vec::new(),
                 effects: Vec::new(),
                 format_dump: None,
-            })));
+            });
         }
         let terminal_step = self.terminal_step.ok_or_else(|| {
             SessionError::Execution(tex_exec::ExecError::InvalidShipoutArtifact(
@@ -1428,7 +987,7 @@ impl<'a> EngineSession<'a> {
             format_dump,
         };
         self.finished = true;
-        Ok(SessionState::Complete(Box::new(result)))
+        Ok(result)
     }
 }
 
@@ -1441,27 +1000,13 @@ fn engine_termination_observation() -> tex_command::CommandObservation {
     })
 }
 
-fn startup_file_name(line: &str) -> String {
-    let supplied = line.trim().split_ascii_whitespace().next().unwrap_or("");
-    if supplied
-        .rsplit(['/', '\\'])
-        .next()
-        .is_some_and(|leaf| leaf.contains('.'))
-    {
-        supplied.to_owned()
-    } else {
-        format!("{supplied}.tex")
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
     use std::path::Path;
 
     use super::*;
     use tex_command::{CommandObservation, CommandObserver, FontResource, PdfImageResource};
-    use tex_exec::{EngineBoundary, canonical_font_resource_path};
+    use tex_exec::{EngineBoundary, ResourceOutcome, ResourceWorld, canonical_font_resource_path};
     use tex_state::World;
 
     const CMR10: &[u8] = include_bytes!("../../tex-fonts/tests/fixtures/cm/cmr10.tfm");
@@ -1488,27 +1033,6 @@ mod tests {
     }
 
     struct WorldHost;
-
-    struct StartupLines {
-        lines: VecDeque<String>,
-        prompts: Vec<String>,
-    }
-
-    impl StartupLines {
-        fn new(lines: &[&str]) -> Self {
-            Self {
-                lines: lines.iter().map(|line| (*line).to_owned()).collect(),
-                prompts: Vec::new(),
-            }
-        }
-    }
-
-    impl StartupInput for StartupLines {
-        fn read_line(&mut self, prompt: &str) -> Option<String> {
-            self.prompts.push(prompt.to_owned());
-            self.lines.pop_front()
-        }
-    }
 
     #[derive(Default)]
     struct ObservationRecorder(Vec<CommandObservation>);
@@ -1630,111 +1154,6 @@ mod tests {
 
     fn with_fresh_stores<R>(use_stores: impl FnOnce(&mut Universe) -> R) -> R {
         crate::with_engine_universe(use_stores).expect("fresh engine-session test universe")
-    }
-
-    fn with_startup_session<R>(
-        interaction: tex_state::InteractionMode,
-        use_stores: impl FnOnce(&mut Universe) -> R,
-    ) -> R {
-        with_fresh_stores(|stores| {
-            stores.set_interaction_mode(interaction);
-            stores
-                .world_mut()
-                .set_memory_file("paper.tex", b"\\end".to_vec())
-                .expect("startup fixture registers");
-            use_stores(stores)
-        })
-    }
-
-    #[test]
-    fn startup_acquisition_orders_banner_log_echo_and_root_open() {
-        with_startup_session(tex_state::InteractionMode::ErrorStop, |stores| {
-            let mut session = EngineSession::tex82_initex(stores);
-            let mut lines = StartupLines::new(&["paper.tex"]);
-            session
-                .acquire_startup_root(&mut lines, &mut WorldHost)
-                .expect("startup root opens");
-            session
-                .run(&mut WorldHost, &mut Vec::new())
-                .expect("startup job completes");
-
-            assert_eq!(lines.prompts, ["**"]);
-            assert_eq!(session.control.capabilities_mut().job_name(), "paper");
-            let (terminal, log) = transcript_channels(session.stores());
-            assert!(terminal.starts_with("This is TeX"));
-            assert!(
-                terminal.contains("(paper.tex"),
-                "terminal={terminal:?} log={log:?}"
-            );
-            assert!(
-                log.find("This is TeX").expect("log banner")
-                    < log.find("**paper.tex").expect("startup echo")
-            );
-            let echo = log.find("**paper.tex");
-            let opening = log.find("(paper.tex");
-            assert!(
-                echo.zip(opening)
-                    .is_some_and(|(echo, opening)| echo < opening),
-                "terminal={terminal:?} log={log:?}"
-            );
-        });
-    }
-
-    #[test]
-    fn startup_acquisition_retries_once_and_applies_default_tex_extension() {
-        with_startup_session(tex_state::InteractionMode::Scroll, |stores| {
-            let mut session = EngineSession::tex82_initex(stores);
-            let mut lines = StartupLines::new(&["missing", "paper"]);
-            session
-                .acquire_startup_root(&mut lines, &mut WorldHost)
-                .expect("replacement root opens");
-
-            assert_eq!(lines.prompts, ["**", ""]);
-            assert_eq!(session.control.capabilities_mut().job_name(), "paper");
-            let (terminal, log) = transcript_channels(session.stores());
-            assert_eq!(
-                terminal.matches("I can't find file `missing.tex'").count(),
-                1
-            );
-            assert_eq!(
-                terminal
-                    .matches("Please type another input file name")
-                    .count(),
-                1
-            );
-            // §534 echoes the replacement terminal buffer; §529's default `.tex`
-            // extension belongs to the selected filename, not that buffer.
-            assert!(log.contains("**paper\n"));
-            assert!(!log.contains("**paper.tex"));
-            assert!(!log.contains("missing"));
-        });
-    }
-
-    #[test]
-    fn startup_acquisition_aborts_without_replacement_in_noninteractive_modes() {
-        for interaction in [
-            tex_state::InteractionMode::Nonstop,
-            tex_state::InteractionMode::Batch,
-        ] {
-            with_startup_session(interaction, |stores| {
-                let mut session = EngineSession::tex82_initex(stores);
-                let mut lines = StartupLines::new(&["missing", "paper"]);
-                let error = session
-                    .acquire_startup_root(&mut lines, &mut WorldHost)
-                    .expect_err("missing startup root is fatal");
-
-                assert!(matches!(
-                    error,
-                    SessionError::StartupFileUnavailable { ref name }
-                        if name == "missing.tex"
-                ));
-                assert_eq!(lines.prompts, ["**"]);
-                assert_eq!(
-                    session.stores().world().error_channel().history(),
-                    tex_state::print::ErrorHistory::FatalErrorStop
-                );
-            });
-        }
     }
 
     struct OneInputHost {
@@ -2192,12 +1611,9 @@ mod tests {
                 .expect("root registers");
             let mut observations = ObservationRecorder::default();
 
-            assert!(matches!(
-                session
-                    .advance_until_waiting_with_observer(&mut Vec::new(), &mut observations)
-                    .expect("empty source completes"),
-                SessionState::Complete(_)
-            ));
+            session
+                .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
+                .expect("empty source completes");
             let stop = observations
                 .0
                 .iter()
@@ -2227,12 +1643,9 @@ mod tests {
             let burned = session.fuel_burned();
             assert!(burned <= session.fuel_limit());
 
-            assert!(matches!(
-                session
-                    .advance_until_waiting_with_observer(&mut Vec::new(), &mut observations)
-                    .expect("completed session remains complete"),
-                SessionState::Complete(_)
-            ));
+            session
+                .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
+                .expect("completed session remains complete");
             assert_eq!(session.fuel_burned(), burned);
             assert_eq!(
                 observations
@@ -2313,12 +1726,9 @@ mod tests {
                 );
                 let burned = session.fuel_burned();
                 assert!(burned <= session.fuel_limit());
-                assert!(matches!(
-                    session
-                        .advance_until_waiting(&mut Vec::new())
-                        .expect("fatal completion stays latched"),
-                    SessionState::Complete(_)
-                ));
+                session
+                    .run(&mut WorldHost, &mut Vec::new())
+                    .expect("fatal completion stays latched");
                 assert_eq!(session.fuel_burned(), burned);
             });
         }
@@ -2375,102 +1785,17 @@ mod tests {
                 .register_authored_fragment("empty.tex", root)
                 .expect("root registers");
 
-            assert!(matches!(
-                session
-                    .advance_until_waiting(&mut Vec::new())
-                    .expect("unobserved source completes"),
-                SessionState::Complete(_)
-            ));
+            session
+                .run(&mut WorldHost, &mut Vec::new())
+                .expect("unobserved source completes");
             let mut observations = ObservationRecorder::default();
             let repeated = session
-                .advance_until_waiting_with_observer(&mut Vec::new(), &mut observations)
+                .run_with_observer(&mut WorldHost, &mut Vec::new(), &mut observations)
                 .expect("completion remains latched");
-            let SessionState::Complete(repeated) = repeated else {
-                unreachable!("latched terminal state is complete")
-            };
             assert!(repeated.effects.is_empty());
             assert!(repeated.artifacts.is_empty());
             assert!(repeated.committed_artifacts.is_empty());
             assert!(observations.0.is_empty());
-        });
-    }
-
-    #[test]
-    fn resource_suspension_does_not_publish_or_latch_termination() {
-        with_prepared_session(br"\message{once}\input child\end", |stores, root| {
-            let mut session = EngineSession::new(stores, CommandProfile::TEX82);
-            session
-                .register_authored_job("job.tex", root)
-                .expect("root registers");
-            let mut observations = ObservationRecorder::default();
-            let mut checkpoints = Vec::new();
-
-            let need = match session
-                .advance_until_waiting_with_observer(&mut checkpoints, &mut observations)
-                .expect("missing child suspends")
-            {
-                SessionState::NeedResource(need) => need,
-                SessionState::Complete(_) => panic!("missing child must suspend"),
-            };
-            let fuel_after_wait = session.fuel_burned();
-            assert!(
-                observations.0.is_empty(),
-                "the unwound prefix is not published before resource completion"
-            );
-            assert!(
-                !observations.0.iter().any(|observation| matches!(
-                    observation,
-                    CommandObservation::Effect(effect)
-                        if effect.kind == tex_command::ObservationEffectKind::Terminate
-                )),
-                "rolled-back suspension cannot terminate the session"
-            );
-
-            session
-                .fulfill(
-                    &need,
-                    ResourceFulfillment::input(
-                        "child.tex",
-                        RegisteredSourceKind::Generated,
-                        Arc::from(&b""[..]),
-                    ),
-                )
-                .expect("child fulfillment matches");
-            assert!(matches!(
-                session
-                    .advance_until_waiting_with_observer(&mut checkpoints, &mut observations)
-                    .expect("retry completes"),
-                SessionState::Complete(_)
-            ));
-            assert_eq!(
-                observations
-                    .0
-                    .iter()
-                    .filter(|observation| matches!(
-                        observation,
-                        CommandObservation::Effect(effect)
-                            if effect.kind == tex_command::ObservationEffectKind::Terminate
-                    ))
-                    .count(),
-                1
-            );
-            assert_eq!(
-                observations
-                    .0
-                    .iter()
-                    .filter(|observation| matches!(
-                        observation,
-                        CommandObservation::Effect(effect)
-                            if effect.kind == tex_command::ObservationEffectKind::Message
-                    ))
-                    .count(),
-                1,
-                "replayed prefix message is committed exactly once"
-            );
-            assert!(
-                session.fuel_burned() >= fuel_after_wait,
-                "checkpoint replay cannot refund charged command work"
-            );
         });
     }
 
@@ -3026,12 +2351,10 @@ mod tests {
                     interaction == tex_state::InteractionMode::Nonstop,
                     "terminal={terminal:?}"
                 );
-                assert!(matches!(
-                    session
-                        .advance_until_waiting(&mut Vec::new())
-                        .expect("fatal retained cleanup stays complete"),
-                    SessionState::Complete(result) if result.fatal == Some(fatal)
-                ));
+                let repeated = session
+                    .run(&mut WorldHost, &mut Vec::new())
+                    .expect("fatal retained cleanup stays complete");
+                assert_eq!(repeated.fatal, Some(fatal));
                 assert_eq!(host.calls, ["missing.tex"]);
             });
         }
@@ -3250,66 +2573,19 @@ mod tests {
     }
 
     #[test]
-    fn fulfillment_rejects_mismatched_typed_need() {
-        with_prepared_session(b"\\input child\\end", |stores, root| {
-            let mut session = EngineSession::new(stores, CommandProfile::TEX82);
-            session
-                .register_authored_job("job.tex", root)
-                .expect("root registers");
-            let need = match session
-                .advance_until_waiting(&mut Vec::new())
-                .expect("input suspends")
-            {
-                SessionState::NeedResource(need) => need,
-                other => panic!("expected resource need, got {other:?}"),
-            };
-            let error = session
-                .fulfill(
-                    &need,
-                    ResourceFulfillment::input(
-                        "other",
-                        RegisteredSourceKind::Generated,
-                        Arc::from(&b"\\end"[..]),
-                    ),
-                )
-                .expect_err("mismatched input is rejected");
-            assert!(matches!(error, SessionError::UnexpectedFulfillment { .. }));
-        });
-    }
-
-    #[test]
     fn resource_retry_requires_a_retained_full_checkpoint() {
         with_prepared_session(b"\\input child\\end", |stores, root| {
             let mut session = EngineSession::new(stores, CommandProfile::TEX82);
             session
                 .register_authored_job("job.tex", root)
                 .expect("root registers");
-            let mut checkpoints = crate::NoCheckpoints;
-            let need = match session
-                .advance_until_waiting(&mut checkpoints)
-                .expect("missing input suspends")
-            {
-                SessionState::NeedResource(need) => need,
-                SessionState::Complete(_) => panic!("missing input must suspend"),
-            };
-            session
-                .fulfill(
-                    &need,
-                    ResourceFulfillment::input(
-                        "child.tex",
-                        RegisteredSourceKind::Generated,
-                        Arc::from(&b"\\relax"[..]),
-                    ),
-                )
-                .expect("fulfillment matches");
-
+            let mut host = DiagnosticDecliningHost { calls: 0 };
             let error = session
-                .advance_until_waiting(&mut checkpoints)
+                .run(&mut host, &mut crate::NoCheckpoints)
                 .expect_err("retry without a full anchor is typed failure");
             assert!(matches!(
                 error,
-                SessionError::ReplayCheckpointUnavailable { need: pending }
-                    if *pending == need
+                SessionError::ReplayCheckpointUnavailable { .. }
             ));
         });
     }

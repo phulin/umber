@@ -47,9 +47,7 @@ pub use editor_session::{
     EditorCompileSession, EditorResourceError, EditorSessionOptions, EditorSessionStatus,
     EditorStabilizationAttempt,
 };
-pub use engine_session::{
-    DEFAULT_NO_PROGRESS_LIMIT, EngineSession, SessionError, SessionState, StartupInput,
-};
+pub use engine_session::{DEFAULT_NO_PROGRESS_LIMIT, EngineSession, SessionError};
 pub use fixed_point::FixedPointLimits;
 #[cfg(not(target_arch = "wasm32"))]
 pub use format_cache::{
@@ -1388,35 +1386,6 @@ mod primitive_mode_tests {
     }
 }
 
-/// Runs one retained root through canonical main control.
-pub fn run_input_with_context(
-    stores: &mut Universe,
-    request: RetainedRootRequest,
-    host: &mut dyn ResourceHost,
-) -> Result<String, SessionError> {
-    run_input_collecting_artifacts(stores, request, host).map(|result| result.terminal_text)
-}
-
-/// Runs one retained root with the explicitly selected command profile.
-pub fn run_input_with_context_and_profile(
-    stores: &mut Universe,
-    request: RetainedRootRequest,
-    host: &mut dyn ResourceHost,
-    profile: CommandProfile,
-) -> Result<String, SessionError> {
-    run_input_collecting_artifacts_with_profile(stores, request, host, profile)
-        .map(|result| result.terminal_text)
-}
-
-/// Runs input and returns the artifact ids emitted by `\shipout` in order.
-pub fn run_input_collecting_artifacts(
-    stores: &mut Universe,
-    request: RetainedRootRequest,
-    host: &mut dyn ResourceHost,
-) -> Result<RunResult, SessionError> {
-    run_retained_root(stores, request, host)
-}
-
 /// Runs input under an explicitly selected command profile and returns its artifacts.
 ///
 /// Primitive/state preparation and command-profile selection are separate host
@@ -1438,54 +1407,7 @@ pub fn dvi_from_artifacts(
     stores: &Universe,
     artifacts: &[ContentHash],
 ) -> Result<Vec<u8>, DviBuildError> {
-    write_dvi_from_artifacts(stores, artifacts, Vec::new())
-}
-
-/// Writes a complete DVI file directly from in-process shipout commit receipts.
-///
-/// Unlike [`dvi_from_artifacts`], this does not reread or rehash the durable
-/// content-addressed store. Parsing and validation remain identical.
-pub fn dvi_from_committed_artifacts(
-    artifacts: &[CommittedArtifact],
-) -> Result<Vec<u8>, DviBuildError> {
-    write_dvi_from_committed_artifacts(artifacts, Vec::new())
-}
-
-/// Assembles DVI from page-local bodies compiled before shipout commit.
-pub fn dvi_from_page_plans(plans: &[DviPagePlan]) -> Result<Vec<u8>, DviBuildError> {
-    write_dvi_from_page_plans(plans, Vec::new())
-}
-
-pub fn write_dvi_from_page_plans<W: std::io::Write>(
-    plans: &[DviPagePlan],
-    sink: W,
-) -> Result<W, DviBuildError> {
-    let mut writer = DviStreamWriter::new(sink);
-    for plan in plans {
-        writer.write_page_plan(plan)?;
-    }
-    Ok(writer.finish()?)
-}
-
-pub fn write_dvi_from_committed_artifacts<W: std::io::Write>(
-    artifacts: &[CommittedArtifact],
-    sink: W,
-) -> Result<W, DviBuildError> {
-    let mut writer = DviStreamWriter::new(sink);
-    for committed in artifacts {
-        let plan = DviPagePlan::compile_artifact(committed.bytes())?;
-        writer.write_page_plan(&plan)?;
-    }
-    Ok(writer.finish()?)
-}
-
-/// Decodes, validates, emits, and drops each artifact before loading the next.
-pub fn write_dvi_from_artifacts<W: std::io::Write>(
-    stores: &Universe,
-    artifacts: &[ContentHash],
-    sink: W,
-) -> Result<W, DviBuildError> {
-    let mut writer = DviStreamWriter::new(sink);
+    let mut writer = DviStreamWriter::new(Vec::new());
     for &hash in artifacts {
         let bytes = stores
             .world()
@@ -1497,43 +1419,31 @@ pub fn write_dvi_from_artifacts<W: std::io::Write>(
     Ok(writer.finish()?)
 }
 
-/// Writes standalone HTML directly from successful in-process shipout receipts.
-///
-/// Font acquisition is an explicit downstream capability and never reaches
-/// back into live engine state.
-pub fn html_from_committed_artifacts<R: tex_out::html::HtmlFontAssets>(
+/// Writes a complete DVI file directly from in-process shipout commit receipts.
+pub fn dvi_from_committed_artifacts(
     artifacts: &[CommittedArtifact],
-    assets: &R,
-    options: &tex_out::html::HtmlOptions,
-) -> Result<tex_out::html::HtmlOutput, HtmlBuildError> {
-    let pages = artifacts
-        .iter()
-        .map(|artifact| tex_out::PageArtifact::from_bytes(artifact.bytes()))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(tex_out::html::write_html(&pages, assets, options)?)
+) -> Result<Vec<u8>, DviBuildError> {
+    let mut writer = DviStreamWriter::new(Vec::new());
+    for committed in artifacts {
+        let plan = DviPagePlan::compile_artifact(committed.bytes())?;
+        writer.write_page_plan(&plan)?;
+    }
+    Ok(writer.finish()?)
 }
 
-/// Replays durable artifacts through the HTML driver one page at a time.
-pub fn html_from_artifacts<R: tex_out::html::HtmlFontAssets>(
-    stores: &Universe,
-    artifacts: &[ContentHash],
-    assets: &R,
-    options: &tex_out::html::HtmlOptions,
-) -> Result<tex_out::html::HtmlOutput, HtmlBuildError> {
-    let mut pages = Vec::with_capacity(artifacts.len());
-    for &hash in artifacts {
-        let bytes = stores
-            .world()
-            .read_artifact(hash)?
-            .ok_or(HtmlBuildError::MissingArtifact(hash))?;
-        pages.push(tex_out::PageArtifact::from_bytes(&bytes)?);
+/// Assembles DVI from page-local bodies compiled before shipout commit.
+pub fn dvi_from_page_plans(plans: &[DviPagePlan]) -> Result<Vec<u8>, DviBuildError> {
+    let mut writer = DviStreamWriter::new(Vec::new());
+    for plan in plans {
+        writer.write_page_plan(plan)?;
     }
-    Ok(tex_out::html::write_html(&pages, assets, options)?)
+    Ok(writer.finish()?)
 }
 
 /// Runs in-memory TeX through the `umber run` executor setup.
 pub fn run_memory_with_stores(source: &str, stores: &mut Universe) -> Result<String, SessionError> {
-    run_memory_collecting_artifacts(source, stores).map(|result| result.terminal_text)
+    run_memory_collecting_artifacts_with_profile(source, stores, CommandProfile::TEX82, true)
+        .map(|result| result.terminal_text)
 }
 
 /// Runs in-memory input with an explicit command profile and output backend.
@@ -1545,14 +1455,6 @@ pub fn run_memory_with_stores_and_profile(
 ) -> Result<String, SessionError> {
     run_memory_collecting_artifacts_with_profile(source, stores, profile, emit_dvi)
         .map(|result| result.terminal_text)
-}
-
-/// Runs in-memory TeX and preserves its completed status and artifacts.
-pub fn run_memory_collecting_artifacts(
-    source: &str,
-    stores: &mut Universe,
-) -> Result<RunResult, SessionError> {
-    run_memory_collecting_artifacts_with_profile(source, stores, CommandProfile::TEX82, true)
 }
 
 /// Runs in-memory input with an explicit profile while preserving its status.
@@ -1646,47 +1548,6 @@ impl From<tex_out::ParseError> for DviBuildError {
 impl From<DviError> for DviBuildError {
     fn from(value: DviError) -> Self {
         Self::Dvi(value)
-    }
-}
-
-#[derive(Debug)]
-pub enum HtmlBuildError {
-    MissingArtifact(ContentHash),
-    World(WorldError),
-    Parse(tex_out::ParseError),
-    Html(tex_out::html::HtmlError),
-}
-
-impl std::fmt::Display for HtmlBuildError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::MissingArtifact(hash) => {
-                write!(f, "shipped page artifact {} is missing", hash.hex())
-            }
-            Self::World(error) => error.fmt(f),
-            Self::Parse(error) => error.fmt(f),
-            Self::Html(error) => error.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for HtmlBuildError {}
-
-impl From<WorldError> for HtmlBuildError {
-    fn from(value: WorldError) -> Self {
-        Self::World(value)
-    }
-}
-
-impl From<tex_out::ParseError> for HtmlBuildError {
-    fn from(value: tex_out::ParseError) -> Self {
-        Self::Parse(value)
-    }
-}
-
-impl From<tex_out::html::HtmlError> for HtmlBuildError {
-    fn from(value: tex_out::html::HtmlError) -> Self {
-        Self::Html(value)
     }
 }
 
@@ -1907,7 +1768,7 @@ mod tests {
                 Vec::new(),
             );
 
-            let result = super::run_input_collecting_artifacts(
+            let result = super::run_retained_root(
                 stores,
                 super::RetainedRootRequest::file("root", root, CommandProfile::TEX82),
                 &mut host,
