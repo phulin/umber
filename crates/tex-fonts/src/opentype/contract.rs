@@ -10,7 +10,9 @@ pub const FONT_INSTANCE_IDENTITY_VERSION: u8 = 2;
 pub const FONT_FEATURE_POLICY_VERSION: u8 = 1;
 
 /// A four-byte OpenType table, feature, script, language, or variation tag.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct OpenTypeTag([u8; 4]);
 
 impl OpenTypeTag {
@@ -46,7 +48,9 @@ impl fmt::Display for OpenTypeTag {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 #[repr(u8)]
 pub enum FontContainer {
     OpenType = 1,
@@ -117,14 +121,28 @@ impl FontPurposes {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct VariationCoordinate {
     pub tag: OpenTypeTag,
     /// Selected coordinate in signed 16.16 fixed-point font-axis units.
     pub value: i32,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum VariationInstance {
     #[default]
     Default,
@@ -133,7 +151,18 @@ pub enum VariationInstance {
     Coordinates,
 }
 
-#[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct VariationSelection {
     instance: VariationInstance,
     coordinates: Vec<VariationCoordinate>,
@@ -203,7 +232,9 @@ impl VariationSelection {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct FeatureSetting {
     pub tag: OpenTypeTag,
     /// OpenType feature value. Zero disables the feature; non-zero values may
@@ -211,7 +242,9 @@ pub struct FeatureSetting {
     pub value: u32,
 }
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct FontFeaturePolicy(Vec<FeatureSetting>);
 
 impl FontFeaturePolicy {
@@ -250,7 +283,9 @@ impl Default for FontFeaturePolicy {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 #[repr(u8)]
 pub enum WritingDirection {
     LeftToRight = 1,
@@ -258,7 +293,9 @@ pub enum WritingDirection {
 }
 
 /// Canonical BCP-47 language input for OpenType language-system selection.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct FontLanguage(String);
 
 impl FontLanguage {
@@ -381,7 +418,9 @@ impl FontRequest {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct FontObjectIdentity([u8; 8]);
 
 impl FontObjectIdentity {
@@ -401,7 +440,9 @@ impl FontObjectIdentity {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct FontProgramIdentity([u8; 8]);
 
 impl FontProgramIdentity {
@@ -416,7 +457,9 @@ impl FontProgramIdentity {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct FontInstanceIdentity([u8; 8]);
 
 #[derive(Clone, Copy, Debug)]

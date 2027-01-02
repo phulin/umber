@@ -8,7 +8,7 @@ use crate::{LeaderPayload, PageNode};
 #[derive(Clone, Copy)]
 pub(crate) enum ArtifactNodeEvent<'a> {
     Node { node: &'a PageNode, depth: usize },
-    List { nodes: &'a [PageNode] },
+    List,
 }
 
 /// Explicit-stack cursor over every node and nested list in artifact order.
@@ -44,7 +44,7 @@ impl<'a> ArtifactNodeCursor<'a> {
                 .rev()
                 .map(|node| ArtifactNodeEvent::Node { node, depth }),
         );
-        self.pending.push(ArtifactNodeEvent::List { nodes });
+        self.pending.push(ArtifactNodeEvent::List);
     }
 
     fn schedule_children(&mut self, node: &'a PageNode, depth: usize) {

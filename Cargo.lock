@@ -1375,6 +1375,7 @@ dependencies = [
 name = "tex-out"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "flate2",
  "hayro-syntax",
  "libz-sys",
@@ -1382,6 +1383,7 @@ dependencies = [
  "pdf-writer",
  "png",
  "rustybuzz",
+ "serde",
  "sha2",
  "test-support",
  "tex-arith",

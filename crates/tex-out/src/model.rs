@@ -3,7 +3,7 @@ pub use tex_arith::GlueSetRatio;
 use tex_arith::Scaled;
 
 /// Detached page data that has not yet crossed the validation boundary.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UnvalidatedPageArtifact {
     pub job: JobInfo,
     pub fonts: Vec<FontResource>,
@@ -191,7 +191,7 @@ impl std::fmt::Display for ArtifactValidationError {
 impl std::error::Error for ArtifactValidationError {}
 
 /// Job-level data captured at shipout for downstream output drivers.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobInfo {
     pub mag: i32,
     pub banner: String,
@@ -225,7 +225,7 @@ impl Default for JobInfo {
 pub const DEFAULT_BANNER: &str = "  Umber DVI 1970.01.01:0000";
 
 /// A font resource referenced by the page tree.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FontResource {
     pub font_id: u32,
     pub name: String,
@@ -240,7 +240,7 @@ pub struct FontResource {
     pub construction: FontResourceConstruction,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
 pub enum FontResourceConstruction {
     Loaded,
     Copied {
@@ -260,7 +260,7 @@ pub enum FontResourceConstruction {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OpenTypeFontResource {
     pub program_identity: tex_fonts::FontProgramIdentity,
     pub object_identity: tex_fonts::FontObjectIdentity,
@@ -281,7 +281,7 @@ pub struct OpenTypeFontResource {
 ///
 /// Coordinates are page-relative TeX scaled points. The stream is deliberately
 /// detached from the legacy node tree so DVI replay remains unchanged.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MathOutputEvent {
     Start(MathStart),
     Glyph(MathGlyph),
@@ -289,7 +289,7 @@ pub enum MathOutputEvent {
     End,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MathStart {
     pub id: u32,
     pub x: Scaled,
@@ -299,7 +299,7 @@ pub struct MathStart {
     pub depth: Scaled,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MathGlyph {
     pub font_instance: tex_fonts::FontInstanceIdentity,
     pub glyph_id: u16,
@@ -314,7 +314,7 @@ pub struct MathGlyph {
 }
 
 /// How a selected glyph can be reproduced by the HTML renderer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MathGlyphSelection {
     /// The selected glyph is reproducible by shaping this Unicode scalar with
     /// the recorded `ssty` value in the retained font instance.
@@ -324,7 +324,7 @@ pub enum MathGlyphSelection {
     OutlineFallback,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MathRule {
     pub x: Scaled,
     pub y: Scaled,
@@ -333,7 +333,7 @@ pub struct MathRule {
 }
 
 /// A driver-facing shipped node.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PageNode {
     Char {
         font_id: u32,
@@ -393,8 +393,36 @@ pub enum PageNode {
     Adjust(Vec<PageNode>),
 }
 
+impl Drop for PageNode {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        let drain = |node: &mut PageNode, pending: &mut Vec<PageNode>| match node {
+            PageNode::HList(b) | PageNode::VList(b) => pending.append(&mut b.children),
+            PageNode::Glue {
+                leader: Some(LeaderPayload::HList(b) | LeaderPayload::VList(b)),
+                ..
+            } => pending.append(&mut b.children),
+            PageNode::Disc {
+                pre, post, replace, ..
+            } => {
+                pending.append(pre);
+                pending.append(post);
+                pending.append(replace);
+            }
+            PageNode::Insert { content, .. } | PageNode::Adjust(content) => {
+                pending.append(content);
+            }
+            _ => {}
+        };
+        drain(self, &mut pending);
+        while let Some(mut node) = pending.pop() {
+            drain(&mut node, &mut pending);
+        }
+    }
+}
+
 /// A shipped hlist/vlist payload.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BoxNode {
     pub width: Scaled,
     pub height: Scaled,
@@ -408,7 +436,7 @@ pub struct BoxNode {
 }
 
 /// A concrete glue specification, lowered out of the live glue store.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GlueSpec {
     pub width: Scaled,
     pub stretch: Scaled,
@@ -418,7 +446,7 @@ pub struct GlueSpec {
 }
 
 /// Repeated material attached to a leader glue node.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum LeaderPayload {
     HList(BoxNode),
     VList(BoxNode),
@@ -429,7 +457,7 @@ pub enum LeaderPayload {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum GlueOrder {
     Normal,
     Fil,
@@ -437,14 +465,14 @@ pub enum GlueOrder {
     Filll,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum GlueSign {
     Normal,
     Stretching,
     Shrinking,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum KernKind {
     Explicit,
     Font,
@@ -454,13 +482,13 @@ pub enum KernKind {
     RightMargin,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MarginKernSide {
     Left,
     Right,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum GlueKind {
     Normal,
     BaselineSkip,
@@ -473,14 +501,14 @@ pub enum GlueKind {
     Xleaders,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DiscKind {
     Discretionary,
     ExplicitHyphen,
     AutomaticHyphen,
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PageToken {
     Char { ch: u32, cat: TokenCatcode },
     ControlSequence(String),
@@ -488,7 +516,7 @@ pub enum PageToken {
     Param(u8),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TokenCatcode {
     Escape,
     BeginGroup,
@@ -509,7 +537,7 @@ pub enum TokenCatcode {
 }
 
 /// One committed side-effect payload associated with the page.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PageEffect {
     OpenOut {
         stream: u8,
@@ -573,7 +601,7 @@ pub enum PageEffect {
 }
 
 /// Ordered PDF-only accessibility control retained at its shipped position.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PdfAccessibilityEffect {
     InterwordSpaceOn,
     InterwordSpaceOff,
@@ -581,7 +609,7 @@ pub enum PdfAccessibilityEffect {
 }
 
 /// Ordered typed annotation/link marker retained at its shipped position.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PdfAnnotationEffect {
     Annotation { object: u32 },
     LinkStart { object: u32 },
@@ -589,7 +617,7 @@ pub enum PdfAnnotationEffect {
     RunningLink(bool),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PdfLiteralMode {
     Origin,
     Page,
@@ -597,7 +625,7 @@ pub enum PdfLiteralMode {
 }
 
 /// A destination marker whose final page coordinates are resolved by traversal.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PdfDestinationEffect {
     pub object: u32,
     pub identifier: PdfDestinationIdentifier,
@@ -607,7 +635,7 @@ pub struct PdfDestinationEffect {
 }
 
 /// A one-shot bead or the first bead of a running article thread.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PdfThreadEffect {
     pub thread_object: u32,
     pub bead_object: u32,
@@ -620,13 +648,15 @@ pub struct PdfThreadEffect {
     pub margin: Scaled,
 }
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub enum PdfDestinationIdentifier {
     Name(Vec<u8>),
     Number(u32),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PdfDestinationKind {
     Xyz {
         zoom: Option<i32>,
@@ -644,7 +674,7 @@ pub enum PdfDestinationKind {
     Fit,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EffectSink {
     Terminal,
     Log,

@@ -525,7 +525,7 @@ fn nested_leader_geometry_preserves_depth_first_order() {
 #[test]
 fn malformed_nested_leader_font_ids_fail_closed() {
     let first = PageNode::Char {
-        font_id: 1,
+        font_id: 99,
         ch: b'A' as u32,
         width: sp(41),
     };
@@ -535,31 +535,15 @@ fn malformed_nested_leader_font_ids_fail_closed() {
         leader: Some(LeaderPayload::HList(box_node(11, 1, 0, vec![first]))),
     };
     let later = PageNode::Char {
-        font_id: 1,
+        font_id: 100,
         ch: b'B' as u32,
         width: sp(42),
     };
-    let page = page(PageNode::HList(box_node(1, 1, 0, vec![nested, later])));
-    let mut bytes = page.to_bytes().expect("encode malformed-order fixture");
-    for (ch, width, invalid_font) in [(b'A', 41_i32, 99_u32), (b'B', 42, 100)] {
-        let needle = [
-            &[0][..],
-            &1_u32.to_le_bytes(),
-            &u32::from(ch).to_le_bytes(),
-            &width.to_le_bytes(),
-        ]
-        .concat();
-        let offset = bytes
-            .windows(needle.len())
-            .position(|window| window == needle)
-            .expect("character scalar encoding");
-        bytes[offset + 1..offset + 5].copy_from_slice(&invalid_font.to_le_bytes());
-    }
+    let mut unvalidated = (*page(PageNode::HList(box_node(1, 1, 0, Vec::new())))).clone();
+    unvalidated.root = PageNode::HList(box_node(1, 1, 0, vec![nested, later]));
     assert_eq!(
-        crate::dvi::DviPagePlan::compile_artifact(&bytes),
-        Err(crate::dvi::DviError::Artifact {
-            message: "truncated page artifact".to_owned(),
-        })
+        unvalidated.validate(),
+        Err(crate::ArtifactValidationError::MissingFont { font_id: 99 })
     );
 }
 

@@ -25,7 +25,19 @@ const MAX_LEGACY_ENCODING_ENTRY_BYTES: usize = 256;
 const MAX_LEGACY_ENCODING_BYTES: usize = 64 * 1024;
 
 /// Compilation-wide authority used to lay out TFM-style font selections.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum FontLayoutPolicy {
     /// Prefer an exact TFM-identity-keyed OpenType mapping bundle.
     OpenTypePreferred,
@@ -35,7 +47,19 @@ pub enum FontLayoutPolicy {
 }
 
 /// Explicit result when an OpenType-preferred selection has no usable mapping.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum FontMappingFallbackPolicy {
     /// Missing mappings are a typed capability failure.
     Error,
@@ -163,7 +187,9 @@ pub struct LoadedFont {
 /// Keeping that distinction on the immutable record prevents state restore
 /// and semantic hashing from accidentally folding generated instances back
 /// into an ordinary file load.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct RealizedFontIdentity([u8; 8]);
 
 impl RealizedFontIdentity {

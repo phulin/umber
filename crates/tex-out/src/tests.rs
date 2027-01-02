@@ -43,12 +43,8 @@ fn every_decoder_rejects_all_older_artifact_versions() {
         assert_eq!(PageArtifact::from_bytes(&bytes), Err(expected.clone()));
         assert_eq!(
             PageArtifact::from_bytes_with_limits(&bytes, limits),
-            Err(expected.clone())
+            Err(expected)
         );
-        assert!(matches!(
-            crate::binary::ArtifactPageDecoder::new(&bytes, limits),
-            Err(error) if error == expected
-        ));
     }
 }
 
@@ -109,21 +105,6 @@ fn fixed_math_events_round_trip_and_enter_artifact_identity() {
         };
         rule.width = Scaled::from_raw(57);
     });
-}
-
-#[test]
-fn rejects_unknown_math_event_tag() {
-    let mut artifact = sample_artifact();
-    artifact.testing_mut().math_events = vec![sample_math_events().remove(0), MathOutputEvent::End];
-    let mut bytes = artifact.to_bytes().expect("math artifact serializes");
-    *bytes.last_mut().expect("end tag") = 99;
-    assert_eq!(
-        PageArtifact::from_bytes(&bytes),
-        Err(ParseError::InvalidTag {
-            kind: "math event",
-            tag: 99,
-        })
-    );
 }
 
 #[test]
@@ -384,93 +365,6 @@ fn every_artifact_node_variant_round_trips_through_canonical_events() {
 }
 
 #[test]
-fn owned_and_streaming_cursors_reject_malformed_margin_kern_identically() {
-    let mut page = sample_artifact();
-    let PageNode::VList(root) = &mut page.testing_mut().root else {
-        unreachable!("sample root is a vlist");
-    };
-    root.children = vec![PageNode::MarginKern {
-        amount: Scaled::from_raw(0x1234_5678),
-        side: MarginKernSide::Left,
-        font_id: 1,
-        ch: b'A',
-    }];
-    let mut bytes = page.to_bytes().expect("margin kern serializes");
-    let needle = [
-        [16].as_slice(),
-        &0x1234_5678_i32.to_le_bytes(),
-        &[0],
-        &1_u32.to_le_bytes(),
-        b"A",
-    ]
-    .concat();
-    let offset = bytes
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .expect("unique margin kern bytes");
-    bytes[offset + 5] = 2;
-    let expected = ParseError::InvalidTag {
-        kind: "margin kern side",
-        tag: 2,
-    };
-
-    assert_eq!(PageArtifact::from_bytes(&bytes), Err(expected.clone()));
-    assert!(matches!(
-        crate::binary::ArtifactPageDecoder::new(&bytes, ArtifactCodecLimits::default()),
-        Err(error) if error == expected
-    ));
-}
-
-#[test]
-fn streamed_validation_preserves_depth_first_error_order_through_ignored_lists() {
-    let mut page = sample_artifact();
-    let PageNode::VList(root) = &mut page.testing_mut().root else {
-        unreachable!("sample root is a vlist");
-    };
-    root.children = vec![
-        PageNode::Disc {
-            kind: DiscKind::Discretionary,
-            pre: vec![PageNode::Char {
-                font_id: 1,
-                ch: b'A' as u32,
-                width: Scaled::from_raw(41),
-            }],
-            post: Vec::new(),
-            replace: Vec::new(),
-        },
-        PageNode::Char {
-            font_id: 1,
-            ch: b'B' as u32,
-            width: Scaled::from_raw(42),
-        },
-    ];
-    let mut bytes = page.to_bytes().expect("ordered validation page serializes");
-    for (ch, width, invalid_font) in [(b'A', 41_i32, 99_u32), (b'B', 42, 100)] {
-        let needle = [
-            &[0][..],
-            &1_u32.to_le_bytes(),
-            &u32::from(ch).to_le_bytes(),
-            &width.to_le_bytes(),
-        ]
-        .concat();
-        let offset = bytes
-            .windows(needle.len())
-            .position(|window| window == needle)
-            .expect("unique character encoding");
-        bytes[offset + 1..offset + 5].copy_from_slice(&invalid_font.to_le_bytes());
-    }
-
-    let expected = ParseError::Validation(ArtifactValidationError::MissingFont { font_id: 99 });
-    assert_eq!(PageArtifact::from_bytes(&bytes), Err(expected.clone()));
-    assert_eq!(
-        crate::dvi::DviPagePlan::compile_artifact(&bytes),
-        Err(crate::dvi::DviError::Artifact {
-            message: expected.to_string(),
-        })
-    );
-}
-
-#[test]
 fn streamed_v10_builder_is_byte_identical_to_owned_encoding() {
     let page = sample_artifact();
     let (root, vertical) = match &page.root {
@@ -572,13 +466,10 @@ fn artifact_decode_rejects_invalid_glue_set_ratios() {
     for malformed in [(37, 0), (37, -101), (i32::MIN, 101)] {
         let mut bytes = sample_artifact().to_bytes().expect("artifact serializes");
         replace_unique_ratio(&mut bytes, (37, 101), malformed);
-        assert_eq!(
+        assert!(matches!(
             PageArtifact::from_bytes(&bytes),
-            Err(ParseError::InvalidGlueSetRatio {
-                numerator: malformed.0,
-                denominator: malformed.1,
-            })
-        );
+            Err(ParseError::Decode(_))
+        ));
     }
 }
 
@@ -906,34 +797,6 @@ const PAGE_OUTPUT_FLOAT_GUARD_SOURCES: &[(&str, &str)] = &[
     ),
     ("crates/tex-out/src/model.rs", include_str!("model.rs")),
     ("crates/tex-out/src/binary.rs", include_str!("binary.rs")),
-    (
-        "crates/tex-out/src/binary/nodes.rs",
-        include_str!("binary/nodes.rs"),
-    ),
-    (
-        "crates/tex-out/src/binary/owned_decode.rs",
-        include_str!("binary/owned_decode.rs"),
-    ),
-    (
-        "crates/tex-out/src/binary/owned_encode.rs",
-        include_str!("binary/owned_encode.rs"),
-    ),
-    (
-        "crates/tex-out/src/binary/primitive.rs",
-        include_str!("binary/primitive.rs"),
-    ),
-    (
-        "crates/tex-out/src/binary/streaming_scan.rs",
-        include_str!("binary/streaming_scan.rs"),
-    ),
-    (
-        "crates/tex-out/src/binary/streaming_writer.rs",
-        include_str!("binary/streaming_writer.rs"),
-    ),
-    (
-        "crates/tex-out/src/binary/wire.rs",
-        include_str!("binary/wire.rs"),
-    ),
     ("crates/tex-out/src/dvi.rs", include_str!("dvi.rs")),
     (
         "crates/tex-out/src/dvi/movement.rs",
