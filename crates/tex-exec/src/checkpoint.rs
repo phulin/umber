@@ -533,6 +533,7 @@ impl EngineCheckpoint {
 
     /// Captures a named boundary. Command publication proves that no scanner,
     /// macro matcher, alignment delivery, or attempt arena remains live.
+    #[cfg(test)]
     pub(crate) fn capture_checkpoint(
         eligibility: CheckpointEligibility,
         command: &mut CommandState,

@@ -342,12 +342,9 @@ impl EngineSlot {
                 entry.record.key.position = edit_map
                     .map_position(entry.record.key.position)
                     .expect("validated above");
-                entry.record.effect_prefix = new_convergence.effect_prefix.saturating_add(
-                    entry
-                        .record
-                        .effect_prefix
-                        .saturating_sub(old_effect_prefix),
-                );
+                entry.record.effect_prefix = new_convergence
+                    .effect_prefix
+                    .saturating_add(entry.record.effect_prefix.saturating_sub(old_effect_prefix));
                 entry.record.artifact_prefix = new_convergence.artifact_prefix.saturating_add(
                     entry
                         .record

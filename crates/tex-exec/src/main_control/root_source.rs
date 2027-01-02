@@ -129,34 +129,6 @@ impl MainControl {
         }
     }
 
-    /// Registers the startup root and immediately renders its §537 opening
-    /// after the driver has opened the transcript.
-    pub fn register_startup_root_source(
-        &mut self,
-        stores: &mut Universe,
-        source: SourceRegistration,
-        startup_name: &str,
-    ) -> Result<tex_state::SourceId, SourceRegistrationError> {
-        let has_resolved_name = source.name().is_some();
-        // The host supplies the already-acquired startup source, but TeX82
-        // reached it through §§516--520's `end_name`. The following §537
-        // `a_make_name_string` result is immediately flushed when it is last.
-        let components = tex_command::FileNameComponents::from_tex_name(startup_name);
-        let context = &mut *stores;
-        for component in [&components.area, &components.name, &components.extension] {
-            if !component.is_empty() {
-                context.slow_make_string_pool_string(component);
-            }
-        }
-        let id = self.register_root_source(source)?;
-        if has_resolved_name {
-            self.open_registered_root_framing(stores);
-        } else {
-            crate::job::open_startup_input_after_log(stores, startup_name);
-        }
-        Ok(id)
-    }
-
     /// Accounts for a host-retained root that bypassed §526's live filename
     /// scan but still crossed §537's opened-name boundary.
     pub fn record_retained_startup_strings(

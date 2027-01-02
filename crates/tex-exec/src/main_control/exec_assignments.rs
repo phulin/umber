@@ -352,19 +352,7 @@ impl MainControl {
                         });
                     Ok(StepOutcome::assignment())
                 } else {
-                    env.stores
-                        .world_mut()
-                        .publish_diagnostic_effects_preserving(env.diagnostic_effects);
-                    let context = self.command.output_open_context(env.stores);
-                    crate::diagnostics::report_illegal_case_with_context(
-                        env.stores,
-                        env.diagnostic_effects,
-                        command.spelling().semantic_token(),
-                        self.modes.current_mode(),
-                        Some(context),
-                    )
-                    .map_err(TypedOperationError::Application)?;
-                    Ok(StepOutcome::done())
+                    self.report_illegal_mode_assignment(&command, env)
                 }
             }
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::SpaceFactor) => {
@@ -394,19 +382,7 @@ impl MainControl {
                     }
                     Ok(StepOutcome::assignment())
                 } else {
-                    env.stores
-                        .world_mut()
-                        .publish_diagnostic_effects_preserving(env.diagnostic_effects);
-                    let context = self.command.output_open_context(env.stores);
-                    crate::diagnostics::report_illegal_case_with_context(
-                        env.stores,
-                        env.diagnostic_effects,
-                        command.spelling().semantic_token(),
-                        self.modes.current_mode(),
-                        Some(context),
-                    )
-                    .map_err(TypedOperationError::Application)?;
-                    Ok(StepOutcome::done())
+                    self.report_illegal_mode_assignment(&command, env)
                 }
             }
             Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PrevGraf) => {
@@ -1144,6 +1120,26 @@ impl MainControl {
         }
     }
 
+    fn report_illegal_mode_assignment(
+        &self,
+        command: &tex_command::CurrentCommand,
+        env: &mut StepEnv<'_, '_>,
+    ) -> Result<StepOutcome, TypedOperationError> {
+        env.stores
+            .world_mut()
+            .publish_diagnostic_effects_preserving(env.diagnostic_effects);
+        let context = self.command.output_open_context(env.stores);
+        crate::diagnostics::report_illegal_case_with_context(
+            env.stores,
+            env.diagnostic_effects,
+            command.spelling().semantic_token(),
+            self.modes.current_mode(),
+            Some(context),
+        )
+        .map_err(TypedOperationError::Application)?;
+        Ok(StepOutcome::done())
+    }
+
     fn apply_toks_assignment(
         &mut self,
         index: u16,
@@ -1281,196 +1277,118 @@ impl MainControl {
                     );
                 }
             }
-            UnexpandablePrimitive::LcCode => {
-                let value = u32::try_from(value).map_err(|_| {
-                    TypedOperationError::Application(ExecError::InvalidCode {
-                        context: "\\lccode",
-                        value,
-                    })
-                })? as LcCode;
-                let old = env.stores.lccode(character);
-                let record = code_table_mutation("lccode", character, value as i64, global);
-                let receipt = AssignmentCommitter::new(env.stores, env.diagnostic_effects)
-                    .scoped_word(
-                        old,
-                        value,
-                        global,
-                        record,
-                        |stores, global| {
-                            stores
-                                .assign_code(
-                                    tex_state::env::CodeTableKind::Lccode,
-                                    character,
-                                    i64::from(value),
-                                    assignment_scope(global),
-                                )
-                                .expect("lccode target belongs to admitted state")
-                        },
-                        |stores, diagnostic_effects, _| {
-                            assignment_tracing::trace_code(
-                                stores,
-                                diagnostic_effects,
-                                "lccode",
-                                character,
-                                global,
-                                old as i32,
-                                value as i32,
-                            )
-                        },
-                    );
-                self.retain_assignment_receipt(receipt);
-            }
-            UnexpandablePrimitive::UcCode => {
-                let value = checked_character_code(value, "\\uccode")
-                    .map_err(TypedOperationError::Application)?
-                    as UcCode;
-                let old = env.stores.uccode(character);
-                let record = code_table_mutation("uccode", character, value as i64, global);
-                let receipt = AssignmentCommitter::new(env.stores, env.diagnostic_effects)
-                    .scoped_word(
-                        old,
-                        value,
-                        global,
-                        record,
-                        |stores, global| {
-                            stores
-                                .assign_code(
-                                    tex_state::env::CodeTableKind::Uccode,
-                                    character,
-                                    i64::from(value),
-                                    assignment_scope(global),
-                                )
-                                .expect("uccode target belongs to admitted state")
-                        },
-                        |stores, diagnostic_effects, _| {
-                            assignment_tracing::trace_code(
-                                stores,
-                                diagnostic_effects,
-                                "uccode",
-                                character,
-                                global,
-                                old as i32,
-                                value as i32,
-                            )
-                        },
-                    );
-                self.retain_assignment_receipt(receipt);
-            }
-            UnexpandablePrimitive::SfCode => {
-                let value = u16::try_from(value)
-                    .ok()
-                    .filter(|value| *value <= 32_767)
-                    .ok_or(TypedOperationError::Application(ExecError::InvalidCode {
-                        context: "\\sfcode",
-                        value,
-                    }))? as SfCode;
-                let old = env.stores.sfcode(character);
-                let record = code_table_mutation("sfcode", character, i64::from(value), global);
-                let receipt = AssignmentCommitter::new(env.stores, env.diagnostic_effects)
-                    .scoped_word(
-                        old,
-                        value,
-                        global,
-                        record,
-                        |stores, global| {
-                            stores
-                                .assign_code(
-                                    tex_state::env::CodeTableKind::Sfcode,
-                                    character,
-                                    i64::from(value),
-                                    assignment_scope(global),
-                                )
-                                .expect("sfcode target belongs to admitted state")
-                        },
-                        |stores, diagnostic_effects, _| {
-                            assignment_tracing::trace_code(
-                                stores,
-                                diagnostic_effects,
-                                "sfcode",
-                                character,
-                                global,
-                                i32::from(old),
-                                i32::from(value),
-                            )
-                        },
-                    );
-                self.retain_assignment_receipt(receipt);
-            }
-            UnexpandablePrimitive::MathCode => {
-                let value = u32::try_from(value)
-                    .ok()
-                    .filter(|value| *value <= 32_768)
-                    .ok_or(TypedOperationError::Application(ExecError::InvalidCode {
-                        context: "\\mathcode",
-                        value,
-                    }))? as MathCode;
-                let old = env.stores.mathcode(character);
-                let record = code_table_mutation("mathcode", character, value as i64, global);
-                let receipt = AssignmentCommitter::new(env.stores, env.diagnostic_effects)
-                    .scoped_word(
-                        old,
-                        value,
-                        global,
-                        record,
-                        |stores, global| {
-                            stores
-                                .assign_code(
-                                    tex_state::env::CodeTableKind::Mathcode,
-                                    character,
-                                    i64::from(value),
-                                    assignment_scope(global),
-                                )
-                                .expect("mathcode target belongs to admitted state")
-                        },
-                        |stores, diagnostic_effects, _| {
-                            assignment_tracing::trace_code(
-                                stores,
-                                diagnostic_effects,
-                                "mathcode",
-                                character,
-                                global,
-                                old as i32,
-                                value as i32,
-                            )
-                        },
-                    );
-                self.retain_assignment_receipt(receipt);
-            }
-            UnexpandablePrimitive::DelCode => {
-                let value = (-1..=0xFF_FFFF)
-                    .contains(&value)
-                    .then_some(value as DelCode)
-                    .ok_or(TypedOperationError::Application(ExecError::InvalidCode {
-                        context: "\\delcode",
-                        value,
-                    }))?;
-                let old = env.stores.delcode(character);
-                let record = code_table_mutation("delcode", character, i64::from(value), global);
-                let receipt = AssignmentCommitter::new(env.stores, env.diagnostic_effects)
-                    .scoped_word(
-                        old,
-                        value,
-                        global,
-                        record,
-                        |stores, global| {
-                            stores
-                                .assign_code(
-                                    tex_state::env::CodeTableKind::Delcode,
-                                    character,
-                                    i64::from(value),
-                                    assignment_scope(global),
-                                )
-                                .expect("delcode target belongs to admitted state")
-                        },
-                        |stores, diagnostic_effects, _| {
-                            assignment_tracing::trace_code(
-                                stores,
-                                diagnostic_effects,
-                                "delcode",
-                                character,
-                                global,
-                                old,
+            UnexpandablePrimitive::LcCode
+            | UnexpandablePrimitive::UcCode
+            | UnexpandablePrimitive::SfCode
+            | UnexpandablePrimitive::MathCode
+            | UnexpandablePrimitive::DelCode => {
+                let (kind, name, old, new_i64, old_trace, new_trace) = match primitive {
+                    UnexpandablePrimitive::LcCode => {
+                        let v = u32::try_from(value).map_err(|_| {
+                            TypedOperationError::Application(ExecError::InvalidCode {
+                                context: "\\lccode",
                                 value,
+                            })
+                        })? as LcCode;
+                        let old = env.stores.lccode(character);
+                        (
+                            tex_state::env::CodeTableKind::Lccode,
+                            "lccode",
+                            i64::from(old),
+                            i64::from(v),
+                            old as i32,
+                            v as i32,
+                        )
+                    }
+                    UnexpandablePrimitive::UcCode => {
+                        let v = checked_character_code(value, "\\uccode")
+                            .map_err(TypedOperationError::Application)?
+                            as UcCode;
+                        let old = env.stores.uccode(character);
+                        (
+                            tex_state::env::CodeTableKind::Uccode,
+                            "uccode",
+                            i64::from(old),
+                            i64::from(v),
+                            old as i32,
+                            v as i32,
+                        )
+                    }
+                    UnexpandablePrimitive::SfCode => {
+                        let v = u16::try_from(value).ok().filter(|v| *v <= 32_767).ok_or(
+                            TypedOperationError::Application(ExecError::InvalidCode {
+                                context: "\\sfcode",
+                                value,
+                            }),
+                        )? as SfCode;
+                        let old = env.stores.sfcode(character);
+                        (
+                            tex_state::env::CodeTableKind::Sfcode,
+                            "sfcode",
+                            i64::from(old),
+                            i64::from(v),
+                            i32::from(old),
+                            i32::from(v),
+                        )
+                    }
+                    UnexpandablePrimitive::MathCode => {
+                        let v = u32::try_from(value).ok().filter(|v| *v <= 32_768).ok_or(
+                            TypedOperationError::Application(ExecError::InvalidCode {
+                                context: "\\mathcode",
+                                value,
+                            }),
+                        )? as MathCode;
+                        let old = env.stores.mathcode(character);
+                        (
+                            tex_state::env::CodeTableKind::Mathcode,
+                            "mathcode",
+                            i64::from(old),
+                            i64::from(v),
+                            old as i32,
+                            v as i32,
+                        )
+                    }
+                    UnexpandablePrimitive::DelCode => {
+                        let v = (-1..=0xFF_FFFF)
+                            .contains(&value)
+                            .then_some(value as DelCode)
+                            .ok_or(TypedOperationError::Application(ExecError::InvalidCode {
+                                context: "\\delcode",
+                                value,
+                            }))?;
+                        let old = env.stores.delcode(character);
+                        (
+                            tex_state::env::CodeTableKind::Delcode,
+                            "delcode",
+                            i64::from(old),
+                            i64::from(v),
+                            old,
+                            v,
+                        )
+                    }
+                    _ => unreachable!(),
+                };
+                let record = code_table_mutation(name, character, new_i64, global);
+                let receipt = AssignmentCommitter::new(env.stores, env.diagnostic_effects)
+                    .scoped_word(
+                        old,
+                        new_i64,
+                        global,
+                        record,
+                        |stores, global| {
+                            stores
+                                .assign_code(kind, character, new_i64, assignment_scope(global))
+                                .expect("code-table target belongs to admitted state")
+                        },
+                        |stores, diagnostic_effects, _| {
+                            assignment_tracing::trace_code(
+                                stores,
+                                diagnostic_effects,
+                                name,
+                                character,
+                                global,
+                                old_trace,
+                                new_trace,
                             )
                         },
                     );
@@ -1496,102 +1414,87 @@ impl MainControl {
             report_font_size_recovery(env.stores, env.diagnostic_effects, recovery)
                 .map_err(TypedOperationError::Application)?;
         }
-        let bind_null_font = |stores: &mut Universe, diagnostic_effects: &mut DiagnosticEffects| {
+        let bind_font = |stores: &mut Universe,
+                         diagnostic_effects: &mut DiagnosticEffects,
+                         id: tex_state::ids::FontId,
+                         set_null_identifier: bool| {
             let record =
                 font_definition_mutation(stores, request.target, global, observe_font_definition);
             AssignmentCommitter::new(stores, diagnostic_effects).unscoped(record, |stores| {
                 stores
                     .assign_resolved_meaning(
                         request.target,
-                        ResolvedMeaning::Static(Meaning::Font(tex_state::font::NULL_FONT)),
-                        assignment_scope(global),
-                    )
-                    .expect("font selector belongs to admitted state");
-                stores.set_font_identifier_symbol(tex_state::font::NULL_FONT, identifier);
-            })
-        };
-        if matches!(resource, FontResource::Unavailable) {
-            let selector = env.stores.resolve(request.target).to_owned();
-            let selector_kind = env.stores.control_sequence_kind(request.target);
-            report_font_not_loadable_with_context(
-                env.stores,
-                env.diagnostic_effects,
-                selector_kind,
-                &selector,
-                &request.name,
-                request.size,
-                if request.name.starts_with("opentype:") {
-                    FontLoadFailure::MissingOpenType
-                } else {
-                    FontLoadFailure::MissingTfm
-                },
-                request.error_context.clone(),
-            )
-            .map_err(TypedOperationError::Application)?;
-            let receipt = bind_null_font(env.stores, env.diagnostic_effects);
-            self.retain_assignment_receipt(receipt);
-            return Ok(());
-        }
-        let loaded = match load_font(request, &resource) {
-            Ok(loaded) => loaded,
-            Err(ExecError::FontParse(_)) => {
-                let selector = env.stores.resolve(request.target).to_owned();
-                let selector_kind = env.stores.control_sequence_kind(request.target);
-                report_font_not_loadable_with_context(
-                    env.stores,
-                    env.diagnostic_effects,
-                    selector_kind,
-                    &selector,
-                    &request.name,
-                    request.size,
-                    FontLoadFailure::MalformedTfm,
-                    request.error_context.clone(),
-                )
-                .map_err(TypedOperationError::Application)?;
-                let receipt = bind_null_font(env.stores, env.diagnostic_effects);
-                self.retain_assignment_receipt(receipt);
-                return Ok(());
-            }
-            Err(error) => return Err(TypedOperationError::Application(error)),
-        };
-        let mut loaded = Some(loaded);
-        let id = match env
-            .stores
-            .try_intern_font_with_identifier(&mut loaded, identifier)
-        {
-            Ok(id) => id,
-            Err(_) => {
-                let selector = env.stores.resolve(request.target).to_owned();
-                let selector_kind = env.stores.control_sequence_kind(request.target);
-                report_font_capacity(
-                    env.stores,
-                    env.diagnostic_effects,
-                    selector_kind,
-                    &selector,
-                    &request.name,
-                    request.size,
-                    request.error_context.clone(),
-                )
-                .map_err(TypedOperationError::Application)?;
-                let receipt = bind_null_font(env.stores, env.diagnostic_effects);
-                self.retain_assignment_receipt(receipt);
-                return Ok(());
-            }
-        };
-        let record =
-            font_definition_mutation(env.stores, request.target, global, observe_font_definition);
-        let receipt = AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(
-            record,
-            |stores| {
-                stores
-                    .assign_resolved_meaning(
-                        request.target,
                         ResolvedMeaning::Static(Meaning::Font(id)),
                         assignment_scope(global),
                     )
-                    .expect("font selector belongs to admitted state")
-            },
-        );
+                    .expect("font selector belongs to admitted state");
+                if set_null_identifier {
+                    stores.set_font_identifier_symbol(id, identifier);
+                }
+            })
+        };
+        let fail_load = |stores: &mut Universe,
+                         diagnostic_effects: &mut DiagnosticEffects,
+                         failure: Option<FontLoadFailure>|
+         -> Result<_, TypedOperationError> {
+            let selector = stores.resolve(request.target).to_owned();
+            let selector_kind = stores.control_sequence_kind(request.target);
+            match failure {
+                Some(failure) => report_font_not_loadable_with_context(
+                    stores,
+                    diagnostic_effects,
+                    selector_kind,
+                    &selector,
+                    &request.name,
+                    request.size,
+                    failure,
+                    request.error_context.clone(),
+                ),
+                None => report_font_capacity(
+                    stores,
+                    diagnostic_effects,
+                    selector_kind,
+                    &selector,
+                    &request.name,
+                    request.size,
+                    request.error_context.clone(),
+                ),
+            }
+            .map_err(TypedOperationError::Application)?;
+            Ok(bind_font(
+                stores,
+                diagnostic_effects,
+                tex_state::font::NULL_FONT,
+                true,
+            ))
+        };
+        let receipt = if matches!(resource, FontResource::Unavailable) {
+            let failure = if request.name.starts_with("opentype:") {
+                FontLoadFailure::MissingOpenType
+            } else {
+                FontLoadFailure::MissingTfm
+            };
+            fail_load(env.stores, env.diagnostic_effects, Some(failure))?
+        } else {
+            match load_font(request, &resource) {
+                Ok(loaded) => {
+                    let mut loaded = Some(loaded);
+                    match env
+                        .stores
+                        .try_intern_font_with_identifier(&mut loaded, identifier)
+                    {
+                        Ok(id) => bind_font(env.stores, env.diagnostic_effects, id, false),
+                        Err(_) => fail_load(env.stores, env.diagnostic_effects, None)?,
+                    }
+                }
+                Err(ExecError::FontParse(_)) => fail_load(
+                    env.stores,
+                    env.diagnostic_effects,
+                    Some(FontLoadFailure::MalformedTfm),
+                )?,
+                Err(error) => return Err(TypedOperationError::Application(error)),
+            }
+        };
         self.retain_assignment_receipt(receipt);
         Ok(())
     }

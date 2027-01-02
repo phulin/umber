@@ -1562,10 +1562,8 @@ fn execute_plan_inner(
                     let completion = ledger.detach_checkpoint_prefix(control, universe)?;
                     let checkpoint_retained_bytes = sink.state.retained_bytes(sink.entries);
                     let checkpoint_shared_owner_bytes = sink.state.shared_owner_bytes();
-                    let checkpoint_metadata_bytes =
-                        sink.state.restart_metadata_bytes(sink.entries);
-                    let detached_boundary_bytes =
-                        sink.state.detached_boundary_bytes(sink.entries);
+                    let checkpoint_metadata_bytes = sink.state.restart_metadata_bytes(sink.entries);
+                    let detached_boundary_bytes = sink.state.detached_boundary_bytes(sink.entries);
                     let checkpoint_protected_overage_bytes = sink.state.protected_overage_bytes;
                     return Ok(PlanExecution::Complete(
                         Box::new(CandidateCompletion {
@@ -1613,10 +1611,8 @@ fn execute_plan_inner(
                     )?;
                     let checkpoint_retained_bytes = sink.state.retained_bytes(sink.entries);
                     let checkpoint_shared_owner_bytes = sink.state.shared_owner_bytes();
-                    let checkpoint_metadata_bytes =
-                        sink.state.restart_metadata_bytes(sink.entries);
-                    let detached_boundary_bytes =
-                        sink.state.detached_boundary_bytes(sink.entries);
+                    let checkpoint_metadata_bytes = sink.state.restart_metadata_bytes(sink.entries);
+                    let detached_boundary_bytes = sink.state.detached_boundary_bytes(sink.entries);
                     let checkpoint_protected_overage_bytes = sink.state.protected_overage_bytes;
                     return Ok(PlanExecution::Complete(
                         Box::new(CandidateCompletion {

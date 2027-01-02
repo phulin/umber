@@ -37,7 +37,6 @@ pub(super) struct OperationOutputStart {
 pub(super) struct DirectFailureContext {
     pub(super) operations: usize,
     pub(super) initial_artifacts: usize,
-    pub(super) initial_boundaries: usize,
     pub(super) initial_effect_pos: tex_state::EffectPos,
 }
 
@@ -296,7 +295,6 @@ impl MainControl {
         applied: &Result<ReplayStep, ExecError>,
         operations: usize,
         max_operations: usize,
-        _initial_boundaries: usize,
         initial_effect_pos: tex_state::EffectPos,
         initial_artifacts: usize,
         initial_format_dump: bool,
@@ -357,7 +355,6 @@ impl MainControl {
         operations: usize,
         boundary: crate::EpisodeCommitBoundary,
         initial_artifacts: usize,
-        _initial_boundaries: usize,
         initial_effect_pos: tex_state::EffectPos,
     ) {
         self.episode_telemetry
@@ -463,57 +460,17 @@ impl MainControl {
         evidence_error
     }
 
-    pub(super) fn finish_direct_failure(
+    fn record_and_report_fatal(
         &mut self,
         stores: &mut Universe,
-        operation_mark: DirectOperationMark,
-        error: ExecError,
-        context: DirectFailureContext,
-        mut diagnostic_effects: DiagnosticEffects,
-    ) -> Result<StepResult, ExecError> {
-        let DirectFailureContext {
-            operations,
-            initial_artifacts,
-            initial_boundaries,
-            initial_effect_pos,
-        } = context;
-        let error =
-            { error.freeze_diagnostic_origin(stores, self.command.diagnostic_input_context(8)) };
-        // pdftex.web §32b's `pdf_error` calls TeX82 §93 `succumb`; §53's
-        // shipout traversal can report that fatal after BoxEndGroup has
-        // already popped the enclosing operation's pre-existing group. The
-        // same state cursor is also not a retry point for an invalid output
-        // artifact. Settle these output failures by commit after the nested
-        // shipout has rolled back its own speculative suffix.
-        if error.requires_terminal_settlement() {
-            if error.is_pdftex_output_fatal() {
-                Self::publish_pdf_fatal_error(stores, &error)?;
-                self.observe_committed([CommandObservation::Effect(engine_termination_effect())]);
-            }
-            let evidence_error = self.commit_direct_operation_after_error(
-                stores,
-                operation_mark,
-                &mut diagnostic_effects,
-                OperationTermination::Failed,
-            );
-            self.record_direct_episode_commit(
-                stores,
-                operations,
-                crate::EpisodeCommitBoundary::Semantic(crate::SemanticEpisodeBarrier::Diagnostic),
-                initial_artifacts,
-                initial_boundaries,
-                initial_effect_pos,
-            );
-            return evidence_error.map_or(Err(error), Err);
-        }
-        let Some(fatal) = error.as_fatal() else {
-            self.discard_direct_operation(stores, operation_mark);
-            return Err(error);
-        };
-        self.promote_first_recoverable(stores, &mut diagnostic_effects);
+        diagnostic_effects: &mut DiagnosticEffects,
+        fatal: FatalError,
+        error: &ExecError,
+    ) {
+        self.promote_first_recoverable(stores, diagnostic_effects);
         let context = self.command.output_open_context(stores);
         crate::diagnostics::report_irrecoverable_error(stores, fatal, context);
-        self.captured_fatal_origin = match &error {
+        self.captured_fatal_origin = match error {
             ExecError::Captured { site, frozen, .. } if fatal != FatalError::TooManyErrors => {
                 Some((
                     *site,
@@ -544,6 +501,54 @@ impl MainControl {
         records.push(CommandObservation::Diagnostic(fatal.record()));
         records.push(CommandObservation::Effect(engine_termination_effect()));
         self.observe_committed(records);
+    }
+
+    pub(super) fn finish_direct_failure(
+        &mut self,
+        stores: &mut Universe,
+        operation_mark: DirectOperationMark,
+        error: ExecError,
+        context: DirectFailureContext,
+        mut diagnostic_effects: DiagnosticEffects,
+    ) -> Result<StepResult, ExecError> {
+        let DirectFailureContext {
+            operations,
+            initial_artifacts,
+            initial_effect_pos,
+        } = context;
+        let error =
+            { error.freeze_diagnostic_origin(stores, self.command.diagnostic_input_context(8)) };
+        // pdftex.web §32b's `pdf_error` calls TeX82 §93 `succumb`; §53's
+        // shipout traversal can report that fatal after BoxEndGroup has
+        // already popped the enclosing operation's pre-existing group. The
+        // same state cursor is also not a retry point for an invalid output
+        // artifact. Settle these output failures by commit after the nested
+        // shipout has rolled back its own speculative suffix.
+        if error.requires_terminal_settlement() {
+            if error.is_pdftex_output_fatal() {
+                Self::publish_pdf_fatal_error(stores, &error)?;
+                self.observe_committed([CommandObservation::Effect(engine_termination_effect())]);
+            }
+            let evidence_error = self.commit_direct_operation_after_error(
+                stores,
+                operation_mark,
+                &mut diagnostic_effects,
+                OperationTermination::Failed,
+            );
+            self.record_direct_episode_commit(
+                stores,
+                operations,
+                crate::EpisodeCommitBoundary::Semantic(crate::SemanticEpisodeBarrier::Diagnostic),
+                initial_artifacts,
+                initial_effect_pos,
+            );
+            return evidence_error.map_or(Err(error), Err);
+        }
+        let Some(fatal) = error.as_fatal() else {
+            self.discard_direct_operation(stores, operation_mark);
+            return Err(error);
+        };
+        self.record_and_report_fatal(stores, &mut diagnostic_effects, fatal, &error);
         stores
             .world_mut()
             .publish_diagnostic_effects_preserving(&mut diagnostic_effects);
@@ -558,7 +563,6 @@ impl MainControl {
             operations,
             crate::EpisodeCommitBoundary::Semantic(crate::SemanticEpisodeBarrier::Diagnostic),
             initial_artifacts,
-            initial_boundaries,
             initial_effect_pos,
         );
         let terminal = self.succumb(fatal);
@@ -717,12 +721,10 @@ impl MainControl {
         };
         self.capture_first_reported_command_error_context(stores);
         self.capture_first_causal_context(stores, &diagnostics);
-        if let Err(error) = outcome {
-            return Err(TypedOperationError::Scan(error));
-        }
+        let value = outcome.map_err(TypedOperationError::Scan)?;
         report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
             .map_err(TypedOperationError::Scan)?;
-        Ok(outcome.expect("checked Ok above"))
+        Ok(value)
     }
 
     /// Variant of [`Self::run_command_scan`] that resumes `command` and moves
@@ -738,51 +740,18 @@ impl MainControl {
         origin: Option<OriginId>,
         f: impl FnOnce(&mut CommandProcessor<'_>, tex_command::CurrentCommand) -> Result<R, ExecError>,
     ) -> Result<R, TypedOperationError> {
-        self.ensure_primitive_handles(stores);
-        let mut diagnostics = Vec::new();
-        let outcome = {
-            let mut host_facts = ExecutorHostFacts {
-                modes: &self.modes,
-                pdf_ignore_depth: self.pdf_ignore_depth,
-                telemetry: &mut self.episode_telemetry,
-            };
-            let mut processor = open_processor_with_provider(
-                &mut self.command,
-                self.fuel.fuel_mut(),
-                &mut self.capabilities,
-                &mut host_facts,
-                resource_provider.as_deref_mut(),
-                &mut self.declined_resource_attempt,
-                &mut self.operation_observations,
-                diagnostic_effects,
-                stores,
-            );
-            processor.set_output_routine_active(self.boxes.output_routine_active);
-            if let Some(delivery_cursor) = *cursor {
-                processor.resume_delivery_cursor(delivery_cursor);
-            }
-            processor.resume_current_command(&command);
-            let result = f(&mut processor, command).map_err(|error| match origin {
-                Some(origin) => error.capture_command_origin(origin),
-                None => error,
-            });
-            *cursor = Some(processor.delivery_cursor());
-            diagnostics.extend(
-                processor
-                    .take_semantic_diagnostics()
-                    .into_iter()
-                    .map(PendingDiagnostic::Command),
-            );
-            result
-        };
-        self.capture_first_reported_command_error_context(stores);
-        self.capture_first_causal_context(stores, &diagnostics);
-        if let Err(error) = outcome {
-            return Err(TypedOperationError::Scan(error));
-        }
-        report_pending_diagnostics(stores, diagnostic_effects, diagnostics)
-            .map_err(TypedOperationError::Scan)?;
-        Ok(outcome.expect("checked Ok above"))
+        self.run_command_scan(
+            stores,
+            diagnostic_effects,
+            resource_provider,
+            cursor,
+            None,
+            origin,
+            |processor| {
+                processor.resume_current_command(&command);
+                f(processor, command)
+            },
+        )
     }
 
     /// Concise [`Self::run_command_scan`] wrapper mapping [`CommandError`] to
@@ -1191,40 +1160,7 @@ impl MainControl {
                     "command-error",
                 ));
             }
-            self.promote_first_recoverable(stores, diagnostic_effects);
-            let context = self.command.output_open_context(stores);
-            crate::diagnostics::report_irrecoverable_error(stores, fatal, context);
-            self.captured_fatal_origin = match &error {
-                ExecError::Captured { site, frozen, .. } if fatal != FatalError::TooManyErrors => {
-                    Some((
-                        *site,
-                        frozen
-                            .as_deref()
-                            .and_then(|evidence| evidence.origin.clone()),
-                        self.first_causal_context.clone().or_else(|| {
-                            frozen
-                                .as_deref()
-                                .and_then(|evidence| evidence.context.clone())
-                        }),
-                    ))
-                }
-                _ => None,
-            };
-            let mut records = Vec::with_capacity(3);
-            if let Some(location) = self.command.last_diagnostic_location() {
-                records.push(CommandObservation::DiagnosticLifecycle(
-                    tex_command::DiagnosticLifecycleRecord::Report {
-                        class: tex_command::DiagnosticClass::Fatal,
-                        severity: "fatal",
-                        diagnostic: fatal.diagnostic(),
-                        arguments: fatal.record().arguments,
-                        location,
-                    },
-                ));
-            }
-            records.push(CommandObservation::Diagnostic(fatal.record()));
-            records.push(CommandObservation::Effect(engine_termination_effect()));
-            self.observe_committed(records);
+            self.record_and_report_fatal(stores, diagnostic_effects, fatal, &error);
             let evidence_error =
                 self.admit_observed_receipt(stores, OperationTermination::Fatal(fatal));
             let terminal = self.succumb(fatal);
@@ -1237,68 +1173,27 @@ impl MainControl {
         // to the scanner's packed fallback before the outer driver consumes
         // the one attempted-resource sideband.
         let declined_need = self.declined_resource_attempt.clone();
-        match error {
+        let (inner_need, site_origin) = match error {
             ExecError::Captured {
                 error,
                 site,
                 frozen,
-            } => match *error {
-                ExecError::MissingInput {
-                    name,
-                    original_name,
-                } => {
-                    self.pending_resource_site = site.primary_origin();
-                    Ok(
-                        self.observed_suspension(declined_need.unwrap_or(ResourceNeed::Input {
-                            name,
-                            original_name,
-                        })),
-                    )
+            } => match missing_resource_need(*error) {
+                Ok(need) => (need, site.primary_origin()),
+                Err(error) => {
+                    return Err(ExecError::Captured {
+                        error: Box::new(error),
+                        site,
+                        frozen,
+                    });
                 }
-                ExecError::MissingInputProbe { request } => {
-                    self.pending_resource_site = site.primary_origin();
-                    Ok(self.observed_suspension(
-                        declined_need.unwrap_or(ResourceNeed::InputProbe { request }),
-                    ))
-                }
-                ExecError::MissingFont { request } => {
-                    self.pending_resource_site = site.primary_origin();
-                    Ok(self.observed_suspension(
-                        declined_need.unwrap_or(ResourceNeed::Font { request }),
-                    ))
-                }
-                ExecError::MissingPdfImage { request } => {
-                    self.pending_resource_site = site.primary_origin();
-                    Ok(self.observed_suspension(
-                        declined_need.unwrap_or(ResourceNeed::PdfImage { request }),
-                    ))
-                }
-                error => Err(ExecError::Captured {
-                    error: Box::new(error),
-                    site,
-                    frozen,
-                }),
             },
-            ExecError::MissingInput {
-                name,
-                original_name,
-            } => Ok(
-                self.observed_suspension(declined_need.unwrap_or(ResourceNeed::Input {
-                    name,
-                    original_name,
-                })),
-            ),
-            ExecError::MissingInputProbe { request } => Ok(self.observed_suspension(
-                declined_need.unwrap_or(ResourceNeed::InputProbe { request }),
-            )),
-            ExecError::MissingFont { request } => {
-                Ok(self
-                    .observed_suspension(declined_need.unwrap_or(ResourceNeed::Font { request })))
-            }
-            ExecError::MissingPdfImage { request } => Ok(self
-                .observed_suspension(declined_need.unwrap_or(ResourceNeed::PdfImage { request }))),
-            error => Err(error),
+            error => (missing_resource_need(error)?, None),
+        };
+        if site_origin.is_some() {
+            self.pending_resource_site = site_origin;
         }
+        Ok(self.observed_suspension(declined_need.unwrap_or(inner_need)))
     }
 
     pub(super) fn observed_suspension(&mut self, need: ResourceNeed) -> StepResult {
@@ -1314,6 +1209,22 @@ impl MainControl {
                 .set_termination(OperationTermination::Suspended);
         }
         StepResult::Suspended(need)
+    }
+}
+
+fn missing_resource_need(error: ExecError) -> Result<ResourceNeed, ExecError> {
+    match error {
+        ExecError::MissingInput {
+            name,
+            original_name,
+        } => Ok(ResourceNeed::Input {
+            name,
+            original_name,
+        }),
+        ExecError::MissingInputProbe { request } => Ok(ResourceNeed::InputProbe { request }),
+        ExecError::MissingFont { request } => Ok(ResourceNeed::Font { request }),
+        ExecError::MissingPdfImage { request } => Ok(ResourceNeed::PdfImage { request }),
+        error => Err(error),
     }
 }
 

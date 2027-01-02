@@ -1321,7 +1321,12 @@ impl crate::Universe {
         self.durable_boxes.metadata(index)
     }
 
-    pub fn assign_page_box(&mut self, index: u16, value: Option<PageListId>, scope: AssignmentScope) {
+    pub fn assign_page_box(
+        &mut self,
+        index: u16,
+        value: Option<PageListId>,
+        scope: AssignmentScope,
+    ) {
         let current_level = self.core_ref().state().current_level();
         let group_save_position = self.core_ref().state().save_stack_order_position();
         self.durable_boxes.assign(

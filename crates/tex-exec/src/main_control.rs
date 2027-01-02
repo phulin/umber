@@ -1314,12 +1314,6 @@ impl MainControl {
         self.fuel.burned()
     }
 
-    /// Returns the monotonic scalar command-work vector for this session.
-    #[must_use]
-    pub const fn command_work(&self) -> tex_command::CommandWorkCounters {
-        self.fuel.work()
-    }
-
     /// Selects whether shipout also prepares DVI page receipts.
     ///
     /// This is immutable host policy for a retained run, not TeX state, and
@@ -1388,32 +1382,6 @@ impl MainControl {
             .take()
             .expect("successful dump capture retains its receipt");
         Ok(Some(crate::DetachedFormatDump { image, receipt }))
-    }
-
-    /// Consumes this fresh command processor's sole job-start receipt.
-    pub fn capture_job_start_checkpoint(
-        &mut self,
-        stores: &mut Universe,
-        budget_counters: crate::ExecutionBudgetCounters,
-    ) -> Result<crate::EngineCheckpoint, tex_command::CommandSummaryError> {
-        if !stores.checkpoint_eligible() {
-            return Err(tex_command::CommandSummaryError::CheckpointIneligible);
-        }
-        let eligibility = self
-            .take_job_start_eligibility()
-            .ok_or(tex_command::CommandSummaryError::AttemptSuspended)?;
-        let result = crate::EngineCheckpoint::capture_checkpoint(
-            eligibility,
-            &mut self.command,
-            &mut self.modes,
-            stores,
-            budget_counters,
-        );
-        if result.is_err() {
-            self.job_start_eligibility =
-                Some(crate::checkpoint::CheckpointEligibility::job_start());
-        }
-        result
     }
 
     pub(crate) fn capture_checkpoint_with_identity_demand(
@@ -1609,12 +1577,6 @@ impl MainControl {
         self.begin_job_with_terminal_banner(stores, first_line, input_name, true);
     }
 
-    /// Opens the transcript and catches up §534 after a driver already
-    /// emitted §61's terminal headline before interactive root acquisition.
-    pub fn begin_job_after_terminal_headline(&mut self, stores: &mut Universe, first_line: &str) {
-        self.begin_job_after_terminal_headline_for_input(stores, first_line, first_line);
-    }
-
     /// Catch-up variant retaining the complete terminal line independently
     /// from the filename selected from it.
     pub fn begin_job_after_terminal_headline_for_input(
@@ -1631,7 +1593,7 @@ impl MainControl {
         stores: &mut Universe,
         first_line: &str,
         input_name: &str,
-        print_terminal_banner: bool,
+        terminal_banner: bool,
     ) {
         let binary = self.engine_binary.unwrap_or_else(|| {
             crate::job::EngineBinaryIdentity::for_profile(self.command_profile())
@@ -1647,35 +1609,19 @@ impl MainControl {
             binary,
             extended_mode: etex,
         };
-        if print_terminal_banner {
-            crate::job::begin_job_with_terminal_banner(
-                &mut self.job,
-                stores,
-                &mut self.capabilities,
-                self.initex,
-                self.preloaded_format.as_ref(),
-                engine,
-                crate::job::StartupLineFraming {
-                    first_line,
-                    input_name,
-                    terminal_banner: true,
-                },
-            );
-        } else {
-            crate::job::begin_job_with_terminal_banner(
-                &mut self.job,
-                stores,
-                &mut self.capabilities,
-                self.initex,
-                self.preloaded_format.as_ref(),
-                engine,
-                crate::job::StartupLineFraming {
-                    first_line,
-                    input_name,
-                    terminal_banner: false,
-                },
-            );
-        }
+        crate::job::begin_job_with_terminal_banner(
+            &mut self.job,
+            stores,
+            &mut self.capabilities,
+            self.initex,
+            self.preloaded_format.as_ref(),
+            engine,
+            crate::job::StartupLineFraming {
+                first_line,
+                input_name,
+                terminal_banner,
+            },
+        );
     }
 
     /// Prints and accounts for the retained driver's already-open root input.
@@ -2232,7 +2178,6 @@ impl MainControl {
         boundary: Option<crate::EpisodeCommitBoundary>,
         force_return: bool,
         initial_artifacts: usize,
-        initial_boundaries: usize,
         initial_effect_pos: tex_state::EffectPos,
         diagnostic_effects: &mut DiagnosticEffects,
     ) -> Result<Option<StepResult>, ExecError> {
@@ -2257,7 +2202,6 @@ impl MainControl {
                 operations,
                 commit_boundary,
                 initial_artifacts,
-                initial_boundaries,
                 initial_effect_pos,
             );
             return Ok(Some(StepResult::Progress(step)));
@@ -2275,7 +2219,6 @@ impl MainControl {
         self.error_operation_committed = false;
         let initial_effect_pos = stores.world().effect_pos();
         let initial_artifacts = stores.world().committed_artifacts().len();
-        let initial_boundaries = 0;
         let initial_format_dump = self.dumped_format.is_some();
         let initial_diagnostic = self.first_causal_context.is_some();
         let initial_error_count = stores.world().error_channel().error_count();
@@ -2304,7 +2247,6 @@ impl MainControl {
                     &applied,
                     1,
                     max_operations,
-                    initial_boundaries,
                     initial_effect_pos,
                     initial_artifacts,
                     initial_format_dump,
@@ -2321,7 +2263,6 @@ impl MainControl {
                             DirectFailureContext {
                                 operations: 1,
                                 initial_artifacts,
-                                initial_boundaries,
                                 initial_effect_pos,
                             },
                             diagnostic_effects,
@@ -2337,7 +2278,6 @@ impl MainControl {
                         boundary,
                         true,
                         initial_artifacts,
-                        initial_boundaries,
                         initial_effect_pos,
                         &mut diagnostic_effects,
                     )?
@@ -2396,7 +2336,6 @@ impl MainControl {
                         operations,
                         crate::EpisodeCommitBoundary::SliceLimit,
                         initial_artifacts,
-                        initial_boundaries,
                         initial_effect_pos,
                     );
                 }
@@ -2444,7 +2383,6 @@ impl MainControl {
                     &applied,
                     1,
                     1,
-                    initial_boundaries,
                     initial_effect_pos,
                     initial_artifacts,
                     initial_format_dump,
@@ -2474,7 +2412,6 @@ impl MainControl {
                             DirectFailureContext {
                                 operations: 1,
                                 initial_artifacts,
-                                initial_boundaries,
                                 initial_effect_pos,
                             },
                             diagnostic_effects,
@@ -2490,7 +2427,6 @@ impl MainControl {
                         boundary,
                         true,
                         initial_artifacts,
-                        initial_boundaries,
                         initial_effect_pos,
                         &mut diagnostic_effects,
                     )?
@@ -2556,7 +2492,6 @@ impl MainControl {
                 &applied,
                 operations,
                 max_operations,
-                initial_boundaries,
                 initial_effect_pos,
                 initial_artifacts,
                 initial_format_dump,
@@ -2592,7 +2527,6 @@ impl MainControl {
                         DirectFailureContext {
                             operations,
                             initial_artifacts,
-                            initial_boundaries,
                             initial_effect_pos,
                         },
                         diagnostic_effects,
@@ -2620,7 +2554,6 @@ impl MainControl {
                 boundary,
                 false,
                 initial_artifacts,
-                initial_boundaries,
                 initial_effect_pos,
                 &mut diagnostic_effects,
             )? {
@@ -4925,18 +4858,6 @@ impl MainControl {
         };
 
         self.main_loop_active = false;
-        if Self::is_pdf_or_whatsit_command(command.meaning()) {
-            let outcome = self.execute_pdf_or_whatsit_command(
-                command,
-                &mut cursor,
-                origin,
-                mode,
-                stores,
-                diagnostic_effects,
-                resource_provider,
-            )?;
-            return self.finish_step_outcome(outcome, output_start, stores, diagnostic_effects);
-        }
         let innermost_group = stores.innermost_group_kind();
         let mut env = StepEnv {
             stores,
@@ -4944,7 +4865,9 @@ impl MainControl {
             resource_provider,
             cursor,
         };
-        let outcome = if Self::is_assignment_command(command.meaning()) {
+        let outcome = if Self::is_pdf_or_whatsit_command(command.meaning()) {
+            self.execute_pdf_or_whatsit_command(command, &mut env, origin, mode)?
+        } else if Self::is_assignment_command(command.meaning()) {
             self.execute_assignment_command(
                 command,
                 &mut env,

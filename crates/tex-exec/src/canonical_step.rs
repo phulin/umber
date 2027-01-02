@@ -238,12 +238,6 @@ impl OutputLedger {
         self.suspension_serial
     }
 
-    /// Records a need that crossed the host boundary rather than being
-    /// answered synchronously inside the current drive call.
-    pub fn record_suspension(&mut self) {
-        self.suspension_serial = self.suspension_serial.saturating_add(1);
-    }
-
     /// Returns the terminal capability armed by this ledger's canonical
     /// runner. A guessed step or a partial/non-quiescent execution is rejected
     /// without changing either the ledger or the executor.
@@ -286,6 +280,39 @@ impl OutputLedger {
         Ok(self.pages.len())
     }
 
+    fn capture_detached_completion(
+        &mut self,
+        control: &mut MainControl,
+        universe: &Universe,
+        artifact_base: usize,
+        pdf: Option<tex_state::DetachedPdfCompletion>,
+    ) -> Result<crate::DetachedEngineCompletion, crate::EngineCompletionError> {
+        self.collect_prepared_pages(control);
+        let world = universe.world();
+        let effect_base = world
+            .effect_pos()
+            .raw()
+            .saturating_sub(u64::try_from(world.effect_records().len()).unwrap_or(u64::MAX));
+        let (effects, stream_open_contexts) = world.detached_effect_records();
+        let artifacts = world
+            .committed_artifacts()
+            .get(artifact_base..)
+            .ok_or(crate::EngineCompletionError::DviPageCount)?;
+        crate::DetachedEngineCompletion::capture_borrowed_pages(
+            effect_base,
+            effects,
+            stream_open_contexts,
+            artifacts.to_vec(),
+            self.pages.len(),
+            |visit| {
+                for page in &self.pages {
+                    visit(page);
+                }
+            },
+            pdf,
+        )
+    }
+
     /// Closes all executor-owned output ledgers after a terminal committed
     /// step. Suspension never calls this method and therefore cannot expose a
     /// partial revision patch.
@@ -304,7 +331,6 @@ impl OutputLedger {
         {
             return Err(crate::EngineCompletionError::TerminalRevisionUnavailable);
         }
-        self.collect_prepared_pages(control);
         let pdf = demand
             .pdf()
             .then(|| {
@@ -313,29 +339,7 @@ impl OutputLedger {
                     .map_err(crate::EngineCompletionError::Pdf)
             })
             .transpose()?;
-        let world = universe.world();
-        let effect_base = world
-            .effect_pos()
-            .raw()
-            .saturating_sub(u64::try_from(world.effect_records().len()).unwrap_or(u64::MAX));
-        let (effects, stream_open_contexts) = world.detached_effect_records();
-        let artifacts = world
-            .committed_artifacts()
-            .get(artifact_base..)
-            .ok_or(crate::EngineCompletionError::DviPageCount)?;
-        let completion = crate::DetachedEngineCompletion::capture_borrowed_pages(
-            effect_base,
-            effects,
-            stream_open_contexts,
-            artifacts.to_vec(),
-            self.pages.len(),
-            |visit| {
-                for page in &self.pages {
-                    visit(page);
-                }
-            },
-            pdf,
-        )?;
+        let completion = self.capture_detached_completion(control, universe, artifact_base, pdf)?;
         self.terminal_closed = true;
         Ok(completion)
     }
@@ -350,27 +354,7 @@ impl OutputLedger {
         control: &mut MainControl,
         universe: &mut Universe,
     ) -> Result<crate::DetachedEngineCompletion, crate::EngineCompletionError> {
-        self.collect_prepared_pages(control);
-        let world = universe.world();
-        let effect_base = world
-            .effect_pos()
-            .raw()
-            .saturating_sub(u64::try_from(world.effect_records().len()).unwrap_or(u64::MAX));
-        let (effects, stream_open_contexts) = world.detached_effect_records();
-        let artifacts = world.committed_artifacts();
-        crate::DetachedEngineCompletion::capture_borrowed_pages(
-            effect_base,
-            effects,
-            stream_open_contexts,
-            artifacts.to_vec(),
-            self.pages.len(),
-            |visit| {
-                for page in &self.pages {
-                    visit(page);
-                }
-            },
-            None,
-        )
+        self.capture_detached_completion(control, universe, 0, None)
     }
 
     pub fn commit_job_start(
@@ -444,46 +428,10 @@ impl OutputLedger {
         need: &ResourceNeed,
         register_texinputs_alias: bool,
     ) {
-        self.mark_unavailable_with_dependencies(
-            control,
-            need,
-            register_texinputs_alias,
-            Vec::new(),
-        );
-    }
-
-    /// Settles an authoritative absence while retaining the input facts that
-    /// led to it for future cached probe/open hits.
-    pub fn mark_unavailable_with_effects(
-        &mut self,
-        control: &mut MainControl,
-        need: &ResourceNeed,
-        register_texinputs_alias: bool,
-        effects: &[crate::ResourceReplayEffect],
-    ) {
-        let dependencies = effects
-            .iter()
-            .map(crate::ResourceReplayEffect::input_dependency)
-            .collect();
-        self.mark_unavailable_with_dependencies(
-            control,
-            need,
-            register_texinputs_alias,
-            dependencies,
-        );
-    }
-
-    fn mark_unavailable_with_dependencies(
-        &mut self,
-        control: &mut MainControl,
-        need: &ResourceNeed,
-        register_texinputs_alias: bool,
-        dependencies: Vec<tex_state::InputDependency>,
-    ) {
         control.capabilities_mut().install_resource_unavailable(
             need,
             register_texinputs_alias,
-            dependencies,
+            Vec::new(),
         );
         control.acknowledge_resource_need();
     }
@@ -539,14 +487,7 @@ impl<'a> CanonicalStepRunner<'a> {
         sink: &mut dyn CheckpointSink,
         cancellation: &Cancellation,
     ) -> CanonicalStepResult {
-        let result = self.step_inner(sink, cancellation, None, None);
-        if let Some(error) = self.control.captured_fatal_error() {
-            CanonicalStepResult::Failed(CanonicalStepFailure::Execution(error))
-        } else if let Some(fatal) = self.control.fatal_error() {
-            CanonicalStepResult::Failed(CanonicalStepFailure::Execution(ExecError::Fatal(fatal)))
-        } else {
-            result
-        }
+        self.step_reporting_fatal(sink, cancellation, None)
     }
 
     /// Runs one canonical operation with the cold resource provider enabled.
@@ -558,7 +499,16 @@ impl<'a> CanonicalStepRunner<'a> {
         cancellation: &Cancellation,
         resource_provider: &mut dyn ResourceProvider,
     ) -> CanonicalStepResult {
-        let result = self.step_inner(sink, cancellation, None, Some(resource_provider));
+        self.step_reporting_fatal(sink, cancellation, Some(resource_provider))
+    }
+
+    fn step_reporting_fatal(
+        &mut self,
+        sink: &mut dyn CheckpointSink,
+        cancellation: &Cancellation,
+        resource_provider: Option<&mut dyn ResourceProvider>,
+    ) -> CanonicalStepResult {
+        let result = self.step_inner(sink, cancellation, None, resource_provider);
         if let Some(error) = self.control.captured_fatal_error() {
             CanonicalStepResult::Failed(CanonicalStepFailure::Execution(error))
         } else if let Some(fatal) = self.control.fatal_error() {
@@ -579,20 +529,7 @@ impl<'a> CanonicalStepRunner<'a> {
         sink: &mut dyn CheckpointSink,
         cancellation: &Cancellation,
     ) -> CanonicalStepResult {
-        let result = self.step_inner(sink, cancellation, None, None);
-        match result {
-            CanonicalStepResult::Failed(CanonicalStepFailure::Execution(error)) => {
-                if let Some(fatal) = error.as_fatal() {
-                    let step = self.control.succumb(fatal);
-                    self.control.mark_ended();
-                    self.ledger.terminal_step = Some(step);
-                    CanonicalStepResult::Completed(step)
-                } else {
-                    CanonicalStepResult::Failed(CanonicalStepFailure::Execution(error))
-                }
-            }
-            result => result,
-        }
+        self.step_completing_fatal_inner(sink, cancellation, None)
     }
 
     /// Provider-aware counterpart to [`Self::step_completing_fatal`]. Ready
@@ -605,7 +542,16 @@ impl<'a> CanonicalStepRunner<'a> {
         cancellation: &Cancellation,
         resource_provider: &mut dyn ResourceProvider,
     ) -> CanonicalStepResult {
-        let result = self.step_inner(sink, cancellation, None, Some(resource_provider));
+        self.step_completing_fatal_inner(sink, cancellation, Some(resource_provider))
+    }
+
+    fn step_completing_fatal_inner(
+        &mut self,
+        sink: &mut dyn CheckpointSink,
+        cancellation: &Cancellation,
+        resource_provider: Option<&mut dyn ResourceProvider>,
+    ) -> CanonicalStepResult {
+        let result = self.step_inner(sink, cancellation, None, resource_provider);
         match result {
             CanonicalStepResult::Failed(CanonicalStepFailure::Execution(error)) => {
                 if let Some(fatal) = error.as_fatal() {

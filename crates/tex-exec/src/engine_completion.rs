@@ -598,9 +598,6 @@ impl CommittedEnginePublication {
     pub const fn pdf(&self) -> Option<&DetachedPdfCompletion> {
         self.pdf.as_ref()
     }
-    pub fn into_pdf(self) -> Option<DetachedPdfCompletion> {
-        self.pdf
-    }
 }
 
 fn validate_stream_open_contexts(
