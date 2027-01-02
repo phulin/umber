@@ -778,7 +778,7 @@ impl CommandProcessor<'_> {
         provenance: OriginId,
         recovery: ScalarRecovery,
     ) -> ScannedScalar<i32> {
-        let scanned = ScannedScalar {
+        ScannedScalar {
             value: if negative {
                 value.saturating_neg()
             } else {
@@ -788,8 +788,7 @@ impl CommandProcessor<'_> {
             provenance: ScalarProvenance {
                 primary: provenance,
             },
-        };
-        scanned
+        }
     }
 
     /// TeX82 §416's and §446's shared outcome: the offending token has

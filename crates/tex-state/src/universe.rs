@@ -580,6 +580,13 @@ pub struct Universe {
     pub(crate) provenance_budgets: crate::ProvenanceBudgets,
 }
 
+pub(crate) type CapturedFormatValues = (
+    Vec<crate::format::schema::FormatDefinition>,
+    Vec<(DefinitionRef, u32)>,
+    Vec<Vec<u32>>,
+    Vec<crate::format::schema::FormatGlue>,
+);
+
 impl Universe {
     #[inline(always)]
     pub(crate) fn interner(&self) -> &Interner {
@@ -672,12 +679,7 @@ impl Universe {
     pub(crate) fn capture_format_values(
         &self,
         extra_roots: impl IntoIterator<Item = DynamicMemoryRoot>,
-    ) -> (
-        Vec<crate::format::schema::FormatDefinition>,
-        Vec<(DefinitionRef, u32)>,
-        Vec<Vec<u32>>,
-        Vec<crate::format::schema::FormatGlue>,
-    ) {
+    ) -> CapturedFormatValues {
         let generation = self.generation();
         let mut definitions = Vec::new();
         let mut definition_rows = Vec::new();

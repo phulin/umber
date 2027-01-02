@@ -852,6 +852,11 @@ impl FontStore {
         self.fonts.len()
     }
 
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.fonts.is_empty()
+    }
+
     /// Returns TeX82 §549's first-unused `font_info` coordinate.
     #[must_use]
     pub(crate) fn font_info_words(&self, parameter_words: usize) -> usize {
