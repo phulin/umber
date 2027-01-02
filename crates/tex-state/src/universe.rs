@@ -2,7 +2,9 @@
 
 use crate::checkpoint::{BoundedStateMark, GenerationCheckpoint, RestoreTarget, prepare_restore};
 use crate::definition_arena::{DefinitionAllocationError, DefinitionRef};
-use crate::durable_arena::{DurableAllocationError, GlueId, ProvenanceId, TokenListId};
+#[cfg(test)]
+use crate::durable_arena::ProvenanceId;
+use crate::durable_arena::{DurableAllocationError, GlueId, TokenListId};
 use crate::env::{
     AssignmentScope, DenseStateCheckpoint, DurableBoxCheckpoint, DurableBoxState, DurableFormState,
     StateError,
@@ -25,6 +27,7 @@ use crate::page::{PageBuilderState, PageCheckpoint};
 use crate::page_node_arena::{PageListError, PageListId};
 use crate::pdf::PdfState;
 use crate::print::ErrorContextWidths;
+#[cfg(test)]
 use crate::provenance::OriginRecord;
 use crate::session_epoch::{InternerLease, SessionEpochError, SessionInternerEpoch};
 use crate::shipout_scratch::{ShipoutScratchArena, ShipoutScratchMark};
@@ -32,7 +35,6 @@ use crate::source_map::{SourceMap, SourceMapMark};
 use crate::stores::{StateCore, StateCoreRetirement};
 use crate::token::TokenWord;
 use crate::world::World;
-use smallvec::SmallVec;
 use std::rc::Rc;
 
 enum CheckpointValidation {
@@ -446,7 +448,6 @@ pub struct RetainedStateRetirement {
     pub token_lists: usize,
     pub glue_values: usize,
     pub provenance_records: usize,
-    pub durable_node_lists: usize,
     pub journal_entries: usize,
     pub allocated_overflow_pages: usize,
 }
@@ -471,44 +472,6 @@ pub enum InteractionMode {
     Scroll,
     #[default]
     ErrorStop,
-}
-
-/// One checked macro-definition builder moved through a promotion batch.
-///
-/// The owner preserves the identity policy and incremental parameter-program
-/// state selected where collection began. Generic promotion validates the
-/// builder in place, then transfers its allocation into one immutable row; it
-/// cannot rebuild the row from token slices under a different destination
-/// policy.
-#[derive(Debug)]
-pub struct DefinitionPromotion {
-    builder: crate::DefinitionBuilder,
-}
-
-impl DefinitionPromotion {
-    #[must_use]
-    pub fn new(builder: crate::DefinitionBuilder) -> Self {
-        Self { builder }
-    }
-
-    pub(crate) const fn builder(&self) -> &crate::DefinitionBuilder {
-        &self.builder
-    }
-
-    pub(crate) fn builder_mut(&mut self) -> &mut crate::DefinitionBuilder {
-        &mut self.builder
-    }
-
-    #[must_use]
-    pub fn into_builder(self) -> crate::DefinitionBuilder {
-        self.builder
-    }
-}
-
-/// One explicit durable token-list escape root in a promotion batch.
-#[derive(Clone, Copy, Debug)]
-pub struct TokenListPromotion<'a> {
-    pub words: &'a [TokenWord],
 }
 
 /// Destination-local coordinates produced by cold format admission.
@@ -561,23 +524,6 @@ impl From<DurableAllocationError> for PromotionError {
     }
 }
 
-/// Destination coordinates published together after complete batch staging.
-#[derive(Debug)]
-pub struct PromotionReceipt {
-    pub definitions: SmallVec<[DefinitionRef; 4]>,
-    pub token_lists: SmallVec<[TokenListId; 4]>,
-    pub glue: SmallVec<[GlueId; 4]>,
-    pub provenance: SmallVec<[ProvenanceId; 4]>,
-}
-
-/// Failure to promote an exact page-node closure into durable generation
-/// storage.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NodePromotionError {
-    Values(PromotionError),
-    Nodes(PageListError),
-}
-
 /// Fixed-size tex-state portion of a retained aggregate checkpoint.
 pub type StateCheckpointMark<Input = ()> =
     BoundedStateMark<DenseStateCheckpoint, DurableBoxCheckpoint, (), Input>;
@@ -585,18 +531,6 @@ pub type StateCheckpointMark<Input = ()> =
 /// Coarse generation owner plus bounded state cursors.
 pub type StateCheckpoint<Input = ()> =
     GenerationCheckpoint<CheckpointGenerationOwner, StateCheckpointMark<Input>>;
-
-impl From<PromotionError> for NodePromotionError {
-    fn from(error: PromotionError) -> Self {
-        Self::Values(error)
-    }
-}
-
-impl From<PageListError> for NodePromotionError {
-    fn from(error: PageListError) -> Self {
-        Self::Nodes(error)
-    }
-}
 
 impl From<InternerError> for UniverseError {
     fn from(error: InternerError) -> Self {
@@ -950,7 +884,6 @@ impl Universe {
             token_lists: retired.generation.token_lists,
             glue_values: retired.generation.glue_values,
             provenance_records: retired.generation.provenance_records,
-            durable_node_lists: retired.durable_node_lists,
             journal_entries: retired.journal_entries,
             allocated_overflow_pages: retired.allocated_overflow_pages,
         })
@@ -1009,17 +942,6 @@ impl Universe {
         Ok(())
     }
 
-    #[must_use]
-    pub fn with_provenance_config(
-        mut self,
-        demand: crate::ProvenanceDemand,
-        budgets: crate::ProvenanceBudgets,
-    ) -> Self {
-        self.provenance_demand = demand;
-        self.provenance_budgets = budgets;
-        self
-    }
-
     /// Installs the explicit provenance consumer policy before an admitted
     /// job begins. Unlike the builder form, this works inside an HRTB fresh or
     /// format-materialization callback without moving the branded universe.
@@ -1032,15 +954,10 @@ impl Universe {
         self.provenance_budgets = budgets;
     }
 
-    /// Changes only the provenance consumer demand, retaining its budgets.
-    pub fn set_provenance_demand(&mut self, demand: crate::ProvenanceDemand) {
-        self.provenance_demand = demand;
-    }
-
     #[must_use]
-    pub fn with_provenance_demand(self, demand: crate::ProvenanceDemand) -> Self {
-        let budgets = self.provenance_budgets;
-        self.with_provenance_config(demand, budgets)
+    pub fn with_provenance_demand(mut self, demand: crate::ProvenanceDemand) -> Self {
+        self.provenance_demand = demand;
+        self
     }
 
     #[must_use]
@@ -1311,21 +1228,6 @@ impl Universe {
         projection.hasher.finish()
     }
 
-    /// Computes four domain-separated projections with one semantic traversal.
-    #[must_use]
-    pub fn engine_boundary_hashes(
-        &self,
-        domains: [u64; 4],
-        build: impl FnOnce(&mut EngineBoundaryHasher<'_>),
-    ) -> [u64; 4] {
-        let mut projection = EngineBoundaryHasher {
-            universe: self,
-            hasher: crate::state_hash::StateHasher::new_quad(domains),
-        };
-        build(&mut projection);
-        projection.hasher.finish_quad()
-    }
-
     fn current_pdf_output_parameters(&self) -> crate::PdfOutputParameters {
         use crate::env::banks::IntParam;
         crate::PdfOutputParameters {
@@ -1429,68 +1331,6 @@ impl Universe {
         Ok(id)
     }
 
-    /// Promotes exact-size semantic token streams directly into one durable
-    /// definition after reserving every destination word and row.
-    pub fn promote_definition_from_words<Parameters, Replacement>(
-        &mut self,
-        parameter_text: Parameters,
-        replacement_text: Replacement,
-    ) -> Result<DefinitionRef, PromotionError>
-    where
-        Parameters: ExactSizeIterator<Item = TokenWord>,
-        Replacement: ExactSizeIterator<Item = TokenWord>,
-    {
-        let parameter_words = parameter_text.len();
-        let replacement_words = replacement_text.len();
-        let id = self
-            .core
-            .as_mut()
-            .ok_or(PromotionError::Retired)?
-            .admit_mut()
-            .map_err(|error| match error {
-                StateError::GenerationInUse => PromotionError::GenerationInUse,
-                _ => PromotionError::AllocationFailed,
-            })?
-            .allocate_definition_from_iter(parameter_text, replacement_text)
-            .map_err(PromotionError::from)?;
-        self.command_retained.engine_usage.observe_transient_memory(
-            0,
-            parameter_words
-                .saturating_add(replacement_words)
-                .saturating_add(2),
-        );
-        Ok(id)
-    }
-
-    /// Publishes one scanner-owned sealed definition into its admitted
-    /// destination generation. Policy mismatch is validated before
-    /// accounting or publisher serial changes.
-    pub fn promote_definition_builder(
-        &mut self,
-        builder: &mut crate::DefinitionBuilder,
-    ) -> Result<DefinitionRef, PromotionError> {
-        let transient_words = builder
-            .parameter_text()
-            .len()
-            .saturating_add(builder.replacement_text().len())
-            .saturating_add(2);
-        let id = self
-            .core
-            .as_mut()
-            .ok_or(PromotionError::Retired)?
-            .admit_mut()
-            .map_err(|error| match error {
-                StateError::GenerationInUse => PromotionError::GenerationInUse,
-                _ => PromotionError::AllocationFailed,
-            })?
-            .publish_definition_builder(builder)
-            .map_err(PromotionError::from)?;
-        self.command_retained
-            .engine_usage
-            .observe_transient_memory(0, transient_words);
-        Ok(id)
-    }
-
     pub(crate) fn glue_value(&self, id: GlueId) -> GlueSpec {
         self.core.as_ref().expect("live universe").admit().glue(id)
     }
@@ -1508,7 +1348,8 @@ impl Universe {
         Ok(self.core.as_ref().ok_or(UniverseError::Retired)?.admit())
     }
 
-    pub fn allocate_provenance(
+    #[cfg(test)]
+    pub(crate) fn allocate_provenance(
         &mut self,
         value: OriginRecord,
     ) -> Result<ProvenanceId, UniverseError> {
@@ -1518,30 +1359,6 @@ impl Universe {
             .ok_or(UniverseError::Retired)?
             .admit_mut()?
             .allocate_provenance(value)?)
-    }
-
-    /// Promotes only the caller's declared escaping roots.
-    ///
-    /// All source traversal happens before this boundary. The state core
-    /// reserves every destination table and the receipt remains private until
-    /// every row has been initialized, so callers cannot publish a partial
-    /// relocation.
-    pub fn promote_values(
-        &mut self,
-        definitions: &mut [DefinitionPromotion],
-        token_lists: &[TokenListPromotion<'_>],
-        glue_values: &[GlueSpec],
-        provenance: &[OriginRecord],
-    ) -> Result<PromotionReceipt, PromotionError> {
-        self.core
-            .as_mut()
-            .ok_or(PromotionError::Retired)?
-            .admit_mut()
-            .map_err(|error| match error {
-                StateError::GenerationInUse => PromotionError::GenerationInUse,
-                _ => PromotionError::AllocationFailed,
-            })?
-            .promote_values(definitions, token_lists, glue_values, provenance)
     }
 
     pub(crate) fn promote_format_values(
@@ -1594,18 +1411,7 @@ impl Universe {
     }
 
     pub fn assign_page_box_local(&mut self, index: u16, value: PageListId) {
-        self.assign_page_box(index, Some(value), AssignmentScope::Local)
-            .expect("live page box promotion must succeed")
-    }
-
-    pub fn clear_box_local(&mut self, index: u16) {
-        self.assign_page_box(index, None, AssignmentScope::Local)
-            .expect("void box assignment cannot allocate")
-    }
-
-    pub fn clear_box_global(&mut self, index: u16) {
-        self.assign_page_box(index, None, AssignmentScope::Global)
-            .expect("void box assignment cannot allocate")
+        self.assign_page_box(index, Some(value), AssignmentScope::Local);
     }
 
     /// Resolves a child coordinate borrowed from a box or page root.
@@ -1614,17 +1420,6 @@ impl Universe {
         id: &'a PageListId,
     ) -> Result<crate::node_view::NodeCursor<'a>, UniverseError> {
         Ok(id.cursor())
-    }
-
-    /// Resolves a generation-owned token payload for borrow-only shipout
-    /// lowering.
-    pub fn with_durable_token_list<R>(
-        &self,
-        id: TokenListId,
-        read: impl FnOnce(crate::TokenListView) -> R,
-    ) -> Result<R, UniverseError> {
-        let admitted = self.core.as_ref().ok_or(UniverseError::Retired)?.admit();
-        Ok(read(admitted.token_list(id)))
     }
 
     pub fn journal_cursor(&mut self) -> Result<JournalCursor, UniverseError> {
@@ -1887,14 +1682,6 @@ impl Universe {
         Ok(())
     }
 
-    #[doc(hidden)]
-    pub fn release_prevalidated_unretained_runtime_checkpoint(
-        &mut self,
-        _released: &RuntimeCheckpoint,
-    ) -> Result<(), UniverseError> {
-        Ok(())
-    }
-
     /// Validates and restores a complete runtime checkpoint while allowing
     /// the executor to transfer command and mode roots before any state,
     /// source, or font arena suffix is truncated.
@@ -1947,24 +1734,6 @@ impl Universe {
             transfer_external_roots,
             false,
             true,
-        )
-    }
-
-    /// Restores a retained aggregate checkpoint after the direct execution
-    /// attempt has already been discarded.  The current candidate may still
-    /// contain semantic group/page suffixes from nested scanning; those are
-    /// precisely the roots this replay restore replaces.  No live operation
-    /// may enter this seam: callers must first unwind their direct mark.
-    pub fn restore_runtime_checkpoint_after_replay_with_roots(
-        &mut self,
-        checkpoint: &RuntimeCheckpoint,
-        transfer_external_roots: impl FnOnce(),
-    ) -> Result<(), UniverseError> {
-        let prepared = self.prepare_runtime_checkpoint_after_replay(checkpoint)?;
-        self.apply_prepared_runtime_checkpoint_after_replay(
-            checkpoint,
-            prepared,
-            transfer_external_roots,
         )
     }
 
@@ -2397,11 +2166,6 @@ impl UniverseRetirement {
     #[must_use]
     pub const fn provenance_rows(self) -> usize {
         self.state.generation.provenance_records
-    }
-
-    #[must_use]
-    pub const fn durable_node_lists(self) -> usize {
-        self.state.durable_node_lists
     }
 
     #[must_use]

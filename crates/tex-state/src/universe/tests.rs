@@ -50,9 +50,7 @@ fn command_operation_restores_page_owned_box_dimension() {
         let context = &mut *universe;
         let child = context.publish_page_nodes(vec![Node::Penalty(47)]);
         let root = context.publish_page_nodes(vec![output_box_node(child, 10)]);
-        context
-            .install_page_output_box(root)
-            .expect("page-owned output wrapper");
+        context.install_page_output_box(root);
         let original = context.box_register(255).expect("box 255 metadata");
         let operation = context.begin_state_operation();
         assert!(context.set_box_dimension(255, BoxDimension::Width, Scaled::from_raw(40),));
@@ -62,7 +60,7 @@ fn command_operation_restores_page_owned_box_dimension() {
         );
         assert_ne!(context.box_register(255), Some(original));
         context
-            .restore_state_operation(operation)
+            .restore_state(operation)
             .expect("command state rollback");
         assert_eq!(context.box_register(255), Some(original));
         assert_eq!(
@@ -82,9 +80,7 @@ fn shipout_rollback_restores_edited_output_box_after_take_or_replacement() {
                 let context = &mut *universe;
                 let child = context.publish_page_nodes(vec![Node::Penalty(47)]);
                 let root = context.publish_page_nodes(vec![output_box_node(child, 10)]);
-                context
-                    .install_page_output_box(root.clone())
-                    .expect("output wrapper");
+                context.install_page_output_box(root.clone());
                 root
             };
             let original = universe.durable_boxes.metadata(255);
@@ -97,9 +93,7 @@ fn shipout_rollback_restores_edited_output_box_after_take_or_replacement() {
                 if replace {
                     let replacement =
                         context.publish_page_nodes(vec![output_box_node(root.clone(), 80)]);
-                    context
-                        .install_page_output_box(replacement)
-                        .expect("replacement output wrapper");
+                    context.install_page_output_box(replacement);
                 }
             }
             let restored = universe.durable_boxes.metadata(255);

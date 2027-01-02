@@ -446,17 +446,6 @@ impl crate::Universe {
             .allocate_color_stack(mode, restore_at_page_start, initial)
     }
 
-    pub fn apply_pdf_color_stack(
-        &mut self,
-        id: u32,
-        target: crate::PdfColorStackTarget,
-        action: &crate::PdfColorStackAction,
-    ) -> Result<crate::PdfColorStackEmission, crate::PdfColorStackApplyError> {
-        self.command_retained
-            .pdf
-            .apply_color_stack(id, target, action)
-    }
-
     /// Applies a color-stack whatsit through its typed shipout coordinate.
     /// The source bytes remain in their semantic arena; `PdfState` allocates
     /// only the runtime value and detached emission that genuinely escape.

@@ -2,15 +2,15 @@
 
 use crate::InteractionMode;
 use crate::definition_arena::{DefinitionRef, DefinitionView, ResidentMacroBody};
-use crate::durable_arena::{
-    DurableAllocationError, GlueId, ProvenanceId, TokenListBuilder, TokenListId, TokenListView,
-};
+use crate::durable_arena::{DurableAllocationError, GlueId, TokenListId, TokenListView};
 use crate::env::banks::IntParam;
 use crate::env::{AssignmentScope, CodeTableKind, DurableNodeMetadata, StateError};
 use crate::font::FontStore;
 use crate::glue::GlueSpec;
 use crate::hyphenation::{ExceptionSpec, PatternSpec};
-use crate::interner::{ControlSequenceKind, InternerAccessError, Symbol, SymbolId};
+#[cfg(test)]
+use crate::interner::InternerAccessError;
+use crate::interner::{ControlSequenceKind, Symbol, SymbolId};
 use crate::meaning::{Meaning, MeaningWord, ResolvedMeaning};
 use crate::page_node_arena::PageListId;
 use crate::provenance::OriginRecord;
@@ -631,36 +631,11 @@ impl crate::Universe {
             .roll_state_transaction(operation);
     }
 
-    pub fn restore_state_operation(
-        &mut self,
-        mut operation: crate::StateOperation,
-    ) -> Result<(), StateError> {
-        let durable = operation.take_durable_box();
-        self.durable_boxes.rollback_operation(durable);
-        self.core_mut()
-            .state_mut()
-            .rollback_state_transaction(&operation)
-    }
-
     /// Records scanner-owned one-word nodes while their owners coexist.
     pub fn observe_transient_token_words(&mut self, words: usize) {
         self.command_retained
             .engine_usage
             .observe_transient_memory(0, words);
-    }
-
-    /// Captures the current host artifact boundary without ending the
-    /// admitted command episode.
-    #[must_use]
-    pub fn artifact_commit_count(&self) -> usize {
-        self.command_retained.world.committed_artifacts().len()
-    }
-
-    /// Captures the current host-effect boundary without ending the admitted
-    /// command episode.
-    #[must_use]
-    pub fn effect_record_count(&self) -> usize {
-        self.command_retained.world.effect_records().len()
     }
 
     /// Detaches the state-owned portion of TeX82's terminal usage report.
@@ -710,7 +685,8 @@ impl crate::Universe {
         }
     }
 
-    pub fn resolve_symbol(&self, symbol: SymbolId) -> Result<&str, InternerAccessError> {
+    #[cfg(test)]
+    pub(crate) fn resolve_symbol(&self, symbol: SymbolId) -> Result<&str, InternerAccessError> {
         self.command_session.interner().resolve_id(symbol)
     }
 
@@ -771,17 +747,6 @@ impl crate::Universe {
         });
     }
 
-    #[inline(always)]
-    pub fn meaning_id(&self, symbol: SymbolId) -> Result<ResolvedMeaning, StateError> {
-        // `resolve_id` is the admission check. The compact slot is then a
-        // direct index for the lifetime of this context.
-        self.command_session
-            .interner()
-            .resolve_id(symbol)
-            .map_err(|_| StateError::ForeignSession)?;
-        self.core_ref().state().meaning(symbol.symbol())
-    }
-
     pub fn resolve(&self, symbol: Symbol) -> &str {
         self.command_session
             .interner()
@@ -818,22 +783,10 @@ impl crate::Universe {
 
     #[must_use]
     pub fn frozen_primitive_meaning(&self, token: crate::token::Token) -> Option<Meaning> {
-        match self.frozen_primitive_resolved(token)? {
+        match self.frozen_primitive_meaning_word(token)?.resolve() {
             ResolvedMeaning::Static(meaning) => Some(meaning),
             ResolvedMeaning::Macro { .. } => None,
         }
-    }
-
-    #[must_use]
-    pub fn frozen_primitive_resolved(&self, token: crate::token::Token) -> Option<ResolvedMeaning> {
-        let crate::token::Token::Frozen(frozen) = token else {
-            return None;
-        };
-        self.command_session
-            .primitive_registry
-            .meanings
-            .get(usize::from(frozen.primitive_index()?))
-            .map(MeaningWord::resolve)
     }
 
     #[must_use]
@@ -967,14 +920,6 @@ impl crate::Universe {
         self.core_mut().finish_definition_parameters(build)
     }
 
-    pub fn set_definition_build_origin(
-        &mut self,
-        build: crate::DefinitionBuildKey,
-        origin: crate::token::OriginId,
-    ) -> Result<(), crate::DefinitionBuildError> {
-        self.core_mut().set_definition_build_origin(build, origin)
-    }
-
     pub fn push_definition_replacement(
         &mut self,
         build: crate::DefinitionBuildKey,
@@ -1058,57 +1003,31 @@ impl crate::Universe {
         Ok(self.node_token_list(&id))
     }
 
-    /// Begins destination-directed construction in this generation's final
-    /// durable token-list pool. Nested builders have independent chunk chains.
-    pub fn begin_token_list_builder(&mut self) -> Result<TokenListBuilder, DurableAllocationError> {
-        self.core_mut().begin_token_list_builder()
-    }
-
-    /// Appends one final semantic token word without temporary ownership.
-    pub fn append_token_list_word(
-        &mut self,
-        builder: &TokenListBuilder,
-        word: TokenWord,
-    ) -> Result<(), DurableAllocationError> {
-        self.core_mut().append_token_list_word(builder, word)
-    }
-
-    /// Appends a scanner's already-packed word directly to the final semantic
-    /// lane. Durable token-list identity intentionally excludes origin; the
-    /// provenance lane remains generation-owned separately.
-    pub fn append_traced_token_list_word(
-        &mut self,
-        builder: &TokenListBuilder,
-        word: crate::token::TracedTokenWord,
-    ) -> Result<(), DurableAllocationError> {
-        self.core_mut()
-            .append_token_list_word(builder, word.token_word())
-    }
-
-    /// Publishes only a dense row coordinate; the word chunks stay in place.
-    pub fn seal_token_list_builder(
-        &mut self,
-        builder: TokenListBuilder,
-    ) -> Result<TokenListId, DurableAllocationError> {
-        let id = self.core_mut().seal_token_list_builder(builder)?;
-        let words = self.core_ref().token_list(id.clone()).len();
-        self.command_retained
-            .engine_usage
-            .observe_transient_memory(0, words.saturating_add(1));
-        Ok(id)
-    }
-
-    /// Returns an unpublished builder's chain to the generation-owned pool.
-    pub fn discard_token_list_builder(
-        &mut self,
-        builder: TokenListBuilder,
-    ) -> Result<(), DurableAllocationError> {
-        self.core_mut().discard_token_list_builder(builder)
-    }
-
-    #[inline(always)]
-    pub fn provenance(&self, id: ProvenanceId) -> OriginRecord {
-        self.core_ref().provenance(id)
+    fn resolve_origin_record(&self, origin: crate::token::OriginId) -> Option<OriginRecord> {
+        match origin.decode() {
+            crate::token::OriginEncoding::Arena(index) => self
+                .core_ref()
+                .provenance_coordinate_at(index)
+                .map(|coordinate| self.core_ref().provenance(coordinate)),
+            crate::token::OriginEncoding::DirectSource(position) => {
+                let region = self
+                    .command_retained
+                    .sources
+                    .region_for_backed_position(position)?;
+                let end = position.raw().checked_add(1)?.min(region.anchor().raw());
+                Some(OriginRecord::SourceSpan(
+                    self.command_retained
+                        .sources
+                        .span(
+                            position,
+                            crate::source_map::SourcePos::from_raw_for_store(end),
+                        )
+                        .ok()?,
+                ))
+            }
+            crate::token::OriginEncoding::Unknown
+            | crate::token::OriginEncoding::NoExpandFallback => None,
+        }
     }
 
     /// Admits one compact command origin into the generation-typed
@@ -1120,37 +1039,9 @@ impl crate::Universe {
         origin: crate::token::OriginId,
         request: crate::DiagnosticOriginRequest<'_>,
     ) -> Result<crate::DetachedOriginDiagnostic, DurableAllocationError> {
-        let coordinate = match origin.decode() {
-            crate::token::OriginEncoding::Arena(index) => {
-                match self.core_ref().provenance_coordinate_at(index) {
-                    Some(coordinate) => coordinate,
-                    None => self
-                        .core_mut()
-                        .allocate_provenance(OriginRecord::UnknownBootstrap)?,
-                }
-            }
-            crate::token::OriginEncoding::DirectSource(position) => {
-                let region = self
-                    .command_retained
-                    .sources
-                    .region_for_backed_position(position);
-                let span = region
-                    .and_then(|region| {
-                        let next = position.raw().checked_add(1)?;
-                        (next <= region.anchor().raw())
-                            .then(|| crate::source_map::SourcePos::from_raw_for_store(next))
-                    })
-                    .and_then(|hi| self.command_retained.sources.span(position, hi).ok());
-                self.core_mut().allocate_provenance(
-                    span.map_or(OriginRecord::UnknownBootstrap, OriginRecord::SourceSpan),
-                )?
-            }
-            crate::token::OriginEncoding::Unknown
-            | crate::token::OriginEncoding::NoExpandFallback => self
-                .core_mut()
-                .allocate_provenance(OriginRecord::UnknownBootstrap)?,
-        };
-        let record = self.core_ref().provenance(coordinate);
+        let record = self
+            .resolve_origin_record(origin)
+            .unwrap_or(OriginRecord::UnknownBootstrap);
         let (resolved, generated_origin) = self.detach_origin_source(record, request.demand);
         Ok(
             crate::provenance_resolver::ProvenanceResolver::admitted(request.demand)
@@ -1165,30 +1056,7 @@ impl crate::Universe {
         &self,
         origin: crate::token::OriginId,
     ) -> Option<crate::world::ArtifactSourceRecipe> {
-        let record = match origin.decode() {
-            crate::token::OriginEncoding::Arena(index) => self
-                .core_ref()
-                .provenance_coordinate_at(index)
-                .map(|coordinate| self.core_ref().provenance(coordinate))?,
-            crate::token::OriginEncoding::DirectSource(position) => {
-                let region = self
-                    .command_retained
-                    .sources
-                    .region_for_backed_position(position)?;
-                let end = position.raw().checked_add(1)?.min(region.anchor().raw());
-                OriginRecord::SourceSpan(
-                    self.command_retained
-                        .sources
-                        .span(
-                            position,
-                            crate::source_map::SourcePos::from_raw_for_store(end),
-                        )
-                        .ok()?,
-                )
-            }
-            crate::token::OriginEncoding::Unknown
-            | crate::token::OriginEncoding::NoExpandFallback => return None,
-        };
+        let record = self.resolve_origin_record(origin)?;
         let (registration, start, end) = match record {
             OriginRecord::Source(source) => {
                 let registration = self
@@ -1237,30 +1105,7 @@ impl crate::Universe {
         &self,
         origin: crate::token::OriginId,
     ) -> Option<crate::provenance::OriginSourceRange> {
-        let record = match origin.decode() {
-            crate::token::OriginEncoding::Arena(index) => self
-                .core_ref()
-                .provenance_coordinate_at(index)
-                .map(|coordinate| self.core_ref().provenance(coordinate))?,
-            crate::token::OriginEncoding::DirectSource(position) => {
-                let region = self
-                    .command_retained
-                    .sources
-                    .region_for_backed_position(position)?;
-                let end = position.raw().checked_add(1)?.min(region.anchor().raw());
-                OriginRecord::SourceSpan(
-                    self.command_retained
-                        .sources
-                        .span(
-                            position,
-                            crate::source_map::SourcePos::from_raw_for_store(end),
-                        )
-                        .ok()?,
-                )
-            }
-            crate::token::OriginEncoding::Unknown
-            | crate::token::OriginEncoding::NoExpandFallback => return None,
-        };
+        let record = self.resolve_origin_record(origin)?;
         match record {
             OriginRecord::Source(source) => Some(crate::provenance::OriginSourceRange::new(
                 source.source(),
@@ -1476,12 +1321,7 @@ impl crate::Universe {
         self.durable_boxes.metadata(index)
     }
 
-    pub fn assign_page_box(
-        &mut self,
-        index: u16,
-        value: Option<PageListId>,
-        scope: AssignmentScope,
-    ) -> Result<(), crate::NodePromotionError> {
+    pub fn assign_page_box(&mut self, index: u16, value: Option<PageListId>, scope: AssignmentScope) {
         let current_level = self.core_ref().state().current_level();
         let group_save_position = self.core_ref().state().save_stack_order_position();
         self.durable_boxes.assign(
@@ -1491,33 +1331,19 @@ impl crate::Universe {
             current_level,
             group_save_position,
         );
-        Ok(())
     }
 
-    pub fn assign_page_box_global(
-        &mut self,
-        index: u16,
-        value: PageListId,
-    ) -> Result<(), crate::NodePromotionError> {
-        self.assign_page_box(index, Some(value), AssignmentScope::Global)
+    pub fn assign_page_box_global(&mut self, index: u16, value: PageListId) {
+        self.assign_page_box(index, Some(value), AssignmentScope::Global);
     }
 
-    pub fn install_page_output_box(
-        &mut self,
-        value: PageListId,
-    ) -> Result<(), crate::NodePromotionError> {
+    pub fn install_page_output_box(&mut self, value: PageListId) {
         debug_assert!(self.durable_boxes.metadata(u16::from(u8::MAX)).is_none());
         self.durable_boxes.replace(u16::from(u8::MAX), Some(value));
-        Ok(())
     }
 
-    pub fn replace_page_box(
-        &mut self,
-        index: u16,
-        value: PageListId,
-    ) -> Result<(), crate::NodePromotionError> {
+    pub fn replace_page_box(&mut self, index: u16, value: PageListId) {
         self.durable_boxes.replace(index, Some(value));
-        Ok(())
     }
 
     pub fn copy_box_to_page(&mut self, index: u16) -> Option<PageListId> {
@@ -2289,15 +2115,6 @@ impl crate::Universe {
         self.command_retained.fonts.get(id).mapped_text(character)
     }
 
-    #[must_use]
-    pub fn shape_font_run(
-        &self,
-        id: crate::ids::FontId,
-        request: tex_fonts::ShapingRequest<'_>,
-    ) -> Option<tex_fonts::ShapedRun> {
-        self.command_retained.fonts.get(id).shape_run(request)
-    }
-
     /// Shapes an OpenType run through caller-owned reusable storage. Glyphs
     /// are visited while rustybuzz's output buffer is borrowed, so no owned
     /// shaped-run vector crosses the execution boundary.
@@ -2958,21 +2775,6 @@ impl crate::Universe {
             .sources
             .register_without_line_starts(source, descriptor)?;
         Ok(crate::source_map::RegisteredSource::new(start, byte_len))
-    }
-
-    /// Resolves an origin through an already-retained source registration.
-    /// Unlike [`Self::source_token_origin`], this never consults the aggregate
-    /// source map and is therefore suitable for a borrowed ordinary run.
-    #[must_use]
-    pub fn source_token_origin_from_capability(
-        &self,
-        registration: crate::source_map::RegisteredSource,
-        start: u64,
-        end: u64,
-    ) -> crate::token::OriginId {
-        registration
-            .direct_origin(start, end)
-            .unwrap_or(crate::token::OriginId::UNKNOWN)
     }
 
     #[must_use]

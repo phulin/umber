@@ -67,9 +67,7 @@ fn fire_up_recovers_hbox_insertion_register_before_distribution() {
             children,
         });
         let register = stores.publish_page_nodes(vec![Node::HList(hbox)]);
-        stores
-            .assign_page_box(class, Some(register), tex_state::AssignmentScope::Local)
-            .expect("box assignment");
+        stores.assign_page_box(class, Some(register), tex_state::AssignmentScope::Local);
 
         let mut diagnostic_effects = tex_state::diagnostic::DiagnosticEffects::new();
         let mut geometry = crate::geometry::IgnorePackGeometry;
@@ -190,9 +188,7 @@ fn fire_up_preserves_void_and_vbox_insertion_queues() {
             children,
         });
         let register = stores.publish_page_nodes(vec![Node::VList(vbox)]);
-        stores
-            .assign_page_box(2, Some(register), tex_state::AssignmentScope::Local)
-            .expect("box assignment");
+        stores.assign_page_box(2, Some(register), tex_state::AssignmentScope::Local);
 
         let insertion_nodes = insertion_box_nodes(
             stores,

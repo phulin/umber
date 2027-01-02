@@ -1244,6 +1244,7 @@ impl DenseState {
         Ok(())
     }
 
+    #[cfg(test)]
     #[inline(always)]
     pub(crate) fn meaning(&self, symbol: Symbol) -> Result<ResolvedMeaning, StateError> {
         Ok(self.meaning_word(symbol)?.resolve())

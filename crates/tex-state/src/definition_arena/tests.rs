@@ -1,6 +1,5 @@
 use super::{
-    AdmittedMacroDefinition, DefinitionAllocationError, DefinitionBuildError, DefinitionBuildPhase,
-    DefinitionBuilder, DefinitionDestination,
+    AdmittedMacroDefinition, DefinitionAllocationError, DefinitionBuildPhase, DefinitionDestination,
 };
 use crate::generation::with_generation;
 use crate::token::{Catcode, Token, TokenWord};
@@ -28,22 +27,6 @@ fn direct_definition(
 
 fn origin(raw: u32) -> crate::token::OriginId {
     crate::token::OriginId::from_raw(raw)
-}
-
-fn checked_builder(
-    parameter_text: &[TokenWord],
-    replacement_text: &[TokenWord],
-) -> DefinitionBuilder {
-    let mut builder = DefinitionBuilder::new();
-    for &word in parameter_text {
-        builder.push_parameter(word).expect("parameter word");
-    }
-    builder.finish_parameters().expect("parameter boundary");
-    for &word in replacement_text {
-        builder.push_replacement(word).expect("replacement word");
-    }
-    builder.seal().expect("sealed builder");
-    builder
 }
 
 #[test]
@@ -190,54 +173,6 @@ fn equal_definitions_receive_distinct_ids_and_compare_by_content() {
 }
 
 #[test]
-fn builder_validates_monotonic_phases_parameters_and_reserve_failure() {
-    let mut builder = DefinitionBuilder::new();
-    assert_eq!(
-        builder.push_replacement(TokenWord::pack(Token::frozen_relax())),
-        Err(DefinitionBuildError::InvalidPhase)
-    );
-    assert_eq!(builder.seal(), Err(DefinitionBuildError::InvalidPhase));
-
-    builder
-        .push_parameter(TokenWord::pack(Token::param(1)))
-        .expect("param 1");
-    builder.finish_parameters().expect("finish parameters");
-    assert_eq!(
-        builder.push_parameter(TokenWord::pack(Token::param(2))),
-        Err(DefinitionBuildError::InvalidPhase)
-    );
-    assert!(matches!(
-        builder.push_replacement(TokenWord::pack(Token::param(2))),
-        Err(DefinitionBuildError::InvalidProgram(_))
-    ));
-
-    builder.force_next_reserve_failure();
-    assert_eq!(
-        builder.push_replacement(TokenWord::pack(Token::param(1))),
-        Err(DefinitionBuildError::AllocationFailed)
-    );
-    assert!(builder.replacement_text().is_empty());
-
-    builder
-        .push_replacement(TokenWord::pack(Token::param(1)))
-        .expect("valid replacement");
-    builder.seal().expect("seal");
-    assert_eq!(builder.phase(), DefinitionBuildPhase::Sealed);
-
-    with_generation(|mut generation| {
-        let id = generation
-            .definitions_mut()
-            .publish(&mut builder)
-            .expect("publish");
-        assert_eq!(builder.phase(), DefinitionBuildPhase::Published);
-        assert_eq!(
-            generation.definitions().get(id).replacement_text(),
-            [TokenWord::pack(Token::param(1))]
-        );
-    });
-}
-
-#[test]
 fn admitted_macro_definition_classifies_empty_simple_and_matching() {
     with_generation(|mut generation| {
         let empty = generation
@@ -248,13 +183,12 @@ fn admitted_macro_definition_classifies_empty_simple_and_matching() {
             .definitions_mut()
             .allocate(&[], &[TokenWord::pack(Token::frozen_relax())])
             .expect("simple macro");
-        let mut builder = checked_builder(
-            &[TokenWord::pack(Token::param(1))],
-            &[TokenWord::pack(Token::param(1))],
-        );
         let matching = generation
             .definitions_mut()
-            .publish(&mut builder)
+            .allocate(
+                &[TokenWord::pack(Token::param(1))],
+                &[TokenWord::pack(Token::param(1))],
+            )
             .expect("matching macro");
 
         assert!(matches!(

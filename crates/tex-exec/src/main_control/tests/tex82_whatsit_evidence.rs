@@ -645,9 +645,7 @@ fn hlist_and_vlist_visit_each_base_whatsit_once_in_position() {
                 let nodes = base_whatsits(context);
                 let root = state_box(context, &nodes, vertical);
                 let register = context.publish_page_nodes(vec![root]);
-                context
-                    .assign_page_box(0, Some(register), tex_state::AssignmentScope::Local)
-                    .expect("shipout test box assignment");
+                context.assign_page_box(0, Some(register), tex_state::AssignmentScope::Local);
             });
             let mut control = MainControl::tex82_initex(universe);
             register_source(&mut control, br"\shipout\box0\end");

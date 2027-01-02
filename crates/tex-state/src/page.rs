@@ -1176,13 +1176,6 @@ impl PageBuilderState {
         self.current_page.cursor().iter()
     }
 
-    pub(crate) fn push_page_discard(&mut self, node: Node) {
-        self.allocate_dynamic_node(&node);
-        let suffix = PageListId::from_vec(vec![node], self.identity_enabled);
-        let prev = core::mem::take(&mut self.page_discards);
-        self.page_discards = PageListId::append(prev, suffix, self.identity_enabled);
-    }
-
     pub(crate) fn push_page_discard_carrier(&mut self, carrier: PageNodeCarrier) {
         let words = list_dynamic_words(carrier.list.cursor());
         self.allocate_dynamic_word_totals(words);

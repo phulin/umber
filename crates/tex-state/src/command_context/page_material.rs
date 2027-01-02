@@ -4,11 +4,6 @@ use super::*;
 use crate::page_node_arena::{PageListError, PageMaterialActiveListBuilder};
 
 impl crate::Universe {
-    #[must_use]
-    pub fn page_node_semantic_identity_enabled(&self) -> bool {
-        self.page.identity_enabled()
-    }
-
     /// Publishes one complete page-lifetime list inside this admitted episode.
     pub fn publish_page_nodes(&mut self, nodes: Vec<crate::node::Node>) -> PageListId {
         let etex_node_sizes = self.command_retained.engine_usage.uses_etex_node_sizes();
@@ -297,79 +292,56 @@ impl crate::Universe {
         &mut self,
         source: crate::ShipoutTokenSource,
     ) -> Result<TokenListId, DurableAllocationError> {
-        let builder = self.begin_token_list_builder()?;
-        match source.list {
-            crate::ShipoutListId::Page(list) => {
-                let node = list
-                    .cursor()
-                    .get(source.index)
-                    .expect("page shipout token index is live");
-                let tokens = match (node, source.field) {
-                    (
-                        crate::NodeView::Whatsit(crate::node::Whatsit::DeferredWrite {
-                            tokens,
-                            ..
-                        }),
-                        crate::ShipoutTokenField::DeferredWrite,
-                    )
-                    | (
-                        crate::NodeView::Whatsit(crate::node::Whatsit::DeferredSpecial {
-                            tokens,
-                            ..
-                        }),
-                        crate::ShipoutTokenField::DeferredSpecial,
-                    )
-                    | (
-                        crate::NodeView::Whatsit(crate::node::Whatsit::DeferredPdfLiteral {
-                            tokens,
-                            ..
-                        }),
-                        crate::ShipoutTokenField::DeferredPdfLiteral,
-                    ) => tokens,
-                    _ => panic!("page shipout token field matches its source node"),
-                };
-                self.core_mut()
-                    .generation_mut()
-                    .token_lists_mut()
-                    .append_node_words_to_builder(&builder, tokens)?;
-            }
-            crate::ShipoutListId::Scratch(list) => {
-                let node = self
-                    .shipout_scratch
-                    .get(list)
-                    .and_then(|nodes| nodes.get(source.index))
-                    .expect("scratch shipout token source is live");
-                let tokens = match (crate::NodeView::from(node), source.field) {
-                    (
-                        crate::NodeView::Whatsit(crate::node::Whatsit::DeferredWrite {
-                            tokens,
-                            ..
-                        }),
-                        crate::ShipoutTokenField::DeferredWrite,
-                    )
-                    | (
-                        crate::NodeView::Whatsit(crate::node::Whatsit::DeferredSpecial {
-                            tokens,
-                            ..
-                        }),
-                        crate::ShipoutTokenField::DeferredSpecial,
-                    )
-                    | (
-                        crate::NodeView::Whatsit(crate::node::Whatsit::DeferredPdfLiteral {
-                            tokens,
-                            ..
-                        }),
-                        crate::ShipoutTokenField::DeferredPdfLiteral,
-                    ) => tokens,
-                    _ => panic!("scratch shipout token field matches its source node"),
-                };
-                self.core_mut()
-                    .generation_mut()
-                    .token_lists_mut()
-                    .append_node_words_to_builder(&builder, tokens)?;
+        fn extract_tokens<List, Glue, Tokens>(
+            node: crate::NodeView<'_, List, Glue, Tokens>,
+            field: crate::ShipoutTokenField,
+        ) -> Tokens {
+            match (node, field) {
+                (
+                    crate::NodeView::Whatsit(crate::node::Whatsit::DeferredWrite {
+                        tokens, ..
+                    }),
+                    crate::ShipoutTokenField::DeferredWrite,
+                )
+                | (
+                    crate::NodeView::Whatsit(crate::node::Whatsit::DeferredSpecial {
+                        tokens, ..
+                    }),
+                    crate::ShipoutTokenField::DeferredSpecial,
+                )
+                | (
+                    crate::NodeView::Whatsit(crate::node::Whatsit::DeferredPdfLiteral {
+                        tokens,
+                        ..
+                    }),
+                    crate::ShipoutTokenField::DeferredPdfLiteral,
+                ) => tokens,
+                _ => panic!("shipout token field matches its source node"),
             }
         }
-        self.seal_token_list_builder(builder)
+        let tokens = match source.list {
+            crate::ShipoutListId::Page(list) => extract_tokens(
+                list.cursor()
+                    .get(source.index)
+                    .expect("page shipout token index is live"),
+                source.field,
+            ),
+            crate::ShipoutListId::Scratch(list) => extract_tokens(
+                crate::NodeView::from(
+                    self.shipout_scratch
+                        .get(list)
+                        .and_then(|nodes| nodes.get(source.index))
+                        .expect("scratch shipout token source is live"),
+                ),
+                source.field,
+            ),
+        };
+        let id = self.core_mut().allocate_token_list_from_node_key(tokens)?;
+        let words = self.core_ref().token_list(id.clone()).len();
+        self.command_retained
+            .engine_usage
+            .observe_transient_memory(0, words.saturating_add(1));
+        Ok(id)
     }
 
     pub fn page_node_list<'b>(

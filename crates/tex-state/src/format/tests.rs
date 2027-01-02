@@ -1241,9 +1241,7 @@ fn logical_roundtrip_preserves_font_node_box_and_pdf_roots() {
             ch: 'X',
             origin: crate::token::OriginId::UNKNOWN,
         }]);
-        universe
-            .assign_page_box(12, Some(page_root.clone()), AssignmentScope::Global)
-            .expect("box promotion");
+        universe.assign_page_box(12, Some(page_root.clone()), AssignmentScope::Global);
         let tokens = universe
             .allocate_token_list(&[TokenWord::pack(Token::Char {
                 ch: 'q',

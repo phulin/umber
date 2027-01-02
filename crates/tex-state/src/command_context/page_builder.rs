@@ -240,11 +240,6 @@ impl crate::Universe {
         self.page.last_node_type()
     }
 
-    pub fn push_page_discard(&mut self, node: crate::node::Node) {
-        self.assert_live_node_font_roots(&node);
-        self.page.push_page_discard(node);
-    }
-
     pub fn push_page_discard_carrier(&mut self, carrier: crate::page::PageNodeCarrier) {
         let node = carrier.node().to_owned();
         self.assert_live_node_font_roots(&node);
@@ -305,10 +300,6 @@ impl crate::Universe {
         class: u16,
     ) -> Option<&crate::node::NodeTokenKey> {
         self.page.mark_class_value(mark, class)
-    }
-
-    pub fn set_page_mark(&mut self, mark: crate::page::PageMark, value: crate::node::NodeTokenKey) {
-        self.page.set_mark(mark, value);
     }
 
     pub fn clear_page_mark(&mut self, mark: crate::page::PageMark) {

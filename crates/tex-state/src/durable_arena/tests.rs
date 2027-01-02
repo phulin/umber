@@ -73,34 +73,7 @@ fn definition_words_and_durable_lists_have_separate_storage() {
 }
 
 #[test]
-fn nested_builders_seal_distinct_interleaved_sequences_in_place() {
-    with_generation(|mut generation| {
-        let arena = generation.token_lists_mut();
-        let parent = arena.begin_builder().expect("parent builder");
-        arena
-            .push_builder_word(&parent, TokenWord::from_raw(1))
-            .expect("parent prefix");
-        let child = arena.begin_builder().expect("child builder");
-        arena
-            .push_builder_word(&child, TokenWord::from_raw(2))
-            .expect("child word");
-        let child = arena.seal_builder(child).expect("seal child");
-        arena
-            .push_builder_word(&parent, TokenWord::from_raw(3))
-            .expect("parent suffix");
-        let parent = arena.seal_builder(parent).expect("seal parent");
-
-        assert_eq!(collect_words(arena.get(child)), [TokenWord::from_raw(2)]);
-        assert_eq!(
-            collect_words(arena.get(parent)),
-            [TokenWord::from_raw(1), TokenWord::from_raw(3)]
-        );
-        assert_eq!(arena.retained_builder_slot_len(), 2);
-    });
-}
-
-#[test]
-fn format_rows_become_published_owners_without_retained_builder_scratch() {
+fn format_rows_become_published_owners() {
     with_generation(|mut generation| {
         let rows = vec![vec![1, 2, 3], vec![], vec![4, 5]];
         let arena = generation.token_lists_mut();
@@ -118,7 +91,6 @@ fn format_rows_become_published_owners_without_retained_builder_scratch() {
             ]
         );
         assert!(collect_words(arena.get(installed[1].clone())).is_empty());
-        assert_eq!(arena.retained_builder_slot_len(), 0);
     });
 }
 
@@ -132,15 +104,7 @@ fn cross_chunk_replay_restarts_and_streaming_identity_are_exact() {
             .map(|raw| TokenWord::from_raw(raw as u32))
             .collect::<Vec<_>>();
         let arena = generation.token_lists_mut();
-        let builder = arena.begin_builder().expect("multi-chunk builder");
-        for word in &expected {
-            arena
-                .push_builder_word(&builder, *word)
-                .expect("multi-chunk word");
-        }
-        let id = arena.seal_builder(builder).expect("multi-chunk list");
-        let copied = arena.allocate(&expected).expect("cold copy");
-        assert_eq!(collect_words(arena.get(copied)), expected);
+        let id = arena.allocate(&expected).expect("multi-chunk list");
         let arena = generation.token_lists();
         let view = arena.get(id.clone());
         assert_eq!(view.iter().collect::<Vec<_>>(), expected);
@@ -164,33 +128,6 @@ fn cross_chunk_replay_restarts_and_streaming_identity_are_exact() {
             vec![id.capture_format()],
             vec![expected.iter().map(|word| word.raw()).collect::<Vec<_>>()]
         );
-    });
-}
-
-#[test]
-fn discarded_builder_reuses_its_slot_after_publication() {
-    with_generation(|mut generation| {
-        let arena = generation.token_lists_mut();
-        let sealed = arena
-            .allocate(&[TokenWord::from_raw(7)])
-            .expect("sealed row");
-        let rejected = arena.begin_builder().expect("rejected builder");
-        arena
-            .push_builder_word(&rejected, TokenWord::from_raw(8))
-            .expect("rejected word");
-        arena.discard_builder(rejected).expect("discard builder");
-        let replacement = arena.begin_builder().expect("replacement builder");
-        arena
-            .push_builder_word(&replacement, TokenWord::from_raw(9))
-            .expect("replacement word");
-        let replacement = arena.seal_builder(replacement).expect("seal replacement");
-
-        assert_eq!(collect_words(arena.get(sealed)), [TokenWord::from_raw(7)]);
-        assert_eq!(
-            collect_words(arena.get(replacement)),
-            [TokenWord::from_raw(9)]
-        );
-        assert_eq!(arena.retained_builder_slot_len(), 1);
     });
 }
 

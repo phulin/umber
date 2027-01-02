@@ -48,168 +48,6 @@ impl From<MacroParameterProgramError> for DefinitionBuildError {
     }
 }
 
-#[derive(Debug)]
-struct DefinitionData {
-    words: Vec<TokenWord>,
-    parameter_len: u32,
-    replacement_len: u32,
-    pattern: MacroParameterPatternBuilder,
-    phase: DefinitionBuildPhase,
-    #[cfg(test)]
-    fail_next_reserve: bool,
-}
-
-impl DefinitionData {
-    fn new() -> Self {
-        Self {
-            words: Vec::new(),
-            parameter_len: 0,
-            replacement_len: 0,
-            pattern: MacroParameterPatternBuilder::new(),
-            phase: DefinitionBuildPhase::OpenParameters,
-            #[cfg(test)]
-            fail_next_reserve: false,
-        }
-    }
-
-    fn reset(&mut self) {
-        self.words.clear();
-        self.parameter_len = 0;
-        self.replacement_len = 0;
-        self.pattern = MacroParameterPatternBuilder::new();
-        self.phase = DefinitionBuildPhase::OpenParameters;
-        #[cfg(test)]
-        {
-            self.fail_next_reserve = false;
-        }
-    }
-}
-
-/// Detached staging builder for imported and replayed definitions.
-#[derive(Debug)]
-pub struct DefinitionBuilder {
-    data: DefinitionData,
-}
-
-impl Default for DefinitionBuilder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl DefinitionBuilder {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            data: DefinitionData::new(),
-        }
-    }
-
-    pub fn reset(&mut self) {
-        self.data.reset();
-    }
-
-    pub fn push_parameter(&mut self, word: TokenWord) -> Result<(), DefinitionBuildError> {
-        let data = &mut self.data;
-        if data.phase != DefinitionBuildPhase::OpenParameters {
-            return Err(DefinitionBuildError::InvalidPhase);
-        }
-        let mut pattern = data.pattern;
-        pattern.push_parameter(word)?;
-        let parameter_len = data
-            .parameter_len
-            .checked_add(1)
-            .ok_or(DefinitionBuildError::CapacityOverflow)?;
-        Self::reserve_word(data)?;
-        data.parameter_len = parameter_len;
-        data.pattern = pattern;
-        data.words.push(word);
-        Ok(())
-    }
-
-    pub fn finish_parameters(&mut self) -> Result<(), DefinitionBuildError> {
-        if self.data.phase != DefinitionBuildPhase::OpenParameters {
-            return Err(DefinitionBuildError::InvalidPhase);
-        }
-        self.data.phase = DefinitionBuildPhase::OpenReplacement;
-        Ok(())
-    }
-
-    pub fn push_replacement(&mut self, word: TokenWord) -> Result<(), DefinitionBuildError> {
-        let data = &mut self.data;
-        if data.phase != DefinitionBuildPhase::OpenReplacement {
-            return Err(DefinitionBuildError::InvalidPhase);
-        }
-        data.pattern.validate_replacement(word)?;
-        let replacement_len = data
-            .replacement_len
-            .checked_add(1)
-            .ok_or(DefinitionBuildError::CapacityOverflow)?;
-        Self::reserve_word(data)?;
-        data.words.push(word);
-        data.replacement_len = replacement_len;
-        Ok(())
-    }
-
-    pub fn seal(&mut self) -> Result<(), DefinitionBuildError> {
-        if self.data.phase != DefinitionBuildPhase::OpenReplacement {
-            return Err(DefinitionBuildError::InvalidPhase);
-        }
-        self.data.phase = DefinitionBuildPhase::Sealed;
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn phase(&self) -> DefinitionBuildPhase {
-        self.data.phase
-    }
-
-    #[must_use]
-    pub fn parameter_text(&self) -> &[TokenWord] {
-        &self.data.words[..self.data.parameter_len as usize]
-    }
-
-    #[must_use]
-    pub fn replacement_text(&self) -> &[TokenWord] {
-        &self.data.words[self.data.parameter_len as usize..]
-    }
-
-    #[must_use]
-    pub fn words(&self) -> &[TokenWord] {
-        &self.data.words
-    }
-
-    #[must_use]
-    pub fn capacity(&self) -> usize {
-        self.data.words.capacity()
-    }
-
-    fn reserve_word(data: &mut DefinitionData) -> Result<(), DefinitionBuildError> {
-        #[cfg(test)]
-        if core::mem::take(&mut data.fail_next_reserve) {
-            return Err(DefinitionBuildError::AllocationFailed);
-        }
-        data.words
-            .try_reserve(1)
-            .map_err(|_| DefinitionBuildError::AllocationFailed)
-    }
-
-    #[cfg(test)]
-    fn force_next_reserve_failure(&mut self) {
-        self.data.fail_next_reserve = true;
-    }
-
-    fn validate_completed(&self) -> Result<(), DefinitionAllocationError> {
-        let data = &self.data;
-        if data.phase != DefinitionBuildPhase::Sealed
-            || data.words.len() != data.parameter_len as usize + data.replacement_len as usize
-        {
-            return Err(DefinitionAllocationError::InvalidDefinition);
-        }
-        Ok(())
-    }
-}
-
 /// Compact opaque reference to one immutable macro definition.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct DefinitionRef {
@@ -637,62 +475,39 @@ impl DefinitionArena {
         if self.active_build.is_some() || self.active_writer.is_some() {
             return Err(DefinitionAllocationError::InvalidDefinition);
         }
-        self.allocate_from_iter(
-            parameter_text.iter().copied(),
-            replacement_text.iter().copied(),
-        )
-    }
-
-    pub(crate) fn allocate_from_iter<Parameters, Replacement>(
-        &mut self,
-        parameter_text: Parameters,
-        replacement_text: Replacement,
-    ) -> Result<DefinitionRef, DefinitionAllocationError>
-    where
-        Parameters: ExactSizeIterator<Item = TokenWord>,
-        Replacement: ExactSizeIterator<Item = TokenWord>,
-    {
-        if self.active_build.is_some() || self.active_writer.is_some() {
-            return Err(DefinitionAllocationError::InvalidDefinition);
+        let parameter_len = u32::try_from(parameter_text.len())
+            .map_err(|_| DefinitionAllocationError::CapacityOverflow)?;
+        let word_len = parameter_text
+            .len()
+            .checked_add(replacement_text.len())
+            .ok_or(DefinitionAllocationError::CapacityOverflow)?;
+        u32::try_from(word_len).map_err(|_| DefinitionAllocationError::CapacityOverflow)?;
+        let mut pattern = MacroParameterPatternBuilder::new();
+        let mut words = Vec::new();
+        words
+            .try_reserve_exact(word_len)
+            .map_err(|_| DefinitionAllocationError::AllocationFailed)?;
+        for &word in parameter_text {
+            pattern
+                .push_parameter(word)
+                .map_err(DefinitionBuildError::from)
+                .map_err(map_build_error)?;
+            words.push(word);
         }
-        let mut builder = DefinitionBuilder::new();
-        for word in parameter_text {
-            builder.push_parameter(word).map_err(map_build_error)?;
+        for &word in replacement_text {
+            pattern
+                .validate_replacement(word)
+                .map_err(DefinitionBuildError::from)
+                .map_err(map_build_error)?;
+            words.push(word);
         }
-        builder.finish_parameters().map_err(map_build_error)?;
-        for word in replacement_text {
-            builder.push_replacement(word).map_err(map_build_error)?;
-        }
-        builder.seal().map_err(map_build_error)?;
-        self.publish(&mut builder)
-    }
-
-    pub(crate) fn publish(
-        &mut self,
-        builder: &mut DefinitionBuilder,
-    ) -> Result<DefinitionRef, DefinitionAllocationError> {
-        if self.active_build.is_some() || self.active_writer.is_some() {
-            return Err(DefinitionAllocationError::InvalidDefinition);
-        }
-        self.validate_builder(builder)?;
-        self.reserve_batch(1, builder.words().len())?;
-        Ok(self.publish_prevalidated(builder))
-    }
-
-    pub(crate) fn publish_prevalidated(
-        &mut self,
-        builder: &mut DefinitionBuilder,
-    ) -> DefinitionRef {
-        let words = builder.data.words.clone().into_boxed_slice();
-        let parameter_len = builder.data.parameter_len;
-        let pattern = builder.data.pattern.finish();
-        builder.data.phase = DefinitionBuildPhase::Published;
-        self.push_stored(
-            words,
+        self.reserve_format_batch(1, 0)?;
+        Ok(self.push_stored(
+            words.into_boxed_slice(),
             parameter_len,
             crate::token::OriginId::UNKNOWN,
-            pattern,
-        )
+            pattern.finish(),
+        ))
     }
 
     pub(crate) fn publish_format_row(
@@ -730,7 +545,7 @@ impl DefinitionArena {
                 .map_err(map_build_error)?;
             words.push(word);
         }
-        self.reserve_batch(1, 0)?;
+        self.reserve_format_batch(1, 0)?;
         Ok(self.push_stored(
             words.into_boxed_slice(),
             parameter_len,
@@ -739,17 +554,7 @@ impl DefinitionArena {
         ))
     }
 
-    pub(crate) fn validate_builder(
-        &self,
-        builder: &DefinitionBuilder,
-    ) -> Result<(), DefinitionAllocationError> {
-        builder.validate_completed()?;
-        u32::try_from(builder.words().len())
-            .map_err(|_| DefinitionAllocationError::CapacityOverflow)?;
-        Ok(())
-    }
-
-    pub(crate) fn reserve_batch(
+    pub(crate) fn reserve_format_batch(
         &mut self,
         rows: usize,
         _words: usize,
@@ -762,14 +567,6 @@ impl DefinitionArena {
         self.entries
             .try_reserve(rows)
             .map_err(|_| DefinitionAllocationError::AllocationFailed)
-    }
-
-    pub(crate) fn reserve_format_batch(
-        &mut self,
-        rows: usize,
-        words: usize,
-    ) -> Result<(), DefinitionAllocationError> {
-        self.reserve_batch(rows, words)
     }
 
     pub(crate) fn begin_group(&mut self) -> Result<(), DefinitionAllocationError> {
@@ -902,15 +699,6 @@ impl DefinitionArena {
             return Err(DefinitionBuildError::InvalidPhase);
         }
         build.phase = DefinitionBuildPhase::OpenReplacement;
-        Ok(())
-    }
-
-    pub(crate) fn set_build_origin(
-        &mut self,
-        key: DefinitionBuildKey,
-        origin: crate::token::OriginId,
-    ) -> Result<(), DefinitionBuildError> {
-        self.active_build_mut(key)?.origin = origin;
         Ok(())
     }
 

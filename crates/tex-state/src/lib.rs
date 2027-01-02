@@ -148,12 +148,12 @@ pub use command_context::{
 };
 pub use definition_arena::{
     AdmittedMacroDefinition, DefinitionAllocationError, DefinitionBuildError, DefinitionBuildKey,
-    DefinitionBuildPhase, DefinitionBuildWriter, DefinitionBuilder, DefinitionDestination,
-    DefinitionRef, DefinitionView, DefinitionWords, ResidentMacroBody,
+    DefinitionBuildPhase, DefinitionBuildWriter, DefinitionDestination, DefinitionRef,
+    DefinitionView, DefinitionWords, ResidentMacroBody,
 };
 pub use durable_arena::{
-    DurableAllocationError, GlueId, NodeTokenWords, ProvenanceId, TokenListBuilder,
-    TokenListCursor, TokenListId, TokenListView, TokenListWords,
+    DurableAllocationError, GlueId, NodeTokenWords, TokenListCursor, TokenListId, TokenListView,
+    TokenListWords,
 };
 pub use engine_state::{EngineMode, EngineStateSnapshot};
 pub use env::group::{GroupFrame, GroupKind, GroupMismatch};
@@ -185,10 +185,9 @@ pub use shipout_scratch::{
     ShipoutTokenSource,
 };
 pub use universe::{
-    DefinitionPromotion, EngineBoundaryHasher, InteractionMode, NodePromotionError,
-    PreparedRuntimeCheckpointReplay, PromotionError, PromotionReceipt, RetainedStateRetirement,
-    RuntimeCheckpoint, RuntimeCheckpointIdentityRoots, RuntimeCheckpointRetention,
-    ShipoutTransaction, StateCheckpoint, StateCheckpointMark, TokenListPromotion, Universe,
+    EngineBoundaryHasher, InteractionMode, PreparedRuntimeCheckpointReplay, PromotionError,
+    RetainedStateRetirement, RuntimeCheckpoint, RuntimeCheckpointIdentityRoots,
+    RuntimeCheckpointRetention, ShipoutTransaction, StateCheckpoint, StateCheckpointMark, Universe,
     UniverseError, UniverseRetirement, with_universe, with_universe_for_profile,
     with_universe_in_epoch,
 };

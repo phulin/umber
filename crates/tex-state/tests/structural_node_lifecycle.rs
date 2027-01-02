@@ -49,15 +49,11 @@ fn checkpoint_restore_preserves_promoted_box_values() {
     let budget = InternerBudget::new(16, 16, 256).expect("budget");
     with_universe(budget, |universe| {
         let baseline = boxed_penalty(universe, 10);
-        universe
-            .assign_page_box(0, Some(baseline), AssignmentScope::Global)
-            .expect("promote baseline box");
+        universe.assign_page_box(0, Some(baseline), AssignmentScope::Global);
         let checkpoint = universe.state_checkpoint().expect("checkpoint");
 
         let replacement = boxed_penalty(universe, 20);
-        universe
-            .assign_page_box(0, Some(replacement), AssignmentScope::Global)
-            .expect("promote replacement box");
+        universe.assign_page_box(0, Some(replacement), AssignmentScope::Global);
         assert_eq!(box_register_penalty(universe), 20);
 
         universe

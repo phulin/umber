@@ -4,7 +4,7 @@ use crate::definition_arena::{
     DefinitionAllocationError, DefinitionRef, DefinitionView, ResidentMacroBody,
 };
 use crate::durable_arena::{
-    DurableAllocationError, GlueId, ProvenanceId, TokenListBuilder, TokenListId, TokenListView,
+    DurableAllocationError, GlueId, ProvenanceId, TokenListId, TokenListView,
 };
 use crate::env::{DenseState, DenseStateCheckpoint, DynamicMemoryRoot, StateError};
 use crate::generation::{
@@ -13,37 +13,11 @@ use crate::generation::{
 use crate::glue::GlueSpec;
 use crate::provenance::OriginRecord;
 use crate::token::TokenWord;
-use smallvec::SmallVec;
 use std::cell::{Ref, RefMut};
 
 #[cfg(test)]
 #[path = "stores/tests.rs"]
 mod tests;
-
-trait DefinitionBatchItem {
-    fn builder(&self) -> &crate::DefinitionBuilder;
-    fn builder_mut(&mut self) -> &mut crate::DefinitionBuilder;
-}
-
-impl DefinitionBatchItem for crate::DefinitionBuilder {
-    fn builder(&self) -> &crate::DefinitionBuilder {
-        self
-    }
-
-    fn builder_mut(&mut self) -> &mut crate::DefinitionBuilder {
-        self
-    }
-}
-
-impl DefinitionBatchItem for crate::universe::DefinitionPromotion {
-    fn builder(&self) -> &crate::DefinitionBuilder {
-        self.builder()
-    }
-
-    fn builder_mut(&mut self) -> &mut crate::DefinitionBuilder {
-        self.builder_mut()
-    }
-}
 
 /// Every mutable and immutable state owner for one revision generation.
 pub(crate) struct StateCore {
@@ -225,10 +199,6 @@ impl StateCore {
         self.generation.generation()
     }
 
-    pub(crate) fn generation_mut(&mut self) -> RefMut<'_, Generation> {
-        self.generation.generation_mut()
-    }
-
     #[inline(always)]
     pub(crate) fn definition(&self, id: DefinitionRef) -> DefinitionView {
         self.generation.generation().definitions().get(id)
@@ -355,17 +325,6 @@ impl StateCore {
             .finish_parameters(build)
     }
 
-    pub(crate) fn set_definition_build_origin(
-        &mut self,
-        build: crate::DefinitionBuildKey,
-        origin: crate::token::OriginId,
-    ) -> Result<(), crate::DefinitionBuildError> {
-        self.generation
-            .generation_mut()
-            .definitions_mut()
-            .set_build_origin(build, origin)
-    }
-
     pub(crate) fn push_definition_replacement(
         &mut self,
         build: crate::DefinitionBuildKey,
@@ -428,44 +387,14 @@ impl StateCore {
             .allocate(words)
     }
 
-    pub(crate) fn begin_token_list_builder(
+    pub(crate) fn allocate_token_list_from_node_key(
         &mut self,
-    ) -> Result<TokenListBuilder, DurableAllocationError> {
-        self.generation
-            .generation_mut()
-            .token_lists_mut()
-            .begin_builder()
-    }
-
-    pub(crate) fn append_token_list_word(
-        &mut self,
-        builder: &TokenListBuilder,
-        word: TokenWord,
-    ) -> Result<(), DurableAllocationError> {
-        self.generation
-            .generation_mut()
-            .token_lists_mut()
-            .push_builder_word(builder, word)
-    }
-
-    pub(crate) fn seal_token_list_builder(
-        &mut self,
-        builder: TokenListBuilder,
+        key: crate::node::NodeTokenKey,
     ) -> Result<TokenListId, DurableAllocationError> {
         self.generation
             .generation_mut()
             .token_lists_mut()
-            .seal_builder(builder)
-    }
-
-    pub(crate) fn discard_token_list_builder(
-        &mut self,
-        builder: TokenListBuilder,
-    ) -> Result<(), DurableAllocationError> {
-        self.generation
-            .generation_mut()
-            .token_lists_mut()
-            .discard_builder(builder)
+            .allocate_from_node_key(key)
     }
 
     pub(crate) fn allocate_glue(
@@ -513,14 +442,12 @@ impl StateCore {
     pub(crate) fn retire(self) -> Result<StateCoreRetirement, StateError> {
         let journal_entries = self.state.journal_len();
         let allocated_overflow_pages = self.state.allocated_overflow_pages();
-        let durable_node_lists = 0;
         let generation = self
             .generation
             .retire()
             .map_err(|_| StateError::GenerationInUse)?;
         Ok(StateCoreRetirement {
             generation,
-            durable_node_lists,
             journal_entries,
             allocated_overflow_pages,
         })
@@ -620,27 +547,6 @@ impl<'a> AdmittedStateMut<'a> {
             .allocate(parameter_text, replacement_text)
     }
 
-    pub(crate) fn allocate_definition_from_iter<Parameters, Replacement>(
-        &mut self,
-        parameter_text: Parameters,
-        replacement_text: Replacement,
-    ) -> Result<DefinitionRef, DefinitionAllocationError>
-    where
-        Parameters: ExactSizeIterator<Item = TokenWord>,
-        Replacement: ExactSizeIterator<Item = TokenWord>,
-    {
-        self.generation
-            .definitions_mut()
-            .allocate_from_iter(parameter_text, replacement_text)
-    }
-
-    pub(crate) fn publish_definition_builder(
-        &mut self,
-        builder: &mut crate::DefinitionBuilder,
-    ) -> Result<DefinitionRef, DefinitionAllocationError> {
-        self.generation.definitions_mut().publish(builder)
-    }
-
     #[cfg(test)]
     pub(crate) fn allocate_token_list(
         &mut self,
@@ -657,133 +563,12 @@ impl<'a> AdmittedStateMut<'a> {
         self.generation.glue_mut().allocate(value)
     }
 
+    #[cfg(test)]
     pub(crate) fn allocate_provenance(
         &mut self,
         value: OriginRecord,
     ) -> Result<ProvenanceId, DurableAllocationError> {
         self.generation.provenance_mut().allocate(value)
-    }
-
-    /// Promotes one already-validated batch while this unique admitted borrow
-    /// prevents any consumer from observing partial destination state.
-    pub(crate) fn promote_values(
-        &mut self,
-        definitions: &mut [crate::universe::DefinitionPromotion],
-        token_lists: &[crate::universe::TokenListPromotion<'_>],
-        glue_values: &[GlueSpec],
-        provenance: &[OriginRecord],
-    ) -> Result<crate::universe::PromotionReceipt, crate::universe::PromotionError> {
-        self.promote_value_streams_from(
-            definitions,
-            token_lists.iter().map(|list| list.words.iter().copied()),
-            glue_values.iter().copied(),
-            provenance.iter().copied(),
-        )
-    }
-
-    fn promote_value_streams_from<Definition, TokenLists, Words, Glue, Provenance>(
-        &mut self,
-        definitions: &mut [Definition],
-        token_lists: TokenLists,
-        glue_values: Glue,
-        provenance: Provenance,
-    ) -> Result<crate::universe::PromotionReceipt, crate::universe::PromotionError>
-    where
-        Definition: DefinitionBatchItem,
-        TokenLists: Clone + Iterator<Item = Words>,
-        Words: ExactSizeIterator<Item = TokenWord>,
-        Glue: Clone + Iterator<Item = GlueSpec>,
-        Provenance: Clone + Iterator<Item = OriginRecord>,
-    {
-        let definitions_arena = self.generation.definitions();
-        for definition in definitions.iter() {
-            definitions_arena.validate_builder(definition.builder())?;
-        }
-
-        let definition_count = definitions.len();
-        let token_list_count = token_lists.clone().count();
-        let glue_count = glue_values.clone().count();
-        let provenance_count = provenance.clone().count();
-        let definition_words = definitions
-            .iter()
-            .try_fold(0usize, |total, definition| {
-                total.checked_add(definition.builder().words().len())
-            })
-            .ok_or(crate::universe::PromotionError::CapacityOverflow)?;
-        let token_words = token_lists
-            .clone()
-            .try_fold(0usize, |total, words| total.checked_add(words.len()))
-            .ok_or(crate::universe::PromotionError::CapacityOverflow)?;
-
-        // Reserve every destination before the first logical length changes.
-        // Once these calls succeed, the individual arena allocators cannot
-        // allocate or fail for this validated batch.
-        self.generation
-            .definitions_mut()
-            .reserve_batch(definition_count, definition_words)?;
-        self.generation
-            .token_lists_mut()
-            .reserve_batch(token_list_count, token_words)?;
-        self.generation.glue_mut().reserve_batch(glue_count)?;
-        self.generation
-            .provenance_mut()
-            .reserve_batch(provenance_count)?;
-
-        let mut promoted_definitions = SmallVec::<[DefinitionRef; 4]>::new();
-        let mut promoted_token_lists = SmallVec::<[TokenListId; 4]>::new();
-        let mut promoted_glue = SmallVec::<[GlueId; 4]>::new();
-        let mut promoted_provenance = SmallVec::<[ProvenanceId; 4]>::new();
-        promoted_definitions
-            .try_reserve_exact(definition_count)
-            .map_err(|_| crate::universe::PromotionError::AllocationFailed)?;
-        promoted_token_lists
-            .try_reserve_exact(token_list_count)
-            .map_err(|_| crate::universe::PromotionError::AllocationFailed)?;
-        promoted_glue
-            .try_reserve_exact(glue_count)
-            .map_err(|_| crate::universe::PromotionError::AllocationFailed)?;
-        promoted_provenance
-            .try_reserve_exact(provenance_count)
-            .map_err(|_| crate::universe::PromotionError::AllocationFailed)?;
-
-        for definition in definitions.iter_mut() {
-            promoted_definitions.push(
-                self.generation
-                    .definitions_mut()
-                    .publish_prevalidated(definition.builder_mut()),
-            );
-        }
-        for words in token_lists {
-            promoted_token_lists.push(
-                self.generation
-                    .token_lists_mut()
-                    .allocate_from_iter(words)
-                    .expect("the complete token-list promotion batch was reserved"),
-            );
-        }
-        for glue in glue_values {
-            promoted_glue.push(
-                self.generation
-                    .glue_mut()
-                    .allocate(glue)
-                    .expect("the complete glue promotion batch was reserved"),
-            );
-        }
-        for record in provenance {
-            promoted_provenance.push(
-                self.generation
-                    .provenance_mut()
-                    .allocate(record)
-                    .expect("the complete provenance promotion batch was reserved"),
-            );
-        }
-
-        Ok(crate::universe::PromotionReceipt {
-            definitions: promoted_definitions,
-            token_lists: promoted_token_lists,
-            glue: promoted_glue,
-            provenance: promoted_provenance,
-        })
     }
 
     /// Admits validated format rows directly into their final arenas.
@@ -864,7 +649,6 @@ impl<'a> AdmittedStateMut<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct StateCoreRetirement {
     pub(crate) generation: GenerationRetirement,
-    pub(crate) durable_node_lists: usize,
     pub(crate) journal_entries: usize,
     pub(crate) allocated_overflow_pages: usize,
 }
@@ -878,7 +662,6 @@ impl StateCoreRetirement {
                 glue_values: 0,
                 provenance_records: 0,
             },
-            durable_node_lists: 0,
             journal_entries: 0,
             allocated_overflow_pages: 0,
         }

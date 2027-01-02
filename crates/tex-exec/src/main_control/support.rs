@@ -787,9 +787,7 @@ impl MainControl {
             traced_box.as_ref(),
             target.global,
             |stores| {
-                stores
-                    .assign_page_box(target.index, boxed, assignment_scope(target.global))
-                    .expect("box assignment transfers its admitted construction")
+                stores.assign_page_box(target.index, boxed, assignment_scope(target.global));
             },
         );
         self.retain_assignment_receipt(receipt);

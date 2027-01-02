@@ -17,12 +17,6 @@ fn restricted_capabilities_reject_privileged_apis() {
         ],
     );
     assert_compile_fail(
-        "durable-token-constructor-forbidden",
-        &manifest_dir.join("tests/ui/durable_token_constructor_forbidden.rs"),
-        &dependencies,
-        &["fields `slot` and `serial` of struct `TokenListBuilder` are private"],
-    );
-    assert_compile_fail(
         "shipout-scratch-checkpoint-forbidden",
         &manifest_dir.join("tests/ui/shipout_scratch_checkpoint_forbidden.rs"),
         &dependencies,

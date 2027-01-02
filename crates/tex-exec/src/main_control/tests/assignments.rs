@@ -2831,9 +2831,7 @@ fn margin_filtered_unbox_keeps_siblings_and_moves_lastbox_body() {
                     margin,
                 ]);
                 let source = context.publish_page_nodes(vec![make_box(children)]);
-                context
-                    .assign_page_box(1, Some(source), tex_state::AssignmentScope::Global)
-                    .expect("source box register owns margin-bearing children");
+                context.assign_page_box(1, Some(source), tex_state::AssignmentScope::Global);
             });
             let source =
                 format!("\\setbox0=\\hbox{{\\{primitive}1\\global\\setbox2=\\lastbox}}\\end");

@@ -47,44 +47,6 @@ pub(crate) fn exact_identity_bytes(domain: &[u8], bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// Performance-owner categories for discardable checkpoint projections.
-///
-/// These labels are never part of semantic state. They exist so feature-gated
-/// profiling can attribute both traversal and elapsed time without changing
-/// the canonical projection bytes.
-#[derive(Clone, Copy, Debug)]
-#[allow(dead_code)]
-pub(crate) enum StateHashComponent {
-    Journal,
-    CodeTables,
-    Hyphenation,
-    PreparedMag,
-    FontSelection,
-    WorldEffects,
-    WorldShellEscapes,
-    WorldStreams,
-    WorldScalars,
-    InputFrames,
-    Interaction,
-    PageScalars,
-    PageInsertions,
-    PageMarks,
-    PageContribution,
-    PageCurrent,
-    PageDiscards,
-    Mode,
-}
-
-impl StateHashComponent {
-    #[allow(dead_code)]
-    pub(crate) const COUNT: usize = 18;
-
-    #[allow(dead_code)]
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
-}
-
 /// Fixed-seed AHash identity for canonically encoded semantic data.
 ///
 /// The engine uses these identities only as probabilistic equality checks. The
@@ -106,8 +68,7 @@ fn identity_from_u64(identity: u64) -> ContentHash {
 /// A deterministic field-by-field state hasher.
 #[derive(Clone, Debug)]
 pub(crate) struct StateHasher {
-    states: [u64; 4],
-    lanes: u8,
+    state: u64,
     exact: AHasher,
 }
 
@@ -182,8 +143,7 @@ impl StateHasher {
     #[must_use]
     pub(crate) fn new(domain: u64) -> Self {
         Self {
-            states: [INITIAL_STATE ^ domain, 0, 0, 0],
-            lanes: 1,
+            state: INITIAL_STATE ^ domain,
             exact: exact_hasher(domain),
         }
     }
@@ -191,20 +151,6 @@ impl StateHasher {
     #[must_use]
     pub(crate) fn new_exact(domain: u64) -> Self {
         Self::new(domain)
-    }
-
-    #[must_use]
-    pub(crate) fn new_quad(domains: [u64; 4]) -> Self {
-        Self {
-            states: [
-                INITIAL_STATE ^ domains[0],
-                INITIAL_STATE ^ domains[1],
-                INITIAL_STATE ^ domains[2],
-                INITIAL_STATE ^ domains[3],
-            ],
-            lanes: 4,
-            exact: exact_hasher(domains[0] ^ domains[1] ^ domains[2] ^ domains[3]),
-        }
     }
 
     pub(crate) fn tag(&mut self, tag: u8) {
@@ -261,13 +207,13 @@ impl StateHasher {
 
     #[must_use]
     pub(crate) fn finish(self) -> u64 {
-        splitmix64(self.states[0])
+        splitmix64(self.state)
     }
 
     pub(crate) fn finish_fragment(self) -> StateHashFragment {
         let exact_identity = self.exact.finish();
         StateHashFragment {
-            fingerprint: splitmix64(self.states[0]),
+            fingerprint: splitmix64(self.state),
             exact_identity,
             identity: identity_from_u64(exact_identity),
         }
@@ -278,28 +224,13 @@ impl StateHasher {
         self.exact.write(&identity.bytes());
     }
 
-    #[must_use]
-    pub(crate) fn finish_quad(self) -> [u64; 4] {
-        assert_eq!(self.lanes, 4, "quad finish requires four hash lanes");
-        self.states.map(splitmix64)
-    }
-
     fn mix(&mut self, value: u64) {
-        if self.lanes == 1 {
-            self.states[0] ^= value.wrapping_add(MIX_INCREMENT);
-            self.states[0] = self.states[0]
-                .rotate_left(27)
-                .wrapping_mul(STREAM_MULTIPLIER)
-                .wrapping_add(STREAM_INCREMENT);
-            return;
-        }
-        for state in &mut self.states {
-            *state ^= value.wrapping_add(MIX_INCREMENT);
-            *state = state
-                .rotate_left(27)
-                .wrapping_mul(STREAM_MULTIPLIER)
-                .wrapping_add(STREAM_INCREMENT);
-        }
+        self.state ^= value.wrapping_add(MIX_INCREMENT);
+        self.state = self
+            .state
+            .rotate_left(27)
+            .wrapping_mul(STREAM_MULTIPLIER)
+            .wrapping_add(STREAM_INCREMENT);
     }
 }
 
@@ -415,27 +346,7 @@ fn semantic_map_leaf(domain: u64, key: u64, value: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{StateHashFragment, StateHasher, semantic_identity_bytes};
-
-    #[test]
-    fn quad_projection_matches_four_independent_projections() {
-        let domains = [11, 22, 33, 44];
-        let write = |hasher: &mut StateHasher| {
-            hasher.tag(7);
-            hasher.bool(true);
-            hasher.u16(65_000);
-            hasher.i32(-123_456);
-            hasher.bytes(b"one semantic traversal");
-        };
-        let expected = domains.map(|domain| {
-            let mut hasher = StateHasher::new(domain);
-            write(&mut hasher);
-            hasher.finish()
-        });
-        let mut combined = StateHasher::new_quad(domains);
-        write(&mut combined);
-        assert_eq!(combined.finish_quad(), expected);
-    }
+    use super::{StateHashFragment, semantic_identity_bytes};
 
     #[test]
     fn equal_rolling_fingerprints_do_not_alias_semantic_child_identities() {

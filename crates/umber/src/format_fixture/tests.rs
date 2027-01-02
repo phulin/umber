@@ -666,9 +666,7 @@ fn detached_box_outline_walks_borrowed_page_ranges_in_recursive_order() {
             Node::HList(boxed),
             Node::Penalty(2),
         ]);
-        universe
-            .assign_page_box(17, Some(root), tex_state::AssignmentScope::Global)
-            .expect("box root remains live");
+        universe.assign_page_box(17, Some(root), tex_state::AssignmentScope::Global);
 
         let projection = capture_loaded_projection(
             universe,

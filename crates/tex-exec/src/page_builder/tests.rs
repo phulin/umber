@@ -401,9 +401,7 @@ fn box_error_and_ensure_vbox_recover_only_invalid_live_boxes() {
         );
         let node = boxed(stores, 11, 3, true);
         let list = stores.publish_page_nodes(vec![node]);
-        stores
-            .assign_page_box(4, Some(list), tex_state::AssignmentScope::Local)
-            .expect("box");
+        stores.assign_page_box(4, Some(list), tex_state::AssignmentScope::Local);
         assert_eq!(
             insertion_box_size(
                 stores,
@@ -417,9 +415,7 @@ fn box_error_and_ensure_vbox_recover_only_invalid_live_boxes() {
         assert!(stores.copy_box_to_page(4).is_some());
         let node = boxed(stores, 9, 2, false);
         let list = stores.publish_page_nodes(vec![node]);
-        stores
-            .assign_page_box(5, Some(list), tex_state::AssignmentScope::Local)
-            .expect("box");
+        stores.assign_page_box(5, Some(list), tex_state::AssignmentScope::Local);
         assert_eq!(
             insertion_box_size(
                 stores,
@@ -440,7 +436,7 @@ fn box_error_voids_the_register_without_creating_local_assignment_history() {
     fn install_box(stores: &mut Universe, register: u16, vertical: bool) {
         let node = boxed(stores, 9, 2, vertical);
         let list = stores.publish_page_nodes(vec![node]);
-        stores.assign_page_box_global(register, list).expect("box");
+        stores.assign_page_box_global(register, list);
     }
 
     fn enable_restoration_trace(stores: &mut Universe) {
@@ -520,9 +516,7 @@ fn box_error_voids_the_register_without_creating_local_assignment_history() {
         stores
             .begin_group(tex_state::GroupKind::Simple, 0)
             .expect("group");
-        stores
-            .assign_page_box(register, None, tex_state::AssignmentScope::Local)
-            .expect("box");
+        stores.assign_page_box(register, None, tex_state::AssignmentScope::Local);
         install_box(stores, register, true);
         let receipt = stores
             .end_group(tex_state::GroupKind::Simple)
@@ -1081,9 +1075,7 @@ fn page_insertion_split_float_penalty_and_invalid_box_recovery_match_tex82() {
         ins_class(stores, 8, 1_000, 100, 0, 0);
         let hbox = boxed(stores, 4, 2, false);
         let list = stores.publish_page_nodes(vec![hbox]);
-        stores
-            .assign_page_box(8, Some(list), tex_state::AssignmentScope::Local)
-            .expect("box");
+        stores.assign_page_box(8, Some(list), tex_state::AssignmentScope::Local);
         let invalid = ins(stores, 8, 0, 0, &[]);
         prepare_insertion(
             stores,

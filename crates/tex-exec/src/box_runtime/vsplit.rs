@@ -211,9 +211,7 @@ fn replace_split_source(
         pruned,
     );
     let boxed = stores.construct_page_node(|destination| destination.vlist(packed));
-    stores
-        .replace_page_box(index, boxed)
-        .expect("split remainder stays in admitted page storage");
+    stores.replace_page_box(index, boxed);
 }
 
 fn update_split_marks(stores: &mut Universe, nodes: &tex_state::page_node_arena::PageListId) {

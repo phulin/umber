@@ -957,9 +957,9 @@ fn validate_logical_rows(
     for definition in definitions {
         validate_words(&definition.parameter_text)?;
         validate_words(&definition.replacement_text)?;
-        let mut builder = crate::DefinitionBuilder::new();
+        let mut pattern = crate::macro_definition::MacroParameterPatternBuilder::new();
         for &raw in &definition.parameter_text {
-            builder
+            pattern
                 .push_parameter(crate::token::TokenWord::from_raw(raw))
                 .map_err(|_| {
                     FormatError::InvalidState(
@@ -967,23 +967,15 @@ fn validate_logical_rows(
                     )
                 })?;
         }
-        builder.finish_parameters().map_err(|_| {
-            FormatError::InvalidState(
-                "invalid macro parameter boundary in format definition".to_owned(),
-            )
-        })?;
         for &raw in &definition.replacement_text {
-            builder
-                .push_replacement(crate::token::TokenWord::from_raw(raw))
+            pattern
+                .validate_replacement(crate::token::TokenWord::from_raw(raw))
                 .map_err(|_| {
                     FormatError::InvalidState(
                         "invalid macro replacement program in format definition".to_owned(),
                     )
                 })?;
         }
-        builder.seal().map_err(|_| {
-            FormatError::InvalidState("invalid macro definition in format image".to_owned())
-        })?;
     }
     for value in glue {
         if value.stretch_order > 3 || value.shrink_order > 3 {

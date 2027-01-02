@@ -51,9 +51,9 @@ All production mutation of live TeX state should pass through `Universe` or simi
   machinery. `DefinitionBuildWriter` accumulates words in a plain `Vec` and
   seals into a single `StoredDefinition` on commit.
 - `src/durable_arena.rs`: Shared `Rc<[TokenWord]>` stored token-list owners
-  with reusable `Vec<TokenWord>` builder slots, retained immutable rows
-  addressed by compact node token coordinates, allocation-free owning
-  views/cursors, and append-only token, glue, and provenance publication.
+  retained in append-only rows addressed by compact node token coordinates,
+  allocation-free owning views/cursors, and append-only token, glue, and
+  provenance publication.
 - `src/env.rs`: Generation-branded eqtb-equivalent current state backed by CoW
   `Arc` banks, exact TeX local/global save semantics, group boundaries,
   non-destructive CoW checkpoint fork/restore, and demand-only semantic-root

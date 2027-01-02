@@ -85,7 +85,7 @@ macro_rules! semantic_dense_id {
 
 semantic_dense_id!(GlueId);
 
-pub struct ProvenanceId {
+pub(crate) struct ProvenanceId {
     row: NonZeroU32,
 }
 
@@ -258,23 +258,6 @@ fn next_row(len: usize) -> Result<NonZeroU32, DurableAllocationError> {
         .and_then(|row| u32::try_from(row).ok())
         .and_then(NonZeroU32::new)
         .ok_or(DurableAllocationError::CapacityOverflow)
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct BuilderSlot {
-    serial: u64,
-    words: Vec<TokenWord>,
-    live: bool,
-}
-
-/// An unpublished destination-directed durable token-list construction.
-///
-/// Constructors and coordinates are private. The invariant brand prevents a
-/// builder from being used through another admitted generation.
-#[must_use = "a durable token-list builder must be sealed or discarded"]
-pub struct TokenListBuilder {
-    slot: u32,
-    serial: u64,
 }
 
 /// A stable sequential coordinate into one sealed durable token list.
@@ -461,17 +444,11 @@ impl IntoIterator for TokenListView {
 }
 
 /// Durable token-list publisher, physically separate from definition text.
-///
-/// Builders accumulate words in reusable `Vec<TokenWord>` slots and seal into
-/// immutable `Rc<[TokenWord]>` rows retained by the publisher.
 pub(crate) struct TokenListArena {
     owner: u32,
     next_serial: u32,
     next_publication_serial: u32,
     published: Vec<PublishedTokenList>,
-    builder_slots: Vec<BuilderSlot>,
-    free_builder_slots: Vec<u32>,
-    next_builder_serial: u64,
     accounting: MemoryAccounting,
     semantic_identity_enabled: bool,
 }
@@ -546,9 +523,6 @@ impl TokenListArena {
             next_serial: 0,
             next_publication_serial: 1,
             published: Vec::new(),
-            builder_slots: Vec::new(),
-            free_builder_slots: Vec::new(),
-            next_builder_serial: 1,
             accounting,
             semantic_identity_enabled: false,
         }
@@ -643,22 +617,6 @@ impl TokenListArena {
         Ok(installed)
     }
 
-    /// Reserves a complete promotion batch without publishing a row.
-    pub(crate) fn reserve_batch(
-        &mut self,
-        rows: usize,
-        _words: usize,
-    ) -> Result<(), DurableAllocationError> {
-        (self.next_serial as usize)
-            .checked_add(rows)
-            .and_then(|len| u32::try_from(len).ok())
-            .ok_or(DurableAllocationError::CapacityOverflow)?;
-        self.published
-            .try_reserve(rows)
-            .map_err(|_| DurableAllocationError::AllocationFailed)?;
-        Ok(())
-    }
-
     #[must_use]
     #[inline(always)]
     pub(crate) fn get(&self, id: TokenListId) -> TokenListView {
@@ -738,85 +696,17 @@ impl TokenListArena {
         ))
     }
 
-    pub(crate) fn append_node_words_to_builder(
+    pub(crate) fn allocate_from_node_key(
         &mut self,
-        builder: &TokenListBuilder,
         key: crate::node::NodeTokenKey,
-    ) -> Result<(), DurableAllocationError> {
-        if key.is_empty() {
-            return (key == crate::node::NodeTokenKey::default())
-                .then_some(())
-                .ok_or(DurableAllocationError::CapacityOverflow);
-        }
-        self.node_words(key)
-            .ok_or(DurableAllocationError::CapacityOverflow)?;
-        let words = Rc::clone(&self.published[key.coordinates()[1] as usize].words);
-        for &word in words.iter() {
-            self.push_builder_word(builder, word)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn begin_builder(&mut self) -> Result<TokenListBuilder, DurableAllocationError> {
-        let slot = if let Some(slot) = self.free_builder_slots.pop() {
-            slot
-        } else {
-            let slot = u32::try_from(self.builder_slots.len())
-                .map_err(|_| DurableAllocationError::CapacityOverflow)?;
-            self.builder_slots
-                .try_reserve(1)
-                .map_err(|_| DurableAllocationError::AllocationFailed)?;
-            let needed_free_capacity = self.builder_slots.len() + 1;
-            self.free_builder_slots
-                .try_reserve(
-                    needed_free_capacity.saturating_sub(self.free_builder_slots.capacity()),
-                )
-                .map_err(|_| DurableAllocationError::AllocationFailed)?;
-            self.builder_slots.push(BuilderSlot::default());
-            slot
-        };
-        let serial = self.next_builder_serial;
-        self.next_builder_serial = self.next_builder_serial.wrapping_add(1).max(1);
-        let entry = &mut self.builder_slots[slot as usize];
-        entry.serial = serial;
-        entry.words.clear();
-        entry.live = true;
-        Ok(TokenListBuilder { slot, serial })
-    }
-
-    /// Appends the final semantic word in O(1).
-    pub(crate) fn push_builder_word(
-        &mut self,
-        builder: &TokenListBuilder,
-        word: TokenWord,
-    ) -> Result<(), DurableAllocationError> {
-        let slot = self.builder_slot_mut(builder)?;
-        slot.words
-            .len()
-            .checked_add(1)
-            .and_then(|len| u32::try_from(len).ok())
-            .ok_or(DurableAllocationError::CapacityOverflow)?;
-        slot.words
+    ) -> Result<TokenListId, DurableAllocationError> {
+        let words = self
+            .node_words_owned(key)
+            .ok_or(DurableAllocationError::CapacityOverflow)?
+            .0;
+        self.published
             .try_reserve(1)
             .map_err(|_| DurableAllocationError::AllocationFailed)?;
-        slot.words.push(word);
-        Ok(())
-    }
-
-    pub(crate) fn seal_builder(
-        &mut self,
-        builder: TokenListBuilder,
-    ) -> Result<TokenListId, DurableAllocationError> {
-        next_row(self.next_serial as usize)?;
-        let words = {
-            let slot = self.builder_slot_mut(&builder)?;
-            let words = Rc::<[TokenWord]>::from(slot.words.as_slice());
-            slot.words.clear();
-            slot.live = false;
-            slot.serial = 0;
-            words
-        };
-        self.free_builder_slots.push(builder.slot);
         self.publish_words(words)
     }
 
@@ -867,18 +757,6 @@ impl TokenListArena {
         true
     }
 
-    pub(crate) fn discard_builder(
-        &mut self,
-        builder: TokenListBuilder,
-    ) -> Result<(), DurableAllocationError> {
-        let slot = self.builder_slot_mut(&builder)?;
-        slot.words.clear();
-        slot.live = false;
-        slot.serial = 0;
-        self.free_builder_slots.push(builder.slot);
-        Ok(())
-    }
-
     #[must_use]
     pub(crate) const fn len(&self) -> usize {
         self.next_serial as usize
@@ -888,21 +766,6 @@ impl TokenListArena {
     #[must_use]
     pub(crate) const fn is_empty(&self) -> bool {
         self.next_serial == 0
-    }
-
-    fn builder_slot_mut(
-        &mut self,
-        builder: &TokenListBuilder,
-    ) -> Result<&mut BuilderSlot, DurableAllocationError> {
-        self.builder_slots
-            .get_mut(builder.slot as usize)
-            .filter(|slot| slot.live && slot.serial == builder.serial)
-            .ok_or(DurableAllocationError::CapacityOverflow)
-    }
-
-    #[cfg(test)]
-    const fn retained_builder_slot_len(&self) -> usize {
-        self.builder_slots.len()
     }
 }
 
@@ -1040,18 +903,6 @@ impl ProvenanceArena {
         ((index as usize) < self.rows.len()).then(|| {
             ProvenanceId::from_origin_index(index).expect("live provenance index is nonzero")
         })
-    }
-
-    /// Reserves a complete promotion batch without publishing a row.
-    pub(crate) fn reserve_batch(&mut self, rows: usize) -> Result<(), DurableAllocationError> {
-        self.rows
-            .len()
-            .checked_add(rows)
-            .and_then(|len| u32::try_from(len).ok())
-            .ok_or(DurableAllocationError::CapacityOverflow)?;
-        self.rows
-            .try_reserve(rows)
-            .map_err(|_| DurableAllocationError::AllocationFailed)
     }
 
     #[must_use]
