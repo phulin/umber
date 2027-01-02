@@ -600,7 +600,7 @@ pub(crate) fn break_current_paragraph(
     reset_paragraph: bool,
     diagnostic_context: crate::pack_report::ExecutionDiagnosticContext<'_>,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<ParagraphBreakResult, ExecError> {
     flush_pending_hchars_with_fuel(nest, stores, diagnostic_effects, fuel)?;
     let active_directions = active_text_directions(nest.current_list().nodes(stores));
@@ -631,12 +631,8 @@ pub(crate) fn break_current_paragraph(
     let initial_hyphen_context = level.list().initial_hyphen_context();
     let paragraph_diagnostic_context = diagnostic_context.with_pack_begin_line(level.entry_line());
     let original_source = level.list_mutation().take_nodes();
-    let hlist = crate::math::finish_math_lists_owned(
-        stores,
-        diagnostic_effects,
-        original_source,
-        true,
-    );
+    let hlist =
+        crate::math::finish_math_lists_owned(stores, diagnostic_effects, original_source, true);
     let tracing = stores.int_param(IntParam::TRACING_PARAGRAPHS) > 0;
     let hlist = normalize_paragraph_infinite_shrink(
         stores,
@@ -1291,7 +1287,7 @@ fn break_hlist_with_trace(
     hlist: tex_state::page_node_arena::PageListId,
     line_params: LineBreakParams,
     initial_hyphen_context: (u8, u8, u8),
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     tracing: bool,
 ) -> Result<BrokenParagraphPlan, ExecError> {
     if line_params.pretolerance < 0 {
@@ -1730,7 +1726,7 @@ pub(crate) fn start_paragraph(
             nest.current_list_mutation()
                 .begin_paragraph_hyphen_context(language, left, right);
             if indent {
-                let mut fuel = tex_command::CommandFuelLedger::default();
+                let mut fuel = crate::cmd::CommandFuelLedger::default();
                 crate::box_runtime::indent_in_hmode(
                     nest,
                     stores,

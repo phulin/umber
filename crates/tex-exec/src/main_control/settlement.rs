@@ -21,7 +21,7 @@ impl TypedOperationError {
 #[derive(Clone, Copy)]
 pub(super) struct OperationOutputStart {
     pub(super) outer_paragraph_was_active: bool,
-    pub(super) source_role: Option<tex_command::SourceRole>,
+    pub(super) source_role: Option<crate::cmd::SourceRole>,
 }
 
 pub(super) struct DirectFailureContext {
@@ -347,7 +347,7 @@ pub(super) struct StepEnv<'a, 'p> {
     pub(super) stores: &'a mut Universe,
     pub(super) diagnostic_effects: &'a mut DiagnosticEffects,
     pub(super) resource_provider: &'a mut Option<&'p mut dyn ResourceProvider>,
-    pub(super) cursor: Option<tex_command::CommandDeliveryCursor>,
+    pub(super) cursor: Option<crate::cmd::CommandDeliveryCursor>,
 }
 
 /// Direct execution outcome for one main-control step before settlement.
@@ -409,15 +409,15 @@ impl MainControl {
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
-        cursor: &mut Option<tex_command::CommandDeliveryCursor>,
-        resume_command: Option<&tex_command::CurrentCommand>,
+        cursor: &mut Option<crate::cmd::CommandDeliveryCursor>,
+        resume_command: Option<&crate::cmd::CurrentCommand>,
         origin: Option<OriginId>,
         f: impl FnOnce(&mut CommandProcessor<'_>) -> Result<R, ExecError>,
     ) -> Result<R, TypedOperationError> {
         self.ensure_primitive_handles(stores);
         let mut diagnostics = Vec::new();
         let outcome = {
-            let mut host_facts = ExecutorHostFacts {
+            let host_facts = ExecutorHostFacts {
                 modes: &self.modes,
                 pdf_ignore_depth: self.pdf_ignore_depth,
                 telemetry: &mut self.episode_telemetry,
@@ -426,7 +426,7 @@ impl MainControl {
                 &mut self.command,
                 self.fuel.fuel_mut(),
                 &mut self.capabilities,
-                &mut host_facts,
+                host_facts,
                 resource_provider.as_deref_mut(),
                 &mut self.declined_resource_attempt,
                 diagnostic_effects,
@@ -468,10 +468,10 @@ impl MainControl {
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
-        cursor: &mut Option<tex_command::CommandDeliveryCursor>,
-        command: tex_command::CurrentCommand,
+        cursor: &mut Option<crate::cmd::CommandDeliveryCursor>,
+        command: crate::cmd::CurrentCommand,
         origin: Option<OriginId>,
-        f: impl FnOnce(&mut CommandProcessor<'_>, tex_command::CurrentCommand) -> Result<R, ExecError>,
+        f: impl FnOnce(&mut CommandProcessor<'_>, crate::cmd::CurrentCommand) -> Result<R, ExecError>,
     ) -> Result<R, TypedOperationError> {
         self.run_command_scan(
             stores,
@@ -492,7 +492,7 @@ impl MainControl {
     pub(super) fn scan_cmd<R>(
         &mut self,
         env: &mut StepEnv<'_, '_>,
-        command: Option<&tex_command::CurrentCommand>,
+        command: Option<&crate::cmd::CurrentCommand>,
         origin: OriginId,
         f: impl FnOnce(&mut CommandProcessor<'_>) -> Result<R, CommandError>,
     ) -> Result<R, TypedOperationError> {
@@ -512,7 +512,7 @@ impl MainControl {
     pub(super) fn scan_exec<R>(
         &mut self,
         env: &mut StepEnv<'_, '_>,
-        command: Option<&tex_command::CurrentCommand>,
+        command: Option<&crate::cmd::CurrentCommand>,
         origin: OriginId,
         f: impl FnOnce(&mut CommandProcessor<'_>) -> Result<R, ExecError>,
     ) -> Result<R, TypedOperationError> {
@@ -531,9 +531,9 @@ impl MainControl {
     pub(super) fn scan_consuming<R>(
         &mut self,
         env: &mut StepEnv<'_, '_>,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         origin: OriginId,
-        f: impl FnOnce(&mut CommandProcessor<'_>, tex_command::CurrentCommand) -> Result<R, ExecError>,
+        f: impl FnOnce(&mut CommandProcessor<'_>, crate::cmd::CurrentCommand) -> Result<R, ExecError>,
     ) -> Result<R, TypedOperationError> {
         self.run_command_scan_consuming(
             env.stores,
@@ -549,7 +549,7 @@ impl MainControl {
     /// TeX82 §§1064–1066 `off_save` input recovery + diagnostic report.
     pub(super) fn execute_off_save(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         innermost_group: Option<GroupKind>,
         origin: OriginId,
         env: &mut StepEnv<'_, '_>,
@@ -626,7 +626,7 @@ impl MainControl {
                     .map_err(|e| TypedOperationError::Application(e.into()))?;
             }
             OffSaveAction::Drop(token) => {
-                let name = tex_command::command_token_text(env.stores, token);
+                let name = crate::cmd::command_token_text(env.stores, token);
                 let context = self.command.output_open_context(env.stores);
                 crate::error_report::report_error(
                     env.stores,
@@ -644,7 +644,7 @@ impl MainControl {
     /// TeX82 §1047 `insert_dollar_sign` recovery + diagnostic report.
     pub(super) fn execute_missing_math_shift(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         origin: OriginId,
         env: &mut StepEnv<'_, '_>,
     ) -> Result<StepOutcome, TypedOperationError> {
@@ -758,16 +758,10 @@ impl MainControl {
         self.fire_pending_page_output(stores, diagnostic_effects, pending_page_output)?;
         publish_named_token_list_pushes(&mut self.command, stores, diagnostic_effects);
         if fires_afterassignment {
-            let mut host_facts = ExecutorHostFacts {
-                modes: &self.modes,
-                pdf_ignore_depth: self.pdf_ignore_depth,
-                telemetry: &mut self.episode_telemetry,
-            };
             schedule_afterassignment(
                 &mut self.command,
                 self.fuel.fuel_mut(),
                 &mut self.capabilities,
-                &mut host_facts,
                 diagnostic_effects,
                 stores,
             )?;
@@ -785,7 +779,7 @@ impl MainControl {
     pub(super) fn finish_paragraph_boundary(
         &mut self,
         outer_paragraph_was_active: bool,
-        source_role: Option<tex_command::SourceRole>,
+        source_role: Option<crate::cmd::SourceRole>,
         stores: &mut Universe,
     ) {
         if !outer_paragraph_was_active {
@@ -794,7 +788,7 @@ impl MainControl {
         if self.paragraph_checkpoint_demand.is_none() {
             return;
         }
-        let root_is_active = source_role == Some(tex_command::SourceRole::RootDocument)
+        let root_is_active = source_role == Some(crate::cmd::SourceRole::RootDocument)
             && self.command.current_file_source_id() == self.root_main_source;
         let context = &*stores;
         if root_is_active

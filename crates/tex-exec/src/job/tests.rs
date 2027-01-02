@@ -6,7 +6,7 @@
 
 use super::*;
 
-use tex_command::{CommandHostCapabilities, RegisteredSourceKind, SourceRegistration};
+use crate::cmd::{CommandHostCapabilities, RegisteredSourceKind, SourceRegistration};
 use tex_state::{EffectRecord, InteractionMode, JobClock, PrintSink, Universe, World};
 
 #[test]
@@ -922,12 +922,12 @@ fn loaded_tex82_banner_is_selected_by_runtime_profile_without_etex_or_pdftex_tex
 
 #[test]
 fn engine_binary_compatibility_is_a_superset_relation_not_a_dialect_alias() {
-    assert!(EngineBinaryIdentity::Tex82.supports(tex_command::CommandProfile::TEX82));
-    assert!(!EngineBinaryIdentity::Tex82.supports(tex_command::CommandProfile::ETEX26));
-    assert!(EngineBinaryIdentity::Etex26.supports(tex_command::CommandProfile::TEX82));
-    assert!(EngineBinaryIdentity::Etex26.supports(tex_command::CommandProfile::ETEX26));
-    assert!(!EngineBinaryIdentity::Etex26.supports(tex_command::CommandProfile::PDFTEX14029));
-    assert!(EngineBinaryIdentity::Pdftex14029.supports(tex_command::CommandProfile::TEX82));
-    assert!(EngineBinaryIdentity::Pdftex14029.supports(tex_command::CommandProfile::ETEX26));
-    assert!(EngineBinaryIdentity::Pdftex14029.supports(tex_command::CommandProfile::PDFTEX14029));
+    assert!(EngineBinaryIdentity::Tex82.supports(crate::cmd::CommandProfile::TEX82));
+    assert!(!EngineBinaryIdentity::Tex82.supports(crate::cmd::CommandProfile::ETEX26));
+    assert!(EngineBinaryIdentity::Etex26.supports(crate::cmd::CommandProfile::TEX82));
+    assert!(EngineBinaryIdentity::Etex26.supports(crate::cmd::CommandProfile::ETEX26));
+    assert!(!EngineBinaryIdentity::Etex26.supports(crate::cmd::CommandProfile::PDFTEX14029));
+    assert!(EngineBinaryIdentity::Pdftex14029.supports(crate::cmd::CommandProfile::TEX82));
+    assert!(EngineBinaryIdentity::Pdftex14029.supports(crate::cmd::CommandProfile::ETEX26));
+    assert!(EngineBinaryIdentity::Pdftex14029.supports(crate::cmd::CommandProfile::PDFTEX14029));
 }

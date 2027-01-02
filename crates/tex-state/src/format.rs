@@ -419,9 +419,7 @@ impl DetachedFormatImage {
             &glue,
             &node_lists,
             &cells,
-            universe
-                .engine_usage
-                .uses_etex_node_sizes(),
+            universe.engine_usage.uses_etex_node_sizes(),
         )?;
         let metadata = bincode::serialize(&FormatMetadata {
             version: SECTION_VERSION,
@@ -1452,9 +1450,8 @@ pub(crate) fn materialize_retained_format(
     prepare_format_interner(&mut interner, &decoded)?;
     let meaning_capacity = usize::try_from(interner.physical_slot_capacity())
         .expect("interner Symbol capacity fits native usize");
-    let state =
-        DenseState::new_format_with_meaning_capacity(decoded.names.len(), meaning_capacity)
-            .map_err(|_| FormatError::AllocationFailed)?;
+    let state = DenseState::new_format_with_meaning_capacity(decoded.names.len(), meaning_capacity)
+        .map_err(|_| FormatError::AllocationFailed)?;
     let mut universe = Universe::new_format_candidate(interner, generation, state);
     if wants_page_node_semantic_identity {
         if !universe.generation_mut().enable_semantic_identity() {
@@ -1586,11 +1583,9 @@ impl Universe {
             }
         }
         drop(names);
-        let (fonts, font_runtimes) = crate::font::FontStore::restore_format_fonts(
-            format_fonts,
-            self.interner(),
-        )
-        .map_err(|message| FormatError::InvalidState(message.to_owned()))?;
+        let (fonts, font_runtimes) =
+            crate::font::FontStore::restore_format_fonts(format_fonts, self.interner())
+                .map_err(|message| FormatError::InvalidState(message.to_owned()))?;
         self.fonts = fonts;
         let fonts = (0..self.fonts.len())
             .map(|slot| {

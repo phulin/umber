@@ -4,8 +4,7 @@
 //! expansion, macro calls, input nesting, and operand collection remain in
 //! `tex-command`; no independent source stack is accepted here.
 
-use std::path::PathBuf;
-use tex_command::{
+use crate::cmd::{
     AlignmentCellDelimiter, AlignmentCellOpening, AlignmentIdentity, AlignmentRequest,
     AlignmentRequestResult, CommandError, CommandHostCapabilities, CommandProcessor,
     CommandProfile, CommandState, FatalError, FontLoadRequest, FontResource, GeneratedFontKind,
@@ -18,6 +17,7 @@ use tex_command::{
     ScannedInsertConstruction, ScannedLeaderPayload, ScannedMathMuMaterial, ScannedPackingSpec,
     ScannedSetBoxPath, SourceRegistration, SourceRegistrationError,
 };
+use std::path::PathBuf;
 use tex_state::GlueId;
 use tex_state::code_tables::{DelCode, LcCode, MathCode, SfCode, UcCode};
 use tex_state::diagnostic::DiagnosticEffects;
@@ -63,7 +63,7 @@ mod exec_assignments;
 mod exec_boxes;
 mod exec_commands;
 mod exec_pdf;
-mod executor_facts;
+pub(crate) mod executor_facts;
 mod pdf;
 mod resources;
 mod root_source;
@@ -122,12 +122,12 @@ fn static_meaning(meaning: ResolvedMeaning) -> Meaning {
 /// completed command through an intermediate convenience envelope.
 fn next_non_blank_non_relax_x_token_into(
     processor: &mut CommandProcessor<'_>,
-    destination: &mut Option<tex_command::CurrentCommand>,
-) -> Result<tex_command::DeliveryStatus, CommandError> {
+    destination: &mut Option<crate::cmd::CurrentCommand>,
+) -> Result<crate::cmd::DeliveryStatus, CommandError> {
     loop {
         match processor.get_x_token_into(destination)? {
-            tex_command::DeliveryStatus::End => return Ok(tex_command::DeliveryStatus::End),
-            tex_command::DeliveryStatus::Command => {}
+            crate::cmd::DeliveryStatus::End => return Ok(crate::cmd::DeliveryStatus::End),
+            crate::cmd::DeliveryStatus::Command => {}
             _ => unreachable!("ordinary expanded delivery returns only commands"),
         }
         let command = destination
@@ -140,7 +140,7 @@ fn next_non_blank_non_relax_x_token_into(
                 ..
             } | Meaning::Relax
         ) {
-            return Ok(tex_command::DeliveryStatus::Command);
+            return Ok(crate::cmd::DeliveryStatus::Command);
         }
         *destination = None;
     }
@@ -150,12 +150,12 @@ fn next_non_blank_non_relax_x_token_into(
 /// destination while preserving `\relax`.
 fn next_non_blank_x_token_into(
     processor: &mut CommandProcessor<'_>,
-    destination: &mut Option<tex_command::CurrentCommand>,
-) -> Result<tex_command::DeliveryStatus, CommandError> {
+    destination: &mut Option<crate::cmd::CurrentCommand>,
+) -> Result<crate::cmd::DeliveryStatus, CommandError> {
     loop {
         match processor.get_x_token_into(destination)? {
-            tex_command::DeliveryStatus::End => return Ok(tex_command::DeliveryStatus::End),
-            tex_command::DeliveryStatus::Command => {}
+            crate::cmd::DeliveryStatus::End => return Ok(crate::cmd::DeliveryStatus::End),
+            crate::cmd::DeliveryStatus::Command => {}
             _ => unreachable!("ordinary expanded delivery returns only commands"),
         }
         let command = destination
@@ -168,7 +168,7 @@ fn next_non_blank_x_token_into(
                 ..
             }
         ) {
-            return Ok(tex_command::DeliveryStatus::Command);
+            return Ok(crate::cmd::DeliveryStatus::Command);
         }
         *destination = None;
     }
@@ -197,7 +197,7 @@ pub struct MainControl {
     /// Individual [`CommandProcessor`] values are borrow-only facades over
     /// this interpreter and cannot survive semantic or host barriers.
     command: CommandState,
-    fuel: tex_command::CommandFuelLedger,
+    fuel: crate::cmd::CommandFuelLedger,
     capabilities: CommandHostCapabilities,
     /// Cold-bound direct handles into the immutable primitive registry.
     /// These are process-local accelerators, not TeX state or format data.
@@ -312,7 +312,7 @@ pub struct MainControl {
     /// retention policy. Boundary formation freezes the independently carried
     /// source role; token provenance and macro names never participate.
     root_main_source: Option<tex_state::SourceId>,
-    completed_replay_episode: Option<tex_command::CommandReplayEpisode>,
+    completed_replay_episode: Option<crate::cmd::CommandReplayEpisode>,
     /// Detached DVI receipts whose artifact commits have survived an entire
     /// direct operation. This replay state is published only after its
     /// corresponding World artifact/effect roots commit.
@@ -618,7 +618,7 @@ pub enum DiagnosticStep {
         spelling: TracedTokenWord,
         meaning: Meaning,
         control_sequence: Option<tex_state::interner::Symbol>,
-        source_provenance: Option<tex_command::SourceProvenance>,
+        source_provenance: Option<crate::cmd::SourceProvenance>,
     },
     Assignment,
     EndOfInput,
@@ -665,7 +665,7 @@ fn open_command_processor<'episode>(
     command: &'episode mut CommandState,
     state: &'episode mut Universe,
     capabilities: &'episode mut CommandHostCapabilities,
-    fuel: &'episode mut tex_command::CommandFuel,
+    fuel: &'episode mut crate::cmd::CommandFuel,
     diagnostic_effects: &'episode mut DiagnosticEffects,
 ) -> CommandProcessor<'episode> {
     CommandProcessor::new(command, state, capabilities, fuel, diagnostic_effects)
@@ -815,7 +815,7 @@ impl MainControl {
 #[allow(clippy::too_many_arguments)] // borrows disjoint MainControl owners for a nested expansion
 fn with_modes_processor<R>(
     state: &mut CommandState,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     capabilities: &mut CommandHostCapabilities,
     resource_provider: &mut Option<&mut dyn ResourceProvider>,
     declined_resource_attempt: &mut Option<ResourceNeed>,
@@ -827,14 +827,14 @@ fn with_modes_processor<R>(
     modes: &ModeNest,
     use_processor: impl FnOnce(&mut CommandProcessor<'_>) -> R,
 ) -> R {
-    let mut facts = ExecutorHostFacts {
+    let facts = ExecutorHostFacts {
         modes,
         pdf_ignore_depth,
         telemetry,
     };
     let mut processor =
         open_command_processor(state, context, capabilities, fuel, diagnostic_effects)
-            .with_facts(&mut facts);
+            .with_facts(facts);
     if let Some(provider) = resource_provider.as_deref_mut() {
         processor = processor.with_resource_provider(provider, declined_resource_attempt);
     }
@@ -844,9 +844,9 @@ fn with_modes_processor<R>(
 
 fn command_processor<'episode>(
     command: &'episode mut CommandState,
-    fuel: &'episode mut tex_command::CommandFuel,
+    fuel: &'episode mut crate::cmd::CommandFuel,
     capabilities: &'episode mut CommandHostCapabilities,
-    host_facts: &'episode mut dyn tex_command::CommandHostFacts,
+    host_facts: ExecutorHostFacts<'episode>,
     diagnostic_effects: &'episode mut DiagnosticEffects,
     stores: &'episode mut Universe,
 ) -> CommandProcessor<'episode> {
@@ -857,9 +857,9 @@ fn command_processor<'episode>(
 #[allow(clippy::too_many_arguments)] // each argument is a distinct replay owner
 fn open_processor_with_provider<'episode, 'provider>(
     command: &'episode mut CommandState,
-    fuel: &'episode mut tex_command::CommandFuel,
+    fuel: &'episode mut crate::cmd::CommandFuel,
     capabilities: &'episode mut CommandHostCapabilities,
-    host_facts: &'episode mut dyn tex_command::CommandHostFacts,
+    host_facts: ExecutorHostFacts<'episode>,
     resource_provider: Option<&'episode mut (dyn ResourceProvider + 'provider)>,
     declined_resource_attempt: &'episode mut Option<ResourceNeed>,
     diagnostic_effects: &'episode mut DiagnosticEffects,
@@ -886,7 +886,7 @@ impl Default for MainControl {
     fn default() -> Self {
         Self {
             command: new_command_state(CommandProfile::default()),
-            fuel: tex_command::CommandFuelLedger::default(),
+            fuel: crate::cmd::CommandFuelLedger::default(),
             capabilities: CommandHostCapabilities::default(),
             primitive_registry_len: None,
             pdf_ignore_depth: None,
@@ -1084,7 +1084,7 @@ impl MainControl {
         result
     }
 
-    pub const DEFAULT_FUEL_LIMIT: u64 = tex_command::DEFAULT_COMMAND_FUEL_LIMIT;
+    pub const DEFAULT_FUEL_LIMIT: u64 = crate::cmd::DEFAULT_COMMAND_FUEL_LIMIT;
 
     /// Creates command-owned state without changing the shared `Universe`.
     ///
@@ -1125,7 +1125,7 @@ impl MainControl {
     /// registries, before any fixture or host source is registered.
     #[must_use]
     pub fn tex82_initex(stores: &mut Universe) -> Self {
-        tex_command::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         let mut control = Self {
             command: new_command_state(CommandProfile::TEX82),
@@ -1172,8 +1172,8 @@ impl MainControl {
     ///
     /// Installing a new limit intentionally starts a new accounting episode;
     /// ordinary rollback and runtime reset never call this.
-    pub fn set_fuel_limit(&mut self, limit: u64) -> Result<(), tex_command::CommandFuelLimitError> {
-        self.fuel = tex_command::CommandFuelLedger::new(limit)?;
+    pub fn set_fuel_limit(&mut self, limit: u64) -> Result<(), crate::cmd::CommandFuelLimitError> {
+        self.fuel = crate::cmd::CommandFuelLedger::new(limit)?;
         Ok(())
     }
 
@@ -1261,9 +1261,9 @@ impl MainControl {
         stores: &mut Universe,
         budget_counters: crate::ExecutionBudgetCounters,
         wants_reachable_state_identity: bool,
-    ) -> Result<crate::EngineCheckpoint, tex_command::CommandSummaryError> {
+    ) -> Result<crate::EngineCheckpoint, crate::cmd::CommandSummaryError> {
         if !stores.checkpoint_eligible() {
-            return Err(tex_command::CommandSummaryError::CheckpointIneligible);
+            return Err(crate::cmd::CommandSummaryError::CheckpointIneligible);
         }
         crate::EngineCheckpoint::capture_checkpoint_with_identity_demand(
             eligibility,
@@ -1281,7 +1281,7 @@ impl MainControl {
         boundary: crate::EngineBoundary,
         stores: &mut Universe,
         budget_counters: crate::ExecutionBudgetCounters,
-    ) -> Result<crate::EngineCheckpoint, tex_command::CommandSummaryError> {
+    ) -> Result<crate::EngineCheckpoint, crate::cmd::CommandSummaryError> {
         let eligibility = match boundary {
             crate::EngineBoundary::JobStart => {
                 crate::checkpoint::CheckpointEligibility::job_start()
@@ -1606,7 +1606,7 @@ impl MainControl {
         &mut self,
         stores: &mut Universe,
         dump: bool,
-        incomplete_conditions: Vec<tex_command::IncompleteCondition>,
+        incomplete_conditions: Vec<crate::cmd::IncompleteCondition>,
     ) {
         self.job_body_effect_end = Some(stores.world().effect_pos());
         stores
@@ -1912,7 +1912,7 @@ impl MainControl {
     fn save_stack_words(
         stores: &Universe,
         boxes: &ReplayBoxes,
-        command: &tex_command::CommandState,
+        command: &crate::cmd::CommandState,
         profile: CommandProfile,
     ) -> usize {
         // TeX82 §§645/1083 keeps ordinary box specs immediately below their
@@ -1937,7 +1937,7 @@ impl MainControl {
     fn command_requires_transaction(
         &self,
         stores: &Universe,
-        command: &tex_command::CurrentCommand,
+        command: &crate::cmd::CurrentCommand,
     ) -> bool {
         let pdf_output = command_uses_pdf_output(command.meaning())
             .then(|| stores.int_param(IntParam::PDF_OUTPUT));
@@ -2461,7 +2461,7 @@ impl MainControl {
                         .map_err(command_error);
                     let cursor = processor.delivery_cursor();
                     let source_provenance =
-                        if matches!(status, Ok(tex_command::DeliveryStatus::Command)) {
+                        if matches!(status, Ok(crate::cmd::DeliveryStatus::Command)) {
                             destination
                                 .as_ref()
                                 .and_then(|command| processor.source_provenance(command))
@@ -2489,17 +2489,17 @@ impl MainControl {
             }
         };
         let command = match status {
-            tex_command::DeliveryStatus::Command => {
+            crate::cmd::DeliveryStatus::Command => {
                 destination.expect("command status filled diagnostic caller slot")
             }
-            tex_command::DeliveryStatus::End => {
+            crate::cmd::DeliveryStatus::End => {
                 debug_assert!(destination.is_none());
                 self.promote_first_recoverable(stores, &mut diagnostic_effects);
                 return Ok(DiagnosticStepResult::Progress(DiagnosticStep::EndOfInput));
             }
             _ => unreachable!("diagnostic expanded delivery returns command or end"),
         };
-        if !tex_command::exceeds_max_non_prefixed_command(static_meaning(command.meaning())) {
+        if !crate::cmd::exceeds_max_non_prefixed_command(static_meaning(command.meaning())) {
             let step = DiagnosticStep::Token {
                 spelling: command.spelling(),
                 meaning: static_meaning(command.meaning()),
@@ -2542,8 +2542,10 @@ impl MainControl {
                     .publish_diagnostic_effects_preserving(&mut diagnostic_effects);
                 Ok(DiagnosticStepResult::Progress(DiagnosticStep::Assignment))
             }
-            Err(error) => Err(error
-                .freeze_diagnostic_origin(stores, self.command.diagnostic_input_context(8))),
+            Err(error) => {
+                Err(error
+                    .freeze_diagnostic_origin(stores, self.command.diagnostic_input_context(8)))
+            }
         }
     }
 
@@ -2557,7 +2559,7 @@ impl MainControl {
     fn execute_nested_operation(
         &mut self,
         stores: &mut Universe,
-        settled: Option<tex_command::CurrentCommand>,
+        settled: Option<crate::cmd::CurrentCommand>,
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
@@ -2614,7 +2616,8 @@ impl MainControl {
         // §1123's `p:=new_character(f,cur_val); if p<>null then`: a missing
         // accent character skips `do_assignments` and the base lookahead
         // entirely, so nothing after this point runs.
-        let Some(accent_metrics) = context.fonts().get(accent_font).metrics().character(accent) else {
+        let Some(accent_metrics) = context.fonts().get(accent_font).metrics().character(accent)
+        else {
             crate::diagnostics::report_missing_character_warning(
                 context,
                 diagnostic_effects,
@@ -2763,7 +2766,7 @@ impl MainControl {
                     continue;
                 }
                 crate::page_output::SelectedPageOutput::UserRoutine => {
-                    let mut host_facts = ExecutorHostFacts {
+                    let host_facts = ExecutorHostFacts {
                         modes: &self.modes,
                         pdf_ignore_depth: self.pdf_ignore_depth,
                         telemetry: &mut self.episode_telemetry,
@@ -2772,7 +2775,7 @@ impl MainControl {
                         &mut self.command,
                         self.fuel.fuel_mut(),
                         &mut self.capabilities,
-                        &mut host_facts,
+                        host_facts,
                         diagnostic_effects,
                         context,
                     );
@@ -2898,11 +2901,11 @@ impl MainControl {
             self.apply_math_delimiter(
                 MathDelimiterBoundary {
                     kind: MathDelimiterBoundaryKind::Right,
-                    delimiter: tex_command::ScannedMathDelimiter {
+                    delimiter: crate::cmd::ScannedMathDelimiter {
                         code: 0,
                         recovered: true,
                         missing_delimiter: false,
-                        provenance: tex_command::StructuredProvenance {
+                        provenance: crate::cmd::StructuredProvenance {
                             primary: tex_state::token::OriginId::UNKNOWN,
                         },
                     },
@@ -2948,7 +2951,7 @@ impl MainControl {
     /// no input level is opened (`umber2-johp.265`).
     fn accept_math_field(
         &mut self,
-        field: tex_command::MathFieldEpisode,
+        field: crate::cmd::MathFieldEpisode,
         target: ActiveMathFieldTarget,
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
@@ -3239,8 +3242,8 @@ impl MainControl {
                     // in §1050's `report_illegal_case`, which names the mode
                     // the command was actually used in.
                     let primitive = match number.side {
-                        tex_command::EquationNumberSide::Left => "leqno",
-                        tex_command::EquationNumberSide::Right => "eqno",
+                        crate::cmd::EquationNumberSide::Left => "leqno",
+                        crate::cmd::EquationNumberSide::Right => "eqno",
                     };
                     let mode = self.modes.current_mode();
                     let command_context = &mut *stores;
@@ -3277,8 +3280,8 @@ impl MainControl {
                             .unwrap_or(i32::MAX),
                     )?;
                     let side = match number.side {
-                        tex_command::EquationNumberSide::Left => crate::mode::EqNoSide::Left,
-                        tex_command::EquationNumberSide::Right => crate::mode::EqNoSide::Right,
+                        crate::cmd::EquationNumberSide::Left => crate::mode::EqNoSide::Left,
+                        crate::cmd::EquationNumberSide::Right => crate::mode::EqNoSide::Right,
                     };
                     let shift = MathShiftContext::EqNo(side);
                     self.active_math_shifts.push(shift);
@@ -3287,7 +3290,6 @@ impl MainControl {
                         .set_display_eq_no(context, crate::mode::DisplayEqNo { side, display });
                 }
             }
-            MathRequest::Family(_) => {}
         }
         Ok(ReplayStep::Continue)
     }
@@ -3993,7 +3995,7 @@ impl MainControl {
                 let fetched = processor.get_x_token_into(&mut destination);
                 let command_trace_printed = processor.command_trace_printed();
                 let outcome = match fetched {
-                    Ok(tex_command::DeliveryStatus::Command)
+                    Ok(crate::cmd::DeliveryStatus::Command)
                         if !matches!(
                             destination
                                 .as_ref()
@@ -4010,7 +4012,7 @@ impl MainControl {
                             .expect("command status initializes destination");
                         processor.back_input(command).map_err(command_error)
                     }
-                    Ok(tex_command::DeliveryStatus::End | tex_command::DeliveryStatus::Command) => {
+                    Ok(crate::cmd::DeliveryStatus::End | crate::cmd::DeliveryStatus::Command) => {
                         Ok(())
                     }
                     Ok(_) => unreachable!("ordinary expanded delivery returns only commands"),
@@ -4201,7 +4203,7 @@ impl MainControl {
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Result<tex_command::MathFieldEpisode, ExecError> {
+    ) -> Result<crate::cmd::MathFieldEpisode, ExecError> {
         let context = &mut *stores;
         self.with_processor(
             context,
@@ -4218,7 +4220,7 @@ impl MainControl {
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
-    ) -> Result<tex_command::ScannedMathCharacter, ExecError> {
+    ) -> Result<crate::cmd::ScannedMathCharacter, ExecError> {
         let context = &mut *stores;
         self.with_processor(
             context,
@@ -4333,7 +4335,7 @@ impl MainControl {
     fn apply_operation(
         &mut self,
         stores: &mut Universe,
-        command: Option<tex_command::CurrentCommand>,
+        command: Option<crate::cmd::CurrentCommand>,
         diagnostic_effects: &mut DiagnosticEffects,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, ExecError> {
@@ -4440,8 +4442,8 @@ impl MainControl {
     #[allow(clippy::too_many_arguments)]
     fn execute_command_step(
         &mut self,
-        command: tex_command::CurrentCommand,
-        mut cursor: Option<tex_command::CommandDeliveryCursor>,
+        command: crate::cmd::CurrentCommand,
+        mut cursor: Option<crate::cmd::CommandDeliveryCursor>,
         alignment: Option<AlignmentIdentity>,
         set_box_allowed: bool,
         display_eq_no: bool,
@@ -4605,8 +4607,8 @@ impl MainControl {
     #[allow(clippy::too_many_arguments)]
     fn prepare_substantive_command(
         &mut self,
-        command: tex_command::CurrentCommand,
-        cursor: &mut Option<tex_command::CommandDeliveryCursor>,
+        command: crate::cmd::CurrentCommand,
+        cursor: &mut Option<crate::cmd::CommandDeliveryCursor>,
         mode: Mode,
         alignment: Option<AlignmentIdentity>,
         stores: &mut Universe,
@@ -4646,7 +4648,7 @@ impl MainControl {
 
         let mut diagnostics = Vec::new();
         let outcome = {
-            let mut host_facts = ExecutorHostFacts {
+            let host_facts = ExecutorHostFacts {
                 modes: &self.modes,
                 pdf_ignore_depth: self.pdf_ignore_depth,
                 telemetry: &mut self.episode_telemetry,
@@ -4655,7 +4657,7 @@ impl MainControl {
                 &mut self.command,
                 self.fuel.fuel_mut(),
                 &mut self.capabilities,
-                &mut host_facts,
+                host_facts,
                 resource_provider.as_deref_mut(),
                 &mut self.declined_resource_attempt,
                 diagnostic_effects,
@@ -4676,11 +4678,11 @@ impl MainControl {
                     loop {
                         let current = slot.as_ref().expect("slot holds command");
                         if prefixed
-                            && !tex_command::exceeds_max_non_prefixed_command(static_meaning(
+                            && !crate::cmd::exceeds_max_non_prefixed_command(static_meaning(
                                 current.meaning(),
                             ))
                         {
-                            let printed = tex_command::PrintCommand::from_current(current);
+                            let printed = crate::cmd::PrintCommand::from_current(current);
                             let site = processor.capture_diagnostic_site(Some(current));
                             processor
                                 .back_input(slot.take().expect("slot holds command"))
@@ -4715,10 +4717,10 @@ impl MainControl {
                             &mut processor,
                             &mut destination,
                         ) {
-                            Ok(tex_command::DeliveryStatus::Command) => destination
+                            Ok(crate::cmd::DeliveryStatus::Command) => destination
                                 .take()
                                 .expect("command status initializes destination"),
-                            Ok(tex_command::DeliveryStatus::End) => {
+                            Ok(crate::cmd::DeliveryStatus::End) => {
                                 return Err(ExecError::MissingPrefixedCommand);
                             }
                             Ok(_) => {
@@ -4745,7 +4747,7 @@ impl MainControl {
                         let etex = processor.profile().capabilities().supports_etex();
                         let site = Some(processor.current_diagnostic_site(Some(current)));
                         diagnostics.push(PendingDiagnostic::IrrelevantLongOuterPrefix(
-                            tex_command::PrintCommand::from_current(current),
+                            crate::cmd::PrintCommand::from_current(current),
                             processor.error_context(),
                             etex,
                             site,
@@ -4765,27 +4767,24 @@ impl MainControl {
                                     .get_x_alignment_delivery_into(false, &mut destination)
                                     .map_err(command_error)?
                                 {
-                                    tex_command::DeliveryStatus::End => {
+                                    crate::cmd::DeliveryStatus::End => {
                                         return Ok(PreparedCommand::EndOfInput);
                                     }
-                                    tex_command::DeliveryStatus::ReplayCompleted(episode) => {
+                                    crate::cmd::DeliveryStatus::ReplayCompleted(episode) => {
                                         return Ok(PreparedCommand::ReplayCompleted(episode));
                                     }
-                                    tex_command::DeliveryStatus::AlignmentEndTemplate => {
-                                        let event =
-                                            tex_command::AlignmentDeliveryEvent::EndTemplate(
-                                                destination
-                                                    .take()
-                                                    .expect("alignment status sets slot"),
-                                            );
+                                    crate::cmd::DeliveryStatus::AlignmentEndTemplate => {
+                                        let event = crate::cmd::AlignmentDeliveryEvent::EndTemplate(
+                                            destination.take().expect("alignment status sets slot"),
+                                        );
                                         processor
                                             .begin_alignment_v_template(alignment, event)
                                             .map_err(command_error)?;
                                         return Ok(PreparedCommand::TemplateEntered);
                                     }
-                                    tex_command::DeliveryStatus::AlignmentClosingBrace => {
+                                    crate::cmd::DeliveryStatus::AlignmentClosingBrace => {
                                         let event =
-                                            tex_command::AlignmentDeliveryEvent::ClosingBrace(
+                                            crate::cmd::AlignmentDeliveryEvent::ClosingBrace(
                                                 destination
                                                     .take()
                                                     .expect("alignment status sets slot"),
@@ -4795,7 +4794,7 @@ impl MainControl {
                                             .map_err(command_error)?;
                                         return Ok(PreparedCommand::MissingAlignmentCr);
                                     }
-                                    tex_command::DeliveryStatus::Command
+                                    crate::cmd::DeliveryStatus::Command
                                         if matches!(
                                             destination
                                                 .as_ref()
@@ -4809,12 +4808,12 @@ impl MainControl {
                                     {
                                         destination = None;
                                     }
-                                    tex_command::DeliveryStatus::Command => {
+                                    crate::cmd::DeliveryStatus::Command => {
                                         break destination
                                             .take()
                                             .expect("command status sets slot");
                                     }
-                                    tex_command::DeliveryStatus::PendingExpanded => {
+                                    crate::cmd::DeliveryStatus::PendingExpanded => {
                                         unreachable!(
                                             "alignment delivery commits terminal observations"
                                         );
@@ -4825,7 +4824,7 @@ impl MainControl {
                             let mut destination = None;
                             if next_non_blank_x_token_into(&mut processor, &mut destination)
                                 .map_err(command_error)?
-                                != tex_command::DeliveryStatus::Command
+                                != crate::cmd::DeliveryStatus::Command
                             {
                                 return Ok(PreparedCommand::EndOfInput);
                             }
@@ -4853,7 +4852,7 @@ impl MainControl {
                         if processor
                             .get_x_token_into(&mut destination)
                             .map_err(command_error)?
-                            != tex_command::DeliveryStatus::Command
+                            != crate::cmd::DeliveryStatus::Command
                         {
                             return Ok(PreparedCommand::Done(StepOutcome::done()));
                         }
@@ -4934,7 +4933,7 @@ impl MainControl {
     ) -> Result<String, ExecError> {
         let filename = {
             let context = &mut *stores;
-            let mut host_facts = ExecutorHostFacts {
+            let host_facts = ExecutorHostFacts {
                 modes: &self.modes,
                 pdf_ignore_depth: self.pdf_ignore_depth,
                 telemetry: &mut self.episode_telemetry,
@@ -4943,7 +4942,7 @@ impl MainControl {
                 &mut self.command,
                 self.fuel.fuel_mut(),
                 &mut self.capabilities,
-                &mut host_facts,
+                host_facts,
                 diagnostic_effects,
                 context,
             );
@@ -4951,7 +4950,7 @@ impl MainControl {
             if processor
                 .get_x_token_into(&mut destination)
                 .map_err(command_error)?
-                != tex_command::DeliveryStatus::Command
+                != crate::cmd::DeliveryStatus::Command
             {
                 return Err(ExecError::MissingToken {
                     context: "terminal filename",
@@ -4966,7 +4965,7 @@ impl MainControl {
                 if processor
                     .get_x_token_into(&mut destination)
                     .map_err(command_error)?
-                    != tex_command::DeliveryStatus::Command
+                    != crate::cmd::DeliveryStatus::Command
                 {
                     return Err(ExecError::MissingToken {
                         context: "terminal filename",
@@ -4995,7 +4994,7 @@ impl MainControl {
         // terminal stop is then emitted by command input after the root file
         // retires (TeX82 §46 final cleanup).
         let context = &mut *stores;
-        let mut host_facts = ExecutorHostFacts {
+        let host_facts = ExecutorHostFacts {
             modes: &self.modes,
             pdf_ignore_depth: self.pdf_ignore_depth,
             telemetry: &mut self.episode_telemetry,
@@ -5004,7 +5003,7 @@ impl MainControl {
             &mut self.command,
             self.fuel.fuel_mut(),
             &mut self.capabilities,
-            &mut host_facts,
+            host_facts,
             diagnostic_effects,
             context,
         );
@@ -5012,7 +5011,7 @@ impl MainControl {
         let exhausted = processor.get_x_token_into(&mut destination);
         let exhausted = exhausted.map_err(command_error);
         drop(processor);
-        let terminal_exhausted = exhausted? == tex_command::DeliveryStatus::End;
+        let terminal_exhausted = exhausted? == crate::cmd::DeliveryStatus::End;
         if !terminal_exhausted {
             return Err(ExecError::MissingToken {
                 context: "terminal filename terminator",
@@ -5375,7 +5374,7 @@ fn apply_limits(
 fn start_fraction(
     mut list: crate::mode::ModeListMutation<'_>,
     stores: &mut Universe,
-    fraction: tex_command::ScannedMathFraction,
+    fraction: crate::cmd::ScannedMathFraction,
 ) -> bool {
     if list.incomplete_fraction().is_some() {
         return false;
@@ -5673,7 +5672,10 @@ impl MainControlParking {
             matches!(mode, Mode::Horizontal | Mode::RestrictedHorizontal)
                 && u8::try_from(u32::from(character)).ok().is_some_and(|code| {
                     context
-                        .fonts().get(context.current_font()).metrics().character(code)
+                        .fonts()
+                        .get(context.current_font())
+                        .metrics()
+                        .character(code)
                         .is_some()
                 })
         }))
@@ -5703,7 +5705,7 @@ impl PendingPageOutputFacts {
 
 enum PreparedCommand {
     Ready {
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         origin: OriginId,
         global: bool,
         flags: MeaningFlags,
@@ -5711,7 +5713,7 @@ enum PreparedCommand {
     },
     Done(StepOutcome),
     EndOfInput,
-    ReplayCompleted(tex_command::CommandReplayEpisode),
+    ReplayCompleted(crate::cmd::CommandReplayEpisode),
     TemplateEntered,
     MissingAlignmentCr,
 }
@@ -5751,8 +5753,8 @@ mod discretionary_hyphen_tests {
             });
             let mut control = MainControl::tex82_initex(stores);
             control
-                .register_root_source(tex_command::SourceRegistration::new(
-                    tex_command::RegisteredSourceKind::Generated,
+                .register_root_source(crate::cmd::SourceRegistration::new(
+                    crate::cmd::RegisteredSourceKind::Generated,
                     br"\noindent\-\end".to_vec(),
                 ))
                 .expect("register canonical source");
@@ -5796,8 +5798,8 @@ mod discretionary_hyphen_tests {
                 context.set_font_hyphen_char(context.current_font(), i32::from(b'?'));
             });
             control
-                .register_root_source(tex_command::SourceRegistration::new(
-                    tex_command::RegisteredSourceKind::Generated,
+                .register_root_source(crate::cmd::SourceRegistration::new(
+                    crate::cmd::RegisteredSourceKind::Generated,
                     br"\noindent\-\end".to_vec(),
                 ))
                 .expect("register canonical source");
@@ -5831,8 +5833,8 @@ mod discretionary_hyphen_tests {
             *stores.world_mut() = tex_state::World::memory();
             let mut control = MainControl::tex82_initex(stores);
             control
-            .register_root_source(tex_command::SourceRegistration::new(
-                tex_command::RegisteredSourceKind::Generated,
+            .register_root_source(crate::cmd::SourceRegistration::new(
+                crate::cmd::RegisteredSourceKind::Generated,
                 br"\nonstopmode\tracingmacros=2\shipout\hbox{\write16{\if01{\else unbal}\fi}}\end"
                     .to_vec(),
             ))

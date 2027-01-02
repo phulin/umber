@@ -29,7 +29,7 @@ pub(in crate::main_control) enum ArithmeticOperand {
 
 pub(in crate::main_control) fn enter_group(
     stores: &mut tex_state::Universe,
-    command: &mut tex_command::CommandState,
+    command: &mut crate::cmd::CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
     kind: GroupKind,
 ) {
@@ -43,15 +43,15 @@ pub(in crate::main_control) fn enter_group(
 
 pub(in crate::main_control) fn leave_group_payloads(
     stores: &mut tex_state::Universe,
-    command: &mut tex_command::CommandState,
+    command: &mut crate::cmd::CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
     kind: GroupKind,
-) -> Result<Vec<tex_state::token::TracedTokenWord>, tex_command::CommandGroupError> {
+) -> Result<Vec<tex_state::token::TracedTokenWord>, crate::cmd::CommandGroupError> {
     let frame = stores
         .group_frames()
         .last()
         .copied()
-        .ok_or(tex_command::CommandGroupError::NoOpenGroup)?;
+        .ok_or(crate::cmd::CommandGroupError::NoOpenGroup)?;
     let level = u32::try_from(stores.execution_group_depth()).unwrap_or(u32::MAX);
     let closed = command.end_group(stores, kind)?;
     // e-TeX [19.282--283]: each trace observes the already restored/retained
@@ -85,7 +85,7 @@ pub(in crate::main_control) fn partoken_context_replays(
 /// TeX82 §1335 reports and frees unfinished conditionals innermost-first.
 pub(in crate::main_control) fn report_incomplete_conditions(
     stores: &mut Universe,
-    incomplete: impl IntoIterator<Item = tex_command::IncompleteCondition>,
+    incomplete: impl IntoIterator<Item = crate::cmd::IncompleteCondition>,
 ) {
     let mut printer = stores.printer();
     for condition in incomplete {
@@ -128,11 +128,11 @@ pub(in crate::main_control) fn command_diagnostic_context(
 pub(in crate::main_control) fn render_diagnostic_context(
     state: &CommandState,
     stores: &tex_state::Universe,
-    coordinate: tex_command::DiagnosticContextCoordinate,
+    coordinate: crate::cmd::DiagnosticContextCoordinate,
 ) -> Result<String, ExecError> {
     state
         .render_diagnostic_context(coordinate, stores)
-        .map_err(|_| ExecError::Command(tex_command::CommandError::StaleDelivery))
+        .map_err(|_| ExecError::Command(crate::cmd::CommandError::StaleDelivery))
 }
 
 /// Applies TeX82 §1055's unscoped box-register dimension mutation through
@@ -255,9 +255,8 @@ impl MainControl {
 /// §325 `back_input`, so it must use the ordinary canonical backup level.
 pub(in crate::main_control) fn schedule_afterassignment(
     command: &mut CommandState,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     capabilities: &mut CommandHostCapabilities,
-    host_facts: &mut dyn tex_command::CommandHostFacts,
     diagnostic_effects: &mut DiagnosticEffects,
     stores: &mut tex_state::Universe,
 ) -> Result<(), ExecError> {
@@ -269,14 +268,8 @@ pub(in crate::main_control) fn schedule_afterassignment(
     let Some(token) = token else {
         return Ok(());
     };
-    let mut processor = command_processor(
-        command,
-        fuel,
-        capabilities,
-        host_facts,
-        diagnostic_effects,
-        stores,
-    );
+    let mut processor =
+        open_command_processor(command, stores, capabilities, fuel, diagnostic_effects);
     let result = processor.back_input_token(token);
     result.map_err(command_error)
 }
@@ -1281,13 +1274,13 @@ pub(in crate::main_control) fn schedule_everymath(
 pub(in crate::main_control) enum PendingDiagnostic {
     /// A command-owned diagnostic whose semantic transition completed before
     /// the World-facing executor could render it.
-    Command(tex_command::CommandSemanticDiagnostic),
+    Command(crate::cmd::CommandSemanticDiagnostic),
     /// tex.web §1212's `<Discard erroneous prefixes and return>`.
     ///
     /// The `bool` is `eTeX_ex`: etex.ch rewrites `help_line[0]` to name
     /// `\protected` alongside `\long`, `\outer`, and `\global`.
     PrefixOnNonPrefixedCommand(
-        tex_command::PrintCommand,
+        crate::cmd::PrintCommand,
         String,
         bool,
         Option<tex_state::diagnostic::DiagnosticSite>,
@@ -1298,7 +1291,7 @@ pub(in crate::main_control) enum PendingDiagnostic {
     /// The `bool` is `eTeX_ex`, which here rewrites the *message* as well as
     /// the help: etex.ch prints `' or `\protected'` before `' with `'.
     IrrelevantLongOuterPrefix(
-        tex_command::PrintCommand,
+        crate::cmd::PrintCommand,
         String,
         bool,
         Option<tex_state::diagnostic::DiagnosticSite>,
@@ -1308,25 +1301,25 @@ pub(in crate::main_control) enum PendingDiagnostic {
 impl PendingDiagnostic {
     pub(in crate::main_control) fn causal_kind(&self) -> Option<&'static str> {
         match self {
-            Self::Command(tex_command::CommandSemanticDiagnostic::Trace { .. })
-            | Self::Command(tex_command::CommandSemanticDiagnostic::PdfExpansionMessage {
+            Self::Command(crate::cmd::CommandSemanticDiagnostic::Trace { .. })
+            | Self::Command(crate::cmd::CommandSemanticDiagnostic::PdfExpansionMessage {
                 ..
             })
-            | Self::Command(tex_command::CommandSemanticDiagnostic::FileOpen { .. })
-            | Self::Command(tex_command::CommandSemanticDiagnostic::FileClose) => None,
-            Self::Command(tex_command::CommandSemanticDiagnostic::UndefinedControlSequence {
+            | Self::Command(crate::cmd::CommandSemanticDiagnostic::FileOpen { .. })
+            | Self::Command(crate::cmd::CommandSemanticDiagnostic::FileClose) => None,
+            Self::Command(crate::cmd::CommandSemanticDiagnostic::UndefinedControlSequence {
                 ..
             }) => Some("undefined-control-sequence"),
-            Self::Command(tex_command::CommandSemanticDiagnostic::MacroPrefixMismatch {
+            Self::Command(crate::cmd::CommandSemanticDiagnostic::MacroPrefixMismatch {
                 ..
             }) => Some("macro-prefix-mismatch"),
-            Self::Command(tex_command::CommandSemanticDiagnostic::MissingNumber { .. }) => {
+            Self::Command(crate::cmd::CommandSemanticDiagnostic::MissingNumber { .. }) => {
                 Some("missing-number")
             }
-            Self::Command(tex_command::CommandSemanticDiagnostic::FontDimenUnavailable {
+            Self::Command(crate::cmd::CommandSemanticDiagnostic::FontDimenUnavailable {
                 ..
             }) => Some("font-dimen-unavailable"),
-            Self::Command(tex_command::CommandSemanticDiagnostic::Recoverable { .. }) => {
+            Self::Command(crate::cmd::CommandSemanticDiagnostic::Recoverable { .. }) => {
                 Some("command-recoverable")
             }
             Self::PrefixOnNonPrefixedCommand(..) => Some("prefix-on-non-prefixed-command"),
@@ -1344,7 +1337,7 @@ pub(in crate::main_control) fn report_pending_diagnostics(
     for diagnostic in diagnostics {
         let detached = matches!(
             &diagnostic,
-            PendingDiagnostic::Command(tex_command::CommandSemanticDiagnostic::Trace { .. })
+            PendingDiagnostic::Command(crate::cmd::CommandSemanticDiagnostic::Trace { .. })
         );
         if !detached {
             // A trace already rendered in this ordered diagnostic stream must
@@ -1359,7 +1352,7 @@ pub(in crate::main_control) fn report_pending_diagnostics(
         let context = &mut *universe;
         let stores = context;
         match diagnostic {
-            PendingDiagnostic::Command(tex_command::CommandSemanticDiagnostic::Trace {
+            PendingDiagnostic::Command(crate::cmd::CommandSemanticDiagnostic::Trace {
                 text,
                 force_newline,
             }) => {
@@ -1372,19 +1365,19 @@ pub(in crate::main_control) fn report_pending_diagnostics(
                 output.end(false);
             }
             PendingDiagnostic::Command(
-                tex_command::CommandSemanticDiagnostic::PdfExpansionMessage { text },
+                crate::cmd::CommandSemanticDiagnostic::PdfExpansionMessage { text },
             ) => {
                 let mut output = stores.printer();
                 output.print_nl(&text).print_ln();
             }
-            PendingDiagnostic::Command(tex_command::CommandSemanticDiagnostic::FileOpen {
+            PendingDiagnostic::Command(crate::cmd::CommandSemanticDiagnostic::FileOpen {
                 name,
             }) => stores.print_file_open(&name),
-            PendingDiagnostic::Command(tex_command::CommandSemanticDiagnostic::FileClose) => {
+            PendingDiagnostic::Command(crate::cmd::CommandSemanticDiagnostic::FileClose) => {
                 stores.print_file_close();
             }
             PendingDiagnostic::Command(
-                tex_command::CommandSemanticDiagnostic::UndefinedControlSequence { context, site },
+                crate::cmd::CommandSemanticDiagnostic::UndefinedControlSequence { context, site },
             ) => crate::diagnostics::report_undefined_control_sequence(
                 stores,
                 diagnostic_effects,
@@ -1392,7 +1385,7 @@ pub(in crate::main_control) fn report_pending_diagnostics(
                 site,
             )?,
             PendingDiagnostic::Command(
-                tex_command::CommandSemanticDiagnostic::MacroPrefixMismatch {
+                crate::cmd::CommandSemanticDiagnostic::MacroPrefixMismatch {
                     macro_name: symbol,
                     context,
                     site,
@@ -1414,7 +1407,7 @@ pub(in crate::main_control) fn report_pending_diagnostics(
                     .context(context);
                 report.error_and_defer_at(diagnostic_effects, site)?;
             }
-            PendingDiagnostic::Command(tex_command::CommandSemanticDiagnostic::Recoverable {
+            PendingDiagnostic::Command(crate::cmd::CommandSemanticDiagnostic::Recoverable {
                 runaway,
                 message,
                 help,
@@ -1438,7 +1431,7 @@ pub(in crate::main_control) fn report_pending_diagnostics(
                     report.error_and_defer_at(diagnostic_effects, site)?;
                 }
             }
-            PendingDiagnostic::Command(tex_command::CommandSemanticDiagnostic::MissingNumber {
+            PendingDiagnostic::Command(crate::cmd::CommandSemanticDiagnostic::MissingNumber {
                 context,
                 site,
             }) => {
@@ -1453,14 +1446,14 @@ pub(in crate::main_control) fn report_pending_diagnostics(
                 report.error_and_defer_at(diagnostic_effects, site)?;
             }
             PendingDiagnostic::Command(
-                tex_command::CommandSemanticDiagnostic::FontDimenUnavailable {
+                crate::cmd::CommandSemanticDiagnostic::FontDimenUnavailable {
                     font,
                     context,
                     site,
                 },
             ) => report_font_parameter_recovery(stores, diagnostic_effects, font, context, site)?,
             PendingDiagnostic::PrefixOnNonPrefixedCommand(command, context, etex, site) => {
-                let command = tex_command::print_cmd_chr_text(stores, command);
+                let command = crate::cmd::print_cmd_chr_text(stores, command);
                 let mut report = stores.print_err("You can't use a prefix with `");
                 report.print(&command).print_char('\'');
                 report.help(if etex {
@@ -1472,7 +1465,7 @@ pub(in crate::main_control) fn report_pending_diagnostics(
                 report.error_and_defer_at(diagnostic_effects, site)?;
             }
             PendingDiagnostic::IrrelevantLongOuterPrefix(command, context, etex, site) => {
-                let command = tex_command::print_cmd_chr_text(stores, command);
+                let command = crate::cmd::print_cmd_chr_text(stores, command);
                 let mut report = stores.print_err("You can't use `");
                 report.print_esc("long").print("' or `").print_esc("outer");
                 if etex {
@@ -1507,10 +1500,10 @@ pub(in crate::main_control) fn mode_text_for_command_trace(mode: Mode) -> &'stat
 pub(in crate::main_control) fn report_font_size_recovery(
     stores: &mut tex_state::Universe,
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-    recovery: &tex_command::FontSizeRecovery,
+    recovery: &crate::cmd::FontSizeRecovery,
 ) -> Result<(), ExecError> {
     match recovery {
-        tex_command::FontSizeRecovery::ImproperAtSize { size, context } => {
+        crate::cmd::FontSizeRecovery::ImproperAtSize { size, context } => {
             let mut report = stores.print_err("Improper `at' size (");
             report.print_scaled(*size).print("pt), replaced by 10pt");
             report
@@ -1521,7 +1514,7 @@ pub(in crate::main_control) fn report_font_size_recovery(
                 .context(context.clone());
             report.error().defer_recovery(diagnostic_effects)?;
         }
-        tex_command::FontSizeRecovery::IllegalMagnification { value, context } => {
+        crate::cmd::FontSizeRecovery::IllegalMagnification { value, context } => {
             let mut report = stores.print_err("Illegal magnification has been changed to 1000");
             report
                 .help(&["The magnification ratio must be between 1 and 32768."])
@@ -1591,7 +1584,7 @@ pub(in crate::main_control) fn show_tokens_tokens_text(
 /// site prints those two calls itself, through the open diagnostic, before
 /// printing this body.
 pub(in crate::main_control) fn render_showifs(
-    conditions: &[tex_command::ActiveCondition],
+    conditions: &[crate::cmd::ActiveCondition],
 ) -> String {
     if conditions.is_empty() {
         return "### no active conditionals".to_owned();
@@ -1688,10 +1681,14 @@ pub(in crate::main_control) fn report_font_parameter_recovery(
     // TeX82 §579 prints `font_id_text(f)`, which §1257 replaces whenever
     // a font definition (even a failed one naming `null_font`) reaches
     // `common_ending`. The physical TFM name is not the diagnostic identity.
-    let name = stores.fonts().identifier(font).map(tex_state::interner::SymbolId::symbol).map_or_else(
-        || stores.fonts().get(font).name().to_owned(),
-        |symbol| stores.resolve(symbol).to_owned(),
-    );
+    let name = stores
+        .fonts()
+        .identifier(font)
+        .map(tex_state::interner::SymbolId::symbol)
+        .map_or_else(
+            || stores.fonts().get(font).name().to_owned(),
+            |symbol| stores.resolve(symbol).to_owned(),
+        );
     let count = i32::try_from(stores.font_parameter_count(font)).unwrap_or(i32::MAX);
     let mut report = stores.print_err("Font ");
     report

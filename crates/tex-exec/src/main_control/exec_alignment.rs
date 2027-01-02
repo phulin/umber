@@ -411,12 +411,12 @@ impl MainControl {
                     EndOfInput,
                     Continue,
                     EndGroup,
-                    Command(tex_command::CurrentCommand),
+                    Command(crate::cmd::CurrentCommand),
                 }
                 let cursor;
                 let mut diagnostics = Vec::new();
                 let fetched = {
-                    let mut host_facts = ExecutorHostFacts {
+                    let host_facts = ExecutorHostFacts {
                         modes: &self.modes,
                         pdf_ignore_depth: self.pdf_ignore_depth,
                         telemetry: &mut self.episode_telemetry,
@@ -425,7 +425,7 @@ impl MainControl {
                         &mut self.command,
                         self.fuel.fuel_mut(),
                         &mut self.capabilities,
-                        &mut host_facts,
+                        host_facts,
                         resource_provider.as_deref_mut(),
                         &mut self.declined_resource_attempt,
                         diagnostic_effects,
@@ -438,7 +438,7 @@ impl MainControl {
                         if processor
                             .get_x_token_into(&mut destination)
                             .map_err(command_error)?
-                            != tex_command::DeliveryStatus::Command
+                            != crate::cmd::DeliveryStatus::Command
                         {
                             return Ok(NoAlignFetch::EndOfInput);
                         }
@@ -564,19 +564,19 @@ impl MainControl {
             AlignmentPhase::CellDelivery => {
                 enum CellFetch {
                     EndOfInput,
-                    ReplayCompleted(tex_command::CommandReplayEpisode),
+                    ReplayCompleted(crate::cmd::CommandReplayEpisode),
                     MissingAlignmentCr,
                     MissingMathShift,
                     Continue,
-                    OffSave(tex_command::CurrentCommand),
+                    OffSave(crate::cmd::CurrentCommand),
                     CellFinish,
                     TemplateEntered,
-                    Command(tex_command::CurrentCommand),
+                    Command(crate::cmd::CurrentCommand),
                 }
                 let cursor;
                 let mut diagnostics = Vec::new();
                 let fetched = {
-                    let mut host_facts = ExecutorHostFacts {
+                    let host_facts = ExecutorHostFacts {
                         modes: &self.modes,
                         pdf_ignore_depth: self.pdf_ignore_depth,
                         telemetry: &mut self.episode_telemetry,
@@ -585,7 +585,7 @@ impl MainControl {
                         &mut self.command,
                         self.fuel.fuel_mut(),
                         &mut self.capabilities,
-                        &mut host_facts,
+                        host_facts,
                         resource_provider.as_deref_mut(),
                         &mut self.declined_resource_attempt,
                         diagnostic_effects,
@@ -599,11 +599,11 @@ impl MainControl {
                             .get_x_alignment_delivery_into(self.main_loop_active, &mut destination)
                             .map_err(command_error)?;
                         match delivery {
-                            tex_command::DeliveryStatus::End => Ok(CellFetch::EndOfInput),
-                            tex_command::DeliveryStatus::ReplayCompleted(episode) => {
+                            crate::cmd::DeliveryStatus::End => Ok(CellFetch::EndOfInput),
+                            crate::cmd::DeliveryStatus::ReplayCompleted(episode) => {
                                 Ok(CellFetch::ReplayCompleted(episode))
                             }
-                            tex_command::DeliveryStatus::Command => {
+                            crate::cmd::DeliveryStatus::Command => {
                                 let command =
                                     destination.expect("command status initializes destination");
                                 if !command_continues_main_loop(self.main_loop_active, &command) {
@@ -626,7 +626,7 @@ impl MainControl {
                                 {
                                     processor
                                         .recover_alignment_closing_brace(
-                                            tex_command::AlignmentDeliveryEvent::ClosingBrace(
+                                            crate::cmd::AlignmentDeliveryEvent::ClosingBrace(
                                                 command,
                                             ),
                                         )
@@ -658,8 +658,8 @@ impl MainControl {
                                 }
                                 Ok(CellFetch::Command(command))
                             }
-                            tex_command::DeliveryStatus::AlignmentEndTemplate => {
-                                let event = tex_command::AlignmentDeliveryEvent::EndTemplate(
+                            crate::cmd::DeliveryStatus::AlignmentEndTemplate => {
+                                let event = crate::cmd::AlignmentDeliveryEvent::EndTemplate(
                                     destination.expect("alignment status initializes destination"),
                                 );
                                 processor
@@ -667,8 +667,8 @@ impl MainControl {
                                     .map_err(command_error)?;
                                 Ok(CellFetch::TemplateEntered)
                             }
-                            tex_command::DeliveryStatus::AlignmentClosingBrace => {
-                                let event = tex_command::AlignmentDeliveryEvent::ClosingBrace(
+                            crate::cmd::DeliveryStatus::AlignmentClosingBrace => {
+                                let event = crate::cmd::AlignmentDeliveryEvent::ClosingBrace(
                                     destination.expect("alignment status initializes destination"),
                                 );
                                 processor
@@ -676,7 +676,7 @@ impl MainControl {
                                     .map_err(command_error)?;
                                 Ok(CellFetch::MissingAlignmentCr)
                             }
-                            tex_command::DeliveryStatus::PendingExpanded => {
+                            crate::cmd::DeliveryStatus::PendingExpanded => {
                                 unreachable!("alignment delivery commits terminal observations")
                             }
                         }
@@ -828,7 +828,7 @@ impl MainControl {
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<ReplayStep, TypedOperationError> {
         enum TailFetch {
-            Command(tex_command::CurrentCommand),
+            Command(crate::cmd::CurrentCommand),
             Recovery,
             EndOfInput,
         }
@@ -846,7 +846,7 @@ impl MainControl {
             {
                 Some(command) => match command.meaning() {
                     meaning
-                        if tex_command::exceeds_max_non_prefixed_command(static_meaning(
+                        if crate::cmd::exceeds_max_non_prefixed_command(static_meaning(
                             meaning,
                         )) || matches!(
                             meaning,
@@ -911,7 +911,7 @@ impl MainControl {
 
     pub(super) fn execute_alignment_command(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         env: &mut StepEnv<'_, '_>,
         origin: OriginId,
         mode: Mode,

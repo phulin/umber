@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tex_command::{CommandSummaryError, ResourceProvider};
+use crate::cmd::{CommandSummaryError, ResourceProvider};
 use tex_state::Universe;
 
 use crate::{

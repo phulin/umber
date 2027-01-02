@@ -9,14 +9,14 @@
 use std::fmt;
 use std::sync::Arc;
 
-use tex_command::{
-    CommandDialect, CommandProfile, RegisteredSourceKind, SourceRegistration,
-    SourceRegistrationError,
-};
 use tex_exec::{
     CanonicalStepFailure, CanonicalStepResult, CanonicalStepRunner, CheckpointSink, DiagnosticStep,
     DiagnosticStepResult, MainControl, ResourceFailure, ResourceFulfillment, ResourceHost,
     ResourceHostProvider, ResourceNeed,
+};
+use tex_exec::{
+    CommandDialect, CommandProfile, RegisteredSourceKind, SourceRegistration,
+    SourceRegistrationError,
 };
 use tex_out::dvi::DviStreamWriter;
 use tex_state::print::{Printer, Selector};
@@ -62,7 +62,7 @@ fn same_run_input_fulfillment(name: &str, content: FileContent) -> ResourceFulfi
         name: name.to_owned(),
         source: SourceRegistration::world(content)
             .with_name(format!("./{name}"))
-            .with_role(tex_command::SourceRole::GeneratedInput),
+            .with_role(tex_exec::SourceRole::GeneratedInput),
     }
 }
 
@@ -89,7 +89,7 @@ pub enum SessionError {
     },
     CooperativeStopRequested,
     SourceRegistration(SourceRegistrationError),
-    CommandSummary(tex_command::CommandSummaryError),
+    CommandSummary(tex_exec::CommandSummaryError),
     EngineCompletion(tex_exec::EngineCompletionError),
     Execution(tex_exec::ExecError),
     FormatDump(tex_exec::FormatDumpError),
@@ -161,8 +161,8 @@ impl From<SourceRegistrationError> for SessionError {
     }
 }
 
-impl From<tex_command::CommandSummaryError> for SessionError {
-    fn from(error: tex_command::CommandSummaryError) -> Self {
+impl From<tex_exec::CommandSummaryError> for SessionError {
+    fn from(error: tex_exec::CommandSummaryError) -> Self {
         Self::CommandSummary(error)
     }
 }
@@ -302,7 +302,7 @@ impl<'a> EngineSession<'a> {
     }
 
     /// Configures a positive finite command-work limit.
-    pub fn set_fuel_limit(&mut self, limit: u64) -> Result<(), tex_command::CommandFuelLimitError> {
+    pub fn set_fuel_limit(&mut self, limit: u64) -> Result<(), tex_exec::CommandFuelLimitError> {
         self.control.set_fuel_limit(limit)
     }
 
@@ -898,8 +898,8 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use tex_command::{FontResource, PdfImageResource};
     use tex_exec::{EngineBoundary, ResourceOutcome, ResourceWorld, canonical_font_resource_path};
+    use tex_exec::{FontResource, PdfImageResource};
     use tex_state::World;
 
     const CMR10: &[u8] = include_bytes!("../../tex-fonts/tests/fixtures/cm/cmr10.tfm");
@@ -1272,7 +1272,9 @@ mod tests {
     }
 
     fn hyphen_positions(stores: &mut Universe, word: &str) -> Vec<usize> {
-        stores.hyphenation().hyphen_positions_for_language(0, word, 2, 3)
+        stores
+            .hyphenation()
+            .hyphen_positions_for_language(0, word, 2, 3)
     }
 
     /// tex.web §82 ends *every* recoverable error with the same 100-error
@@ -1301,7 +1303,7 @@ mod tests {
             assert_eq!(run.status, TexRunStatus::Fatal);
             assert_eq!(
                 session.control.fatal_error(),
-                Some(tex_command::FatalError::TooManyErrors)
+                Some(tex_exec::FatalError::TooManyErrors)
             );
             assert_eq!(
                 session.stores().world().error_channel().error_count(),
@@ -1338,7 +1340,7 @@ mod tests {
 
             assert_eq!(
                 session.control.fatal_error(),
-                Some(tex_command::FatalError::TooManyErrors)
+                Some(tex_exec::FatalError::TooManyErrors)
             );
             assert_eq!(
                 session.stores().world().error_channel().history(),
@@ -1442,7 +1444,7 @@ mod tests {
                 };
                 assert_eq!(
                     run.fatal,
-                    Some(tex_command::FatalError::emergency_stop(help)),
+                    Some(tex_exec::FatalError::emergency_stop(help)),
                     "interaction {interaction:?}"
                 );
                 assert_eq!(run.status, TexRunStatus::Fatal);
@@ -1904,9 +1906,8 @@ mod tests {
                 let run = session
                     .run(&mut host, &mut Vec::new())
                     .expect("fatal termination still completes retained cleanup");
-                let fatal = tex_command::FatalError::emergency_stop(
-                    "job aborted, file error in nonstop mode",
-                );
+                let fatal =
+                    tex_exec::FatalError::emergency_stop("job aborted, file error in nonstop mode");
                 assert_eq!(run.fatal, Some(fatal));
                 assert_eq!(run.status, TexRunStatus::Fatal);
                 assert_eq!(session.control.fatal_error(), Some(fatal));
@@ -2186,20 +2187,17 @@ mod tests {
     fn engine_session_has_finite_configurable_command_fuel() {
         with_fresh_stores(|stores| {
             let mut session = EngineSession::new(stores, CommandProfile::TEX82);
-            assert_eq!(tex_command::MAX_COMMAND_FUEL_LIMIT, 100_000_000_000);
-            assert_eq!(
-                session.fuel_limit(),
-                tex_command::DEFAULT_COMMAND_FUEL_LIMIT
-            );
+            assert_eq!(tex_exec::MAX_COMMAND_FUEL_LIMIT, 100_000_000_000);
+            assert_eq!(session.fuel_limit(), tex_exec::DEFAULT_COMMAND_FUEL_LIMIT);
             assert_ne!(session.fuel_limit(), u64::MAX);
             session.set_fuel_limit(17).expect("valid finite limit");
             assert_eq!(session.fuel_limit(), 17);
             assert_eq!(session.fuel_burned(), 0);
             session
-                .set_fuel_limit(tex_command::MAX_COMMAND_FUEL_LIMIT)
+                .set_fuel_limit(tex_exec::MAX_COMMAND_FUEL_LIMIT)
                 .expect("hard maximum is valid");
-            assert_eq!(session.fuel_limit(), tex_command::MAX_COMMAND_FUEL_LIMIT);
-            for invalid in [0, tex_command::MAX_COMMAND_FUEL_LIMIT + 1, u64::MAX] {
+            assert_eq!(session.fuel_limit(), tex_exec::MAX_COMMAND_FUEL_LIMIT);
+            for invalid in [0, tex_exec::MAX_COMMAND_FUEL_LIMIT + 1, u64::MAX] {
                 let error = session
                     .set_fuel_limit(invalid)
                     .expect_err("invalid limit is rejected");
@@ -2208,32 +2206,33 @@ mod tests {
                     error.to_string(),
                     format!(
                         "canonical command fuel limit {invalid} is outside 1..={}",
-                        tex_command::MAX_COMMAND_FUEL_LIMIT
+                        tex_exec::MAX_COMMAND_FUEL_LIMIT
                     )
                 );
-                assert_eq!(session.fuel_limit(), tex_command::MAX_COMMAND_FUEL_LIMIT);
+                assert_eq!(session.fuel_limit(), tex_exec::MAX_COMMAND_FUEL_LIMIT);
             }
         });
     }
 
     #[test]
     fn tiny_limit_stops_a_cyclic_run_with_typed_error() {
-        let (error, burned) = with_prepared_session(b"\\def\\cycle{\\cycle}\\cycle", |stores, root| {
-            let mut session = EngineSession::new(stores, CommandProfile::TEX82);
-            session
-                .register_authored_job("cycle.tex", root)
-                .expect("root registers");
-            session.set_fuel_limit(19).expect("valid tiny limit");
-            let error = session
-                .run(&mut WorldHost, &mut Vec::new())
-                .expect_err("cyclic run exhausts fuel");
-            let burned = session.fuel_burned();
-            (error, burned)
-        });
+        let (error, burned) =
+            with_prepared_session(b"\\def\\cycle{\\cycle}\\cycle", |stores, root| {
+                let mut session = EngineSession::new(stores, CommandProfile::TEX82);
+                session
+                    .register_authored_job("cycle.tex", root)
+                    .expect("root registers");
+                session.set_fuel_limit(19).expect("valid tiny limit");
+                let error = session
+                    .run(&mut WorldHost, &mut Vec::new())
+                    .expect_err("cyclic run exhausts fuel");
+                let burned = session.fuel_burned();
+                (error, burned)
+            });
         assert!(matches!(
             error,
             SessionError::Execution(tex_exec::ExecError::Command(
-                tex_command::CommandError::FuelExhausted {
+                tex_exec::CommandError::FuelExhausted {
                     limit: 19,
                     burned: 19,
                     ..

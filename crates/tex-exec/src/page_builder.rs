@@ -1,6 +1,6 @@
 //! TeX.web page-builder accounting for outer vertical contributions.
 
-use tex_command::{CommandState, FatalError};
+use crate::cmd::{CommandState, FatalError};
 use tex_state::Universe;
 use tex_state::diagnostic::{Diagnostic, DiagnosticEffects};
 use tex_state::env::banks::{DimenParam, GlueParam, IntParam};
@@ -154,7 +154,11 @@ fn build_page_cold(
         return Ok(());
     }
 
-    while let Some(node) = stores.page().contribution_front().map(|node| node.to_owned()) {
+    while let Some(node) = stores
+        .page()
+        .contribution_front()
+        .map(|node| node.to_owned())
+    {
         if !matches!(
             node,
             Node::HList(_)
@@ -182,7 +186,11 @@ fn build_page_cold(
             Node::Glue { ref spec, .. } => {
                 if !stores.page().contents().has_box() {
                     discard_front(stores);
-                } else if stores.page().current_page_tail().is_some_and(precedes_break) {
+                } else if stores
+                    .page()
+                    .current_page_tail()
+                    .is_some_and(precedes_break)
+                {
                     check_break(stores, diagnostic_effects, 0)?;
                     if stores.page().fire_up().is_some() {
                         return Ok(());
@@ -299,7 +307,10 @@ fn prepare_insertion_with_context(
             if ((scaled_size.raw() <= 0) || scaled_size <= delta)
                 && add(insertion.height(), *size)? <= stores.dimen(*class)
             {
-                let goal = sub(stores.page().dimension(PageDimension::Goal, false), scaled_size)?;
+                let goal = sub(
+                    stores.page().dimension(PageDimension::Goal, false),
+                    scaled_size,
+                )?;
                 stores.page_mut().set_dimension(PageDimension::Goal, goal);
                 insertion.set_height(add(insertion.height(), *size)?);
             } else {
@@ -340,12 +351,20 @@ fn create_page_insertion(
         .glue_register(class)
         .expect("insertion skip register is admitted")
         .map_or(GlueSpec::ZERO, |id| stores.glue(id));
-    let goal = sub(stores.page().dimension(PageDimension::Goal, false), scaled_height)?;
+    let goal = sub(
+        stores.page().dimension(PageDimension::Goal, false),
+        scaled_height,
+    )?;
     let goal = sub(goal, skip.width)?;
     stores.page_mut().set_dimension(PageDimension::Goal, goal);
     add_glue_stretch(stores, skip)?;
-    let shrink = add(stores.page().dimension(PageDimension::Shrink, false), skip.shrink)?;
-    stores.page_mut().set_dimension(PageDimension::Shrink, shrink);
+    let shrink = add(
+        stores.page().dimension(PageDimension::Shrink, false),
+        skip.shrink,
+    )?;
+    stores
+        .page_mut()
+        .set_dimension(PageDimension::Shrink, shrink);
     if skip.shrink_order != Order::Normal && skip.shrink.raw() != 0 {
         let diagnostic_context =
             diagnostics::ExecutionDiagnosticContext::source_free(diagnostic_context.render(stores));
@@ -567,7 +586,10 @@ fn split_page_insertion(
     )?;
     insertion.set_height(add(insertion.height(), split.best_height_plus_depth)?);
     let scaled_best = scaled_insertion_size(split.best_height_plus_depth, count)?;
-    let goal = sub(stores.page().dimension(PageDimension::Goal, false), scaled_best)?;
+    let goal = sub(
+        stores.page().dimension(PageDimension::Goal, false),
+        scaled_best,
+    )?;
     stores.page_mut().set_dimension(PageDimension::Goal, goal);
     insertion.set_status(PageInsertionStatus::SplitUp {
         broken_ins_index: current_index,
@@ -605,10 +627,13 @@ fn trace_insertion_split(
 
 fn add_insert_penalty(stores: &mut Universe, penalty: i32) {
     let value = stores
-        .page().insert_penalties()
+        .page()
+        .insert_penalties()
         .checked_add(penalty)
         .expect("page insertion penalty total overflow");
-    stores.page_mut().set_integer(tex_state::page::PageInteger::InsertPenalties, value);
+    stores
+        .page_mut()
+        .set_integer(tex_state::page::PageInteger::InsertPenalties, value);
 }
 
 pub(crate) fn scaled_insertion_size(size: Scaled, count: i32) -> Result<Scaled, ExecError> {
@@ -672,7 +697,9 @@ fn prepare_box_or_rule(stores: &mut Universe, node: &Node) -> Result<(), ExecErr
     )?;
     let total = add(total, vertical_height(node))?;
     stores.page_mut().set_dimension(PageDimension::Total, total);
-    stores.page_mut().set_dimension(PageDimension::Depth, vertical_depth(node));
+    stores
+        .page_mut()
+        .set_dimension(PageDimension::Depth, vertical_depth(node));
     Ok(())
 }
 
@@ -705,8 +732,13 @@ fn update_glue_or_kern(
                 leader: leader.clone(),
             });
             add_glue_stretch(stores, spec)?;
-            let shrink = add(stores.page().dimension(PageDimension::Shrink, false), spec.shrink)?;
-            stores.page_mut().set_dimension(PageDimension::Shrink, shrink);
+            let shrink = add(
+                stores.page().dimension(PageDimension::Shrink, false),
+                spec.shrink,
+            )?;
+            stores
+                .page_mut()
+                .set_dimension(PageDimension::Shrink, shrink);
             spec.width
         }
         _ => return Ok(node.clone()),
@@ -717,7 +749,9 @@ fn update_glue_or_kern(
     )?;
     let total = add(total, width)?;
     stores.page_mut().set_dimension(PageDimension::Total, total);
-    stores.page_mut().set_dimension(PageDimension::Depth, Scaled::from_raw(0));
+    stores
+        .page_mut()
+        .set_dimension(PageDimension::Depth, Scaled::from_raw(0));
     Ok(replacement.unwrap_or_else(|| node.clone()))
 }
 
@@ -971,9 +1005,21 @@ fn page_badness(stores: &Universe) -> Result<i32, ExecError> {
     let total = stores.page().dimension(PageDimension::Total, false);
     let goal = stores.page().dimension(PageDimension::Goal, false);
     if total < goal {
-        if stores.page().dimension(PageDimension::FilStretch, false).raw() != 0
-            || stores.page().dimension(PageDimension::FillStretch, false).raw() != 0
-            || stores.page().dimension(PageDimension::FilllStretch, false).raw() != 0
+        if stores
+            .page()
+            .dimension(PageDimension::FilStretch, false)
+            .raw()
+            != 0
+            || stores
+                .page()
+                .dimension(PageDimension::FillStretch, false)
+                .raw()
+                != 0
+            || stores
+                .page()
+                .dimension(PageDimension::FilllStretch, false)
+                .raw()
+                != 0
         {
             Ok(0)
         } else {
@@ -1007,7 +1053,9 @@ fn contribute_front_as(stores: &mut Universe, node: Node) -> Result<(), ExecErro
     ensure_max_depth(stores)?;
     if let Some(carrier) = stores.page_mut().pop_contribution_front() {
         stores.page_mut().update_last_from_node(&node);
-        stores.page_mut().push_current_page_replacement(carrier, node);
+        stores
+            .page_mut()
+            .push_current_page_replacement(carrier, node);
     }
     Ok(())
 }
@@ -1029,7 +1077,9 @@ fn ensure_max_depth(stores: &mut Universe) -> Result<(), ExecError> {
         let excess = sub(depth, max_depth)?;
         let total = add(stores.page().dimension(PageDimension::Total, false), excess)?;
         stores.page_mut().set_dimension(PageDimension::Total, total);
-        stores.page_mut().set_dimension(PageDimension::Depth, max_depth);
+        stores
+            .page_mut()
+            .set_dimension(PageDimension::Depth, max_depth);
     }
     Ok(())
 }

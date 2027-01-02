@@ -9,7 +9,7 @@ use hayro_syntax::page::Page;
 use hayro_syntax::reader::{Reader, ReaderExt};
 use hayro_syntax::{Pdf, PdfVersion};
 use tex_arith::{Scaled, parse_pdf_real};
-use tex_command::{PdfImagePageBox, PdfImagePageSelection};
+use tex_exec::{PdfImagePageBox, PdfImagePageSelection};
 
 #[cfg(test)]
 mod tests;
@@ -25,7 +25,7 @@ pub(crate) struct PdfImageSourceKey {
 }
 
 impl PdfImageSourceKey {
-    pub(crate) fn from_request(request: &tex_command::PdfImageRequest, resolution: u32) -> Self {
+    pub(crate) fn from_request(request: &tex_exec::PdfImageRequest, resolution: u32) -> Self {
         Self {
             name: request.name.clone(),
             page: request.page.clone(),

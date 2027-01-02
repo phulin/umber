@@ -1,7 +1,4 @@
-//! TeX stomach and main-control execution.
-//!
-//! This crate consumes completed commands from `tex-command`; it does not own
-//! raw token delivery or expansion.
+//! TeX expansion, command scanning, stomach, and main-control execution.
 
 #![forbid(unsafe_code)]
 
@@ -10,6 +7,7 @@ mod assignments;
 mod box_runtime;
 mod canonical_step;
 mod checkpoint;
+mod cmd;
 mod diagnostics;
 mod dispatch;
 mod effective_tail;
@@ -54,6 +52,23 @@ pub use checkpoint::{
     EngineCheckpoint, EngineCheckpointRelease, REACHABLE_STATE_IDENTITY_SCHEMA_VERSION,
     ReachableStateIdentity,
 };
+pub use cmd::{
+    CatcodeQueries, CharacterCode, CommandDialect, CommandError, CommandFuel, CommandFuelLedger,
+    CommandFuelLimitError, CommandProfile, CommandState, CommandSummaryError,
+    DEFAULT_COMMAND_FUEL_LIMIT, FatalError, FileEnquiryIntent, FileEnquiryRequest,
+    FileEnquiryResource, FontLoadRequest, FontResource, MAX_COMMAND_FUEL_LIMIT, ParameterBankClass,
+    ParameterDefault, PdfImagePageBox, PdfImagePageSelection, PdfImageRequest, PdfImageResource,
+    PrimitiveParameterView, PrimitiveProfile, RegisteredSourceKind, ResourceFailure,
+    ResourceFulfillment, ResourceNeed, ResourceOutcome, ResourceProvider, ResourceReplayEffect,
+    ResourceResolution, SourceControlSequenceKind, SourceFramingPolicy, SourceProvenance,
+    SourceRegistration, SourceRegistrationError, SourceRole, SourceToken, SourceTokenizationStep,
+    canonical_font_resource_path, install_etex_expandable_primitives,
+    install_latex_expandable_primitives, install_pdftex_expandable_primitives,
+    install_pdftex_unexpandable_primitives, install_tex82_expandable_primitives, primitive_names,
+    primitive_parameter_views, register_etex_expandable_primitives,
+    register_latex_expandable_primitives, register_pdftex_expandable_primitives,
+    register_pdftex_unexpandable_primitives, register_tex82_expandable_primitives,
+};
 pub use dispatch::{DispatchAction, ExecutionStats, PreparedDviPage};
 pub use engine_completion::{
     CommittedEnginePublication, CompletionEffectOrdinal, CompletionPublication,
@@ -85,7 +100,3 @@ pub use session_api::{
     Cancellation, ExecutionBudgetCounters, ExecutionBudgets, ExecutionTelemetry, PendingInterrupt,
 };
 pub use shipout::retry_unavailable_stream_open;
-pub use tex_command::{
-    ResourceFailure, ResourceFulfillment, ResourceNeed, ResourceOutcome, ResourceProvider,
-    ResourceReplayEffect, ResourceResolution, canonical_font_resource_path,
-};

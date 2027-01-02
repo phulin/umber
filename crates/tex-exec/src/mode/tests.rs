@@ -2,7 +2,7 @@ use super::{
     DisplayEqNo, DisplayInterrupt, EqNoSide, ExecError, IncompleteFraction, Mode, ModeLevelSummary,
     ModeNest,
 };
-use tex_command::{ConditionalMode, FatalError};
+use crate::cmd::{ConditionalMode, FatalError};
 use tex_state::ids::FontId;
 use tex_state::math::FractionThickness;
 use tex_state::node::{KernKind, Node};

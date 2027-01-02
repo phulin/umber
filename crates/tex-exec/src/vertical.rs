@@ -152,7 +152,7 @@ pub(crate) fn build_page_if_outer_vertical(
     nest: &ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    command: &tex_command::CommandState,
+    command: &crate::cmd::CommandState,
 ) -> Result<(), ExecError> {
     if is_outer_vertical(nest) {
         crate::page_builder::build_page(stores, diagnostic_effects, command)?;

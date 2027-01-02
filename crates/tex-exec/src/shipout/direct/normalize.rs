@@ -735,7 +735,8 @@ fn append_prepared_pdf_thread(
     }
     let identity = render_prepared_pdf_identity(stores, identifier);
     let (thread, bead) = stores
-        .pdf_mut().append_thread_bead(identity.clone())
+        .pdf_mut()
+        .append_thread_bead(identity.clone())
         .map_err(|_| ExecError::PdfObjectCapacity)?;
     let identifier = match identity {
         tex_state::PdfDestinationIdentity::Name(name) => {
@@ -818,7 +819,8 @@ fn append_prepared_pdf_destination(
     }
     let identity = render_prepared_pdf_identity(stores, identifier);
     let definition = stores
-        .pdf_mut().define_destination(identity.clone(), structure)
+        .pdf_mut()
+        .define_destination(identity.clone(), structure)
         .map_err(|_| ExecError::PdfObjectCapacity)?;
     if definition.duplicate {
         if stores.int_param(IntParam::PDF_SUPPRESS_WARNING_DUP_DEST) <= 0 {
@@ -986,7 +988,9 @@ fn append_whatsit_effect(
             stores.world_mut().close_out(slot);
             let path = retry_openout_target(stores, path, &output_open_context)?;
             stores.world_mut().open_out(slot, path.clone());
-            stores.world_mut().set_last_stream_open_context(output_open_context);
+            stores
+                .world_mut()
+                .set_last_stream_open_context(output_open_context);
             let effect_ordinal =
                 u32::try_from(stores.world().effect_records().len()).map_err(|_| {
                     ExecError::InvalidShipoutArtifact(
@@ -1068,7 +1072,8 @@ fn append_whatsit_effect(
         }
         Whatsit::PdfReferenceObject { object } => {
             stores
-                .pdf_mut().reference_raw_object(tex_state::PdfRawObjectId::from_allocated(object))
+                .pdf_mut()
+                .reference_raw_object(tex_state::PdfRawObjectId::from_allocated(object))
                 .map_err(|_| ExecError::PdfReferencedObjectNotFound)?;
         }
         Whatsit::PdfAccessibility(control) => {
@@ -1144,7 +1149,8 @@ fn append_whatsit_effect(
             let artifact = stores.pdf().form_artifact(object);
             if artifact.is_none() {
                 let form = stores
-                    .pdf().form(object)
+                    .pdf()
+                    .form(object)
                     .ok_or(ExecError::PdfReferencedObjectNotFound)?;
                 let artifact = super::stage_form(
                     form,
@@ -1240,7 +1246,7 @@ fn retry_openout_target(
                 .print_err("I can't write on file `")
                 .print(&path)
                 .print("'.");
-            return Err(ExecError::Fatal(tex_command::FatalError::emergency_stop(
+            return Err(ExecError::Fatal(crate::cmd::FatalError::emergency_stop(
                 "job aborted, file error in nonstop mode",
             )));
         }
@@ -1254,7 +1260,7 @@ fn retry_openout_target(
         drop(report);
         let replacement = stores
             .input_ln(tex_state::CommandLineSource::Terminal { prompt: ": " })
-            .ok_or(ExecError::Fatal(tex_command::FatalError::emergency_stop(
+            .ok_or(ExecError::Fatal(crate::cmd::FatalError::emergency_stop(
                 "End of file on the terminal!",
             )))?;
         path = scan_terminal_output_name(&replacement);

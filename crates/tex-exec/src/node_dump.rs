@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use tex_command::CommandProfile;
+use crate::cmd::CommandProfile;
 use tex_state::Universe;
 use tex_state::env::banks::IntParam;
 use tex_state::glue::{GlueSpec, Order};
@@ -1046,16 +1046,21 @@ pub(crate) fn font_identifier_raw(stores: &Universe, font: tex_state::ids::FontI
             ratio,
         } => (
             stores
-                .fonts().by_realized_identity(source_identity)
+                .fonts()
+                .by_realized_identity(source_identity)
                 .unwrap_or(font),
             Some(ratio),
         ),
         _ => (font, None),
     };
-    let identifier = stores.fonts().identifier(identifier_font).map(tex_state::interner::SymbolId::symbol).map_or_else(
-        || format!("\\{}", stores.fonts().get(font).name().to_owned()),
-        |symbol| tex_state::token_show::token_text(stores, Token::Cs(symbol)),
-    );
+    let identifier = stores
+        .fonts()
+        .identifier(identifier_font)
+        .map(tex_state::interner::SymbolId::symbol)
+        .map_or_else(
+            || format!("\\{}", stores.fonts().get(font).name().to_owned()),
+            |symbol| tex_state::token_show::token_text(stores, Token::Cs(symbol)),
+        );
     if !stores.pdf_font_configuration().traces_fonts() {
         expansion_ratio.map_or(identifier.clone(), |ratio| {
             format!("{identifier} ({}{ratio})", if ratio > 0 { "+" } else { "" })

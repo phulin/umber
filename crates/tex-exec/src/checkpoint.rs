@@ -1,6 +1,6 @@
 use std::fmt;
 
-use tex_command::{
+use crate::cmd::{
     CommandRestoreError, CommandState, CommandSummary, CommandSummaryError, PreparedCommandRestore,
 };
 use tex_state::{PreparedRuntimeCheckpointReplay, RuntimeCheckpoint, Universe, UniverseError};
@@ -475,7 +475,7 @@ impl EngineCheckpoint {
         old_start: usize,
         old_end: usize,
         new_end: usize,
-    ) -> Result<bool, tex_command::SourceRegistrationError> {
+    ) -> Result<bool, crate::cmd::SourceRegistrationError> {
         self.command
             .rehome_generated_source(accepted, bytes, old_start, old_end, new_end)
     }

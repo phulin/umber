@@ -42,7 +42,7 @@ use crate::node_dump::{format_glue_with_unit, format_scaled_for_diagnostics};
 /// Renders one primitive/register name through the live `\escapechar`,
 /// matching e-TeX 2.6's own escape-aware `print_esc`-based rendering.
 fn escaped(stores: &mut Universe, name: &str) -> String {
-    tex_command::print_esc_text(stores, name)
+    crate::cmd::print_esc_text(stores, name)
 }
 
 /// Prints `{label name=value}` unconditionally: the caller has already
@@ -295,10 +295,14 @@ fn font_identifier_text(
     font: tex_state::ids::FontId,
     escape_char: i32,
 ) -> String {
-    stores.fonts().identifier(font).map(tex_state::interner::SymbolId::symbol).map_or_else(
-        || escaped_at(escape_char, "nullfont"),
-        |symbol| restoration_control_sequence_text(stores, escape_char, symbol),
-    )
+    stores
+        .fonts()
+        .identifier(font)
+        .map(tex_state::interner::SymbolId::symbol)
+        .map_or_else(
+            || escaped_at(escape_char, "nullfont"),
+            |symbol| restoration_control_sequence_text(stores, escape_char, symbol),
+        )
 }
 
 /// e-TeX 2.6 [19.277]'s `assign_trace(p, label) == if tracing_assigns>0 then

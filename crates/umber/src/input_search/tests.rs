@@ -71,12 +71,9 @@ fn input_search_metadata_classifies_document_project_and_distribution_sources() 
     crate::with_engine_world(world, |universe| {
         let search = TexInputSearchPath::new("/job", [PathBuf::from("/texlive/base")]);
         for (name, expected) in [
-            ("chapter.tex", tex_command::SourceRole::UserDocumentInclude),
-            ("local.sty", tex_command::SourceRole::ProjectPackageClass),
-            (
-                "plain.tex",
-                tex_command::SourceRole::DistributionPackageClass,
-            ),
+            ("chapter.tex", tex_exec::SourceRole::UserDocumentInclude),
+            ("local.sty", tex_exec::SourceRole::ProjectPackageClass),
+            ("plain.tex", tex_exec::SourceRole::DistributionPackageClass),
         ] {
             let content = search
                 .read_from_world_detailed(universe.world_mut(), name)

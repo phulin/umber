@@ -1,4 +1,4 @@
-use tex_command::DimensionDiagnostic;
+use crate::cmd::DimensionDiagnostic;
 use tex_out::dvi::{DviPagePlan, DviPagePlanCoEmitter};
 use tex_out::{
     ArtifactEmitter, ArtifactNodeListEmitter, BoxNode as PageBoxNode, DEFAULT_BANNER,
@@ -357,7 +357,9 @@ pub(crate) fn stage_shipout(
             .last_saved_position
             .map(|position| saved_position(stores, &root, position))
             .transpose()?;
-        stores.pdf_mut().publish_traversal_positions(last_position, positioned.snap_reference);
+        stores
+            .pdf_mut()
+            .publish_traversal_positions(last_position, positioned.snap_reference);
     }
 
     let retained_diagnostics = std::mem::take(&mut overlay.diagnostics);
@@ -842,7 +844,9 @@ fn emit_direct_character(
         width
     } else {
         let width = stores
-            .fonts().get(font).character_metrics(char::from(code))
+            .fonts()
+            .get(font)
+            .character_metrics(char::from(code))
             .map(|metrics| metrics.width)
             .ok_or(ExecError::UnsupportedShipoutNode {
                 node: "missing character metrics",
@@ -1422,7 +1426,8 @@ fn font_resource_id(stores: &Universe, font: FontId, emission: &mut EmissionStat
             source_identity, ..
         } => {
             let source = stores
-                .fonts().by_realized_identity(source_identity)
+                .fonts()
+                .by_realized_identity(source_identity)
                 .expect("validated generated font source is live");
             font_resource_id(stores, source, emission)
         }
@@ -1459,13 +1464,17 @@ fn glyph_projection(
         });
     };
     let source_font = stores
-        .fonts().by_realized_identity(source_identity)
+        .fonts()
+        .by_realized_identity(source_identity)
         .expect("validated letterspaced font source is live");
     let code = u8::try_from(ch).map_err(|_| ExecError::UnsupportedShipoutNode {
         node: "non-byte generated font character",
     })?;
     let source_width = stores
-        .fonts().get(source_font).metrics().character(code)
+        .fonts()
+        .get(source_font)
+        .metrics()
+        .character(code)
         .map(|metrics| metrics.width)
         .ok_or(ExecError::UnsupportedShipoutNode {
             node: "missing letterspace source character metrics",
@@ -1582,7 +1591,8 @@ fn register_font_resource(
         FontArtifactConstructionRecipe::Loaded => FontResourceConstruction::Loaded,
         FontArtifactConstructionRecipe::Copied { source_identity } => {
             let source_font = stores
-                .fonts().by_realized_identity(source_identity)
+                .fonts()
+                .by_realized_identity(source_identity)
                 .expect("validated copied font source is live");
             FontResourceConstruction::Copied {
                 source_font_id: register_font_resource(stores, source_font, emission),
@@ -1595,7 +1605,8 @@ fn register_font_resource(
             no_ligatures,
         } => {
             let source_font = stores
-                .fonts().by_realized_identity(source_identity)
+                .fonts()
+                .by_realized_identity(source_identity)
                 .expect("validated letterspaced font source is live");
             FontResourceConstruction::Letterspaced {
                 source_font_id: register_font_resource(stores, source_font, emission),
@@ -1609,7 +1620,8 @@ fn register_font_resource(
             ratio,
         } => {
             let source_font = stores
-                .fonts().by_realized_identity(source_identity)
+                .fonts()
+                .by_realized_identity(source_identity)
                 .expect("validated expanded font source is live");
             FontResourceConstruction::Expanded {
                 source_font_id: register_font_resource(stores, source_font, emission),
@@ -1656,7 +1668,9 @@ fn glyph(
     ch: char,
 ) -> Result<(u32, tex_state::scaled::Scaled), ExecError> {
     let width = stores
-        .fonts().get(font).character_metrics(ch)
+        .fonts()
+        .get(font)
+        .character_metrics(ch)
         .map(|metrics| metrics.width)
         .ok_or(ExecError::UnsupportedShipoutNode {
             node: "missing character metrics",

@@ -307,7 +307,7 @@ pub(in crate::main_control) fn capture_replay_alignment_cell(
     modes: &mut ModeNest,
     stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     if !active.cell_open {
         return Ok(());
@@ -395,7 +395,7 @@ pub(in crate::main_control) fn finish_replay_alignment_row(
     modes: &mut ModeNest,
     stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     capture_replay_alignment_cell(active, modes, stores, diagnostic_effects, fuel)?;
     if !active.row_open {
@@ -484,7 +484,7 @@ pub(in crate::main_control) fn finish_replay_alignment(
     modes: &mut ModeNest,
     stores: &mut tex_state::Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     site: AlignmentFinishSite<'_>,
 ) -> Result<(), ExecError> {
     finish_replay_alignment_row(active, modes, stores, diagnostic_effects, fuel)?;

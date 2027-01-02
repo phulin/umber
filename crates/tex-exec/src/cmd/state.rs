@@ -1,0 +1,2030 @@
+//! Future-relevant state and discardable scratch allocation ownership.
+
+use std::ops::{Deref, DerefMut};
+
+use tex_state::Universe;
+use tex_state::token::TracedTokenWord;
+use tex_state::{GroupFrame, GroupKind, StateError};
+
+use crate::cmd::conditionals::ConditionStack;
+use crate::cmd::input::InputState;
+#[cfg(test)]
+use crate::cmd::input::{CompactSourceStepQueries, CompactSourceTokenizationStep};
+use crate::cmd::input::{
+    InputLevel, InputLevelId, PhysicalLine, RegisteredSource, RegisteredSourceKind,
+    SourceCharacter, SourceCursor, SourceNameClass, SourceRegistration, SourceRegistrationError,
+    SourceTokenizationStep,
+};
+use crate::cmd::input::{
+    PackedTokenSpanHandle, ReplayTrace, RetirementBehavior, StoredReplayReason, TokenBehavior,
+};
+use crate::cmd::processor::delivery_mode::DeliveryMode;
+use crate::cmd::processor::{
+    AlignmentCellDelimiter, AlignmentDeliveryState, AlignmentIdentity, AlignmentLifecycleError,
+    AlignmentRequest, AlignmentRequestResult, CELL_ALIGN_STATE, PreparedAlignmentCellTemplates,
+    ScannerState,
+};
+use crate::cmd::profile::{CommandEngineSemantics, CommandProfile, CommandProfileFingerprint};
+
+mod executor_publication;
+mod projection;
+
+/// Complete future-relevant state owned by the command machine.
+///
+/// This is the command half of an executor savepoint. It contains semantic
+/// and rollback-coupled provenance state only: host capabilities, aggregate
+/// engine state, call-local accumulators, and discardable accelerations are
+/// deliberately absent.
+#[derive(Clone, Debug, Default)]
+#[doc(hidden)]
+pub struct CommandStateRoots {
+    /// Demand latch for fixed-size semantic root publication. The root itself
+    /// is read from bounded logical-stack projections at named quiescent
+    /// boundaries; no input payload or timeline row is traversed.
+    pub(crate) reachable_state_identity_enabled: bool,
+    /// Canonical compiled implementation executing the format's command
+    /// profile. Unlike the profile, this is job configuration and is not part
+    /// of portable format identity.
+    pub(crate) engine_semantics: CommandEngineSemantics,
+    pub(crate) input: InputState,
+    pub(crate) scanner: ScannerState,
+    pub(crate) conditions: ConditionStack,
+    pub(crate) alignment: AlignmentDeliveryState,
+    pub(crate) profile: CommandProfile,
+    pub(crate) transient: TransientState,
+    /// Executor-owned replay completion fences, each named by the exact input
+    /// level whose retirement must publish it. TeX82 §§325/390 transfer the
+    /// fence from a depleted stored level to the newer backup or macro body
+    /// they install, so unrelated resident commands never poll readiness.
+    pub(crate) replay_completions: Vec<ReplayCompletionFence>,
+    /// Semantic diagnostics committed by command processing but rendered by
+    /// the executor's World-facing diagnostic boundary.
+    ///
+    /// This queue is unconditional command state, not observation state.
+    /// Consequently an unobserved episode has identical semantics, while the
+    /// ordinary command snapshot makes a failed aggregate operation restore
+    /// the queue together with the input transition that produced it.
+    pub(crate) semantic_diagnostics: Vec<CommandSemanticDiagnostic>,
+    /// Last source command that reached TeX82 §342's `get_next` exit. An
+    /// intercepted alignment delimiter never replaces this report site.
+    pub(crate) last_diagnostic_location: Option<crate::cmd::DiagnosticLocation>,
+    /// TeX82 §§280--282 `insert_token` payloads paired with the exact state
+    /// save level that owns them. Frames and words are generation-branded by
+    /// this aggregate root; no payload registry or per-value owner exists.
+    pub(crate) group_payloads: Vec<CommandGroupPayload>,
+    /// Generation-owned append lane addressed by compact group-local spans.
+    pub(crate) aftergroup_payloads: Vec<CommandPayload>,
+    /// TeX82 §1269's single pending token. The traced spelling remains in the
+    /// same command root as input and group payloads, so rollback cannot leave
+    /// an uncheckpointed side value behind.
+    pub(crate) afterassignment: Option<CommandPayload>,
+    /// TeX82 §527's rollback-coupled `name_in_progress` recursion guard.
+    pub(crate) name_in_progress: bool,
+    /// A fully scanned `\input` filename waiting for immutable host
+    /// acquisition. Retrying the opener consumes this value instead of
+    /// delivering or scanning its operand again.
+    pub(crate) pending_input_open: Option<crate::cmd::ScannedFileName>,
+    /// Named token-list levels installed since the executor last drained
+    /// them, in push order.
+    ///
+    /// This is publication-owned but unconditional: every step that opens an
+    /// episode drains it, so it cannot accumulate across executor episodes.
+    /// It deliberately carries no "am I observed" flag -- that would be
+    /// observation state living inside semantic state, which
+    /// `absent_observer_has_no_delivery_or_snapshot_effect` and
+    /// `math_episode_observation_does_not_change_frozen_command_state` exist
+    /// to forbid, and which they caught when `umber2-johp.310` first tried
+    /// it.
+    ///
+    /// tex.web installs these inside `begin_token_list`, where its trace and
+    /// observer see them; Umber's executor asks command state to install them
+    /// after the borrowed command-processor episode has ended, so the record
+    /// waits here until the same operation publishes its trace and other
+    /// committed observations.
+    pub(crate) named_token_list_pushes:
+        Vec<(InputLevelId, StoredReplayReason, tex_state::TokenListId)>,
+}
+
+/// Complete future-relevant state owned by the command machine.
+///
+/// Named checkpoints retain explicitly forked immutable aggregate roots. The
+/// live root stays exclusively owned, so ordinary mutation is a direct borrow
+/// with no ownership admission or copy-on-write branch. Checkpoint owners use
+/// private non-atomic sharing because they remain thread-confined.
+#[derive(Debug, Default)]
+pub struct CommandState {
+    pub(crate) roots: CommandStateRoots,
+    pub(crate) timeline: crate::cmd::snapshot::CommandTimeline,
+    /// Runtime-only TeX82 stack maxima. Snapshot roots deliberately omit
+    /// these scalars so high-water marks survive rollback without becoming
+    /// command semantics or checkpoint identity.
+    pub(crate) stack_usage: CommandStackUsage,
+    /// Retained width of TeX82 §31's bottom terminal buffer. This is live
+    /// session accounting used to compose later nested buffer high waters.
+    pub(crate) terminal_buffer_slots: usize,
+    /// Runtime lifetime identity of the retained terminal-line owner. It is
+    /// outside semantic roots and changes only when that cold string owner is
+    /// replaced, never during command delivery.
+    pub(crate) diagnostic_terminal_context_owner: u64,
+    /// Runtime-only source-owner incarnation allocator. Unlike semantic input
+    /// identities, this counter is never rolled back, so an ordered source
+    /// inverse cannot name a later occupant of the same physical stack row.
+    /// Current-generation reusable packed execution lanes. Macro activations
+    /// and synchronous scanner calls retain only private generation-branded
+    /// frame indices into this owner.
+    pub(crate) scratch: crate::cmd::execution_scratch::ExecutionScratch,
+    /// Singular persistent exceptional-delivery authority. Rich
+    /// scanner/alignment values retain cold-path context but are not polled by
+    /// resident input; token-local suppression and outerness arrive directly
+    /// from the settled hot command.
+    pub(crate) delivery_mode: DeliveryMode,
+    /// Reusable capacity for TeX82 §372's `\csname` name buffer. It is empty
+    /// between uses and never part of command semantics or snapshots.
+    pub(crate) csname_scratch: String,
+}
+
+/// Compact coordinate for TeX82's live §310 input display.
+///
+/// It is valid only while the command timeline owner, exposed input-row
+/// coordinate, and context-visible scalars still match. It owns no strings,
+/// rows, or backing and therefore cannot prolong any input lifetime.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct DiagnosticContextCoordinate {
+    owner: u64,
+    input: crate::cmd::input::InputStackContextCoordinate,
+    scalar: crate::cmd::input::InputScalarContextCoordinate,
+    terminal_context_owner: u64,
+}
+
+/// A diagnostic coordinate no longer names the live input projection it was
+/// captured from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StaleDiagnosticContext;
+
+impl Deref for CommandState {
+    type Target = CommandStateRoots;
+
+    fn deref(&self) -> &Self::Target {
+        &self.roots
+    }
+}
+
+impl DerefMut for CommandState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.roots
+    }
+}
+
+/// TeX82 §§31/321/374/390 command-owned stack maxima for §1334.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CommandStackUsage {
+    pub input_stack: usize,
+    pub parameter_stack: usize,
+    pub buffer_stack: usize,
+}
+
+impl CommandStackUsage {
+    pub(crate) fn record_parameter_push(&mut self, param_ptr_after: usize) {
+        self.parameter_stack = self.parameter_stack.max(param_ptr_after);
+    }
+
+    pub(crate) fn record_buffer_usage(&mut self, buffer_positions: usize) {
+        self.buffer_stack = self.buffer_stack.max(buffer_positions);
+    }
+}
+
+/// A recoverable command-owned semantic diagnostic awaiting executor output.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum CommandSemanticDiagnostic {
+    /// TeX82's non-error diagnostic text produced while expansion owns the
+    /// live macro invocation and argument buffers. Rendering is deferred to
+    /// `tex-exec` so §245's selector and `\tracingonline` remain authoritative.
+    Trace { text: String, force_newline: bool },
+    /// A non-interactive pdfTeX expansion diagnostic that must be rendered
+    /// after the conversion's temporary string selector has been restored.
+    PdfExpansionMessage { text: String },
+    /// TeX82 §537's file opening, ordered after an earlier expansion report.
+    FileOpen { name: String },
+    /// TeX82 §362's file closing, ordered after an earlier expansion report.
+    FileClose,
+    /// TeX82 §370's undefined-control-sequence expansion error.
+    ///
+    /// §370 reports through §82, which renders `show_context` against the
+    /// command stack that is still live inside the borrowed processor
+    /// episode. The display therefore crosses the deferred-report boundary
+    /// with the diagnostic, exactly as [`Self::MissingNumber`]'s does.
+    UndefinedControlSequence {
+        context: String,
+        /// Compact command/token provenance captured while §370 still owns
+        /// the offending delivery. The queue never retains the live command.
+        site: Option<tex_state::diagnostic::DiagnosticSite>,
+    },
+    /// A recoverable command-owned error whose message, help and context the
+    /// command core composed at the point of failure.
+    ///
+    /// `tex-command` never prints (see this crate's `AGENTS.md`), and the
+    /// levels §82 displays are live only inside the borrowed processor
+    /// episode. Composing the whole report here is what lets the executor
+    /// render it faithfully after the borrow ends. `identity` correlates the
+    /// report with the recovery that produced it without a second ledger.
+    Recoverable {
+        identity: u64,
+        /// TeX82 §306's selector-routed heading and partial token list,
+        /// printed immediately before the ordinary error report.
+        runaway: Option<RunawayPrelude>,
+        message: String,
+        help: &'static [&'static str],
+        context: String,
+        /// The scanned value for reports canonically completed by TeX82
+        /// §81's `int_error`, rather than its ordinary `error` routine.
+        integer_error: Option<i32>,
+        /// Compact provenance captured before any scanner backup.
+        site: Option<tex_state::diagnostic::DiagnosticSite>,
+    },
+    /// TeX82 §391's compulsory macro-parameter-text mismatch.
+    MacroPrefixMismatch {
+        macro_name: tex_state::interner::Symbol,
+        context: String,
+        /// Compact provenance for the mismatching call token.
+        site: Option<tex_state::diagnostic::DiagnosticSite>,
+    },
+    /// TeX82 §415's missing-number recovery, deferred only when an earlier
+    /// command-owned diagnostic is already waiting for executor output.
+    ///
+    /// §82 renders `show_context` when `error` completes, while §415 has
+    /// already used §325's `back_error` to put the offending token back.
+    /// The command stack is the sole owner of that backed-up level, so its
+    /// display crosses the deferred-report boundary with the diagnostic.
+    MissingNumber {
+        context: String,
+        /// Compact report-time provenance captured before §325 backs up the
+        /// offending command. The queue never retains the live command.
+        site: Option<tex_state::diagnostic::DiagnosticSite>,
+    },
+    /// TeX82 §§578--579's failed `find_font_dimen(false)` enquiry.
+    ///
+    /// The scanner owns both the bound decision and the live input context;
+    /// the executor owns selector-aware rendering and the font identifier.
+    FontDimenUnavailable {
+        font: tex_state::ids::FontId,
+        context: String,
+        /// Report-time scanner provenance, independent of the font id.
+        site: Option<tex_state::diagnostic::DiagnosticSite>,
+    },
+}
+
+/// The output TeX's `runaway` procedure emits before its caller's error.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct RunawayPrelude {
+    pub heading: &'static str,
+    pub partial: String,
+}
+
+/// One traced token admitted into the command generation.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct CommandPayload {
+    spelling: TracedTokenWord,
+}
+
+impl Clone for CommandPayload {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl Copy for CommandPayload {}
+
+impl CommandPayload {
+    const fn new(spelling: TracedTokenWord) -> Self {
+        Self { spelling }
+    }
+}
+
+/// Ordered `\aftergroup` payload for one exact TeX save level.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct CommandGroupPayload {
+    pub(crate) frame: GroupFrame,
+    pub(crate) token_start: usize,
+    pub(crate) token_top: usize,
+    /// State-journal position of this level's newest §276 push.
+    ///
+    /// Tokens remain command-owned. This scalar only orders their newest
+    /// physical save word against state-owned group/restore records.
+    pub(crate) latest_aftergroup_position: Option<u32>,
+}
+
+impl Clone for CommandGroupPayload {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl Copy for CommandGroupPayload {}
+
+impl CommandGroupPayload {
+    const fn new(frame: GroupFrame, token_start: usize) -> Self {
+        Self {
+            frame,
+            token_start,
+            token_top: token_start,
+            latest_aftergroup_position: None,
+        }
+    }
+}
+
+/// One synchronized state/command group close.
+///
+/// The restoration diagnostics are consumed by the executor before it replays the
+/// returned `\aftergroup` tokens. Both values are owned and borrow-free, but
+/// remain admitted-generation-local and must not enter a cold summary.
+pub struct CommandGroupExit {
+    restorations: tex_state::GroupRestorations,
+    aftergroup: Vec<TracedTokenWord>,
+}
+
+impl CommandGroupExit {
+    #[must_use]
+    pub fn restorations(&self) -> &tex_state::GroupRestorations {
+        &self.restorations
+    }
+
+    #[must_use]
+    pub fn into_aftergroup(self) -> Vec<TracedTokenWord> {
+        self.aftergroup
+    }
+}
+
+/// Failure to coordinate generation-bound command payloads with TeX's state
+/// save journal. Every variant is detected before either owner mutates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandGroupError {
+    State(StateError),
+    StaleGroupState,
+    NoOpenGroup,
+    GroupMismatch {
+        expected: GroupKind,
+        actual: Option<GroupKind>,
+    },
+}
+
+impl core::fmt::Display for CommandGroupError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::State(error) => write!(formatter, "state group operation failed: {error:?}"),
+            Self::StaleGroupState => {
+                formatter.write_str("command group payloads do not match the state save journal")
+            }
+            Self::NoOpenGroup => formatter.write_str("no TeX group is open for this payload"),
+            Self::GroupMismatch { expected, actual } => write!(
+                formatter,
+                "expected {expected:?} command group, found {actual:?}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CommandGroupError {}
+
+/// Opaque boundary for one executor-requested immutable token-list episode.
+///
+/// The command machine retains the input-level identity so the executor can
+/// drive a completed list without observing raw input-stack structure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommandReplayEpisode(InputLevelId);
+
+/// Ownership edge from an executor replay episode to the exact input level
+/// whose retirement makes that episode complete.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct ReplayCompletionFence {
+    episode: InputLevelId,
+    owner: InputLevelId,
+}
+
+impl CommandState {
+    fn validate_group_payloads(&self, state: &Universe) -> Result<(), CommandGroupError> {
+        let state_frames = state.group_frames();
+        // Both stacks open and close in lockstep, and every frame carries a
+        // fresh group lineage, so equal depths with equal innermost frames
+        // identify the same stack. Debug builds still compare every level.
+        let matches = state_frames.len() == self.group_payloads.len()
+            && state_frames.last() == self.group_payloads.last().map(|command| &command.frame);
+        debug_assert!(
+            !matches
+                || state_frames
+                    .iter()
+                    .zip(&self.group_payloads)
+                    .all(|(state, command)| *state == command.frame)
+        );
+        if matches {
+            Ok(())
+        } else {
+            Err(CommandGroupError::StaleGroupState)
+        }
+    }
+
+    /// Opens one state save level and its generation-bound command payload
+    /// frame as a single validated transition.
+    pub fn begin_group(
+        &mut self,
+        state: &mut Universe,
+        kind: GroupKind,
+        entered_line: u32,
+    ) -> Result<GroupFrame, CommandGroupError> {
+        self.validate_group_payloads(state)?;
+        let frame = state
+            .begin_group(kind, entered_line)
+            .map_err(CommandGroupError::State)?;
+        let aftergroup_top = self.aftergroup_payloads.len();
+        self.group_payloads
+            .push(CommandGroupPayload::new(frame, aftergroup_top));
+        Ok(frame)
+    }
+
+    /// Saves one traced `\aftergroup` spelling on the innermost exact save
+    /// level. The state and command stacks are checked before the append.
+    pub fn save_aftergroup(
+        &mut self,
+        state: &Universe,
+        spelling: TracedTokenWord,
+    ) -> Result<(), CommandGroupError> {
+        self.validate_group_payloads(state)?;
+        let Some(group) = self.group_payloads.last_mut() else {
+            return Err(CommandGroupError::NoOpenGroup);
+        };
+        group.latest_aftergroup_position = Some(state.save_stack_order_position());
+        group.token_top += 1;
+        self.aftergroup_payloads.push(CommandPayload::new(spelling));
+        Ok(())
+    }
+
+    /// Command-owned live §276 words and the state-journal coordinate of
+    /// their newest push.
+    ///
+    /// Level payload ranges tile the live payload stack: a level opens at the
+    /// current payload top and only the innermost level grows. Journal
+    /// positions never fall below a live level's start, so the newest push
+    /// belongs to the innermost level that has one. Both answers therefore
+    /// come from the stack ends rather than a walk over every open group.
+    #[must_use]
+    pub fn aftergroup_save_stack_projection(&self) -> (usize, Option<u32>) {
+        let groups = self.group_payloads.as_slice();
+        let words = groups.first().map_or(0, |outer| {
+            self.aftergroup_payloads.len() - outer.token_start
+        });
+        let latest = if words == 0 {
+            None
+        } else {
+            groups
+                .iter()
+                .rev()
+                .find_map(|group| group.latest_aftergroup_position)
+        };
+        debug_assert_eq!(
+            (words, latest),
+            groups
+                .iter()
+                .fold((0_usize, None), |(words, latest), group| {
+                    (
+                        words + (group.token_top - group.token_start),
+                        latest.max(group.latest_aftergroup_position),
+                    )
+                })
+        );
+        (words, latest)
+    }
+
+    /// Restores one exact state save level and returns its ordered restoration
+    /// receipt plus `\aftergroup` payload in save order. Both owners and the
+    /// expected kind are validated before state restoration begins; after it
+    /// succeeds, removing the already-proven command frame is infallible.
+    pub fn end_group(
+        &mut self,
+        state: &mut Universe,
+        expected: GroupKind,
+    ) -> Result<CommandGroupExit, CommandGroupError> {
+        self.validate_group_payloads(state)?;
+        let actual = self.group_payloads.last().map(|group| group.frame.kind());
+        if actual != Some(expected) {
+            return Err(CommandGroupError::GroupMismatch { expected, actual });
+        }
+        let restorations = state
+            .end_group(expected)
+            .map_err(CommandGroupError::State)?;
+        let group = self
+            .group_payloads
+            .pop()
+            .expect("validated command group frame remains present");
+        let aftergroup = self.aftergroup_payloads[group.token_start..group.token_top]
+            .iter()
+            .map(|payload| payload.spelling)
+            .collect();
+        self.aftergroup_payloads.truncate(group.token_start);
+        Ok(CommandGroupExit {
+            restorations,
+            aftergroup,
+        })
+    }
+
+    /// Replaces TeX82 §1269's pending `\afterassignment` token inside the
+    /// checkpointed command root.
+    pub fn set_afterassignment(
+        &mut self,
+        state: &Universe,
+        spelling: TracedTokenWord,
+    ) -> Result<(), CommandGroupError> {
+        self.validate_group_payloads(state)?;
+        self.afterassignment = Some(CommandPayload::new(spelling));
+        Ok(())
+    }
+
+    /// Takes the pending `\afterassignment` token after validating that this
+    /// command root still accompanies the admitted state group stack.
+    pub fn take_afterassignment(
+        &mut self,
+        state: &Universe,
+    ) -> Result<Option<TracedTokenWord>, CommandGroupError> {
+        if self.afterassignment.is_none() {
+            return Ok(None);
+        }
+        self.validate_group_payloads(state)?;
+        Ok(self.afterassignment.take().map(|payload| payload.spelling))
+    }
+
+    /// Whether an assignment token remains pending in this command root.
+    #[must_use]
+    pub fn has_afterassignment(&self) -> bool {
+        self.afterassignment.is_some()
+    }
+
+    /// Returns the live macro-argument scratch frame depth for direct-operation rollback.
+    #[must_use]
+    pub fn scratch_macro_depth(&self) -> usize {
+        self.scratch.frame_len()
+    }
+
+    /// Releases any macro-argument scratch frames opened above `macro_depth`.
+    pub fn rollback_scratch_to(&mut self, macro_depth: usize) {
+        while self.scratch.frame_len() > macro_depth {
+            let Some(frame) = self.scratch.active_argument_set() else {
+                break;
+            };
+            self.scratch
+                .release_argument_set(frame)
+                .expect("top scratch macro frame releases in LIFO order");
+        }
+    }
+
+    /// Resets transient execution scratch after a full checkpoint restore.
+    #[doc(hidden)]
+    pub fn reset_execution_scratch(&mut self) {
+        self.scratch = crate::cmd::execution_scratch::ExecutionScratch::default();
+    }
+
+    /// Returns the number of live TeX input levels retained by this command state.
+    #[must_use]
+    pub fn input_level_count(&self) -> usize {
+        self.input.levels.len()
+    }
+
+    /// Returns runtime-only TeX82 command-stack maxima for §1334.
+    #[must_use]
+    pub fn stack_usage(&self) -> CommandStackUsage {
+        self.stack_usage
+    }
+
+    /// Returns a content-free, innermost-first tail of the live input stack
+    /// for failure diagnostics. No tokens, source names, or source lines cross
+    /// this boundary.
+    #[must_use]
+    pub fn diagnostic_input_context(&self, limit: usize) -> (usize, Vec<&'static str>) {
+        let tail = self
+            .input
+            .levels
+            .iter()
+            .rev()
+            .take(limit)
+            .map(|level| match level {
+                InputLevel::Source(_) => "source",
+                level @ InputLevel::Resident(_) => {
+                    match level.trace().expect("resident row trace") {
+                        ReplayTrace::MacroReplacement => "macro-body",
+                        ReplayTrace::MacroParameter { .. } => "macro-argument",
+                        ReplayTrace::BackedUp => "backed-up",
+                        ReplayTrace::Inserted => "inserted",
+                        ReplayTrace::UTemplate => "alignment-u-template",
+                        ReplayTrace::VTemplate | ReplayTrace::OmitTemplate => {
+                            "alignment-v-template"
+                        }
+                        ReplayTrace::Stored(_) => "stored-token-list",
+                        ReplayTrace::Transient(_) => "transient-token-list",
+                    }
+                }
+            })
+            .collect();
+        (self.input.levels.len(), tail)
+    }
+
+    pub(crate) fn name_in_progress(&self) -> bool {
+        self.name_in_progress
+    }
+
+    pub(crate) fn take_pending_input_open(&mut self) -> Option<crate::cmd::ScannedFileName> {
+        self.pending_input_open.take()
+    }
+
+    pub(crate) fn retain_pending_input_open(&mut self, file_name: crate::cmd::ScannedFileName) {
+        debug_assert!(self.pending_input_open.is_none());
+        self.pending_input_open = Some(file_name);
+    }
+
+    pub(crate) fn begin_file_name(&mut self) -> Result<(), crate::cmd::CommandError> {
+        if self.name_in_progress {
+            return Err(crate::cmd::CommandError::input_invariant());
+        }
+        self.name_in_progress = true;
+        Ok(())
+    }
+
+    pub(crate) fn end_file_name(&mut self) {
+        self.name_in_progress = false;
+    }
+
+    /// Current TeX82 `line`, or zero for token-list and `\read` input.
+    ///
+    /// Save-level owners use this only to preserve e-TeX's `saved(-1)`
+    /// diagnostic metadata; it is not part of command semantics.
+    #[must_use]
+    pub fn current_file_line_number(&self) -> u32 {
+        u32::try_from(self.input.current_file_line_number()).unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn current_file_source_id(&self) -> Option<tex_state::SourceId> {
+        self.input.current_file_source_id()
+    }
+
+    /// Returns the archived expansion coordinate for the innermost live macro
+    /// body.
+    #[must_use]
+    pub fn active_macro_origin(&self) -> Option<tex_state::token::OriginId> {
+        self.input
+            .levels
+            .iter()
+            .rev()
+            .find_map(|level| match level {
+                crate::cmd::input::InputLevel::Resident(crate::cmd::input::ResidentTokenRow {
+                    storage: crate::cmd::input::ResidentTokenStorage::MacroBody(body),
+                    ..
+                }) => Some(body.invocation),
+                _ => None,
+            })
+    }
+
+    /// Returns the bottom physical source row while command input still owns
+    /// it. Compact source context deliberately survives source retirement for
+    /// diagnostics, but an editor restart requires this owner-backed row.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn live_physical_root_source_id(&self) -> Option<tex_state::SourceId> {
+        self.input.levels.iter().find_map(|level| {
+            let crate::cmd::input::InputLevel::Source(source) = level else {
+                return None;
+            };
+            Some(
+                self.input
+                    .levels
+                    .source_level_slot(source)
+                    .cursor
+                    .current_backing()
+                    .id,
+            )
+        })
+    }
+
+    /// Most recent direct source location committed by command delivery.
+    #[must_use]
+    pub fn last_diagnostic_location(&self) -> Option<crate::cmd::DiagnosticLocation> {
+        self.last_diagnostic_location
+    }
+
+    pub(crate) fn set_last_diagnostic_location(
+        &mut self,
+        location: Option<crate::cmd::DiagnosticLocation>,
+    ) {
+        self.last_diagnostic_location = location;
+    }
+
+    /// Captures TeX82 §530's current input display before deferred shipout
+    /// releases the command processor borrow.
+    #[must_use]
+    pub fn output_open_context(&self, stores: &tex_state::Universe) -> String {
+        self.input.output_open_context(stores, &self.scratch)
+    }
+
+    /// Captures the allocation-free live-input coordinate used until a real
+    /// diagnostic publication boundary asks for owned text.
+    #[must_use]
+    pub fn diagnostic_context_coordinate(&self) -> DiagnosticContextCoordinate {
+        DiagnosticContextCoordinate {
+            owner: self.timeline.owner_id(),
+            input: self.input.levels.diagnostic_context_coordinate(),
+            scalar: self.input.diagnostic_scalar_coordinate(),
+            terminal_context_owner: self.diagnostic_terminal_context_owner,
+        }
+    }
+
+    /// Materializes a previously captured live-input coordinate exactly once.
+    pub fn render_diagnostic_context(
+        &self,
+        coordinate: DiagnosticContextCoordinate,
+        stores: &tex_state::Universe,
+    ) -> Result<String, StaleDiagnosticContext> {
+        if coordinate.owner != self.timeline.owner_id()
+            || !self
+                .input
+                .levels
+                .validates_diagnostic_context(coordinate.input)
+            || coordinate.scalar != self.input.diagnostic_scalar_coordinate()
+            || coordinate.terminal_context_owner != self.diagnostic_terminal_context_owner
+        {
+            return Err(StaleDiagnosticContext);
+        }
+        Ok(self.output_open_context(stores))
+    }
+
+    /// Retains TeX82 §331's bottom terminal buffer for §310 after the
+    /// startup acquisition level has been retired.
+    pub fn set_terminal_context_line(&mut self, line: impl Into<String>) {
+        let line = line.into();
+        // TeX82 §31's initial terminal `input_ln` starts at buffer index zero;
+        // §1334 subsequently prints `max_buf_stack+1`.
+        if !line.is_empty() {
+            self.stack_usage
+                .record_buffer_usage(line.chars().count() + 1);
+        }
+        self.terminal_buffer_slots = line.chars().count();
+        self.input.terminal_context_line = Some(line);
+        self.diagnostic_terminal_context_owner = self
+            .diagnostic_terminal_context_owner
+            .checked_add(1)
+            .expect("terminal context owner identity exhausted");
+    }
+
+    pub(crate) fn open_context_starts_with_print_ln(&self, stores: &tex_state::Universe) -> bool {
+        self.input
+            .open_context_starts_with_print_ln(stores, &self.scratch)
+    }
+
+    pub(crate) fn output_retiring_source_context(
+        &self,
+        source: &crate::cmd::input::SourceLevel,
+        stores: &tex_state::Universe,
+    ) -> String {
+        self.input
+            .output_retiring_source_context(source, stores, &self.scratch)
+    }
+
+    /// TeX82 §§1026/1028's context after the selected output list ends.
+    ///
+    /// Canonical delivery can retain a depleted cursor until the next fetch
+    /// so its retirement remains observable at that boundary. The
+    /// synchronous post-output error nevertheless sees the levels below it,
+    /// exactly as it would after §1026's `end_token_list`.
+    #[must_use]
+    pub fn output_close_context(&self, stores: &tex_state::Universe) -> String {
+        self.input.output_close_context(stores, &self.scratch)
+    }
+
+    /// Whether TeX82 §1370's artificial deferred-write input is live.
+    pub(crate) fn expanding_deferred_write(&self) -> bool {
+        self.input.levels.iter().any(|level| {
+            matches!(
+                level,
+                level
+                    if level.stored_common().is_some_and(|_| {
+                        level.trace() == Some(ReplayTrace::Stored(StoredReplayReason::Write))
+                    })
+            )
+        })
+    }
+
+    /// Schedules one completed `\\discretionary` part for canonical replay.
+    ///
+    /// This is deliberately a stored command level, not an executor-owned
+    /// input stack: macro expansion, recovery, provenance, and retirement all
+    /// remain command-owned while the stomach supplies the restricted hmode
+    /// lifecycle.
+    pub fn push_discretionary_episode(
+        &mut self,
+        stores: &tex_state::Universe,
+        tokens: tex_state::TokenListId,
+    ) -> CommandReplayEpisode {
+        self.push_stored_episode(
+            stores,
+            tokens,
+            crate::cmd::input::StoredReplayReason::Discretionary,
+        )
+    }
+
+    /// Schedules one source-isolated output-text expansion episode.
+    ///
+    /// Completion is delivered before the surrounding source resumes, so a
+    /// shipout host cannot accidentally consume the command following the
+    /// page or PDF form it is staging.
+    pub fn push_output_replay_episode(
+        &mut self,
+        stores: &tex_state::Universe,
+        tokens: tex_state::TokenListId,
+    ) -> CommandReplayEpisode {
+        self.push_stored_episode(stores, tokens, crate::cmd::input::StoredReplayReason::Write)
+    }
+
+    fn push_stored_episode(
+        &mut self,
+        stores: &tex_state::Universe,
+        tokens: tex_state::TokenListId,
+        reason: StoredReplayReason,
+    ) -> CommandReplayEpisode {
+        let words = stores.token_list(tokens.clone());
+        let identity = self.push_token_level(
+            PackedTokenSpanHandle::durable(words),
+            TokenBehavior::Ordinary,
+            RetirementBehavior::Pop,
+            ReplayTrace::Stored(reason),
+        );
+        self.replay_completions.push(ReplayCompletionFence {
+            episode: identity,
+            owner: identity,
+        });
+        CommandReplayEpisode(identity)
+    }
+
+    /// Claims the completion boundary for an executor-requested stored level
+    /// after command-owned retirement. Input replay explanations remain
+    /// diagnostic-only; this independent state records only the typed
+    /// executor delivery contract.
+    pub(crate) fn complete_replay(
+        &mut self,
+        identity: InputLevelId,
+    ) -> Option<CommandReplayEpisode> {
+        let completion = self.replay_completions.last().copied()?;
+        if completion.owner != identity {
+            return None;
+        }
+        self.replay_completions.pop();
+        Some(CommandReplayEpisode(completion.episode))
+    }
+
+    /// Transfers a completion produced by §325/§390 stack conservation to the
+    /// exact newer level installed by that same transition.
+    pub(crate) fn defer_replay_completion(
+        &mut self,
+        episode: Option<CommandReplayEpisode>,
+        owner: InputLevelId,
+    ) {
+        if let Some(CommandReplayEpisode(episode)) = episode {
+            self.replay_completions
+                .push(ReplayCompletionFence { episode, owner });
+        }
+    }
+
+    /// Returns the exact input owner of the youngest replay completion fence.
+    ///
+    /// Empty direct macro activation uses this only to decide whether TeX82
+    /// §390 still needs a concrete descendant to carry a completion across
+    /// stack conservation. Ordinary input delivery does not poll this state.
+    pub(crate) fn youngest_replay_completion_owner(&self) -> Option<InputLevelId> {
+        self.replay_completions
+            .last()
+            .map(|completion| completion.owner)
+    }
+
+    /// Schedules a frozen `\everypar` list after canonical main control has
+    /// completed TeX82's `new_graf` state transition.  Source ownership stays
+    /// entirely inside command state; executor control never fabricates an
+    /// input stack for token-list replay.
+    pub fn push_everypar(&mut self, stores: &tex_state::Universe, tokens: tex_state::TokenListId) {
+        self.push_named_token_list(stores, tokens, StoredReplayReason::EveryPar);
+    }
+
+    /// Schedules the immutable math-entry hook after the stomach has entered
+    /// the matching math-shift group.  The command machine owns this replay
+    /// so macro expansion, origins, and retirement stay canonical.
+    pub fn push_everymath(
+        &mut self,
+        stores: &tex_state::Universe,
+        tokens: tex_state::TokenListId,
+        display: bool,
+    ) {
+        self.push_named_token_list(
+            stores,
+            tokens,
+            if display {
+                StoredReplayReason::EveryDisplay
+            } else {
+                StoredReplayReason::EveryMath
+            },
+        );
+    }
+
+    /// Schedules the immutable `\everyhbox` or `\everyvbox` payload after
+    /// canonical replay has entered the corresponding box group and mode.
+    pub fn push_everybox(
+        &mut self,
+        stores: &tex_state::Universe,
+        tokens: tex_state::TokenListId,
+        horizontal: bool,
+    ) {
+        self.push_named_token_list(
+            stores,
+            tokens,
+            if horizontal {
+                StoredReplayReason::EveryHBox
+            } else {
+                StoredReplayReason::EveryVBox
+            },
+        );
+    }
+
+    /// Schedules the immutable `\everycr` payload for tex.web §774
+    /// `init_align`'s and §799 `fin_row`'s shared
+    /// `if every_cr<>null then begin_token_list(every_cr,every_cr_text)`,
+    /// which both run immediately before `align_peek`.
+    pub fn push_everycr(&mut self, stores: &tex_state::Universe, tokens: tex_state::TokenListId) {
+        self.push_named_token_list(stores, tokens, StoredReplayReason::EveryCr);
+    }
+
+    /// Schedules the immutable `\everyjob` payload for tex.web §1030
+    /// `main_control`'s prologue,
+    /// `if every_job<>null then begin_token_list(every_job,every_job_text)`,
+    /// which runs once before the first `big_switch` fetch.
+    pub fn push_everyjob(&mut self, stores: &tex_state::Universe, tokens: tex_state::TokenListId) {
+        self.push_named_token_list(stores, tokens, StoredReplayReason::EveryJob);
+    }
+
+    /// Installs one tex.web §307-named token list and records its push.
+    ///
+    /// This is `begin_token_list` for the executor-requested hooks: the level
+    /// carries the §307 `token_type` it was installed under, so both its push
+    /// and its eventual retirement report that identity rather than the one
+    /// token-list class every stored level used to share.
+    fn push_named_token_list(
+        &mut self,
+        stores: &tex_state::Universe,
+        tokens: tex_state::TokenListId,
+        reason: StoredReplayReason,
+    ) {
+        let words = stores.token_list(tokens.clone());
+        let level = self.push_token_level(
+            PackedTokenSpanHandle::durable(words),
+            TokenBehavior::Ordinary,
+            RetirementBehavior::Pop,
+            ReplayTrace::Stored(reason),
+        );
+        self.named_token_list_pushes.push((level, reason, tokens));
+    }
+
+    /// Reinstalls persistent exceptional-delivery bits after a root-level
+    /// checkpoint transition. Episode state is owned by the active processor,
+    /// while token-local suppression and outerness are read from each hot
+    /// command and are never reconstructed here.
+    pub(crate) fn synchronize_delivery_mode_roots(&mut self) {
+        self.delivery_mode.set_scanner_active(!matches!(
+            self.scanner.status(),
+            crate::cmd::processor::ScannerStatus::Normal
+        ));
+        self.delivery_mode
+            .set_alignment_active(self.alignment.active_alignment.is_some());
+    }
+
+    /// Applies an executor-owned structural alignment request.
+    ///
+    /// This is the only lifecycle entry point required by `tex-exec`.  It has
+    /// no token input, so it cannot duplicate `get_next` delimiter or brace
+    /// classification.  Starting a v-template is intentionally absent: that
+    /// transition requires an [`crate::cmd::AlignmentDeliveryEvent`] and is owned
+    /// by [`crate::cmd::CommandProcessor`].
+    pub fn apply_alignment_request(
+        &mut self,
+        stores: &tex_state::Universe,
+        request: AlignmentRequest,
+    ) -> Result<AlignmentRequestResult, AlignmentLifecycleError> {
+        match request {
+            AlignmentRequest::Begin(alignment) => {
+                self.begin_alignment(alignment);
+                Ok(AlignmentRequestResult::Applied)
+            }
+            AlignmentRequest::Preamble(alignment) => {
+                self.set_alignment_preamble_phase(alignment)?;
+                Ok(AlignmentRequestResult::Applied)
+            }
+            AlignmentRequest::PrepareCellLookahead(alignment) => {
+                if self.alignment.active_alignment != Some(alignment) {
+                    return Err(AlignmentLifecycleError::WrongAlignment);
+                }
+                self.prepare_alignment_cell_lookahead()?;
+                Ok(AlignmentRequestResult::Applied)
+            }
+            AlignmentRequest::InstallCellTemplate(alignment) => {
+                self.install_alignment_cell_template(stores, alignment)?;
+                Ok(AlignmentRequestResult::Applied)
+            }
+            AlignmentRequest::InstallOmitCellTemplate(alignment) => {
+                self.install_alignment_omit_cell_template(alignment)?;
+                Ok(AlignmentRequestResult::Applied)
+            }
+            AlignmentRequest::FinishCell(alignment) => Ok(AlignmentRequestResult::FinishedCell(
+                self.finish_alignment_cell(alignment)?,
+            )),
+            AlignmentRequest::RecoverExtraTab(alignment) => {
+                self.alignment.recover_extra_tab(alignment)?;
+                Ok(AlignmentRequestResult::ExtraTabRecovered)
+            }
+            AlignmentRequest::Suspend(alignment) => {
+                self.suspend_alignment(alignment)?;
+                Ok(AlignmentRequestResult::Applied)
+            }
+            AlignmentRequest::Resume(alignment) => {
+                self.resume_alignment(alignment)?;
+                Ok(AlignmentRequestResult::Applied)
+            }
+            AlignmentRequest::Finish(alignment) => {
+                self.finish_alignment(alignment)?;
+                Ok(AlignmentRequestResult::Applied)
+            }
+        }
+    }
+
+    /// Begins an executor-owned structural alignment at the canonical preamble
+    /// sentinel. Delimiter classification remains exclusively in `get_next`.
+    pub fn begin_alignment(&mut self, alignment: AlignmentIdentity) {
+        self.alignment.begin_alignment(alignment);
+        self.delivery_mode.set_alignment_active(true);
+    }
+
+    /// Re-enters the preamble sentinel while scanning another alignment column.
+    pub fn set_alignment_preamble_phase(
+        &mut self,
+        alignment: AlignmentIdentity,
+    ) -> Result<(), AlignmentLifecycleError> {
+        self.alignment.set_preamble_phase(alignment)
+    }
+
+    /// Marks one cell's executor-selected templates active and establishes the
+    /// body brace-depth base. This operation does not inspect input tokens.
+    ///
+    /// The source opening brace must be delivered and backed up through a
+    /// command processor before [`Self::install_alignment_cell_template`]
+    /// installs the optional u-template.
+    pub fn begin_prepared_alignment_cell(
+        &mut self,
+        alignment: AlignmentIdentity,
+        templates: PreparedAlignmentCellTemplates,
+    ) -> Result<(), AlignmentLifecycleError> {
+        self.alignment.begin_cell(alignment, templates)
+    }
+
+    /// Installs the active cell's optional u-template after the executor's
+    /// typed opener phase has completed command-owned brace replay.
+    pub fn install_alignment_cell_template(
+        &mut self,
+        stores: &tex_state::Universe,
+        alignment: AlignmentIdentity,
+    ) -> Result<(), AlignmentLifecycleError> {
+        let template = self.alignment.active_cell_template(alignment)?;
+        if let Some(template) = template {
+            let level = self.push_alignment_template(
+                stores,
+                template,
+                TokenBehavior::UTemplate,
+                RetirementBehavior::Pop,
+                ReplayTrace::UTemplate,
+            );
+            self.alignment.attach_u_template(alignment, level)?;
+        } else {
+            self.alignment.mark_u_template_installed(alignment)?;
+        }
+        Ok(())
+    }
+
+    /// Restores `align_peek`'s lookahead sentinel before `init_col` consumes
+    /// the selected entry's first nonblank command.
+    pub(crate) fn prepare_alignment_cell_lookahead(
+        &mut self,
+    ) -> Result<(), AlignmentLifecycleError> {
+        let _alignment = self
+            .alignment
+            .active_alignment
+            .ok_or(AlignmentLifecycleError::NoActiveAlignment)?;
+        self.alignment.align_state = 1_000_000;
+        Ok(())
+    }
+
+    /// Completes TeX82 `init_col`'s `cur_cmd=omit` branch.
+    ///
+    /// The expanded omit command was already delivered by command processing.
+    /// It is neither backed up nor followed by a u-template input level; the
+    /// next delivery is cell-body input at the zero sentinel (TeX82 §37).
+    pub fn install_alignment_omit_cell_template(
+        &mut self,
+        alignment: AlignmentIdentity,
+    ) -> Result<(), AlignmentLifecycleError> {
+        let previous_align_state = self.alignment.align_state;
+        let cell = self.alignment.active_cell_mut(alignment)?;
+        if cell.u_template_installed {
+            return Err(AlignmentLifecycleError::UTemplateAlreadyInstalled);
+        }
+        cell.u_template_installed = true;
+        cell.omit = true;
+        cell.omit_previous_align_state = Some(previous_align_state);
+        self.alignment.align_state = CELL_ALIGN_STATE;
+        Ok(())
+    }
+
+    /// Transfers one completed raw preamble to the executor for structural
+    /// column selection. The returned templates remain frozen command-owned
+    /// values; no raw preamble token is exposed.
+    pub fn take_completed_alignment_preamble(
+        &mut self,
+        alignment: AlignmentIdentity,
+    ) -> Result<crate::cmd::AlignmentPreamble, AlignmentLifecycleError> {
+        self.alignment.take_completed_preamble(alignment)
+    }
+
+    /// Starts the selected cell's v-template after `end_template` main control
+    /// has backed up the intercepted delimiter. The suffix is an ordinary
+    /// input level, so definitions and macro expansion inside it restart via
+    /// the canonical raw-delivery loop.
+    pub fn begin_alignment_v_template(
+        &mut self,
+        stores: &tex_state::Universe,
+        alignment: AlignmentIdentity,
+        delimiter: AlignmentCellDelimiter,
+        delimiter_line: u32,
+    ) -> Result<(), AlignmentLifecycleError> {
+        let template = self.alignment.v_template(alignment)?;
+        // tex.web §789: `if cur_cmd=omit then begin_token_list(omit_template,
+        // v_template) else begin_token_list(v_part(cur_align),v_template)`.
+        // Both levels are `token_type=v_template`; only the list differs, and
+        // that is what names the level in the pinned observer's trace.
+        let level = match template {
+            None => self.push_token_level(
+                PackedTokenSpanHandle::transient([]),
+                TokenBehavior::VTemplate,
+                RetirementBehavior::RetainExhaustedVTemplate,
+                ReplayTrace::OmitTemplate,
+            ),
+            Some(template) => self.push_alignment_template(
+                stores,
+                template,
+                TokenBehavior::VTemplate,
+                RetirementBehavior::RetainExhaustedVTemplate,
+                ReplayTrace::VTemplate,
+            ),
+        };
+        self.alignment
+            .begin_v_template(alignment, level, delimiter, delimiter_line)
+    }
+
+    /// Completes one alignment entry at the executor's `do_endv` boundary.
+    ///
+    /// tex.web §1131's `do_endv` only *inspects* the input stack: it walks
+    /// `base_ptr` down past exhausted token lists to prove that the frame it
+    /// reaches is the v-template, and `fatal_error`s otherwise. It pops
+    /// nothing. §357's `end_token_list` pops the exhausted v-template the
+    /// next time `get_next` reaches it, which with a non-empty `\everycr` is
+    /// not until §799's every-cr list and the whole `\noalign` body it may
+    /// contain have been read.
+    pub fn finish_alignment_cell(
+        &mut self,
+        alignment: AlignmentIdentity,
+    ) -> Result<crate::cmd::FinishedAlignmentCell, AlignmentLifecycleError> {
+        let level = self.alignment.active_v_template_level(alignment)?;
+        self.prove_endv_input_shape(level)?;
+        // TeX82 §791 changes `align_state` in `fin_col` before `get_next`
+        // reaches the exhausted scanner backup and retained v-template.
+        self.alignment.finish_cell(alignment, level)
+    }
+
+    /// Performs TeX82 §1131 `do_endv`'s input-stack walk.
+    ///
+    /// The optional upper level is the exhausted one-token `back_input`
+    /// replay produced by a scanner. The full store-aware §1131 walk is
+    /// owned by `CommandProcessor::finish_alignment_cell`; this state-only
+    /// proof remains for direct structural request tests that have no token
+    /// store capability.
+    fn prove_endv_input_shape(&self, v_level: InputLevelId) -> Result<(), AlignmentLifecycleError> {
+        let retained_v_template = |level: &InputLevel| {
+            level.stored_common().is_some_and(|cursor| {
+                cursor.identity() == v_level
+                    && matches!(cursor.behavior(), TokenBehavior::VTemplate)
+                    && matches!(
+                        cursor.retirement(),
+                        RetirementBehavior::AwaitingVTemplateRetirement
+                    )
+            })
+        };
+        let Some(top) = self.input.levels.last() else {
+            return Err(AlignmentLifecycleError::VTemplateNotExhausted);
+        };
+        if retained_v_template(top) {
+            return Ok(());
+        }
+        let exhausted_backed_up_endv = match top {
+            InputLevel::Resident(crate::cmd::input::ResidentTokenRow {
+                header,
+                storage: crate::cmd::input::ResidentTokenStorage::Replay { replay, .. },
+            }) => {
+                matches!(header.behavior(), TokenBehavior::BackedUp(_))
+                    && self.input.replay.ownership(*replay)
+                        == Some(crate::cmd::input::PackedTokenOwnership::BackedUp)
+                    && header.frame.position() >= header.frame.limit()
+            }
+            InputLevel::Resident(crate::cmd::input::ResidentTokenRow {
+                header,
+                storage: crate::cmd::input::ResidentTokenStorage::BackedUpWord(_),
+            }) => {
+                matches!(header.behavior(), TokenBehavior::BackedUp(_))
+                    && header.frame.position() >= header.frame.limit()
+            }
+            _ => false,
+        };
+        if exhausted_backed_up_endv
+            && self
+                .input
+                .levels
+                .get(self.input.levels.len().saturating_sub(2))
+                .is_some_and(retained_v_template)
+        {
+            Ok(())
+        } else {
+            Err(AlignmentLifecycleError::VTemplateNotExhausted)
+        }
+    }
+
+    pub(crate) fn finish_alignment_cell_after_input_proof(
+        &mut self,
+        alignment: AlignmentIdentity,
+    ) -> Result<crate::cmd::FinishedAlignmentCell, AlignmentLifecycleError> {
+        let level = self.alignment.active_v_template_level(alignment)?;
+        self.alignment.finish_cell(alignment, level)
+    }
+
+    /// Suspends the complete outer raw-delivery context for a nested alignment.
+    pub fn suspend_alignment(
+        &mut self,
+        alignment: AlignmentIdentity,
+    ) -> Result<(), AlignmentLifecycleError> {
+        let result = self.alignment.suspend_alignment(alignment);
+        if result.is_ok() {
+            self.delivery_mode.set_alignment_active(false);
+        }
+        result
+    }
+
+    /// Restores the exact outer raw-delivery context after a nested alignment.
+    pub fn resume_alignment(
+        &mut self,
+        alignment: AlignmentIdentity,
+    ) -> Result<(), AlignmentLifecycleError> {
+        let result = self.alignment.resume_alignment(alignment);
+        if result.is_ok() {
+            self.delivery_mode.set_alignment_active(true);
+        }
+        result
+    }
+
+    /// Finishes an alignment delivery context after all of its cells retire.
+    pub fn finish_alignment(
+        &mut self,
+        alignment: AlignmentIdentity,
+    ) -> Result<(), AlignmentLifecycleError> {
+        let result = self.alignment.finish_alignment(alignment);
+        if result.is_ok() {
+            self.delivery_mode.set_alignment_active(false);
+        }
+        result
+    }
+
+    /// Creates a fresh command job with an immutable semantic profile.
+    ///
+    /// No API changes the profile after construction. Snapshot, summary,
+    /// format, and checkpoint restoration validate their recorded profile
+    /// identity against this value.
+    #[must_use]
+    pub fn new(profile: CommandProfile) -> Self {
+        let mut state = Self::default();
+        state.roots.engine_semantics = CommandEngineSemantics::for_profile(profile);
+        state.roots.profile = profile;
+        state
+    }
+
+    /// Selects the canonical compiled implementation executing this job.
+    ///
+    /// A newer implementation may execute an older format/profile, but the
+    /// reverse combination is not canonical and is rejected.
+    pub fn set_engine_semantics(&mut self, engine: CommandEngineSemantics) {
+        assert!(
+            engine.supports(self.profile()),
+            "command engine semantics must support the loaded command profile"
+        );
+        self.engine_semantics = engine;
+    }
+
+    /// Returns the canonical compiled implementation executing this job.
+    #[must_use]
+    pub fn engine_semantics(&self) -> CommandEngineSemantics {
+        self.engine_semantics
+    }
+
+    /// Registers complete immutable backing without consulting host policy.
+    ///
+    /// Registration validates Unicode before allocating an identity. It does
+    /// not open an input level or perform any tokenization.
+    pub fn register_source(
+        &mut self,
+        registration: SourceRegistration,
+    ) -> Result<tex_state::SourceId, SourceRegistrationError> {
+        let raw = u32::try_from(self.input.next_source_identity)
+            .map_err(|_| SourceRegistrationError::SourceIdentityExhausted)?;
+        let id = tex_state::SourceId::new(raw);
+        let source = RegisteredSource::register(id, self.profile(), registration)?;
+        self.input.next_source_identity += 1;
+        let previous = self.input.pending_sources.insert(raw, source);
+        debug_assert!(previous.is_none(), "source identities are unique");
+        Ok(id)
+    }
+
+    /// Rebinds one live generated source after a checkpoint fork.
+    ///
+    /// Validation precedes mutation. The input stack then records the old
+    /// owner in its existing ordered journal, so rejection restores the
+    /// accepted bytes and acceptance releases them with the obsolete suffix.
+    #[doc(hidden)]
+    pub fn rebind_generated_source(
+        &mut self,
+        source: tex_state::SourceId,
+        bytes: std::sync::Arc<[u8]>,
+        unchanged_prefix: usize,
+    ) -> Result<tex_state::SourceId, SourceRegistrationError> {
+        let accepted = self
+            .input
+            .levels
+            .physical_source(source)
+            .expect("the retained root source remains live at a restart boundary");
+        if unchanged_prefix > accepted.bytes.len()
+            || unchanged_prefix > bytes.len()
+            || accepted.bytes[..unchanged_prefix] != bytes[..unchanged_prefix]
+        {
+            return Err(SourceRegistrationError::RestartPrefixMismatch {
+                anchor: u64::try_from(unchanged_prefix).unwrap_or(u64::MAX),
+            });
+        }
+        let raw = u32::try_from(self.input.next_source_identity)
+            .map_err(|_| SourceRegistrationError::SourceIdentityExhausted)?;
+        let id = tex_state::SourceId::new(raw);
+        let replacement = accepted.rebind_generated(id, bytes.into())?;
+        self.input.next_source_identity += 1;
+        let rebound = self
+            .input
+            .levels
+            .rebind_physical_source(source, replacement);
+        debug_assert!(rebound, "the validated root source remains present");
+        Ok(id)
+    }
+
+    /// Rehomes the accepted editor backing after convergence.
+    #[doc(hidden)]
+    pub fn rehome_generated_editor_source(
+        &mut self,
+        accepted: &[u8],
+        bytes: std::sync::Arc<[u8]>,
+        old_start: usize,
+        old_end: usize,
+        new_end: usize,
+    ) -> Result<bool, SourceRegistrationError> {
+        self.input
+            .levels
+            .rehome_generated_source(accepted, bytes, old_start, old_end, new_end)
+    }
+
+    fn take_registered_source(
+        &mut self,
+        source: tex_state::SourceId,
+    ) -> Result<RegisteredSource, UnknownRegisteredSource> {
+        let registered = self
+            .input
+            .pending_sources
+            .remove(&source.raw())
+            .ok_or(UnknownRegisteredSource(source))?;
+        Ok(registered)
+    }
+
+    /// Opens an already registered source as a text file, the way tex.web
+    /// §537's `start_input` does.
+    ///
+    /// §537 is how TeX reaches every `\input` file _and_ the job's own root
+    /// file, so [`SourceNameClass::File`] is the classification of an ordinary
+    /// open. The terminal and `\read`'s streams are the two levels TeX opens
+    /// some other way (§331 and §483); they use
+    /// [`Self::open_registered_source_as`].
+    ///
+    /// This operation consumes the registered immutable backing. A source ID
+    /// is therefore openable exactly once; the live level becomes its sole
+    /// command-state owner. It cannot search for files, invoke a host
+    /// callback, or diagnose text encoding.
+    pub fn open_registered_source(
+        &mut self,
+        source: tex_state::SourceId,
+    ) -> Result<(), UnknownRegisteredSource> {
+        self.open_registered_source_as(source, SourceNameClass::File)
+    }
+
+    /// Opens a nested file with its e-TeX nesting ancestry already owned by
+    /// the frame that becomes visible on the input stack.
+    pub(crate) fn open_registered_file_with_depths(
+        &mut self,
+        source: tex_state::SourceId,
+        open_depths: crate::cmd::input::SourceOpenDepths,
+    ) -> Result<(InputLevelId, Option<std::sync::Arc<str>>), UnknownRegisteredSource> {
+        let registered = self.take_registered_source(source)?;
+        let framing_name = registered.canonical_framing_name();
+        let identity = self.push_source_level(
+            registered,
+            SourceNameClass::File,
+            crate::cmd::input::SourceRetirement::Pop,
+            None,
+            Some(open_depths),
+        );
+        Ok((identity, framing_name))
+    }
+
+    /// Opens an already registered source under an explicit tex.web §303
+    /// `name` classification, consuming the source's pending backing.
+    pub fn open_registered_source_as(
+        &mut self,
+        source: tex_state::SourceId,
+        name_class: SourceNameClass,
+    ) -> Result<(), UnknownRegisteredSource> {
+        let registered = self.take_registered_source(source)?;
+        self.push_source_level(
+            registered,
+            name_class,
+            crate::cmd::input::SourceRetirement::Pop,
+            None,
+            None,
+        );
+        Ok(())
+    }
+
+    /// Opens one acquired line as tex.web §483's `\read` pseudo-file.
+    ///
+    /// §483 runs `begin_file_reading; name:=m+1` around a single line, then
+    /// `state:=new_line` and `loop get_token` until the line ends. The level
+    /// is an ordinary source level -- live category codes, control-sequence
+    /// spelling, and `^^` notation all apply -- and differs only in what its
+    /// exhaustion means (§360's `cur_tok=0`), which is why the difference is
+    /// carried as its retirement and nothing else.
+    pub(crate) fn begin_read_line(&mut self) -> Result<InputLevelId, SourceRegistrationError> {
+        let source = self.register_source(SourceRegistration::new(
+            RegisteredSourceKind::ReadLine,
+            &b""[..],
+        ))?;
+        let registered = self
+            .take_registered_source(source)
+            .expect("a source registered above is present");
+        let identity = self.push_source_level(
+            registered,
+            SourceNameClass::Terminal,
+            crate::cmd::input::SourceRetirement::EndReadLine,
+            None,
+            None,
+        );
+        Ok(identity)
+    }
+
+    /// Pushes tex.web §87's replacement line above the suspended input.
+    pub(crate) fn open_error_insert_line(
+        &mut self,
+        bytes: impl Into<std::sync::Arc<[u8]>>,
+    ) -> Result<(), SourceRegistrationError> {
+        let bytes = bytes.into();
+        let source = self.register_source(SourceRegistration::new(
+            RegisteredSourceKind::Generated,
+            bytes,
+        ))?;
+        let registered = self
+            .take_registered_source(source)
+            .expect("a source registered above is present");
+        let identity = self.push_source_level(
+            registered,
+            SourceNameClass::Terminal,
+            crate::cmd::input::SourceRetirement::Pop,
+            None,
+            None,
+        );
+        self.input
+            .levels
+            .mutate_top_source_cursor(|active, slot| {
+                assert_eq!(active, identity);
+                slot.cursor.pending_acquired_line = true;
+            })
+            .expect("the inserted replacement source was just pushed");
+        Ok(())
+    }
+
+    /// Returns the canonical §537 framing name of one live file source.
+    ///
+    /// Startup drivers call this at the selector-visible root-open boundary;
+    /// the name remains owned by the source level rather than by a pending
+    /// effect carrier.
+    #[must_use]
+    pub fn live_file_framing_name(&self, source: tex_state::SourceId) -> Option<&str> {
+        self.input.levels.iter().find_map(|level| {
+            let InputLevel::Source(level) = level else {
+                return None;
+            };
+            let backing = self
+                .input
+                .levels
+                .source_level_slot(level)
+                .cursor
+                .current_backing();
+            (backing.id == source
+                && self.input.levels.source_level_slot(level).name_class == SourceNameClass::File
+                && backing.framing == crate::cmd::SourceFramingPolicy::Canonical)
+                .then(|| backing.framing_name.as_deref().or(backing.name.as_deref()))
+                .flatten()
+        })
+    }
+
+    /// Installs the immutable bytes acquired for an already-active §483
+    /// `begin_file_reading` level.
+    pub(crate) fn finish_read_line(
+        &mut self,
+        level: InputLevelId,
+        name_class: SourceNameClass,
+        bytes: impl Into<std::sync::Arc<[u8]>>,
+    ) -> Result<(), SourceRegistrationError> {
+        let bytes = bytes.into();
+        let source = self.register_source(SourceRegistration::new(
+            RegisteredSourceKind::ReadLine,
+            bytes,
+        ))?;
+        let registered = self
+            .take_registered_source(source)
+            .expect("a source registered above is present");
+        self.input
+            .levels
+            .mutate_top_source_backing(registered, |active, slot| {
+                assert_eq!(
+                    active, level,
+                    "begin_read_line keeps the exact source level active during acquisition"
+                );
+                slot.name_class = name_class;
+                slot.cursor.pending_acquired_line = true;
+            })
+            .expect("begin_read_line keeps its source level active during acquisition");
+        Ok(())
+    }
+
+    /// Opens e-TeX 2.6 etex.ch §53a's generated `\scantokens` pseudo-file.
+    pub(crate) fn open_scantokens(
+        &mut self,
+        registration: SourceRegistration,
+        every_eof: Option<tex_state::TokenListId>,
+        numeric_name: u8,
+        open_depths: crate::cmd::input::SourceOpenDepths,
+    ) -> Result<(InputLevelId, Option<std::sync::Arc<str>>), SourceRegistrationError> {
+        assert!(matches!(numeric_name, 18 | 19));
+        let source = self.register_source(registration)?;
+        let registered = self
+            .take_registered_source(source)
+            .expect("a source registered above is present");
+        let framing_name = (numeric_name == 19).then(|| std::sync::Arc::from(" "));
+        let identity = self.push_source_level(
+            registered,
+            SourceNameClass::Scantokens(numeric_name),
+            crate::cmd::input::SourceRetirement::Pop,
+            every_eof,
+            Some(open_depths),
+        );
+        Ok((identity, framing_name))
+    }
+
+    /// Pushes e-TeX §24.362's `\everyeof` above its exhausted pseudo-file.
+    pub(crate) fn begin_pending_every_eof(
+        &mut self,
+        stores: &tex_state::Universe,
+        source: InputLevelId,
+    ) -> Option<InputLevelId> {
+        let InputLevel::Source(level) = self.input.levels.last()? else {
+            return None;
+        };
+        if level.identity() != source {
+            return None;
+        }
+        let every_eof = self
+            .input
+            .levels
+            .source_level_slot(level)
+            .every_eof
+            .as_ref()?
+            .clone();
+        let retained_line = self
+            .input
+            .levels
+            .mutate_top_source_every_eof(|_, slot| {
+                if matches!(slot.name_class, SourceNameClass::Scantokens(_)) {
+                    slot.cursor.install_scantokens_eof_context_line();
+                }
+                slot.cursor
+                    .line
+                    .as_ref()
+                    .map(|line| line.physical.number().min(i32::MAX as u64) as i32)
+            })
+            .expect("the checked everyeof source remains on top");
+        if let Some(retained_line) = retained_line {
+            self.set_retained_file_line_number(retained_line);
+        }
+        let words = stores.token_list(every_eof);
+        Some(self.push_token_level(
+            PackedTokenSpanHandle::durable(words),
+            TokenBehavior::Ordinary,
+            RetirementBehavior::Pop,
+            ReplayTrace::Stored(StoredReplayReason::EveryEof),
+        ))
+    }
+
+    /// Pushes one source level and returns any canonical file-like opening.
+    ///
+    /// This is the one place a source level enters the input stack, so
+    /// Ordinary files use their resolved name. e-TeX's traced `\scantokens`
+    /// pseudo-file uses one space as its name; numeric name 18 remains silent.
+    fn push_source_level(
+        &mut self,
+        registered: RegisteredSource,
+        name_class: SourceNameClass,
+        retirement: crate::cmd::input::SourceRetirement,
+        every_eof: Option<tex_state::TokenListId>,
+        open_depths: Option<crate::cmd::input::SourceOpenDepths>,
+    ) -> InputLevelId {
+        let identity = self.allocate_input_level_identity();
+        let enclosing_source = self.input.levels.current_source_context();
+        let resolved_role = registered
+            .role
+            .or_else(|| enclosing_source.map(tex_state::packed_input::SourceContext::role))
+            .unwrap_or(crate::cmd::SourceRole::GeneratedInput);
+        let own_source = tex_state::packed_input::SourceContext::new(registered.id, resolved_role);
+        let source_context = match name_class {
+            SourceNameClass::File | SourceNameClass::Scantokens(_) => Some(own_source),
+            SourceNameClass::Terminal | SourceNameClass::ReadStream(_) => enclosing_source,
+        };
+        let mut frame = crate::cmd::input::PackedInputFrame::source(identity.0, own_source);
+        frame.set_source_context(source_context);
+        self.stack_usage.input_stack = self.stack_usage.input_stack.max(self.input.levels.len());
+        self.input.levels.push_source(
+            frame,
+            crate::cmd::input::SourceSlot::new(
+                SourceCursor::new(registered),
+                every_eof,
+                open_depths,
+                name_class,
+                retirement,
+            ),
+        );
+        self.set_retained_file_line_number(0);
+        identity
+    }
+
+    pub(crate) fn current_source_open_depths(
+        &self,
+    ) -> Option<&crate::cmd::input::SourceOpenDepths> {
+        self.input
+            .levels
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                InputLevel::Source(source) => self
+                    .input
+                    .levels
+                    .source_level_slot(source)
+                    .open_depths
+                    .as_ref(),
+                _ => None,
+            })
+    }
+
+    /// Borrows opening ancestry only when `identity` names the current top
+    /// source. Input retirement has already validated this same top identity;
+    /// ordinary token and macro retirement must not search through their
+    /// enclosing input stack for source-only state.
+    pub(crate) fn top_source_open_depths(
+        &self,
+        identity: InputLevelId,
+    ) -> Option<&crate::cmd::input::SourceOpenDepths> {
+        self.input.levels.last().and_then(|entry| match entry {
+            InputLevel::Source(source) if source.identity() == identity => self
+                .input
+                .levels
+                .source_level_slot(source)
+                .open_depths
+                .as_ref(),
+            InputLevel::Source(_) | InputLevel::Resident(_) => None,
+        })
+    }
+
+    /// Applies TeX's `\endinput` retirement request to the active physical
+    /// source.  The remainder of its current line is still tokenized; no
+    /// later physical line may be loaded.
+    pub(crate) fn end_current_source_after_current_line(&mut self) -> bool {
+        let has_source = self
+            .input
+            .levels
+            .iter()
+            .rev()
+            .find_map(|level| match level {
+                InputLevel::Source(level) => Some(level),
+                InputLevel::Resident(_) => None,
+            })
+            .is_some();
+        if has_source {
+            self.input.force_eof = true;
+        }
+        has_source
+    }
+
+    fn push_alignment_template(
+        &mut self,
+        stores: &tex_state::Universe,
+        template: tex_state::TokenListId,
+        behavior: TokenBehavior,
+        retirement: RetirementBehavior,
+        trace: ReplayTrace,
+    ) -> InputLevelId {
+        self.push_token_level(
+            PackedTokenSpanHandle::durable(stores.token_list(template)),
+            behavior,
+            retirement,
+            trace,
+        )
+    }
+
+    /// Lends the reusable `\csname` name buffer. A nested name scan finds
+    /// the slot empty and allocates its own; the larger buffer is kept.
+    pub(crate) fn take_csname_scratch(&mut self) -> String {
+        std::mem::take(&mut self.csname_scratch)
+    }
+
+    pub(crate) fn recycle_csname_scratch(&mut self, mut name: String) {
+        name.clear();
+        if name.capacity() > self.csname_scratch.capacity() {
+            self.csname_scratch = name;
+        }
+    }
+
+    pub(crate) fn record_csname_buffer_usage(&mut self, name_len: usize) {
+        if name_len == 0 {
+            return;
+        }
+        let occupied = self.input.levels.occupied_source_buffer_slots();
+        // §374 starts at `first`; §1334 adds one to the greatest written
+        // buffer index.
+        self.stack_usage.record_buffer_usage(
+            self.terminal_buffer_slots
+                .saturating_add(occupied)
+                .saturating_add(name_len)
+                .saturating_add(2),
+        );
+    }
+
+    /// Reads one byte-domain character or decoded Unicode scalar from the
+    /// active normalized line with its exact physical range.
+    pub fn next_source_character(&mut self) -> Option<SourceCharacter> {
+        self.input.levels.mutate_top_source_lex(|_, slot| {
+            let cursor = &mut slot.cursor;
+            let backing = match cursor.line_backing.as_ref() {
+                Some(replacement) => replacement,
+                None => &cursor.backing,
+            };
+            let mode = backing.mode;
+            let bytes = backing.bytes.as_ref();
+            cursor.line.as_mut()?.next_character(mode, bytes)
+        })?
+    }
+
+    /// Tokenizes one exact-byte source step using the caller's live catcodes.
+    ///
+    /// The callback is queried independently for every classified character;
+    /// it is not retained or cached across tokens. Invalid characters are
+    /// returned as recoverable steps after their complete spelling is
+    /// consumed.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called for the separately implemented Unicode character
+    /// profile.
+    pub fn next_exact_source_step(
+        &mut self,
+        endlinechar: i32,
+        queries: &mut dyn crate::cmd::SourceStepQueries,
+    ) -> SourceTokenizationStep {
+        let profile = self.profile();
+        assert_eq!(
+            profile.character_mode(),
+            crate::cmd::CharacterMode::EightBitExact,
+            "exact-byte tokenization requires an exact-byte command profile"
+        );
+        loop {
+            let force_eof = self.source_force_eof();
+            let Some(step) = self.input.levels.mutate_top_source_lex(|_, slot| {
+                slot.cursor.next_exact_byte_step(force_eof, queries)
+            }) else {
+                return SourceTokenizationStep::End;
+            };
+            match step {
+                crate::cmd::input::CursorSourceTokenizationStep::Token(token) => {
+                    return SourceTokenizationStep::Token(token);
+                }
+                crate::cmd::input::CursorSourceTokenizationStep::InvalidCharacter(invalid) => {
+                    return SourceTokenizationStep::InvalidCharacter(invalid);
+                }
+                crate::cmd::input::CursorSourceTokenizationStep::End => {
+                    return SourceTokenizationStep::End;
+                }
+                crate::cmd::input::CursorSourceTokenizationStep::NeedLine => {}
+            }
+            if self
+                .acquire_active_source_line_with_queries(endlinechar, queries, true)
+                .is_none()
+            {
+                return SourceTokenizationStep::End;
+            }
+        }
+    }
+
+    /// Tokenizes one Unicode-scalar source step using the caller's live code
+    /// table.
+    ///
+    /// The callback receives only Unicode-domain [`crate::cmd::CharacterCode`]
+    /// values, including synthetic `endlinechar` and superscript-reduction
+    /// results. Sparse-table defaults belong to the aggregate code table, not
+    /// this tokenizer.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called for an exact-byte command profile.
+    pub fn next_unicode_source_step(
+        &mut self,
+        endlinechar: i32,
+        queries: &mut dyn crate::cmd::SourceStepQueries,
+    ) -> SourceTokenizationStep {
+        let profile = self.profile();
+        assert_eq!(
+            profile.character_mode(),
+            crate::cmd::CharacterMode::UnicodeExtended,
+            "Unicode tokenization requires a UnicodeExtended command profile"
+        );
+        loop {
+            let force_eof = self.source_force_eof();
+            let Some(step) = self
+                .input
+                .levels
+                .mutate_top_source_lex(|_, slot| slot.cursor.next_unicode_step(force_eof, queries))
+            else {
+                return SourceTokenizationStep::End;
+            };
+            match step {
+                crate::cmd::input::CursorSourceTokenizationStep::Token(token) => {
+                    return SourceTokenizationStep::Token(token);
+                }
+                crate::cmd::input::CursorSourceTokenizationStep::InvalidCharacter(invalid) => {
+                    return SourceTokenizationStep::InvalidCharacter(invalid);
+                }
+                crate::cmd::input::CursorSourceTokenizationStep::End => {
+                    return SourceTokenizationStep::End;
+                }
+                crate::cmd::input::CursorSourceTokenizationStep::NeedLine => {}
+            }
+            if self
+                .acquire_active_source_line_with_queries(endlinechar, queries, true)
+                .is_none()
+            {
+                return SourceTokenizationStep::End;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn next_compact_exact_source_step(
+        &mut self,
+        endlinechar: i32,
+        queries: &mut dyn CompactSourceStepQueries,
+    ) -> CompactSourceTokenizationStep {
+        loop {
+            let force_eof = self.source_force_eof();
+            let Some(step) = self.input.levels.mutate_top_source_lex(|_, slot| {
+                slot.cursor.next_compact_exact_byte_step(force_eof, queries)
+            }) else {
+                return CompactSourceTokenizationStep::End;
+            };
+            if !matches!(step, CompactSourceTokenizationStep::NeedLine) {
+                return step;
+            }
+            if self
+                .acquire_active_source_line_with_queries(endlinechar, queries, true)
+                .is_none()
+            {
+                return CompactSourceTokenizationStep::End;
+            }
+        }
+    }
+
+    pub(crate) fn source_force_eof(&self) -> bool {
+        self.input.force_eof
+            && self
+                .input
+                .levels
+                .iter()
+                .rev()
+                .find_map(|level| match level {
+                    InputLevel::Source(source) => Some(
+                        self.input.levels.source_level_slot(source).name_class
+                            == SourceNameClass::File,
+                    ),
+                    InputLevel::Resident(_) => None,
+                })
+                == Some(true)
+    }
+
+    fn acquire_active_source_line_with_queries(
+        &mut self,
+        endlinechar: i32,
+        queries: &mut dyn crate::cmd::SourceStepQueries,
+        firm: bool,
+    ) -> Option<PhysicalLine> {
+        self.acquire_input_top_line_with_queries(endlinechar, firm, false, queries)
+            .ok()
+            .flatten()
+    }
+
+    /// Returns the immutable profile selected when this job was created.
+    #[must_use]
+    pub fn profile(&self) -> CommandProfile {
+        self.profile
+    }
+
+    /// Returns the profile component required in incremental checkpoint identity.
+    #[must_use]
+    pub fn checkpoint_profile_fingerprint(&self) -> CommandProfileFingerprint {
+        self.profile().fingerprint()
+    }
+}
+
+/// An input level referred to a source absent from retained registration.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct UnknownRegisteredSource(tex_state::SourceId);
+
+impl UnknownRegisteredSource {
+    /// Returns the missing source identity.
+    #[must_use]
+    pub const fn source(self) -> tex_state::SourceId {
+        self.0
+    }
+}
+
+impl std::fmt::Display for UnknownRegisteredSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "source identity {} is not registered",
+            self.0.raw()
+        )
+    }
+}
+
+impl std::error::Error for UnknownRegisteredSource {}
+
+/// Live temporary data referenced by persistent command state.
+///
+/// Builder contents and rollback roots are semantic while live.
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub(crate) struct TransientState {
+    pub(crate) builders: Vec<LiveTokenBuilder>,
+    pub(crate) rollback_roots: Vec<u64>,
+    pub(crate) next_builder_identity: u64,
+    /// Nesting of the call-local expansion episode currently borrowing the
+    /// command machine. This records only quiescence, never a continuation,
+    /// accumulator, fuel scope, host capability, or processor borrow.
+    pub(crate) active_expansion_depth: u32,
+}
+
+/// One semantic token builder named by a scanner-status variant.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct LiveTokenBuilder {
+    pub(crate) identity: u64,
+    pub(crate) tokens: Vec<tex_state::token::TracedTokenWord>,
+}
+
+#[cfg(test)]
+mod tests;

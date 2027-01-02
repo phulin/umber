@@ -828,7 +828,9 @@ impl Universe {
         if !owner.generation().validates_cursor(checkpoint.generation) {
             return Err(UniverseError::State(StateError::InvalidCursor));
         }
-        let durable_boxes = self.durable_boxes.fork_checkpoint(&checkpoint.state.durable);
+        let durable_boxes = self
+            .durable_boxes
+            .fork_checkpoint(&checkpoint.state.durable);
         let mut durable_forms = self.durable_forms.clone();
         durable_forms.truncate(checkpoint.pdf.form_count());
         let page = self
@@ -1138,10 +1140,12 @@ impl Universe {
             .names
             .iter()
             .position(|candidate| candidate == name)
-            .and_then(|index| match self.primitive_registry.meanings[index].resolve() {
-                crate::ResolvedMeaning::Static(meaning) => Some(meaning),
-                crate::ResolvedMeaning::Macro { .. } => None,
-            })
+            .and_then(
+                |index| match self.primitive_registry.meanings[index].resolve() {
+                    crate::ResolvedMeaning::Static(meaning) => Some(meaning),
+                    crate::ResolvedMeaning::Macro { .. } => None,
+                },
+            )
     }
 
     #[must_use]
@@ -1401,10 +1405,14 @@ impl Universe {
             if !live_definitions[row] {
                 continue;
             }
-            let id = generation.definitions_mut().publish_format_row(definition)?;
+            let id = generation
+                .definitions_mut()
+                .publish_format_row(definition)?;
             promoted_definitions[row] = Some(id);
         }
-        let promoted_token_lists = generation.token_lists_mut().install_format_rows(token_lists)?;
+        let promoted_token_lists = generation
+            .token_lists_mut()
+            .install_format_rows(token_lists)?;
         for glue in glue_values {
             promoted_glue.push(
                 generation
@@ -1958,12 +1966,8 @@ impl ShipoutTransaction<'_> {
             font_watermark,
         );
         let (bytes, render_provenance, open_out_occurrences) = artifact.into_parts();
-        self.world.record_artifact_commit(
-            hash,
-            bytes,
-            render_provenance,
-            open_out_occurrences,
-        );
+        self.world
+            .record_artifact_commit(hash, bytes, render_provenance, open_out_occurrences);
         self.world.finish_page_effect_interval();
         self.commit_state_operation();
         Ok(hash)

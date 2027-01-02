@@ -109,7 +109,7 @@ impl SessionLimits {
         cached_file_bytes: VfsLimits::HARD_MAX.resolved_bytes,
         user_source_bytes: VfsLimits::HARD_MAX.user_bytes,
         output_bytes: 256 * 1024 * 1024,
-        engine_fuel: tex_command::MAX_COMMAND_FUEL_LIMIT,
+        engine_fuel: tex_exec::MAX_COMMAND_FUEL_LIMIT,
         engine_steps: 100_000_000,
         input_frames: 1_000_000,
         journal_bytes: 1024 * 1024 * 1024,
@@ -118,7 +118,7 @@ impl SessionLimits {
 
     fn validate(self) -> Result<Self, CompileError> {
         self.vfs_limits().validate().map_err(map_vfs_limit)?;
-        tex_command::CommandFuelLedger::new(self.engine_fuel)
+        tex_exec::CommandFuelLedger::new(self.engine_fuel)
             .map_err(CompileError::InvalidCommandFuelLimit)?;
         for (resource, attempted, hard) in [
             (
@@ -379,11 +379,11 @@ impl EngineMode {
 
     /// The canonical command profile shared by fresh and format-loaded runs.
     #[must_use]
-    pub const fn command_profile(self) -> tex_command::CommandProfile {
+    pub const fn command_profile(self) -> tex_exec::CommandProfile {
         match self {
-            Self::Tex82 => tex_command::CommandProfile::TEX82,
-            Self::ETex => tex_command::CommandProfile::ETEX26,
-            Self::PdfTex | Self::Latex | Self::PdfLatex => tex_command::CommandProfile::PDFTEX14029,
+            Self::Tex82 => tex_exec::CommandProfile::TEX82,
+            Self::ETex => tex_exec::CommandProfile::ETEX26,
+            Self::PdfTex | Self::Latex | Self::PdfLatex => tex_exec::CommandProfile::PDFTEX14029,
         }
     }
 
@@ -449,17 +449,17 @@ impl EngineMode {
         match self {
             Self::Tex82 => {}
             Self::ETex => {
-                tex_command::install_etex_expandable_primitives(stores);
+                tex_exec::install_etex_expandable_primitives(stores);
                 tex_exec::install_etex_unexpandable_primitives(stores);
             }
             Self::PdfTex => {
-                tex_command::install_etex_expandable_primitives(stores);
+                tex_exec::install_etex_expandable_primitives(stores);
                 tex_exec::install_etex_unexpandable_primitives(stores);
                 crate::pdftex::install_pdftex_layer(stores);
                 stores.enable_pdf_output();
             }
             Self::Latex | Self::PdfLatex => {
-                tex_command::install_etex_expandable_primitives(stores);
+                tex_exec::install_etex_expandable_primitives(stores);
                 tex_exec::install_etex_unexpandable_primitives(stores);
                 crate::pdftex::install_pdftex_layer(stores);
                 stores.enable_pdf_output();
@@ -473,12 +473,12 @@ impl EngineMode {
         match self {
             Self::Tex82 => {
                 tex_exec::register_unexpandable_primitives(stores)?;
-                tex_command::register_tex82_expandable_primitives(stores);
+                tex_exec::register_tex82_expandable_primitives(stores);
             }
             Self::ETex => {
                 tex_exec::register_unexpandable_primitives(stores)?;
-                tex_command::register_tex82_expandable_primitives(stores);
-                tex_command::register_etex_expandable_primitives(stores);
+                tex_exec::register_tex82_expandable_primitives(stores);
+                tex_exec::register_etex_expandable_primitives(stores);
                 tex_exec::register_etex_unexpandable_primitives(stores);
             }
             Self::PdfTex => install_pdftex_format_primitives(stores)?,
@@ -658,7 +658,7 @@ pub enum CompileError {
     },
     UnavailableAbsoluteUserFile(String),
     MissingMainFile(String),
-    InvalidCommandFuelLimit(tex_command::CommandFuelLimitError),
+    InvalidCommandFuelLimit(tex_exec::CommandFuelLimitError),
     HardLimitExceeded {
         resource: &'static str,
         hard: usize,

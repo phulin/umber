@@ -1,6 +1,6 @@
 use std::fmt;
 
-use tex_command::{CommandError, FatalError};
+use crate::cmd::{CommandError, FatalError};
 use tex_state::WorldError;
 use tex_state::meaning::ExpandablePrimitive;
 use tex_state::meaning::UnexpandablePrimitive;
@@ -275,21 +275,21 @@ pub enum ExecError {
     /// A non-opening file probe has not received bytes or authoritative
     /// absence from the retained host yet.
     MissingInputProbe {
-        request: tex_command::FileEnquiryRequest,
+        request: crate::cmd::FileEnquiryRequest,
     },
     /// A font definition completed scanning, but its transient
     /// host capability has not supplied the immutable resource yet.
     MissingFont {
-        request: tex_command::FontLoadRequest,
+        request: crate::cmd::FontLoadRequest,
     },
     MissingPdfImage {
-        request: tex_command::PdfImageRequest,
+        request: crate::cmd::PdfImageRequest,
     },
     /// A synchronous retained-resource provider failed. This is distinct
     /// from all missing-resource variants and must not enter replay.
     ResourceFailure {
-        need: Box<tex_command::ResourceNeed>,
-        failure: Box<tex_command::ResourceFailure>,
+        need: Box<crate::cmd::ResourceNeed>,
+        failure: Box<crate::cmd::ResourceFailure>,
     },
     MissingTracedToken {
         context: TracedTokenWord,

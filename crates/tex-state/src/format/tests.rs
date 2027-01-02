@@ -545,7 +545,8 @@ fn hash_font_trie_and_pdf_coordinates_use_the_same_recorded_profile() {
     let trie_image = with_universe(budget(), |universe| {
         universe.set_engine_capacity_profile(crate::EngineCapacityProfile::Texlive2026);
         universe
-            .hyphenation_mut().add_pattern_for_language(
+            .hyphenation_mut()
+            .add_pattern_for_language(
                 0,
                 crate::hyphenation::PatternSpec {
                     letters: vec!['a'; 8_000],
@@ -870,7 +871,8 @@ fn logical_rows_roundtrip_aliases_values_codes_and_hyphenation() {
         {
             let context = &mut *universe;
             context
-                .hyphenation_mut().add_pattern_for_language(
+                .hyphenation_mut()
+                .add_pattern_for_language(
                     3,
                     crate::hyphenation::PatternSpec {
                         letters: vec!['a', 'b'],
@@ -917,7 +919,11 @@ fn logical_rows_roundtrip_aliases_values_codes_and_hyphenation() {
                 .expect("glue root");
             assert_eq!(universe.glue_value(glue).width, Scaled::from_raw(123));
             assert_eq!(universe.catcode('@'), Catcode::Letter);
-            assert!(universe.hyphenation().contains_pattern_for_language(3, &['a', 'b']));
+            assert!(
+                universe
+                    .hyphenation()
+                    .contains_pattern_for_language(3, &['a', 'b'])
+            );
             assert_eq!(
                 universe.capture_format_image().expect("redump").as_bytes(),
                 image.as_bytes()
@@ -1199,7 +1205,9 @@ fn texlive_exception_capacity_survives_a_large_format_and_loaded_job_start() {
             assert_eq!(usage.hyphenation_exceptions, 400);
             assert_eq!(usage.hyphenation_exception_capacity, 8_191);
             assert_eq!(
-                context.hyphenation().hyphen_positions_for_language(0, "word399", 1, 1),
+                context
+                    .hyphenation()
+                    .hyphen_positions_for_language(0, "word399", 1, 1),
                 [2]
             );
         },
@@ -1289,7 +1297,12 @@ fn logical_roundtrip_preserves_font_node_box_and_pdf_roots() {
                     if node_font == font && nodes.len() == 1
             ));
             let context = &*universe;
-            assert!(context.pdf().raw_object(crate::PdfRawObjectId::from_allocated(raw_object)).is_some());
+            assert!(
+                context
+                    .pdf()
+                    .raw_object(crate::PdfRawObjectId::from_allocated(raw_object))
+                    .is_some()
+            );
             assert!(context.pdf().form(form_object).is_some());
             assert_eq!(
                 universe.capture_format_image().expect("redump").as_bytes(),

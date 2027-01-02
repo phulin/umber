@@ -52,7 +52,9 @@ fn fire_up_recovers_hbox_insertion_register_before_distribution() {
         let mut record = PageInsertion::new(class, Scaled::from_raw(0));
         record.set_last_ins_index(Some(3));
         stores.page_mut().upsert_page_insertion(record);
-        stores.page_mut().record_best_break(page_nodes.len(), Scaled::from_raw(0), 0);
+        stores
+            .page_mut()
+            .record_best_break(page_nodes.len(), Scaled::from_raw(0), 0);
 
         let children = stores.publish_page_nodes(vec![rule(99)]);
         let hbox = BoxNode::new(BoxNodeFields {
@@ -223,7 +225,9 @@ fn fire_up_preserves_void_and_vbox_insertion_queues() {
 fn earlier_break_preserves_unrelated_pending_penalty() {
     crate::test_harness::with_nonstop_universe(|universe| {
         let stores = &mut *universe;
-        stores.page_mut().push_contribution(Node::Penalty(EJECT_PENALTY));
+        stores
+            .page_mut()
+            .push_contribution(Node::Penalty(EJECT_PENALTY));
         let glue = GlueSpec {
             width: Scaled::from_raw(0),
             stretch: Scaled::from_raw(0),
@@ -264,7 +268,9 @@ fn earlier_break_preserves_unrelated_pending_penalty() {
 fn chosen_pending_penalty_is_rewritten() {
     crate::test_harness::with_nonstop_universe(|universe| {
         let stores = &mut *universe;
-        stores.page_mut().push_contribution(Node::Penalty(EJECT_PENALTY));
+        stores
+            .page_mut()
+            .push_contribution(Node::Penalty(EJECT_PENALTY));
         let after_break = tex_state::page_node_arena::PageListId::empty();
 
         let (penalty, after_break) =

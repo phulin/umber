@@ -1,4 +1,4 @@
-use tex_command::CommandFuel;
+use tex_exec::CommandFuel;
 
 type FuelAlias = CommandFuel;
 

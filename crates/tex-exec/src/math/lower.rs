@@ -35,14 +35,7 @@ pub(crate) fn finish_math_list_node(
     list: MathListNode,
     insert_penalties: bool,
 ) -> PageListId {
-    finish_math_list_node_with_reads(
-        stores,
-        diagnostic_effects,
-        list,
-        insert_penalties,
-        None,
-    )
-    .0
+    finish_math_list_node_with_reads(stores, diagnostic_effects, list, insert_penalties, None).0
 }
 
 /// Lowers a shipout-surviving math list directly into final reusable scratch
@@ -530,7 +523,10 @@ impl<'a> LoweredMathSink<'a> {
 
 impl TypesetState for LoweredMathSink<'_> {
     fn font_char_metrics(&self, font: FontId, code: u8) -> Option<tex_fonts::CharMetrics> {
-        self.stores.fonts().get(font).character_metrics(char::from(code))
+        self.stores
+            .fonts()
+            .get(font)
+            .character_metrics(char::from(code))
     }
 
     fn font_widths(&self, font: FontId) -> &[Scaled; 256] {
@@ -749,12 +745,8 @@ pub(crate) fn finish_math_lists_owned(
         if copied_through < index {
             result.extend_from_slice(&source[copied_through..index]);
         }
-        let lowered = finish_math_list_node(
-            stores,
-            diagnostic_effects,
-            list.clone(),
-            insert_penalties,
-        );
+        let lowered =
+            finish_math_list_node(stores, diagnostic_effects, list.clone(), insert_penalties);
         result.extend_from_slice(lowered.as_slice());
         copied_through = index + 1;
     }

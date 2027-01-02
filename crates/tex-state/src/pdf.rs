@@ -2098,9 +2098,7 @@ impl PdfState {
         self.font_resources.iter().copied()
     }
 
-    pub fn reserve_annotation(
-        &mut self,
-    ) -> Result<PdfAnnotationRecord, PdfObjectCapacityError> {
+    pub fn reserve_annotation(&mut self) -> Result<PdfAnnotationRecord, PdfObjectCapacityError> {
         let object = self.reserve_document_object()?;
         let record = PdfAnnotationRecord::reserved(object);
         self.annotations.push(record.clone());
@@ -2512,10 +2510,7 @@ impl PdfState {
     }
 
     #[must_use]
-    pub fn external_image(
-        &self,
-        id: PdfExternalImageId,
-    ) -> Option<PdfExternalImageMetadata> {
+    pub fn external_image(&self, id: PdfExternalImageId) -> Option<PdfExternalImageMetadata> {
         self.external_images
             .binary_search_by_key(&id, |record| record.id)
             .ok()
@@ -2524,10 +2519,7 @@ impl PdfState {
     }
 
     #[must_use]
-    pub fn external_image_record(
-        &self,
-        id: PdfExternalImageId,
-    ) -> Option<PdfExternalImageRecord> {
+    pub fn external_image_record(&self, id: PdfExternalImageId) -> Option<PdfExternalImageRecord> {
         self.external_images
             .binary_search_by_key(&id, |record| record.id)
             .ok()

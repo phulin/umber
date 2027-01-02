@@ -325,12 +325,7 @@ impl<'a> AssignmentCommitter<'a> {
         );
     }
 
-    pub(crate) fn token_parameter(
-        &mut self,
-        index: u16,
-        value: Option<TokenListId>,
-        global: bool,
-    ) {
+    pub(crate) fn token_parameter(&mut self, index: u16, value: Option<TokenListId>, global: bool) {
         let parameter = TokParam::new(index);
         let old = self
             .stores

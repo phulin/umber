@@ -243,9 +243,9 @@ fn virtual_source_role(
     snapshot: &VfsSnapshot,
     synchronous: Option<&Rc<RefCell<SynchronousAdmission<'_>>>>,
     content: &FileContent,
-) -> tex_command::SourceRole {
+) -> tex_exec::SourceRole {
     let Some(path) = content.path().to_str() else {
-        return tex_command::SourceRole::GeneratedInput;
+        return tex_exec::SourceRole::GeneratedInput;
     };
     let virtual_path = if path.starts_with("/texlive/") {
         umber_vfs::VirtualPath::distribution(path).ok()
@@ -272,12 +272,12 @@ fn virtual_source_role(
             })
     });
     match origin {
-        Some(FileOrigin::Resolved(_)) => tex_command::SourceRole::DistributionPackageClass,
-        Some(FileOrigin::Generated) | None => tex_command::SourceRole::GeneratedInput,
+        Some(FileOrigin::Resolved(_)) => tex_exec::SourceRole::DistributionPackageClass,
+        Some(FileOrigin::Generated) | None => tex_exec::SourceRole::GeneratedInput,
         Some(FileOrigin::User) if is_package_class_path(content.path()) => {
-            tex_command::SourceRole::ProjectPackageClass
+            tex_exec::SourceRole::ProjectPackageClass
         }
-        Some(FileOrigin::User) => tex_command::SourceRole::UserDocumentInclude,
+        Some(FileOrigin::User) => tex_exec::SourceRole::UserDocumentInclude,
     }
 }
 
@@ -298,10 +298,10 @@ impl VirtualImageResolver<'_> {
         input: &mut dyn InputReadState,
         request: &PdfImageSourceKey,
         request_index: u64,
-    ) -> HostResult<tex_command::PdfImageResource> {
+    ) -> HostResult<tex_exec::PdfImageResource> {
         if let Some(source) = self.cache.get(request) {
             return Ok(HostLookup::Available(
-                tex_command::PdfImageResource::Available(source.clone()),
+                tex_exec::PdfImageResource::Available(source.clone()),
             ));
         }
         match self
@@ -312,16 +312,16 @@ impl VirtualImageResolver<'_> {
                 let source = match parse_image(&content, request) {
                     Ok(source) => source,
                     Err(error) => {
-                        return Ok(HostLookup::Available(
-                            tex_command::PdfImageResource::Invalid(error),
-                        ));
+                        return Ok(HostLookup::Available(tex_exec::PdfImageResource::Invalid(
+                            error,
+                        )));
                     }
                 };
                 if content.origin() == InputOrigin::External {
                     self.cache.insert(request.clone(), source.clone());
                 }
                 Ok(HostLookup::Available(
-                    tex_command::PdfImageResource::Available(source),
+                    tex_exec::PdfImageResource::Available(source),
                 ))
             }
             HostLookup::Unavailable => Ok(HostLookup::Unavailable),
@@ -379,7 +379,7 @@ pub(crate) fn parse_image(
     } else {
         return Err("image type is not PDF, PNG, or JPEG".to_owned());
     };
-    if request.page != tex_command::PdfImagePageSelection::Number(1) {
+    if request.page != tex_exec::PdfImagePageSelection::Number(1) {
         return Err("raster images have only page 1".to_owned());
     }
     let (x_resolution, y_resolution) = match metadata.format {
@@ -844,7 +844,7 @@ impl VirtualFontResolver<'_> {
         input: &mut dyn InputReadState,
         path: &Path,
         request_index: u64,
-    ) -> HostResult<tex_command::FontResource> {
+    ) -> HostResult<tex_exec::FontResource> {
         let Some(name) = path.to_str() else {
             let failure = CompileError::InvalidRequestedPath {
                 name: path.display().to_string(),
@@ -863,7 +863,7 @@ impl VirtualFontResolver<'_> {
             return tfm
                 .expect("classic selection has a TFM request")
                 .map(|lookup| {
-                    lookup.map(|metrics| tex_command::FontResource::Tfm {
+                    lookup.map(|metrics| tex_exec::FontResource::Tfm {
                         metrics,
                         opentype: None,
                     })
@@ -891,7 +891,7 @@ impl VirtualFontResolver<'_> {
                 return if let Some(metrics) = tfm_content {
                     match self.fallback {
                         FontMappingFallbackPolicy::ClassicTfmExact => Ok(HostLookup::Available(
-                            tex_command::FontResource::ClassicTfmFallback { metrics },
+                            tex_exec::FontResource::ClassicTfmFallback { metrics },
                         )),
                         FontMappingFallbackPolicy::Error => Err(format!(
                             "no OpenType mapping resource for {logical_name} with TFM identity {}",
@@ -951,15 +951,13 @@ impl VirtualFontResolver<'_> {
                         .clone(),
                 )
                 .map_err(str::to_owned)?;
-                Ok(HostLookup::Available(
-                    tex_command::FontResource::MappedTfm {
-                        metrics,
-                        opentype: selection,
-                        encoding_map,
-                    },
-                ))
+                Ok(HostLookup::Available(tex_exec::FontResource::MappedTfm {
+                    metrics,
+                    opentype: selection,
+                    encoding_map,
+                }))
             }
-            None => Ok(HostLookup::Available(tex_command::FontResource::OpenType(
+            None => Ok(HostLookup::Available(tex_exec::FontResource::OpenType(
                 selection,
             ))),
         }
@@ -979,7 +977,7 @@ mod tests {
     use test_support::pdf_fixture::{
         Dictionary as FixtureDictionary, ValidPdfFixture, array, name, reference,
     };
-    use tex_command::{PdfImagePageBox, PdfImagePageSelection};
+    use tex_exec::{PdfImagePageBox, PdfImagePageSelection};
     use tex_state::{PdfExternalImageMetadata, World};
     use umber_vfs::{ProjectWorkspace, VfsLimits};
 

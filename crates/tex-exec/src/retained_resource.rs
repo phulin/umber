@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use tex_command::{
+use crate::cmd::{
     ResourceNeed, ResourceOutcome, ResourceProvider, ResourceReplayEffect, ResourceResolution,
 };
 use tex_state::{
@@ -287,7 +287,7 @@ impl ResourceProvider for ResourceHostProvider<'_> {
                 };
                 match world.read_same_run_output_file(name) {
                     Ok(Some(content)) => ResourceOutcome::Fulfilled(
-                        tex_command::ResourceFulfillment::world_input(name, content),
+                        crate::cmd::ResourceFulfillment::world_input(name, content),
                     ),
                     Ok(None) => outcome,
                     Err(error) => ResourceOutcome::Failed(error.into()),

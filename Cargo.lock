@@ -671,7 +671,6 @@ dependencies = [
  "similar",
  "tempfile",
  "test-support",
- "tex-command",
  "tex-out",
 ]
 
@@ -1191,19 +1190,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tex-command"
-version = "0.1.0"
-dependencies = [
- "md-5",
- "posix-regex",
- "serde",
- "smallvec",
- "test-support",
- "tex-fonts",
- "tex-state",
-]
-
-[[package]]
 name = "tex-content"
 version = "0.1.0"
 
@@ -1219,11 +1205,13 @@ name = "tex-exec"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "md-5",
+ "posix-regex",
+ "serde",
  "smallvec",
  "tempfile",
  "test-support",
  "tex-arith",
- "tex-command",
  "tex-fonts",
  "tex-out",
  "tex-state",
@@ -1257,7 +1245,6 @@ dependencies = [
  "serde",
  "tempfile",
  "test-support",
- "tex-command",
  "tex-exec",
  "tex-fonts",
  "tex-out",
@@ -1425,7 +1412,6 @@ dependencies = [
  "tempfile",
  "test-support",
  "tex-arith",
- "tex-command",
  "tex-exec",
  "tex-fonts",
  "tex-incr",

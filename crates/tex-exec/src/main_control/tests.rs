@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use tex_command::{RegisteredSourceKind, SourceRegistration};
+use crate::cmd::{RegisteredSourceKind, SourceRegistration};
 use tex_state::hyphenation::PatternSpec;
 use tex_state::page::PageMark;
 use tex_state::token::{Catcode, Token};
@@ -512,20 +512,20 @@ fn restoration_trace_lines(text: &str) -> String {
 }
 
 fn etex_initex(stores: &mut Universe) -> MainControl {
-    tex_command::install_tex82_expandable_primitives(stores);
-    tex_command::install_etex_expandable_primitives(stores);
+    crate::cmd::install_tex82_expandable_primitives(stores);
+    crate::cmd::install_etex_expandable_primitives(stores);
     crate::install_unexpandable_primitives(stores);
     crate::install_etex_unexpandable_primitives(stores);
     MainControl::prepared_initex(CommandProfile::ETEX26)
 }
 
 fn pdftex_initex(stores: &mut Universe) -> MainControl {
-    tex_command::install_tex82_expandable_primitives(stores);
-    tex_command::install_etex_expandable_primitives(stores);
-    tex_command::install_pdftex_expandable_primitives(stores);
+    crate::cmd::install_tex82_expandable_primitives(stores);
+    crate::cmd::install_etex_expandable_primitives(stores);
+    crate::cmd::install_pdftex_expandable_primitives(stores);
     crate::install_unexpandable_primitives(stores);
     crate::install_etex_unexpandable_primitives(stores);
-    tex_command::install_pdftex_unexpandable_primitives(stores);
+    crate::cmd::install_pdftex_unexpandable_primitives(stores);
     MainControl::prepared_initex(CommandProfile::PDFTEX14029)
 }
 
@@ -626,7 +626,7 @@ fn run_pdftex_file_probe_job(source: &[u8], preloaded: &[&str]) -> String {
                 "4" => b"EF",
                 other => panic!("unexpected file enquiry {other:?}"),
             };
-            tex_command::FileEnquiryResource::new(
+            crate::cmd::FileEnquiryResource::new(
                 SourceRegistration::new(RegisteredSourceKind::Generated, Arc::<[u8]>::from(bytes)),
                 None,
             )
@@ -715,7 +715,7 @@ fn register_file_size_probe(control: &mut MainControl, need: &ResourceNeed, byte
     };
     control.capabilities_mut().register_input_probe(
         request.name.clone(),
-        tex_command::FileEnquiryResource::new(
+        crate::cmd::FileEnquiryResource::new(
             SourceRegistration::new(RegisteredSourceKind::Generated, Arc::<[u8]>::from(bytes)),
             None,
         ),
@@ -725,7 +725,7 @@ fn register_file_size_probe(control: &mut MainControl, need: &ResourceNeed, byte
 fn register_named_file_size_probe(control: &mut MainControl, name: &str, bytes: &'static [u8]) {
     control.capabilities_mut().register_input_probe(
         name,
-        tex_command::FileEnquiryResource::new(
+        crate::cmd::FileEnquiryResource::new(
             SourceRegistration::new(RegisteredSourceKind::Generated, Arc::<[u8]>::from(bytes)),
             None,
         ),
@@ -1005,7 +1005,7 @@ fn pdftex_random_control(stores: &mut Universe) -> MainControl {
         set_seed,
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfSetRandomSeed),
     );
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn pdftex_timer_control(stores: &mut Universe) -> MainControl {
@@ -1015,7 +1015,7 @@ fn pdftex_timer_control(stores: &mut Universe) -> MainControl {
         reset_timer,
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfResetTimer),
     );
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn pdftex_interword_control(stores: &mut Universe) -> MainControl {
@@ -1039,7 +1039,7 @@ fn pdftex_interword_control(stores: &mut Universe) -> MainControl {
         let symbol = stores.intern(name).expect("symbol interning");
         assign_static_meaning(stores, symbol, Meaning::UnexpandablePrimitive(primitive));
     }
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn pdftex_font_action_control(stores: &mut Universe) -> MainControl {
@@ -1063,7 +1063,7 @@ fn pdftex_font_action_control(stores: &mut Universe) -> MainControl {
         let symbol = stores.intern(name).expect("symbol interning");
         assign_static_meaning(stores, symbol, Meaning::UnexpandablePrimitive(primitive));
     }
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn pdftex_snapping_control(stores: &mut Universe) -> MainControl {
@@ -1075,7 +1075,7 @@ fn pdftex_snapping_control(stores: &mut Universe) -> MainControl {
         let symbol = stores.intern(name).expect("symbol interning");
         assign_static_meaning(stores, symbol, Meaning::UnexpandablePrimitive(primitive));
     }
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn pdftex_graphics_control(stores: &mut Universe) -> MainControl {
@@ -1090,7 +1090,7 @@ fn pdftex_graphics_control(stores: &mut Universe) -> MainControl {
         let symbol = stores.intern(name).expect("symbol interning");
         assign_static_meaning(stores, symbol, Meaning::UnexpandablePrimitive(primitive));
     }
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn pdftex_outline_control(stores: &mut Universe) -> MainControl {
@@ -1100,7 +1100,7 @@ fn pdftex_outline_control(stores: &mut Universe) -> MainControl {
         outline,
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfOutline),
     );
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn pdftex_thread_control(stores: &mut Universe) -> MainControl {
@@ -1112,7 +1112,7 @@ fn pdftex_thread_control(stores: &mut Universe) -> MainControl {
         let symbol = stores.intern(name).expect("symbol interning");
         assign_static_meaning(stores, symbol, Meaning::UnexpandablePrimitive(primitive));
     }
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn pdftex_object_control(stores: &mut Universe) -> MainControl {
@@ -1124,7 +1124,7 @@ fn pdftex_object_control(stores: &mut Universe) -> MainControl {
         let symbol = stores.intern(name).expect("symbol interning");
         assign_static_meaning(stores, symbol, Meaning::UnexpandablePrimitive(primitive));
     }
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn pdftex_form_control(stores: &mut Universe) -> MainControl {
@@ -1136,7 +1136,7 @@ fn pdftex_form_control(stores: &mut Universe) -> MainControl {
         let symbol = stores.intern(name).expect("symbol interning");
         assign_static_meaning(stores, symbol, Meaning::UnexpandablePrimitive(primitive));
     }
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn pdftex_image_control(stores: &mut Universe) -> MainControl {
@@ -1148,7 +1148,7 @@ fn pdftex_image_control(stores: &mut Universe) -> MainControl {
         let symbol = stores.intern(name).expect("symbol interning");
         assign_static_meaning(stores, symbol, Meaning::UnexpandablePrimitive(primitive));
     }
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn test_pdf_image_source() -> tex_state::PdfExternalImageSource {
@@ -1234,7 +1234,7 @@ fn pdftex_annotation_control(stores: &mut Universe) -> MainControl {
         let symbol = stores.intern(name).expect("symbol interning");
         assign_static_meaning(stores, symbol, Meaning::UnexpandablePrimitive(primitive));
     }
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn pdftex_destination_control(stores: &mut Universe) -> MainControl {
@@ -1244,7 +1244,7 @@ fn pdftex_destination_control(stores: &mut Universe) -> MainControl {
         destination,
         Meaning::UnexpandablePrimitive(UnexpandablePrimitive::PdfDest),
     );
-    MainControl::with_profile(tex_command::CommandProfile::PDFTEX14029)
+    MainControl::with_profile(crate::cmd::CommandProfile::PDFTEX14029)
 }
 
 fn step_until_pdf_seed(control: &mut MainControl, stores: &mut Universe, expected: i32) {
@@ -1299,8 +1299,8 @@ fn spanning_alignment_source(spans: &str) -> Vec<u8> {
 
 fn with_etex<R>(source: &[u8], test: impl FnOnce(&mut Universe) -> R) -> R {
     crate::test_harness::with_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);

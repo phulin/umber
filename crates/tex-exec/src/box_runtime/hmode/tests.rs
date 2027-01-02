@@ -108,7 +108,7 @@ fn direct_tfm_failure_rolls_back_output_and_clears_reusable_work() {
         );
 
         let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
-        let mut fuel = tex_command::CommandFuelLedger::new(1).expect("bounded fuel");
+        let mut fuel = crate::cmd::CommandFuelLedger::new(1).expect("bounded fuel");
         let error = flush_pending_hchar_run_with_fuel(
             &mut nest,
             stores,
@@ -122,7 +122,7 @@ fn direct_tfm_failure_rolls_back_output_and_clears_reusable_work() {
         assert!(nest.current_list().pending_hchars().is_some());
         assert!(nest.current_list().nodes(stores).is_empty());
 
-        let mut retry_fuel = tex_command::CommandFuelLedger::default();
+        let mut retry_fuel = crate::cmd::CommandFuelLedger::default();
         flush_pending_hchar_run_with_fuel(
             &mut nest,
             stores,

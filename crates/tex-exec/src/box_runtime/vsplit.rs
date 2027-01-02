@@ -199,12 +199,7 @@ fn replace_split_source(
         return;
     }
 
-    let packed = vpack_natural(
-        stores,
-        diagnostic_effects,
-        diagnostic_context,
-        pruned,
-    );
+    let packed = vpack_natural(stores, diagnostic_effects, diagnostic_context, pruned);
     let boxed = stores.construct_page_node(|destination| destination.vlist(packed));
     stores.replace_page_box(index, boxed);
 }
@@ -226,8 +221,12 @@ fn update_split_marks(stores: &mut Universe, nodes: &tex_state::page_node_arena:
             }
         });
     for (class, (first, bot)) in classes {
-        stores.page_mut().set_mark_class(PageMark::SplitFirst, class, first.unwrap_or_default());
-        stores.page_mut().set_mark_class(PageMark::SplitBot, class, bot.unwrap_or_default());
+        stores
+            .page_mut()
+            .set_mark_class(PageMark::SplitFirst, class, first.unwrap_or_default());
+        stores
+            .page_mut()
+            .set_mark_class(PageMark::SplitBot, class, bot.unwrap_or_default());
     }
 }
 
@@ -236,8 +235,12 @@ fn clear_split_marks(stores: &mut Universe) {
     stores.page_mut().clear_mark(PageMark::SplitBot);
     let classes = stores.page().mark_class_ids().collect::<Vec<_>>();
     for class in classes {
-        stores.page_mut().clear_mark_class(PageMark::SplitFirst, class);
-        stores.page_mut().clear_mark_class(PageMark::SplitBot, class);
+        stores
+            .page_mut()
+            .clear_mark_class(PageMark::SplitFirst, class);
+        stores
+            .page_mut()
+            .clear_mark_class(PageMark::SplitBot, class);
     }
 }
 

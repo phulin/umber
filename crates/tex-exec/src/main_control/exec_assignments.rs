@@ -93,7 +93,7 @@ impl MainControl {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn execute_assignment_command(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         env: &mut StepEnv<'_, '_>,
         origin: OriginId,
         global: bool,
@@ -158,9 +158,8 @@ impl MainControl {
                     let _ = p.scan_optional_equals()?;
                     Ok((index, p.scan_dimension()?.value))
                 })?;
-                AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(|stores| {
-                    assign_box_dimension(stores, index, dimension, value)
-                });
+                AssignmentCommitter::new(env.stores, env.diagnostic_effects)
+                    .unscoped(|stores| assign_box_dimension(stores, index, dimension, value));
                 Ok(StepOutcome::assignment())
             }
             Meaning::UnexpandablePrimitive(
@@ -279,8 +278,11 @@ impl MainControl {
                 let assignment = self.scan_cmd(env, Some(&command), origin, |p| {
                     p.scan_glue_parameter_assignment(index, mu)
                 })?;
-                AssignmentCommitter::new(env.stores, env.diagnostic_effects)
-                    .glue_parameter(assignment.index, assignment.value, global);
+                AssignmentCommitter::new(env.stores, env.diagnostic_effects).glue_parameter(
+                    assignment.index,
+                    assignment.value,
+                    global,
+                );
                 Ok(StepOutcome::assignment())
             }
             Meaning::PageDimension(dimension) => {
@@ -307,9 +309,8 @@ impl MainControl {
                         let _ = p.scan_optional_equals()?;
                         Ok(p.scan_dimension()?.value)
                     })?;
-                    AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(|_| {
-                        self.modes.current_list_mutation().set_prev_depth(value)
-                    });
+                    AssignmentCommitter::new(env.stores, env.diagnostic_effects)
+                        .unscoped(|_| self.modes.current_list_mutation().set_prev_depth(value));
                     Ok(StepOutcome::assignment())
                 } else {
                     self.report_illegal_mode_assignment(&command, env)
@@ -527,12 +528,22 @@ impl MainControl {
                 })?;
                 if definition.kind == GeneratedFontKind::Copy
                     && matches!(
-                        env.stores.fonts().get(definition.source).construction().clone(),
+                        env.stores
+                            .fonts()
+                            .get(definition.source)
+                            .construction()
+                            .clone(),
                         tex_fonts::FontConstruction::Letterspaced { .. }
                             | tex_fonts::FontConstruction::Expanded { .. }
                     )
                 {
-                    let reason = match env.stores.fonts().get(definition.source).construction().clone() {
+                    let reason = match env
+                        .stores
+                        .fonts()
+                        .get(definition.source)
+                        .construction()
+                        .clone()
+                    {
                         tex_fonts::FontConstruction::Expanded { .. } => {
                             "cannot copy an expanded font"
                         }
@@ -638,7 +649,7 @@ impl MainControl {
                 | UnexpandablePrimitive::ScriptFont
                 | UnexpandablePrimitive::ScriptScriptFont),
             ) => {
-                let size = tex_command::MathFamilySize::of_primitive(primitive)
+                let size = crate::cmd::MathFamilySize::of_primitive(primitive)
                     .expect("outer match restricts primitive to def_family");
                 let (family, font) = self.scan_cmd(env, Some(&command), origin, |p| {
                     let family = p.scan_math_family(size)?;
@@ -877,7 +888,7 @@ impl MainControl {
                     Ok(cmd.spelling())
                 })?;
                 match self.command.save_aftergroup(env.stores, token) {
-                    Ok(()) | Err(tex_command::CommandGroupError::NoOpenGroup) => {}
+                    Ok(()) | Err(crate::cmd::CommandGroupError::NoOpenGroup) => {}
                     Err(error) => panic!(
                         "aftergroup is admitted only for the synchronized group stack: {error:?}"
                     ),
@@ -973,7 +984,7 @@ impl MainControl {
 
     fn report_illegal_mode_assignment(
         &self,
-        command: &tex_command::CurrentCommand,
+        command: &crate::cmd::CurrentCommand,
         env: &mut StepEnv<'_, '_>,
     ) -> Result<StepOutcome, TypedOperationError> {
         env.stores
@@ -1014,7 +1025,7 @@ impl MainControl {
 
     fn execute_code_table_assignment(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         primitive: UnexpandablePrimitive,
         global: bool,
         origin: OriginId,
@@ -1311,7 +1322,7 @@ impl MainControl {
 
     fn execute_input_stream_command(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         primitive: UnexpandablePrimitive,
         global: bool,
         origin: OriginId,
@@ -1323,9 +1334,9 @@ impl MainControl {
         let resource = self
             .resolve_input_stream_resource(&mut request, env.stores, env.resource_provider)
             .map_err(TypedOperationError::Resource)?;
-        let fires_afterassignment = matches!(request, tex_command::InputStreamRequest::Read { .. });
+        let fires_afterassignment = matches!(request, crate::cmd::InputStreamRequest::Read { .. });
         match request {
-            tex_command::InputStreamRequest::Open {
+            crate::cmd::InputStreamRequest::Open {
                 stream, file_name, ..
             } => {
                 let slot = replay_stream_slot(stream);
@@ -1354,10 +1365,10 @@ impl MainControl {
                     }
                 }
             }
-            tex_command::InputStreamRequest::Close { stream, .. } => {
+            crate::cmd::InputStreamRequest::Close { stream, .. } => {
                 env.stores.world_mut().close_in(replay_stream_slot(stream));
             }
-            tex_command::InputStreamRequest::Read {
+            crate::cmd::InputStreamRequest::Read {
                 target,
                 global,
                 definition,
@@ -1397,7 +1408,7 @@ impl MainControl {
 
     fn execute_arithmetic_assignment(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         primitive: UnexpandablePrimitive,
         global: bool,
         origin: OriginId,
@@ -1405,7 +1416,7 @@ impl MainControl {
     ) -> Result<StepOutcome, TypedOperationError> {
         enum ScannedArithmetic {
             Valid(ArithmeticTarget, ArithmeticOperand),
-            Invalid(tex_command::PrintCommand),
+            Invalid(crate::cmd::PrintCommand),
         }
         let scanned = self.scan_exec(env, Some(&command), origin, |p| {
             let mut destination = None;
@@ -1415,7 +1426,7 @@ impl MainControl {
             let target = match target_command.meaning() {
                 ResolvedMeaning::Macro { .. } => {
                     return Ok(ScannedArithmetic::Invalid(
-                        tex_command::PrintCommand::from_current(&target_command),
+                        crate::cmd::PrintCommand::from_current(&target_command),
                     ));
                 }
                 ResolvedMeaning::Static(meaning) => match meaning {
@@ -1459,7 +1470,7 @@ impl MainControl {
                     }
                     _ => {
                         return Ok(ScannedArithmetic::Invalid(
-                            tex_command::PrintCommand::from_current(&target_command),
+                            crate::cmd::PrintCommand::from_current(&target_command),
                         ));
                     }
                 },
@@ -1521,7 +1532,7 @@ impl MainControl {
                 }
             }
             ScannedArithmetic::Invalid(target) => {
-                let target = tex_command::print_cmd_chr_text(env.stores, target);
+                let target = crate::cmd::print_cmd_chr_text(env.stores, target);
                 let primitive = env
                     .stores
                     .primitive_name(Meaning::UnexpandablePrimitive(primitive))

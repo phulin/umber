@@ -53,7 +53,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use tex_command::FontResource;
+use tex_exec::FontResource;
 use tex_exec::{EngineCheckpoint, ExecError, ResourceNeed, canonical_font_resource_path};
 use tex_state::{JobClock, Universe, World};
 use umber::{

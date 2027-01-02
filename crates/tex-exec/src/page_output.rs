@@ -42,12 +42,7 @@ pub(crate) fn select_pending_page_output(
     fire_up: PageFireUp,
     diagnostic_context: ExecutionDiagnosticContext<'_>,
 ) -> Result<SelectedPageOutput, ExecError> {
-    prepare_box255(
-        stores,
-        diagnostic_effects,
-        fire_up,
-        &diagnostic_context,
-    )?;
+    prepare_box255(stores, diagnostic_effects, fire_up, &diagnostic_context)?;
     let output_is_empty = stores
         .token_parameter(TokParam::OUTPUT)
         .expect("output token parameter is admitted")
@@ -75,7 +70,9 @@ pub(crate) fn select_pending_page_output(
         stores.page_mut().clear_page_discards();
         return Ok(SelectedPageOutput::Default(page));
     }
-    stores.page_mut().set_integer(PageInteger::DeadCycles, dead_cycles + 1);
+    stores
+        .page_mut()
+        .set_integer(PageInteger::DeadCycles, dead_cycles + 1);
     Ok(SelectedPageOutput::UserRoutine)
 }
 
@@ -129,12 +126,8 @@ pub(crate) fn prepare_box255(
         )
         .expect("output penalty assignment targets admitted state");
     stores.page_mut().prepend_contributions(after_break);
-    let distributed = distribute_insertions(
-        stores,
-        diagnostic_effects,
-        diagnostic_context,
-        page_nodes,
-    )?;
+    let distributed =
+        distribute_insertions(stores, diagnostic_effects, diagnostic_context, page_nodes)?;
     update_page_marks_at_fire_up(stores, &distributed.page_nodes);
 
     let packed = vpack(
@@ -152,7 +145,9 @@ pub(crate) fn prepare_box255(
     let box255 = stores.construct_page_node(|destination| destination.vlist(packed.node));
     stores.install_page_output_box(box255);
     stores.page_mut().start_page_after_output();
-    stores.page_mut().push_current_page_list(distributed.heldover);
+    stores
+        .page_mut()
+        .push_current_page_list(distributed.heldover);
     stores.page_mut().set_integer(
         PageInteger::InsertPenalties,
         i32::try_from(distributed.heldover_count).map_err(|_| ExecError::ArithmeticOverflow)?,
@@ -185,7 +180,10 @@ fn update_page_marks_at_fire_up(
         // previous top and first marks. The previous bot mark becomes the new
         // top mark unless its token list is empty; an empty bot mark is made
         // null so the sparse mark-class node can eventually disappear.
-        let old_bot = stores.page().mark_class_value(PageMark::Bot, class).copied();
+        let old_bot = stores
+            .page()
+            .mark_class_value(PageMark::Bot, class)
+            .copied();
         stores.page_mut().clear_mark_class(PageMark::Top, class);
         stores.page_mut().clear_mark_class(PageMark::First, class);
         // TeX82 §1012 copies class zero's `bot_mark` pointer even when its
@@ -214,13 +212,17 @@ fn update_page_marks_at_fire_up(
 
         match (first, bot) {
             (Some(first), Some(bot)) => {
-                stores.page_mut().set_mark_class(PageMark::First, class, first);
+                stores
+                    .page_mut()
+                    .set_mark_class(PageMark::First, class, first);
                 stores.page_mut().set_mark_class(PageMark::Bot, class, bot);
             }
             _ => {
                 if let Some(top) = top.as_ref() {
                     // e-TeX 2.6 `etex.ch` [26.1397] `fire_up_done`.
-                    stores.page_mut().set_mark_class(PageMark::First, class, *top);
+                    stores
+                        .page_mut()
+                        .set_mark_class(PageMark::First, class, *top);
                     stores.page_mut().set_mark_class(PageMark::Bot, class, *top);
                 } else {
                     stores.page_mut().clear_mark_class(PageMark::First, class);
@@ -458,12 +460,7 @@ fn package_insertion_box(
     class: u16,
     nodes: tex_state::page_node_arena::PageListId,
 ) {
-    let packed = vpack_natural(
-        stores,
-        diagnostic_effects,
-        diagnostic_context,
-        nodes,
-    );
+    let packed = vpack_natural(stores, diagnostic_effects, diagnostic_context, nodes);
     let boxed = stores.construct_page_node(|destination| destination.vlist(packed));
     stores.assign_page_box_global(class, boxed);
 }
@@ -511,7 +508,9 @@ pub(crate) fn prepend_output_heldover(
     }
     heldover = stores.compose_page_node_sequences(&[heldover, output_nodes]);
     stores.page_mut().start_page_after_output();
-    stores.page_mut().set_integer(PageInteger::InsertPenalties, 0);
+    stores
+        .page_mut()
+        .set_integer(PageInteger::InsertPenalties, 0);
     stores.page_mut().prepend_contributions(heldover);
 }
 
@@ -686,17 +685,19 @@ pub(crate) fn take_box255_node(stores: &mut Universe) -> Result<Node, ExecError>
 pub(crate) fn append_end_job_contributions(stores: &mut Universe) {
     let empty = tex_state::page_node_arena::PageListId::empty();
     let hsize = stores.dimen_param(DimenParam::H_SIZE);
-    stores.page_mut().push_contribution(Node::HList(BoxNode::new(BoxNodeFields {
-        width: hsize,
-        height: Scaled::from_raw(0),
-        depth: Scaled::from_raw(0),
-        shift: Scaled::from_raw(0),
-        box_lr: tex_state::node::BoxLr::Normal,
-        glue_set: GlueSetRatio::ZERO,
-        glue_sign: Sign::Normal,
-        glue_order: Order::Normal,
-        children: empty,
-    })));
+    stores
+        .page_mut()
+        .push_contribution(Node::HList(BoxNode::new(BoxNodeFields {
+            width: hsize,
+            height: Scaled::from_raw(0),
+            depth: Scaled::from_raw(0),
+            shift: Scaled::from_raw(0),
+            box_lr: tex_state::node::BoxLr::Normal,
+            glue_set: GlueSetRatio::ZERO,
+            glue_sign: Sign::Normal,
+            glue_order: Order::Normal,
+            children: empty,
+        })));
     let fill = GlueSpec {
         width: Scaled::from_raw(0),
         stretch: Scaled::from_raw(Scaled::UNITY),
@@ -710,7 +711,9 @@ pub(crate) fn append_end_job_contributions(stores: &mut Universe) {
         kind: GlueKind::Normal,
         leader: None,
     });
-    stores.page_mut().push_contribution(Node::Penalty(END_JOB_PENALTY));
+    stores
+        .page_mut()
+        .push_contribution(Node::Penalty(END_JOB_PENALTY));
 }
 
 /// TeX82 §1054's `its_all_over` test: `(page_head=page_tail) and (head=tail)

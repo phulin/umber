@@ -7,7 +7,7 @@ use std::time::Duration;
 use parity_harness::run_named_fixture_document;
 use parity_harness::{ManifestBoundSource, compare_dvi_files};
 use test_support::dvi::normalized_dvi_for_comparison;
-use tex_command::RegisteredSourceKind;
+use tex_exec::RegisteredSourceKind;
 use tex_state::{EffectRecord, PrintSink, ProvenanceDemand};
 use tex_state::{JobClock, World};
 

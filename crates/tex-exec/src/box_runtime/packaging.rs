@@ -15,7 +15,7 @@ pub(crate) fn take_last_box<F>(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     error_context: F,
 ) -> Result<Option<Node>, ExecError>
 where
@@ -179,12 +179,8 @@ pub(crate) fn hpack_page_list_with_diagnostics(
     let (mut diagnostic_children, _) = diagnostic_children
         .map(|nodes| recover_texxet_directions_list(stores, nodes, direction_scratch))
         .unzip();
-    let mut packed = crate::packing_params::hpack_prepared_unreported(
-        stores,
-        children.clone(),
-        spec,
-        params,
-    );
+    let mut packed =
+        crate::packing_params::hpack_prepared_unreported(stores, children.clone(), spec, params);
     if !packed.node.children.is_empty()
         && params.overfull_rule.raw() > 0
         && packed.diagnostics.iter().any(|diagnostic| {

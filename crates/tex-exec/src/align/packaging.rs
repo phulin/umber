@@ -3,7 +3,7 @@ use tex_state::diagnostic::DiagnosticEffects;
 #[cfg(test)]
 mod tests;
 
-use tex_command::FatalError;
+use crate::cmd::FatalError;
 use tex_state::node::{Node, UnsetKind, UnsetNode, UnsetNodeFields};
 use tex_typeset::PackSpec;
 use tex_typeset::measure_unset;

@@ -888,9 +888,7 @@ fn extra_endcsname_reports_once_and_continues_in_every_mode() {
                 }
                 register_source(&mut control, br"\endcsname\count0=17");
                 for _ in 0..2 {
-                    control
-                        .advance(stores)
-                        .expect("stray endcsname continues");
+                    control.advance(stores).expect("stray endcsname continues");
                 }
                 (
                     terminal_text(stores),
@@ -917,7 +915,7 @@ fn etex_showgroups_detaches_nested_save_and_mode_diagnostics() {
     crate::test_harness::with_nonstop_universe(|stores| {
         let _initialized = MainControl::tex82_initex(stores);
         crate::install_etex_unexpandable_primitives(stores);
-        let mut control = MainControl::with_profile(tex_command::CommandProfile::ETEX26);
+        let mut control = MainControl::with_profile(crate::cmd::CommandProfile::ETEX26);
         register_source(
         &mut control,
         b"\\nonstopmode\n\\tracingonline=1\n\\showgroups\n\\begingroup\\showgroups\\endgroup\n\\global\\showgroups\\count0=7\n\\end",
@@ -1238,8 +1236,7 @@ fn main_control_error_privilege_and_stop_paths_are_finite() {
             register_source(&mut page, br"\hrule\end");
             for _ in 0..32 {
                 if matches!(
-                    page.advance(page_stores)
-                        .expect("page stop remains finite"),
+                    page.advance(page_stores).expect("page stop remains finite"),
                     StepResult::Progress(MainControlStep::End | MainControlStep::EndOfInput)
                 ) {
                     break;

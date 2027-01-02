@@ -15,10 +15,7 @@ impl crate::output_provenance::ArtifactSourceResolver for EmptyArtifactSourceRes
     }
 }
 
-fn with_run<R>(
-    source: &[u8],
-    test: impl FnOnce(&mut Universe, &MainControl) -> R,
-) -> R {
+fn with_run<R>(source: &[u8], test: impl FnOnce(&mut Universe, &MainControl) -> R) -> R {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let mut control = MainControl::tex82_initex(universe);
         register_source(&mut control, source);

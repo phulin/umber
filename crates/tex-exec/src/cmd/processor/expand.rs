@@ -1,0 +1,1823 @@
+//! Fused resident-input advancement and raw/expanded command delivery.
+
+mod collect;
+mod consume;
+mod input;
+mod resident;
+
+use consume::ExpansionCandidate;
+
+use tex_state::meaning::{ExpandablePrimitive, Meaning, ResolvedMeaning};
+use tex_state::token::{Catcode, OriginId, Token, TokenWord, TracedTokenWord};
+
+use crate::cmd::command::{CommandClass, DeliveryStamp, HotCommand};
+use crate::cmd::execution_scratch::ArgumentSetId;
+use crate::cmd::input::{InputLevelId, ResidentBoundary};
+use crate::cmd::{CommandError, CurrentCommand};
+
+use super::expand_render::format_pdf_date;
+use super::{AlignmentLookahead, CommandProcessor, DeliveryStatus};
+
+enum ResidentColdOutcome {
+    Retry,
+    Finished(DeliveryStatus),
+    Word(ResidentWord),
+}
+
+enum InputFrameTransition {
+    Boundary(ResidentBoundary),
+    ResidentExhausted {
+        resident_index: usize,
+        identity: InputLevelId,
+    },
+    Parameter {
+        slot: u8,
+        arguments: Option<ArgumentSetId>,
+        active_source: Option<tex_state::packed_input::SourceContext>,
+    },
+}
+
+/// One packed word selected from a resident token row. The selection keeps
+/// the row's already-admitted coordinates beside the word so the delivery
+/// loops can either resolve it into the hot command or consume an ordinary
+/// character directly in the main-control run.
+enum ResidentWordRead {
+    NoResident,
+    Source {
+        resident_index: usize,
+    },
+    Parameter {
+        slot: u8,
+        arguments: Option<ArgumentSetId>,
+        active_source: Option<tex_state::packed_input::SourceContext>,
+    },
+    Exhausted {
+        resident_index: usize,
+        identity: InputLevelId,
+    },
+    Word(ResidentWord),
+}
+
+/// Successfully loaded token and its frame-local delivery facts. The writer
+/// accepts only this occupied read, so resolution has no input-status branch.
+#[derive(Clone, Copy)]
+struct ResidentWord {
+    word: TokenWord,
+    origin: OriginId,
+    identity: u64,
+    position: u64,
+    active_source: Option<tex_state::packed_input::SourceContext>,
+    suppress_expandable: bool,
+    site: ReadSite,
+}
+
+#[derive(Clone, Copy)]
+enum ReadSite {
+    Resident,
+    Source(Option<u32>),
+    Synthetic,
+}
+
+/// The one decision TeX.web §380 makes after raw delivery has resolved the
+/// current meaning.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExpandedCommandAction {
+    Return,
+    EndTemplate,
+    Expand(ExpansionDispatch),
+}
+
+/// The exact TeX.web §366 branch selected by expanded-command
+/// classification. This is call-local control flow, not a retained meaning
+/// representation. A resource miss unwinds this ordinary call tree and the
+/// host replays from a full checkpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ExpansionDispatch {
+    Macro,
+    Primitive(ExpandablePrimitive),
+    Undefined,
+}
+
+#[inline(always)]
+fn classify_hot_command(command: &HotCommand) -> ExpandedCommandAction {
+    let word = command.command_word();
+    match word.class() {
+        CommandClass::Macro => ExpandedCommandAction::Expand(ExpansionDispatch::Macro),
+        CommandClass::Expandable => match word.expandable_primitive() {
+            Some(ExpandablePrimitive::EndTemplate) => ExpandedCommandAction::EndTemplate,
+            Some(ExpandablePrimitive::EndCsName) => ExpandedCommandAction::Return,
+            Some(primitive) => {
+                ExpandedCommandAction::Expand(ExpansionDispatch::Primitive(primitive))
+            }
+            None => ExpandedCommandAction::Return,
+        },
+        CommandClass::Undefined if command.spelling_word().out_parameter_slot().is_none() => {
+            ExpandedCommandAction::Expand(ExpansionDispatch::Undefined)
+        }
+        _ => ExpandedCommandAction::Return,
+    }
+}
+
+#[inline(always)]
+fn hot_decimal_digit(command: &HotCommand) -> Option<u8> {
+    match command.command_word().static_meaning() {
+        Some(Meaning::CharToken {
+            ch: ch @ '0'..='9',
+            cat: Catcode::Other,
+        }) => Some(ch as u8 - b'0'),
+        _ => None,
+    }
+}
+
+#[inline(always)]
+fn hot_is_space(command: &HotCommand) -> bool {
+    matches!(
+        command.command_word().static_meaning(),
+        Some(Meaning::CharToken {
+            cat: Catcode::Space,
+            ..
+        })
+    )
+}
+
+impl CommandProcessor<'_> {
+    #[inline(always)]
+    fn write_resident_word(
+        &mut self,
+        selected: ResidentWord,
+        destination: &mut Option<HotCommand>,
+    ) -> Option<Catcode> {
+        let ResidentWord {
+            word,
+            origin,
+            identity,
+            position,
+            active_source,
+            suppress_expandable,
+            site,
+        } = selected;
+        let direct_source_line = match site {
+            ReadSite::Source(line) => line,
+            _ => None,
+        };
+        let resolution = HotCommand::write_delivery_into(
+            destination,
+            word,
+            origin,
+            identity,
+            position,
+            active_source,
+            matches!(site, ReadSite::Source(_)),
+            direct_source_line,
+            suppress_expandable,
+            self.state,
+        );
+        match site {
+            ReadSite::Resident => self.enter_resident_delivery(),
+            _ => self.readmit_delivery_stamp(
+                destination
+                    .as_ref()
+                    .expect("initialized delivery")
+                    .delivery_stamp(),
+            ),
+        }
+        resolution.literal_catcode()
+    }
+
+    #[inline(always)]
+    fn settle_hot_delivery_in(
+        &mut self,
+        command: &mut HotCommand,
+        literal_catcode: Option<Catcode>,
+    ) -> Result<(), CommandError> {
+        let suppresses_expandable_control_sequence =
+            command.suppresses_expandable_control_sequence();
+        let outer = command.is_outer();
+        let previous_diagnostic_location = self.command.last_diagnostic_location;
+        if command.is_direct_source_delivery()
+            && let Some(location) = self.pending_diagnostic_location.take()
+        {
+            self.command.set_last_diagnostic_location(Some(location));
+        }
+        self.command
+            .roots
+            .alignment
+            .account_literal_brace(command, literal_catcode);
+        let settlement = if self
+            .command
+            .delivery_mode
+            .requires_semantic_settlement(suppresses_expandable_control_sequence, outer)
+        {
+            self.settle_exceptional_delivery(command, suppresses_expandable_control_sequence, outer)
+        } else {
+            Ok(())
+        };
+        if matches!(
+            command.alignment_adjustment(),
+            super::AlignmentDeliveryAdjustment::Delimiter(_)
+        ) {
+            self.command
+                .set_last_diagnostic_location(previous_diagnostic_location);
+        }
+        settlement
+    }
+
+    #[inline(always)]
+    fn transition_resident_word(
+        &mut self,
+        selected: ResidentWordRead,
+        create_control_sequences: bool,
+    ) -> Result<ResidentColdOutcome, CommandError> {
+        let transition = match selected {
+            ResidentWordRead::NoResident => InputFrameTransition::Boundary(ResidentBoundary::Empty),
+            ResidentWordRead::Source { resident_index } => {
+                self.invalidate_delivery_freshness();
+                return self.advance_source_token(resident_index, create_control_sequences);
+            }
+            ResidentWordRead::Parameter {
+                slot,
+                arguments,
+                active_source,
+            } => {
+                self.transition_input_frame(InputFrameTransition::Parameter {
+                    slot,
+                    arguments,
+                    active_source,
+                })?;
+                return Ok(ResidentColdOutcome::Retry);
+            }
+            ResidentWordRead::Exhausted {
+                resident_index,
+                identity,
+            } => InputFrameTransition::ResidentExhausted {
+                resident_index,
+                identity,
+            },
+            ResidentWordRead::Word(_) => {
+                return Err(CommandError::input_invariant());
+            }
+        };
+        let outcome = self.transition_input_frame(transition)?;
+        Ok(outcome)
+    }
+
+    /// The concrete TeX82 §341 raw-token loop. It owns one fuel charge for
+    /// each semantic raw token and retries only through cold input transitions.
+    #[inline(always)]
+    pub(super) fn raw_next(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let mut hot_destination = None;
+        let result = self.raw_next_hot(&mut hot_destination);
+        self.finish_hot_delivery(destination, &mut hot_destination, result)
+    }
+
+    #[inline(always)]
+    pub(crate) fn raw_next_hot(
+        &mut self,
+        destination: &mut Option<HotCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let result = self.fetch_hot(destination);
+        match result {
+            Ok(status) => Ok(status),
+            Err(failure) => self.fail_hot_expanded_delivery(
+                destination,
+                self.command.transient.active_expansion_depth,
+                failure,
+            ),
+        }
+    }
+
+    /// Raw callers request a command from the shared reader and settlement authority.
+    /// Input boundaries retry under the original charge. Every successful read
+    /// borrows the currently exposed semantic frame, including after recovery.
+    #[inline(always)]
+    fn fetch_hot(
+        &mut self,
+        destination: &mut Option<HotCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let selected = match self.read_raw_word(self.create_source_control_sequences)? {
+            ResidentColdOutcome::Word(word) => word,
+            ResidentColdOutcome::Finished(status) => {
+                destination.take();
+                return Ok(status);
+            }
+            ResidentColdOutcome::Retry => unreachable!("raw reading settles input transitions"),
+        };
+        self.finish_selected_hot_word(selected, destination)
+    }
+
+    /// Settles a word already advanced by the shared resident reader. The
+    /// skipped-text run returns its first boundary word in exactly this form;
+    /// raw delivery uses the same finish so neither repeats a meaning lookup
+    /// nor backs the boundary word into a second input level.
+    #[inline(always)]
+    fn finish_selected_hot_word(
+        &mut self,
+        selected: ResidentWord,
+        destination: &mut Option<HotCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let literal_catcode = self.write_resident_word(selected, destination);
+        self.settle_hot_delivery_in(
+            destination.as_mut().expect("initialized delivery"),
+            literal_catcode,
+        )?;
+        Ok(DeliveryStatus::Command)
+    }
+
+    /// Reads one semantic raw token. All consumers share this charge and
+    /// retry boundary; reading alone never constructs or resolves a command.
+    #[inline(always)]
+    fn read_raw_word(
+        &mut self,
+        create_control_sequences: bool,
+    ) -> Result<ResidentColdOutcome, CommandError> {
+        self.pending_diagnostic_location = None;
+        self.charge_command_action()?;
+        let selected = self.read_resident_word();
+        self.finish_charged_raw_read(selected, create_control_sequences)
+    }
+
+    /// Continues the one already-charged canonical read from a word or input
+    /// transition selected by the shared resident reader. A batch consumer
+    /// can hand back its advanced boundary without dropping a parameter or
+    /// charging a substituted token twice.
+    #[inline(always)]
+    fn finish_charged_raw_read(
+        &mut self,
+        mut selected: ResidentWordRead,
+        create_control_sequences: bool,
+    ) -> Result<ResidentColdOutcome, CommandError> {
+        loop {
+            if let ResidentWordRead::Word(word) = selected {
+                return Ok(ResidentColdOutcome::Word(word));
+            }
+            match self.transition_resident_word(selected, create_control_sequences)? {
+                ResidentColdOutcome::Retry => selected = self.read_resident_word(),
+                outcome => return Ok(outcome),
+            }
+        }
+    }
+
+    /// Delivers one expanded command through the compact loop and materializes
+    /// only at the caller's rich-command boundary. The scanner-owned callers
+    /// use the hot entry directly, so a terminal delimiter operand never
+    /// crosses this boundary merely to be classified.
+    pub(super) fn expanded_next(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        self.expanded_next_with_action(destination, None)
+    }
+
+    fn expanded_next_with_action(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+        initial_action: Option<ExpandedCommandAction>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let mut hot_destination = destination.take().map(HotCommand::from_current);
+        let result = self.expanded_next_hot(&mut hot_destination, initial_action);
+        self.finish_hot_delivery(destination, &mut hot_destination, result)
+    }
+
+    fn expanded_next_with_preserved_undefined(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let mut hot_destination = destination.take().map(HotCommand::from_current);
+        let result = self.expanded_next_hot_preserving_undefined(&mut hot_destination);
+        self.finish_hot_delivery(destination, &mut hot_destination, result)
+    }
+
+    fn finish_hot_delivery(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+        hot_destination: &mut Option<HotCommand>,
+        result: Result<DeliveryStatus, CommandError>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        match result {
+            Ok(status) => {
+                if matches!(
+                    status,
+                    DeliveryStatus::End | DeliveryStatus::ReplayCompleted(_)
+                ) {
+                    hot_destination.take();
+                } else {
+                    *destination = hot_destination.take().map(|command| command.materialize());
+                }
+                Ok(status)
+            }
+            Err(error) => {
+                hot_destination.take();
+                destination.take();
+                Err(error)
+            }
+        }
+    }
+
+    /// TeX82 §380's synchronous expanded delivery. Observation is fixed for
+    /// this call, while scanner and alignment semantics remain live. This
+    /// wrapper owns depth and failure cleanup outside the expansion back edge.
+    fn expanded_next_hot(
+        &mut self,
+        destination: &mut Option<HotCommand>,
+        initial_action: Option<ExpandedCommandAction>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        self.expanded_next_hot_with_mode::<false, false>(destination, initial_action)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn expanded_next_hot_preserving_undefined(
+        &mut self,
+        destination: &mut Option<HotCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        self.expanded_next_hot_with_mode::<true, false>(destination, None)
+    }
+
+    /// Delivers e-TeX's `get_x_or_protected`: each raw fetch is expanded only
+    /// when it is neither unexpandable nor a protected macro.  The protected
+    /// terminal remains a raw delivery for the caller to back up, so the
+    /// ordinary `get_x_token` expanded observation is never emitted for it.
+    #[cold]
+    #[inline(never)]
+    fn expanded_next_protected(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let mut hot_destination = destination.take().map(HotCommand::from_current);
+        let result = self.expanded_next_hot_with_mode::<false, true>(&mut hot_destination, None);
+        self.finish_hot_delivery(destination, &mut hot_destination, result)
+    }
+
+    fn expanded_next_hot_with_mode<const PRESERVE_UNDEFINED: bool, const STOP_PROTECTED: bool>(
+        &mut self,
+        destination: &mut Option<HotCommand>,
+        initial_action: Option<ExpandedCommandAction>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let depth = self.command.transient.active_expansion_depth;
+        let Some(active_depth) = depth.checked_add(1) else {
+            return self.fail_hot_expanded_delivery(
+                destination,
+                depth,
+                CommandError::input_invariant(),
+            );
+        };
+        self.command.transient.active_expansion_depth = active_depth;
+        let result = self.expanded_delivery_loop::<PRESERVE_UNDEFINED, STOP_PROTECTED>(
+            destination,
+            initial_action,
+        );
+        debug_assert_eq!(self.command.transient.active_expansion_depth, active_depth);
+        self.command.transient.active_expansion_depth = depth;
+        match result {
+            Ok(status) => Ok(status),
+            Err(failure) => self.fail_hot_expanded_delivery(destination, depth, failure),
+        }
+    }
+
+    /// Primitive and supplied-command execution is separate from input reading.
+    /// Its recursive scanner frames need no resident word or meaning temporaries.
+    #[inline(never)]
+    fn execute_expansion_action(
+        &mut self,
+        command: &mut HotCommand,
+        action: ExpansionDispatch,
+    ) -> Result<(), CommandError> {
+        match action {
+            ExpansionDispatch::Macro | ExpansionDispatch::Undefined => {
+                self.expand_hot_definition_action(command, action)
+            }
+            ExpansionDispatch::Primitive(primitive) => {
+                if let Some(kind) =
+                    crate::cmd::conditionals::ConditionalKind::from_primitive(primitive)
+                {
+                    self.with_expansion_depth(|processor| {
+                        processor.trace_hot_conditional(command);
+                        processor.expand_conditional_occupied(primitive, kind)
+                    })
+                } else {
+                    self.expand_compact_occupied(command, primitive, true)
+                }
+            }
+        }
+    }
+
+    /// Keeps macro-definition and undefined-control-sequence handling out of
+    /// the ordinary conditional recursion frame. These branches share the
+    /// command ownership cleanup but are not part of the scalar hot path, so
+    /// their error storage lives in this out-of-line helper.
+    #[inline(never)]
+    fn expand_hot_definition_action(
+        &mut self,
+        hot_command: &mut HotCommand,
+        action: ExpansionDispatch,
+    ) -> Result<(), CommandError> {
+        match action {
+            ExpansionDispatch::Macro => {
+                if let Err(failure) = self.macro_call_hot(hot_command).map(|_| ()) {
+                    match failure {
+                        CommandError::ParagraphInMacroArgument
+                        | CommandError::OuterInMacroArgument => {}
+                        failure => return Err(failure),
+                    }
+                }
+            }
+            ExpansionDispatch::Undefined => {
+                self.expand_undefined_hot(hot_command, true)?;
+            }
+            ExpansionDispatch::Primitive(_) => {
+                return Err(CommandError::input_invariant());
+            }
+        }
+        Ok(())
+    }
+
+    /// Replay-aware ordinary expansion enters the canonical expanded loop and
+    /// leaves its completion status visible to the caller.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn expanded_next_with_replay_completion(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        self.expanded_next(destination)
+    }
+
+    /// The protected entry is intentionally out of line. Its full protected
+    /// classifier is installed below once a raw command has been settled.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn protected_expanded_next_with_replay_completion(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        self.expanded_next_protected(destination)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn expanded_until_undefined(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        loop {
+            let status = if destination.is_some() {
+                DeliveryStatus::Command
+            } else {
+                self.raw_next(destination)?
+            };
+            match status {
+                DeliveryStatus::End | DeliveryStatus::ReplayCompleted(_) => return Ok(status),
+                DeliveryStatus::Command => {}
+                DeliveryStatus::AlignmentEndTemplate => {
+                    let command = destination
+                        .take()
+                        .ok_or_else(CommandError::input_invariant)?;
+                    self.begin_scalar_alignment_v_template(&command)?;
+                    continue;
+                }
+                DeliveryStatus::PendingExpanded | DeliveryStatus::AlignmentClosingBrace => {
+                    return Ok(DeliveryStatus::Command);
+                }
+            }
+
+            let command = destination
+                .as_ref()
+                .ok_or_else(CommandError::input_invariant)?;
+            let stop = matches!(
+                command.meaning_ref(),
+                ResolvedMeaning::Static(Meaning::Undefined)
+            );
+            if stop {
+                return Ok(DeliveryStatus::Command);
+            }
+            let result = self.expanded_next_with_preserved_undefined(destination)?;
+            match result {
+                status @ (DeliveryStatus::End | DeliveryStatus::ReplayCompleted(_)) => {
+                    return Ok(status);
+                }
+                DeliveryStatus::Command => return Ok(DeliveryStatus::Command),
+                DeliveryStatus::PendingExpanded | DeliveryStatus::AlignmentClosingBrace => {
+                    return Ok(DeliveryStatus::Command);
+                }
+                DeliveryStatus::AlignmentEndTemplate => {
+                    let command = destination
+                        .take()
+                        .ok_or_else(CommandError::input_invariant)?;
+                    self.begin_scalar_alignment_v_template(&command)?;
+                }
+            }
+        }
+    }
+
+    /// Diagnostic callers keep the undefined command instead of entering its
+    /// recovery branch. The exceptional wrapper is cold and owns that one
+    /// classifier choice.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn expanded_next_preserving_undefined(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        self.expanded_until_undefined(destination)
+    }
+
+    fn x_token_next_with_action(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+        initial_action: Option<ExpandedCommandAction>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let mut initial_action = initial_action;
+        if destination.as_ref().is_some_and(|command| {
+            matches!(
+                command.meaning_ref(),
+                ResolvedMeaning::Static(Meaning::ExpandablePrimitive(
+                    ExpandablePrimitive::EndTemplate
+                ))
+            )
+        }) {
+            let alignment_delimiter = destination.as_ref().is_some_and(|command| {
+                matches!(
+                    command.alignment_adjustment(),
+                    crate::cmd::processor::AlignmentDeliveryAdjustment::Delimiter(_)
+                )
+            });
+            if alignment_delimiter {
+                return Ok(DeliveryStatus::AlignmentEndTemplate);
+            }
+            destination.take();
+            self.insert_frozen_endv()?;
+            initial_action = None;
+        }
+        self.expanded_next_with_action(destination, initial_action)
+    }
+
+    /// Main-control lookahead first returns a raw character without expansion;
+    /// non-character commands continue through the x-token entry.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn main_loop_next(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        self.main_action_lookahead(destination, false)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn main_action_lookahead(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+        preflight: bool,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let existing = destination.is_some();
+        let mut hot_destination = if existing {
+            destination.as_ref().map(HotCommand::from_current_ref)
+        } else {
+            None
+        };
+        if hot_destination.is_none() {
+            if preflight {
+                let candidate = self.read_expansion_candidate::<false, true>(&mut hot_destination);
+                match candidate {
+                    Ok(ExpansionCandidate::ExpandedMacro) => {
+                        let result = self.expanded_next_hot(&mut hot_destination, None);
+                        return self.finish_hot_delivery(destination, &mut hot_destination, result);
+                    }
+                    Ok(ExpansionCandidate::Command) => {}
+                    Ok(ExpansionCandidate::Finished(status)) => return Ok(status),
+                    Err(failure) => {
+                        destination.take();
+                        return self.fail_hot_expanded_delivery(
+                            &mut hot_destination,
+                            self.command.transient.active_expansion_depth,
+                            failure,
+                        );
+                    }
+                }
+            } else {
+                match self.raw_next_hot(&mut hot_destination)? {
+                    DeliveryStatus::Command => {}
+                    status => return Ok(status),
+                }
+            }
+        }
+        let hot = hot_destination
+            .as_ref()
+            .ok_or_else(CommandError::input_invariant)?;
+        let is_character = hot.command_word().is_main_loop_character();
+        if is_character && !preflight {
+            if !existing {
+                *destination = hot_destination.take().map(|command| command.materialize());
+            }
+            return Ok(DeliveryStatus::Command);
+        }
+        let action = classify_hot_command(hot);
+        if matches!(action, ExpandedCommandAction::EndTemplate) {
+            if matches!(
+                hot.alignment_adjustment(),
+                crate::cmd::processor::AlignmentDeliveryAdjustment::Delimiter(_)
+            ) {
+                if !existing {
+                    *destination = hot_destination.take().map(|command| command.materialize());
+                }
+                return Ok(DeliveryStatus::AlignmentEndTemplate);
+            }
+            hot_destination.take();
+            destination.take();
+            self.insert_frozen_endv()?;
+            let result = self.expanded_next_hot(&mut hot_destination, None);
+            return self.finish_hot_delivery(destination, &mut hot_destination, result);
+        }
+        if is_character || matches!(action, ExpandedCommandAction::Return) {
+            if !existing {
+                let command = hot_destination
+                    .take()
+                    .ok_or_else(CommandError::input_invariant)?
+                    .materialize();
+                *destination = Some(command);
+            }
+            return Ok(DeliveryStatus::Command);
+        }
+        let result = self.expanded_next_hot(&mut hot_destination, Some(action));
+        self.finish_hot_delivery(destination, &mut hot_destination, result)
+    }
+
+    /// Main-control preflight owns its first raw fetch and then continues from
+    /// that resident command through ordinary expansion.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn preflight_next(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        loop {
+            match self.main_action_lookahead(destination, true)? {
+                DeliveryStatus::PendingExpanded | DeliveryStatus::AlignmentClosingBrace => {
+                    return Ok(DeliveryStatus::Command);
+                }
+                DeliveryStatus::AlignmentEndTemplate => {
+                    let command = destination
+                        .take()
+                        .ok_or_else(CommandError::input_invariant)?;
+                    self.begin_scalar_alignment_v_template(&command)?;
+                }
+                result => return Ok(result),
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn alignment_expanded_next(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        match self.expanded_next(destination)? {
+            DeliveryStatus::PendingExpanded => Ok(DeliveryStatus::Command),
+            result => Ok(result),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn alignment_main_loop_next(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        match self.main_loop_next(destination)? {
+            DeliveryStatus::PendingExpanded => Ok(DeliveryStatus::Command),
+            result => Ok(result),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn tex_alignment_lookahead_next(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        loop {
+            match self.expanded_next(destination)? {
+                DeliveryStatus::ReplayCompleted(_) => continue,
+                DeliveryStatus::AlignmentEndTemplate => {
+                    let command = destination
+                        .take()
+                        .ok_or_else(CommandError::input_invariant)?;
+                    self.begin_scalar_alignment_v_template(&command)?;
+                }
+                DeliveryStatus::AlignmentClosingBrace => return Ok(DeliveryStatus::Command),
+                result => return Ok(result),
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn etex_alignment_lookahead_next(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        loop {
+            match self.protected_expanded_next_with_replay_completion(destination)? {
+                DeliveryStatus::ReplayCompleted(_) => continue,
+                DeliveryStatus::AlignmentEndTemplate => {
+                    let command = destination
+                        .take()
+                        .ok_or_else(CommandError::input_invariant)?;
+                    self.begin_scalar_alignment_v_template(&command)?;
+                }
+                DeliveryStatus::AlignmentClosingBrace => return Ok(DeliveryStatus::Command),
+                result => return Ok(result),
+            }
+        }
+    }
+
+    /// Delivers one expanded command directly into caller-provided storage.
+    pub fn get_x_token_into(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        debug_assert!(destination.is_none());
+        loop {
+            let result = self.expanded_next_with_action(destination, None)?;
+            match result {
+                DeliveryStatus::ReplayCompleted(_) => continue,
+                DeliveryStatus::AlignmentEndTemplate => {
+                    let command = destination
+                        .take()
+                        .ok_or_else(CommandError::input_invariant)?;
+                    self.begin_scalar_alignment_v_template(&command)?;
+                }
+                DeliveryStatus::PendingExpanded | DeliveryStatus::AlignmentClosingBrace => {
+                    return Ok(DeliveryStatus::Command);
+                }
+                DeliveryStatus::End | DeliveryStatus::Command => return Ok(result),
+            }
+        }
+    }
+
+    /// Requests one expanded token from the generation-scoped delivery
+    /// driver.  Scanner and primitive code uses this typed status boundary;
+    /// it never reaches into the driver's loop or recursively calls a
+    /// delivery implementation by name.
+    pub(crate) fn request_expanded_token(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        // Scanner calls are ordinary synchronous Rust calls.  A resource
+        // error returns through this boundary and the processor drop hook
+        // unwinds all call-local expansion state for checkpoint replay.
+        self.get_x_token_into(destination)
+    }
+
+    /// Requests one expanded token while retaining the delivery loop's
+    /// compact owner. Synchronous collectors use this entry when their
+    /// ordinary body only needs the packed command class and spelling; the
+    /// rich command remains reserved for an actual scanner or recovery
+    /// boundary. Alignment template admission is such a boundary and keeps
+    /// the established rich handoff.
+    pub(crate) fn request_expanded_hot_token(
+        &mut self,
+        destination: &mut Option<HotCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        loop {
+            match self.expanded_next_hot(destination, None)? {
+                DeliveryStatus::ReplayCompleted(_) => continue,
+                DeliveryStatus::AlignmentEndTemplate => {
+                    self.finish_alignment_end_template_hot(destination)?;
+                }
+                DeliveryStatus::PendingExpanded | DeliveryStatus::AlignmentClosingBrace => {
+                    return Ok(DeliveryStatus::Command);
+                }
+                status @ (DeliveryStatus::End | DeliveryStatus::Command) => return Ok(status),
+            }
+        }
+    }
+
+    /// Finishes the alignment-only rich boundary of
+    /// [`Self::request_expanded_hot_token`]. Ordinary scalar requests keep
+    /// their compact destination through the shared expanded loop; only the
+    /// active-cell delimiter needs a `CurrentCommand` for the existing
+    /// freshness and delimiter-line checks.
+    #[cold]
+    #[inline(never)]
+    fn finish_alignment_end_template_hot(
+        &mut self,
+        destination: &mut Option<HotCommand>,
+    ) -> Result<(), CommandError> {
+        let command = destination
+            .take()
+            .ok_or_else(CommandError::input_invariant)?
+            .materialize();
+        self.begin_scalar_alignment_v_template(&command)
+    }
+
+    /// Requests one already-delivered command's expansion from the same
+    /// driver.  This is the only nested expansion request used by structural
+    /// scanners; suspension and completion remain represented by the typed
+    /// `Result` status returned here.
+    pub(crate) fn request_expansion_into(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+        report_trace: bool,
+    ) -> Result<(), CommandError> {
+        let mut command = destination
+            .take()
+            .map(HotCommand::from_current)
+            .ok_or_else(CommandError::input_invariant)?;
+        let action = classify_hot_command(&command);
+        let result = match action {
+            ExpandedCommandAction::Return => Err(CommandError::input_invariant()),
+            ExpandedCommandAction::EndTemplate => self.expand_compact_occupied(
+                &mut command,
+                ExpandablePrimitive::EndTemplate,
+                report_trace,
+            ),
+            ExpandedCommandAction::Expand(ExpansionDispatch::Macro) => {
+                self.with_expansion_depth(|processor| {
+                    processor.macro_call_hot(&mut command).map(|_| ())
+                })
+            }
+            ExpandedCommandAction::Expand(ExpansionDispatch::Undefined) => {
+                self.expand_undefined_hot(&command, report_trace)
+            }
+            ExpandedCommandAction::Expand(ExpansionDispatch::Primitive(primitive)) => {
+                self.expand_compact_occupied(&mut command, primitive, report_trace)
+            }
+        };
+        if result.is_err() {
+            // Keep the ordinary rich boundary's recovery contract for
+            // callers that inspect or clear the opener after a failed
+            // expansion. Successful expansion consumes it below.
+            *destination = Some(command.materialize());
+            return result;
+        }
+        // The expanded opener is consumed by the nested call and cannot
+        // become the scanner's next operand.
+        Ok(())
+    }
+
+    /// Expands one already-delivered hot command in place. This is the
+    /// collector counterpart to [`Self::request_expansion_into`]: successful
+    /// expansion consumes the opener, while an error leaves the compact
+    /// owner available to the caller's existing recovery/unwind path.
+    pub(crate) fn request_expansion_hot(
+        &mut self,
+        destination: &mut Option<HotCommand>,
+        report_trace: bool,
+    ) -> Result<(), CommandError> {
+        let mut command = destination
+            .take()
+            .ok_or_else(CommandError::input_invariant)?;
+        let action = classify_hot_command(&command);
+        let result = match action {
+            ExpandedCommandAction::Return => Err(CommandError::input_invariant()),
+            ExpandedCommandAction::EndTemplate => self.expand_compact_occupied(
+                &mut command,
+                ExpandablePrimitive::EndTemplate,
+                report_trace,
+            ),
+            ExpandedCommandAction::Expand(ExpansionDispatch::Macro) => {
+                self.with_expansion_depth(|processor| {
+                    processor.macro_call_hot(&mut command).map(|_| ())
+                })
+            }
+            ExpandedCommandAction::Expand(ExpansionDispatch::Undefined) => {
+                self.expand_undefined_hot(&command, report_trace)
+            }
+            ExpandedCommandAction::Expand(ExpansionDispatch::Primitive(primitive)) => {
+                self.expand_compact_occupied(&mut command, primitive, report_trace)
+            }
+        };
+        if result.is_err() {
+            *destination = Some(command);
+            return result;
+        }
+        Ok(())
+    }
+
+    /// Delivers protected replay-aware expansion into caller-provided storage.
+    pub(crate) fn get_x_or_protected_with_replay_completion_into(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let preserve = self.command.profile().capabilities().supports_etex();
+        let result = if preserve {
+            self.protected_expanded_next_with_replay_completion(destination)?
+        } else {
+            self.expanded_next_with_replay_completion(destination)?
+        };
+        debug_assert!(matches!(
+            result,
+            DeliveryStatus::End | DeliveryStatus::Command | DeliveryStatus::ReplayCompleted(_)
+        ));
+        Ok(result)
+    }
+
+    /// Delivers one expanded command to a diagnostic host while preserving
+    /// TeX82 §370's undefined command instead of consuming it after recovery.
+    pub fn get_x_token_preserving_undefined_into(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        self.expanded_next_preserving_undefined(destination)
+    }
+
+    /// TeX.web §381's `x_token` entered with `cur_cmd`/`cur_chr` already set.
+    ///
+    /// §381 does not begin with `get_next`: it expands whatever the caller
+    /// left in the current command and only then reads on. Ordinary delivery
+    /// leaves nothing, which is [`Self::get_x_token`]; §1152 loads an active
+    /// character's meaning directly and passes it here, so that meaning is
+    /// expanded without ever having been delivered raw.
+    fn x_token_from_into(
+        &mut self,
+        pending: Option<CurrentCommand>,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        self.x_token_from_into_with_action(pending, destination, None)
+    }
+
+    fn x_token_from_into_with_action(
+        &mut self,
+        pending: Option<CurrentCommand>,
+        destination: &mut Option<CurrentCommand>,
+        initial_action: Option<ExpandedCommandAction>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        debug_assert!(destination.is_none());
+        *destination = pending;
+        let result = self.x_token_next_with_action(destination, initial_action)?;
+        debug_assert!(matches!(
+            result,
+            DeliveryStatus::End
+                | DeliveryStatus::Command
+                | DeliveryStatus::PendingExpanded
+                | DeliveryStatus::AlignmentEndTemplate
+                | DeliveryStatus::AlignmentClosingBrace
+                | DeliveryStatus::ReplayCompleted(_)
+        ));
+        Ok(result)
+    }
+
+    /// Completes TeX82 §1152's active-character `x_token` handoff.
+    ///
+    /// The ordinary destination-directed expanded entry exposes
+    /// `PendingExpanded` and `AlignmentClosingBrace` only as internal
+    /// observer transport markers; both already leave the settled command in
+    /// `destination`. Active-character treatment has the same settled-command
+    /// ownership, so it must normalize those statuses without constructing or
+    /// redelivering another command. An intercepted alignment end-template is
+    /// the one exceptional boundary: its command is consumed to begin the
+    /// scalar v-template, after which `x_token` retries with no pending
+    /// command above the newly installed input frame.
+    #[cold]
+    #[inline(never)]
+    fn active_x_token_into(
+        &mut self,
+        pending: CurrentCommand,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let mut pending = Some(pending);
+        loop {
+            match self.x_token_from_into(pending.take(), destination)? {
+                DeliveryStatus::End => return Ok(DeliveryStatus::End),
+                DeliveryStatus::Command
+                | DeliveryStatus::PendingExpanded
+                | DeliveryStatus::AlignmentClosingBrace => return Ok(DeliveryStatus::Command),
+                DeliveryStatus::AlignmentEndTemplate => {
+                    let command = destination
+                        .take()
+                        .ok_or_else(CommandError::input_invariant)?;
+                    self.begin_scalar_alignment_v_template(&command)?;
+                    // The intercepted delimiter has been consumed by the
+                    // alignment transition. The next x-token starts with a
+                    // fresh input fetch, rather than redelivering it.
+                    pending = None;
+                }
+                DeliveryStatus::ReplayCompleted(_) => {
+                    // Stored replay retirement is an input-boundary event,
+                    // not a settled active-character command. Continue the
+                    // same x-token operation after the continuation retires.
+                    pending = None;
+                }
+            }
+        }
+    }
+
+    /// TeX82 §1152's `@<Treat |cur_chr| as an active character@>`:
+    ///
+    /// ```text
+    /// begin cur_cs:=cur_chr+active_base;
+    /// cur_cmd:=eq_type(cur_cs); cur_chr:=equiv(cur_cs);
+    /// x_token; back_input;
+    /// end
+    /// ```
+    ///
+    /// This is the whole of TeX's `\mathcode` escape hatch. §1155's
+    /// `set_math_char` and §1151's `scan_math` both branch here when a
+    /// character's `math_code` is `@'100000`, which is what makes plain
+    /// TeX's ``\mathcode`\'="8000`` route `'` through the active `'` macro
+    /// that builds `\prime` lists.
+    ///
+    /// The character is not backed up and reread. §1152 loads the
+    /// `active_base + c` cell's meaning straight into `cur_cmd`/`cur_chr`,
+    /// so there is no raw delivery for it at all: `x_token` expands that
+    /// meaning in place -- observing a macro push, not a backup -- and only
+    /// the unexpandable token expansion settles on is backed up, from where
+    /// the caller rereads it. An active character bound to an unexpandable
+    /// meaning still reaches §381's tail, so it is still observed as one
+    /// expanded delivery and backed up unchanged.
+    pub fn treat_as_active_character(
+        &mut self,
+        ch: char,
+        origin: OriginId,
+    ) -> Result<(), CommandError> {
+        let spelling = TracedTokenWord::pack(
+            Token::Char {
+                ch,
+                cat: Catcode::Active,
+            },
+            origin,
+        );
+        let stamp = DeliveryStamp::new(0, 0);
+        let command = CurrentCommand::resolve(spelling, stamp, None, false, None, self.state);
+        let mut destination = None;
+        let status = self.active_x_token_into(command, &mut destination)?;
+        let settled = match status {
+            DeliveryStatus::End => return Ok(()),
+            DeliveryStatus::Command => destination
+                .take()
+                .expect("command status initializes destination"),
+            _ => unreachable!("active-character delivery normalizes to commands"),
+        };
+        // §325 needs only `cur_tok`; the settled token is `x_token`'s result
+        // rather than a delivery this call is undoing, exactly as in §326.
+        self.back_input_saved(settled)
+    }
+
+    /// TeX82 §404's expanded nonblank/non-relax fetch for scanners that can
+    /// classify the terminal command directly from the compact delivery.
+    ///
+    /// The hot command is the sole result owner: it is overwritten on each
+    /// fetch, and exactly the command that stops the loop remains in the
+    /// caller's slot. In particular, no rich command is made merely to hand
+    /// one delimiter operand from expansion to `scan_delimiter`.
+    pub(crate) fn next_non_blank_non_relax_x_token_hot(
+        &mut self,
+        destination: &mut Option<HotCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        debug_assert!(destination.is_none());
+        loop {
+            match self.expanded_next_hot(destination, None)? {
+                DeliveryStatus::ReplayCompleted(_) => continue,
+                DeliveryStatus::End => return Ok(DeliveryStatus::End),
+                DeliveryStatus::Command
+                | DeliveryStatus::PendingExpanded
+                | DeliveryStatus::AlignmentClosingBrace => {}
+                DeliveryStatus::AlignmentEndTemplate => {
+                    let command = destination
+                        .take()
+                        .ok_or_else(CommandError::input_invariant)?
+                        .materialize();
+                    self.begin_scalar_alignment_v_template(&command)?;
+                    continue;
+                }
+            }
+            let command = destination
+                .as_ref()
+                .ok_or_else(CommandError::input_invariant)?;
+            if !matches!(
+                command.command_word().static_meaning(),
+                Some(
+                    Meaning::CharToken {
+                        cat: Catcode::Space,
+                        ..
+                    } | Meaning::Relax
+                )
+            ) {
+                return Ok(DeliveryStatus::Command);
+            }
+            destination.take();
+        }
+    }
+
+    /// TeX82 §§785/791's shared alignment lookahead fetch.
+    ///
+    /// TeX82's `get_x_token` commits the terminal expanded command before
+    /// `init_col` backs an ordinary command up. The backup is later read
+    /// again above its u-template, producing a second raw/expanded delivery.
+    /// Spacers skipped by §406 are complete deliveries and are committed here
+    /// normally.
+    ///
+    /// e-TeX 2.6 change sections [37.785] and [37.791] replace that helper
+    /// with `get_x_or_protected`. Its terminal unexpandable command comes
+    /// straight from `get_token`, so neither skipped spacers nor a consumed
+    /// `\noalign`, `\crcr`, `\omit`, or closing brace has an expanded
+    /// delivery. A protected macro is likewise terminal and is backed up as
+    /// the first command of the next cell.
+    pub fn next_alignment_lookahead(&mut self) -> Result<Option<AlignmentLookahead>, CommandError> {
+        loop {
+            let etex_protected_fetch = self.command.profile().capabilities().supports_etex();
+            let mut destination = None;
+            let result = if etex_protected_fetch {
+                self.etex_alignment_lookahead_next(&mut destination)
+            } else {
+                self.tex_alignment_lookahead_next(&mut destination)
+            };
+            let lookahead = match result? {
+                DeliveryStatus::End => return Ok(None),
+                DeliveryStatus::Command => AlignmentLookahead::Committed(
+                    destination.expect("command status initializes destination"),
+                ),
+                DeliveryStatus::PendingExpanded => AlignmentLookahead::PendingExpanded(
+                    destination.expect("pending status initializes destination"),
+                ),
+                _ => unreachable!("alignment lookahead consumes replay completions"),
+            };
+            if matches!(
+                lookahead.command().meaning(),
+                ResolvedMeaning::Static(Meaning::CharToken {
+                    cat: Catcode::Space,
+                    ..
+                })
+            ) {
+                let _ = self.commit_alignment_lookahead_delivery(lookahead);
+                continue;
+            }
+            return Ok(Some(lookahead));
+        }
+    }
+
+    /// Commits a terminal TeX82 lookahead delivery that alignment control
+    /// consumes instead of passing to an ordinary `back_input` branch.
+    pub fn commit_alignment_lookahead_delivery(
+        &mut self,
+        lookahead: AlignmentLookahead,
+    ) -> CurrentCommand {
+        match lookahead {
+            AlignmentLookahead::Committed(command)
+            | AlignmentLookahead::PendingExpanded(command) => command,
+        }
+    }
+
+    /// Completes TeX82 §§785/791's ordinary `align_peek`/`init_col` branch.
+    ///
+    /// A command reached through §380's expansion loop is still pending only
+    /// in Umber's observer transport. TeX has already completed
+    /// `get_x_token`, so its expanded delivery precedes §789's `back_input`;
+    /// the later replay above the u-template is a distinct delivery.
+    pub fn back_alignment_lookahead(
+        &mut self,
+        lookahead: AlignmentLookahead,
+    ) -> Result<(), CommandError> {
+        let command = self.commit_alignment_lookahead_delivery(lookahead);
+        self.back_input(command)
+    }
+
+    /// Delivers main-control preflight through one raw-fetch/classification
+    /// loop. An ordinary unexpandable command publishes its canonical expanded
+    /// observation directly, without completing a second expanded-driver
+    /// episode; a macro, expandable primitive, or undefined command continues
+    /// in place through the canonical expanded loop.
+    pub fn preflight_command_into(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        let result = self.preflight_next(destination)?;
+        debug_assert!(matches!(
+            result,
+            DeliveryStatus::End | DeliveryStatus::Command | DeliveryStatus::ReplayCompleted(_)
+        ));
+        Ok(result)
+    }
+
+    /// Delivers one command through TeX82 §1038's `main_loop_lookahead`.
+    ///
+    /// `main_control`'s inner character loop (§1034) never returns to
+    /// `big_switch`'s `get_x_token` between adjacent characters. §1038 fetches
+    /// the next command with a bare `get_next` -- "set only `cur_cmd` and
+    /// `cur_chr`, for speed" -- and jumps straight back into the loop when
+    /// that raw command is `letter`, `other_char`, or `char_given`. Only a
+    /// raw command outside that set reaches `x_token`, which is the sole
+    /// reason a run of ordinary characters produces one raw delivery each and
+    /// no expanded delivery at all.
+    ///
+    /// `char_num` is deliberately *not* in the raw set: §1038 accepts it only
+    /// after `x_token`, because `\char` can be reached by expansion.
+    /// Delivers main-loop lookahead into caller-provided command storage.
+    pub fn main_loop_lookahead_into(
+        &mut self,
+        destination: &mut Option<CurrentCommand>,
+    ) -> Result<DeliveryStatus, CommandError> {
+        loop {
+            let result = self.main_loop_next(destination)?;
+            match result {
+                DeliveryStatus::AlignmentEndTemplate => {
+                    let command = destination
+                        .take()
+                        .ok_or_else(CommandError::input_invariant)?;
+                    self.begin_scalar_alignment_v_template(&command)?;
+                }
+                DeliveryStatus::PendingExpanded | DeliveryStatus::AlignmentClosingBrace => {
+                    return Ok(DeliveryStatus::Command);
+                }
+                DeliveryStatus::End
+                | DeliveryStatus::Command
+                | DeliveryStatus::ReplayCompleted(_) => {
+                    return Ok(result);
+                }
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail_hot_expanded_delivery(
+        &mut self,
+        destination: &mut Option<HotCommand>,
+        depth: u32,
+        failure: CommandError,
+    ) -> Result<DeliveryStatus, CommandError> {
+        destination.take();
+        self.command.transient.active_expansion_depth = depth;
+        self.invalidate_delivery_freshness();
+        Err(failure)
+    }
+}
+
+impl CommandProcessor<'_> {
+    /// Settles the persistent semantic conditions and token-local facts
+    /// represented by one delivered command without widening the ordinary hot
+    /// loops.
+    #[cold]
+    #[inline(never)]
+    fn settle_exceptional_delivery(
+        &mut self,
+        command: &mut HotCommand,
+        suppresses_expandable_control_sequence: bool,
+        outer: bool,
+    ) -> Result<(), CommandError> {
+        let mode = self.command.delivery_mode;
+        if suppresses_expandable_control_sequence {
+            command.suppress_expandable();
+        }
+        if mode.scanner_active() && outer {
+            let mut rich = command.materialize();
+            self.check_outer_validity_entry(&mut rich)?;
+            *command = HotCommand::from_current(rich);
+        } else if mode.alignment_active()
+            && matches!(
+                command.alignment_adjustment(),
+                crate::cmd::processor::AlignmentDeliveryAdjustment::None
+            )
+        {
+            self.command.roots.alignment.classify_delimiter(command);
+        }
+        Ok(())
+    }
+}
+
+impl CommandProcessor<'_> {
+    #[inline(always)]
+    fn finish_expanded_command(
+        &mut self,
+        command: &HotCommand,
+        delivery_expanded: bool,
+    ) -> DeliveryStatus {
+        if self
+            .command
+            .alignment
+            .needs_hot_closing_brace_recovery(command)
+        {
+            DeliveryStatus::AlignmentClosingBrace
+        } else if delivery_expanded {
+            DeliveryStatus::PendingExpanded
+        } else {
+            DeliveryStatus::Command
+        }
+    }
+
+    /// TeX82 §375's ``@<Insert a token containing |frozen_endv|@>``:
+    ///
+    /// ```text
+    /// begin cur_tok:=cs_token_flag+frozen_endv; back_input;
+    /// end
+    /// ```
+    ///
+    /// This is §366 `expand`'s entire `end_template` case, and the reason
+    /// §780 installs *two* frozen `\endtemplate` control sequences: the one
+    /// stored in a template (`frozen_end_template`, command code
+    /// `end_template`) is `>outer_call`, so §336's `check_outer_validity`
+    /// still catches a template that ends inside an unfinished scan, and only
+    /// once it has been delivered is it replaced by `frozen_endv`, whose
+    /// command code is the ordinary unexpandable `endv`.
+    ///
+    /// §325's stack-conservation loop stops at a `v_template` level, so the
+    /// exhausted template stays on the stack underneath this backup and
+    /// retires only after `endv` has been acted on.
+    pub(crate) fn insert_frozen_endv(&mut self) -> Result<(), CommandError> {
+        let frozen_endv = self.state.frozen_endv_token();
+        self.back_input_token(TracedTokenWord::pack(frozen_endv, OriginId::UNKNOWN))
+    }
+
+    /// Emits the conditional command trace while the opener remains in the
+    /// caller-owned hot slot. This boundary is cold because tracing is an
+    /// observer-only path outside ordinary scanner recursion.
+    #[cold]
+    #[inline(never)]
+    fn trace_hot_conditional(&mut self, command: &HotCommand) {
+        if self.command.delivery_mode.tracing() {
+            self.print_hot_command_trace(command);
+        }
+    }
+
+    /// Executes one already-classified conditional while the expanded loop's
+    /// caller-owned hot slot is empty. The conditional stack retains the
+    /// semantic opener state; no token, provenance, or rich command crosses
+    /// the recursive operand scan.
+    #[inline(never)]
+    fn expand_conditional_occupied(
+        &mut self,
+        _primitive: ExpandablePrimitive,
+        kind: crate::cmd::conditionals::ConditionalKind,
+    ) -> Result<(), CommandError> {
+        let result = self.expand_conditional_primitive(kind, false);
+        if result
+            .as_ref()
+            .is_err_and(CommandError::is_resource_suspension)
+        {
+            let error = result.expect_err("matched resource need");
+            self.command
+                .scratch
+                .unwind_resource_failure()
+                .map_err(crate::cmd::scan_toks::scratch_command_error)?;
+            return Err(error);
+        }
+        result
+    }
+
+    #[inline(never)]
+    fn expand_compact_occupied(
+        &mut self,
+        command: &mut HotCommand,
+        primitive: ExpandablePrimitive,
+        report_trace: bool,
+    ) -> Result<(), CommandError> {
+        self.with_expansion_depth(|processor| {
+            processor.expand_compact_occupied_in(command, primitive, report_trace)
+        })
+    }
+
+    #[inline(never)]
+    fn expand_compact_occupied_in(
+        &mut self,
+        command: &mut HotCommand,
+        primitive: ExpandablePrimitive,
+        report_trace: bool,
+    ) -> Result<(), CommandError> {
+        // TeX82 §367 traces a primitive before its scanner consumes an
+        // operand. `EndTemplate` is handled by the delivery loop's sentinel
+        // branch and has no primitive trace of its own.
+        if report_trace
+            && primitive != ExpandablePrimitive::EndTemplate
+            && self.command.delivery_mode.tracing()
+        {
+            self.print_hot_command_trace(command);
+        }
+
+        let origin = command.origin();
+        let result = if let Some(kind) =
+            crate::cmd::conditionals::ConditionalKind::from_primitive(primitive)
+        {
+            self.expand_conditional_primitive(kind, false)
+        } else {
+            match primitive {
+                ExpandablePrimitive::Unless => self.expand_unless_compact(),
+                primitive @ (ExpandablePrimitive::Else
+                | ExpandablePrimitive::Or
+                | ExpandablePrimitive::Fi) => {
+                    self.expand_conditional_delimiter_hot(command, primitive)
+                }
+                _ => self.expand_compact_occupied_nonconditional(command, primitive, origin),
+            }
+        };
+        if result
+            .as_ref()
+            .is_err_and(CommandError::is_resource_suspension)
+        {
+            let error = result.expect_err("matched resource need");
+            self.command
+                .scratch
+                .unwind_resource_failure()
+                .map_err(crate::cmd::scan_toks::scratch_command_error)?;
+            return Err(error);
+        }
+        result
+    }
+
+    /// Dispatches the non-conditional expandable families.  Conditional
+    /// operands are the one deeply recursive ordinary path, so keeping this
+    /// large closed match out of [`Self::expand_compact_occupied`] avoids
+    /// reserving its diagnostic and conversion temporaries in every waiting
+    /// conditional frame.
+    #[inline(never)]
+    fn expand_compact_occupied_nonconditional(
+        &mut self,
+        command: &mut HotCommand,
+        primitive: ExpandablePrimitive,
+        origin: OriginId,
+    ) -> Result<(), CommandError> {
+        match primitive {
+            ExpandablePrimitive::EndTemplate => self.insert_frozen_endv(),
+            ExpandablePrimitive::NoExpand => self.expand_noexpand(),
+            ExpandablePrimitive::ExpandAfter => self.expand_expandafter(),
+            ExpandablePrimitive::CsName => self.expand_csname(origin),
+            ExpandablePrimitive::String => self.expand_string(origin),
+            ExpandablePrimitive::Meaning => self.expand_meaning(origin),
+            ExpandablePrimitive::Number => self.expand_number_compact(origin, false),
+            ExpandablePrimitive::RomanNumeral => self.expand_number_compact(origin, true),
+            ExpandablePrimitive::The => {
+                let mut target = None;
+                match self.request_expanded_token(&mut target)? {
+                    DeliveryStatus::Command => {}
+                    _ => return Err(CommandError::input_invariant()),
+                }
+                let target = target
+                    .take()
+                    .ok_or_else(|| CommandError::input_invariant())?;
+                let scanned = self.scan_internal_value_or_zero_from_target(&target)?;
+                self.expand_the_value(origin, scanned.value)
+            }
+            ExpandablePrimitive::Unexpanded => self.expand_unexpanded(),
+            ExpandablePrimitive::Expanded => self.expand_expanded(),
+            ExpandablePrimitive::Detokenize => self.expand_detokenize(origin),
+            ExpandablePrimitive::Scantokens => self.expand_scantokens(),
+            ExpandablePrimitive::FontName => self.expand_fontname(origin),
+            ExpandablePrimitive::PdfFontName => self.expand_pdf_font_name(origin),
+            ExpandablePrimitive::PdfFontObjectNumber => self.expand_pdf_font_object_number(origin),
+            ExpandablePrimitive::PdfFontSize => self.expand_pdf_font_size(origin),
+            ExpandablePrimitive::LeftMarginKern | ExpandablePrimitive::RightMarginKern => {
+                self.expand_margin_kern(origin, primitive)
+            }
+            ExpandablePrimitive::Input => self.expand_input_hot(command),
+            ExpandablePrimitive::EndInput => self.expand_endinput(),
+            ExpandablePrimitive::JobName => {
+                let job_name = self.capabilities.job_name().to_owned();
+                self.push_rendered_text(&job_name, origin);
+                Ok(())
+            }
+            ExpandablePrimitive::ETeXRevision => {
+                self.push_rendered_text(".6", origin);
+                Ok(())
+            }
+            ExpandablePrimitive::PdfTeXRevision => {
+                self.push_rendered_text("27", origin);
+                Ok(())
+            }
+            ExpandablePrimitive::PdfTeXBanner => {
+                self.push_rendered_text(
+                    "This is pdfTeX, Version 3.141592653-2.6-1.40.29 (TeX Live 2026) kpathsea version 6.4.2",
+                    origin,
+                );
+                Ok(())
+            }
+            ExpandablePrimitive::PdfUniformDeviate => self.expand_pdf_uniform_deviate(origin),
+            ExpandablePrimitive::PdfNormalDeviate => {
+                let value = self.state.world_mut().pdf_normal_deviate();
+                self.push_rendered_text(&value.to_string(), origin);
+                Ok(())
+            }
+            ExpandablePrimitive::CreationDate => {
+                let clock = self.state.world_mut().job_clock();
+                self.push_rendered_text(&format_pdf_date(clock, 0), origin);
+                Ok(())
+            }
+            ExpandablePrimitive::ShellEscape => {
+                let status = self
+                    .state
+                    .internal_integer(tex_state::meaning::InternalInteger::PdfShellEscape)
+                    .expect("the shell-escape status is an integer enquiry");
+                self.push_rendered_text(&status.to_string(), origin);
+                Ok(())
+            }
+            ExpandablePrimitive::StringCompare => self.expand_string_compare(origin),
+            ExpandablePrimitive::PdfEscapeString => self.expand_pdf_escape_string(origin),
+            ExpandablePrimitive::PdfEscapeHex => self.expand_pdf_escape_hex(origin),
+            ExpandablePrimitive::PdfUnescapeHex => self.expand_pdf_unescape_hex(origin),
+            ExpandablePrimitive::PdfColorStackInit => self.expand_pdf_color_stack_init(origin),
+            ExpandablePrimitive::PdfMatch => self.expand_pdf_match(origin),
+            ExpandablePrimitive::PdfLastMatch => self.expand_pdf_last_match(origin),
+            ExpandablePrimitive::PdfFileDump => self.expand_pdf_file_dump(origin),
+            ExpandablePrimitive::FileSize => self.expand_pdf_file_size(origin),
+            ExpandablePrimitive::PdfFileModificationDate => {
+                self.expand_pdf_file_modification_date(origin)
+            }
+            ExpandablePrimitive::PdfMdFiveSum => self.expand_pdf_md_five_sum(origin),
+            ExpandablePrimitive::PdfInsertHeight => self.expand_pdf_insert_height(origin),
+            ExpandablePrimitive::PdfXImageBBox => self.expand_pdf_ximage_bbox(origin),
+            ExpandablePrimitive::PdfXFormName => self.expand_pdf_xform_name(origin),
+            ExpandablePrimitive::PdfPageRef => self.expand_pdf_page_ref(origin),
+            ExpandablePrimitive::PdfPrimitive => {
+                let mut destination = None;
+                match self.get_next_into(&mut destination)? {
+                    DeliveryStatus::End => return Err(CommandError::input_invariant()),
+                    DeliveryStatus::Command => {}
+                    _ => unreachable!("ordinary raw delivery returns only commands"),
+                }
+                let target = destination
+                    .take()
+                    .expect("command status initializes destination");
+                let Some(symbol) = target.control_sequence() else {
+                    return Ok(());
+                };
+                let name = self.state.resolve(symbol);
+                let Some(frozen) = self.state.primitive_token(name) else {
+                    return Ok(());
+                };
+                self.back_input_token(TracedTokenWord::pack(frozen, target.origin()))
+            }
+            ExpandablePrimitive::TopMark
+            | ExpandablePrimitive::FirstMark
+            | ExpandablePrimitive::BotMark
+            | ExpandablePrimitive::SplitFirstMark
+            | ExpandablePrimitive::SplitBotMark => self.expand_mark(primitive),
+            ExpandablePrimitive::TopMarks
+            | ExpandablePrimitive::FirstMarks
+            | ExpandablePrimitive::BotMarks
+            | ExpandablePrimitive::SplitFirstMarks
+            | ExpandablePrimitive::SplitBotMarks => self.expand_mark_class(primitive),
+            ExpandablePrimitive::ETeXVersion
+            | ExpandablePrimitive::IfPdfPrimitive
+            | ExpandablePrimitive::PdfEscapeName => {
+                Err(CommandError::UnsupportedExpandablePrimitive(primitive))
+            }
+            ExpandablePrimitive::EndCsName => Err(CommandError::input_invariant()),
+            ExpandablePrimitive::Unless
+            | ExpandablePrimitive::Else
+            | ExpandablePrimitive::Or
+            | ExpandablePrimitive::Fi => Err(CommandError::input_invariant()),
+            _ => Err(CommandError::UnsupportedExpandablePrimitive(primitive)),
+        }
+    }
+
+    /// Handles the one expandable branch that is not represented by an
+    /// `ExpandablePrimitive`. Undefined recovery keeps its compact spelling
+    /// until the diagnostic site is captured; it is otherwise just another
+    /// continue case of the ordinary expanded loop.
+    #[inline(always)]
+    fn expand_undefined_hot(
+        &mut self,
+        command: &HotCommand,
+        report_trace: bool,
+    ) -> Result<(), CommandError> {
+        self.with_expansion_depth(|processor| {
+            processor.expand_undefined_hot_in(command, report_trace)
+        })
+    }
+
+    #[inline(never)]
+    fn expand_undefined_hot_in(
+        &mut self,
+        command: &HotCommand,
+        report_trace: bool,
+    ) -> Result<(), CommandError> {
+        if report_trace && self.command.delivery_mode.tracing() {
+            self.print_hot_command_trace(command);
+        }
+        let context = self.command.output_open_context(self.state);
+        let site = Some(self.complete_diagnostic_site(self.capture_hot_diagnostic_site(command)));
+        self.command.semantic_diagnostics.push(
+            crate::cmd::CommandSemanticDiagnostic::UndefinedControlSequence { context, site },
+        );
+        Ok(())
+    }
+
+    /// Fast path for the common decimal conversion opener.  The first digit
+    /// is obtained from raw delivery so a non-decimal prefix can be handed
+    /// back unchanged to the complete scalar scanner.  Subsequent digits are
+    /// expanded synchronously and a non-space terminator is backed up from
+    /// the same hot owner; no rich command is needed for the usual
+    /// `\number 123`/`\romannumeral 123` conversion.
+    #[inline(never)]
+    fn expand_number_compact(&mut self, origin: OriginId, roman: bool) -> Result<(), CommandError> {
+        // Alignment template termination is a semantic boundary owned by
+        // the ordinary rich scanner entry. Keep that exceptional transition
+        // on its established path; ordinary conversions stay entirely in
+        // the occupied hot command below.
+        if self.command.delivery_mode.alignment_active() {
+            return self.expand_number(origin, roman);
+        }
+        let mut first = None;
+        match self.expanded_next_hot(&mut first, None)? {
+            DeliveryStatus::End => {
+                let text = if roman {
+                    super::expand_render::roman_numeral(0)
+                } else {
+                    "0".to_owned()
+                };
+                self.push_rendered_text(&text, origin);
+                return Ok(());
+            }
+            DeliveryStatus::Command | DeliveryStatus::PendingExpanded => {}
+            _ => return Err(CommandError::input_invariant()),
+        }
+        let first = first
+            .take()
+            .ok_or_else(|| CommandError::input_invariant())?;
+        let Some(digit) = hot_decimal_digit(&first) else {
+            let scan = self.scan_integer_from_leading_hot(first)?;
+            let text = if roman {
+                super::expand_render::roman_numeral(scan.value)
+            } else {
+                scan.value.to_string()
+            };
+            self.push_rendered_text(&text, origin);
+            return Ok(());
+        };
+        let mut value = i32::from(digit);
+        let mut overflowed = false;
+        loop {
+            let mut next = None;
+            match self.expanded_next_hot(&mut next, None)? {
+                DeliveryStatus::End => break,
+                DeliveryStatus::Command | DeliveryStatus::PendingExpanded => {}
+                _ => return Err(CommandError::input_invariant()),
+            }
+            let next = next.take().ok_or_else(|| CommandError::input_invariant())?;
+            if let Some(digit) = hot_decimal_digit(&next) {
+                match value
+                    .checked_mul(10)
+                    .and_then(|value| value.checked_add(i32::from(digit)))
+                {
+                    Some(next_value) => value = next_value,
+                    None => {
+                        value = i32::MAX;
+                        if !overflowed {
+                            let site = self.capture_hot_diagnostic_site(&next);
+                            self.number_too_big_error(Some(site))?;
+                            overflowed = true;
+                        }
+                    }
+                }
+                continue;
+            }
+            if !hot_is_space(&next) {
+                self.back_input_hot(next)?;
+            }
+            break;
+        }
+        let text = if roman {
+            super::expand_render::roman_numeral(value)
+        } else {
+            value.to_string()
+        };
+        self.push_rendered_text(&text, origin);
+        Ok(())
+    }
+
+    /// Creates one invocation provenance node and atomically exposes its
+    /// activation/body ownership pair to the input stack.
+    ///
+    /// The scalar macro matcher owns argument matching and calls this only
+    /// after it has completed every range. Nested invocations use the live
+    /// activation chain, not a replay trace, as their provenance parent.
+    #[allow(dead_code)] // consumed by the ordered scalar macro matcher issue
+    pub(crate) fn push_macro_activation(
+        &mut self,
+        name: tex_state::interner::Symbol,
+        body: tex_state::ResidentMacroBody,
+        call_site: OriginId,
+        arguments: Option<ArgumentSetId>,
+    ) -> InputLevelId {
+        let invocation = call_site;
+        self.invalidate_delivery_freshness();
+        self.command
+            .push_macro_activation(name, body, arguments, invocation)
+    }
+}
+
+/// TeX82 §1038's raw-accepted set: `letter`, `other_char`, and `char_given`.
+///
+/// These are exactly the three commands §1034's inner loop can continue on
+/// without expanding, so they are the only ones the lookahead delivers
+/// straight out of `get_next`.
+/// TeX82 §366's `cur_cmd>max_command` test for Umber's resolved command.
+///
+/// `Meaning::Undefined` normally represents §207's `undefined_cs` command,
+/// which is expanded solely to perform §370's diagnostic recovery. A compact
+/// out-parameter token also carries that meaning as its invalid-slot recovery,
+/// but its command remains `out_param<max_command`; its token spelling keeps
+/// the two command identities distinct here.
+pub(crate) fn is_expandable_command(command: &CurrentCommand) -> bool {
+    let meaning = command.meaning_ref();
+    matches!(meaning, ResolvedMeaning::Macro { .. })
+        || matches!(meaning, ResolvedMeaning::Static(Meaning::ExpandablePrimitive(primitive)) if *primitive != ExpandablePrimitive::EndCsName)
+        || (matches!(meaning, ResolvedMeaning::Static(Meaning::Undefined))
+            && !matches!(command.spelling().semantic_token(), Token::Param(_)))
+}
+
+#[cfg(test)]
+mod tests;

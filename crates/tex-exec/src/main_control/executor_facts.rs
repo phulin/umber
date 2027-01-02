@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) struct EffectiveTailFacts {
-    pub(super) last_node: Option<tex_command::LastNodeItem>,
+    pub(super) last_node: Option<crate::cmd::LastNodeItem>,
     pub(super) last_node_type: i32,
     pub(super) traversed: bool,
 }
@@ -13,19 +13,19 @@ pub(super) struct EffectiveTailFacts {
 /// This provider owns no sampled values. Each trait call reads exactly one
 /// requested fact from the authoritative mode/page state, records the focused
 /// operational counter, and returns before the processor can suspend.
-pub(super) struct ExecutorHostFacts<'episode> {
-    pub(super) modes: &'episode ModeNest,
-    pub(super) pdf_ignore_depth: Option<tex_state::PrimitiveHandle>,
-    pub(super) telemetry: &'episode mut crate::EpisodeTelemetry,
+pub(crate) struct ExecutorHostFacts<'episode> {
+    pub(crate) modes: &'episode ModeNest,
+    pub(crate) pdf_ignore_depth: Option<tex_state::PrimitiveHandle>,
+    pub(crate) telemetry: &'episode mut crate::EpisodeTelemetry,
 }
 
-impl tex_command::CommandHostFacts for ExecutorHostFacts<'_> {
-    fn conditional_state(&mut self) -> tex_command::ConditionalState {
+impl ExecutorHostFacts<'_> {
+    pub(crate) fn conditional_state(&mut self) -> crate::cmd::ConditionalState {
         self.telemetry.record_host_fact_query();
         self.modes.conditional_state()
     }
 
-    fn diagnostic_mode_name(&mut self) -> &'static str {
+    pub(crate) fn diagnostic_mode_name(&mut self) -> &'static str {
         self.telemetry.record_host_fact_query();
         match self.modes.current_mode() {
             Mode::Vertical => "vertical mode",
@@ -37,7 +37,7 @@ impl tex_command::CommandHostFacts for ExecutorHostFacts<'_> {
         }
     }
 
-    fn space_factor(&mut self) -> Option<i32> {
+    pub(crate) fn space_factor(&mut self) -> Option<i32> {
         self.telemetry.record_host_fact_query();
         matches!(
             self.modes.current_mode(),
@@ -46,7 +46,7 @@ impl tex_command::CommandHostFacts for ExecutorHostFacts<'_> {
         .then(|| self.modes.current_list().space_factor())
     }
 
-    fn prev_depth(&mut self, stores: &Universe) -> Option<Scaled> {
+    pub(crate) fn prev_depth(&mut self, stores: &Universe) -> Option<Scaled> {
         self.telemetry.record_host_fact_query();
         let mode = self.modes.current_mode();
         let ignored_depth = crate::mode::ignored_depth_with_handle(stores, self.pdf_ignore_depth);
@@ -61,14 +61,14 @@ impl tex_command::CommandHostFacts for ExecutorHostFacts<'_> {
         })
     }
 
-    fn prev_graf(&mut self) -> Option<i32> {
+    pub(crate) fn prev_graf(&mut self) -> Option<i32> {
         self.telemetry.record_host_fact_query();
         // tex.web §422 walks to the nearest enclosing vertical level rather
         // than testing the current mode.
         Some(self.modes.enclosing_vertical_prev_graf())
     }
 
-    fn last_node(&mut self, stores: &Universe) -> Option<tex_command::LastNodeItem> {
+    pub(crate) fn last_node(&mut self, stores: &Universe) -> Option<crate::cmd::LastNodeItem> {
         self.telemetry.record_host_fact_query();
         let tail = effective_tail_facts(self.modes, stores);
         self.telemetry
@@ -76,7 +76,7 @@ impl tex_command::CommandHostFacts for ExecutorHostFacts<'_> {
         tail.last_node
     }
 
-    fn last_node_type(&mut self, stores: &Universe) -> i32 {
+    pub(crate) fn last_node_type(&mut self, stores: &Universe) -> i32 {
         self.telemetry.record_host_fact_query();
         let tail = effective_tail_facts(self.modes, stores);
         self.telemetry
@@ -106,11 +106,12 @@ fn effective_tail_facts(modes: &ModeNest, context: &Universe) -> EffectiveTailFa
                 let last_node_type = context.page().last_node_type();
                 let last_node = match last_node_type {
                     11 => context
-                        .page().last_skip()
+                        .page()
+                        .last_skip()
                         .zip(context.page().last_skip_origin())
-                        .map(|(spec, origin)| tex_command::LastNodeItem::Glue(spec, origin)),
-                    12 => Some(tex_command::LastNodeItem::Kern(context.page().last_kern())),
-                    13 => Some(tex_command::LastNodeItem::Penalty(
+                        .map(|(spec, origin)| crate::cmd::LastNodeItem::Glue(spec, origin)),
+                    12 => Some(crate::cmd::LastNodeItem::Kern(context.page().last_kern())),
+                    13 => Some(crate::cmd::LastNodeItem::Penalty(
                         context.page().last_penalty(),
                     )),
                     _ => None,
@@ -157,22 +158,22 @@ fn effective_tail_facts(modes: &ModeNest, context: &Universe) -> EffectiveTailFa
 fn classify_last_node(
     stores: &tex_state::Universe,
     node: tex_state::node_view::NodeView<'_>,
-) -> Option<tex_command::LastNodeItem> {
+) -> Option<crate::cmd::LastNodeItem> {
     match node {
         tex_state::node_view::NodeView::Penalty(value) => {
-            Some(tex_command::LastNodeItem::Penalty(value))
+            Some(crate::cmd::LastNodeItem::Penalty(value))
         }
         tex_state::node_view::NodeView::Kern { amount, .. } => {
-            Some(tex_command::LastNodeItem::Kern(amount))
+            Some(crate::cmd::LastNodeItem::Kern(amount))
         }
         tex_state::node_view::NodeView::Glue {
             spec,
             kind: GlueKind::MuSkip,
             origin,
             ..
-        } => Some(tex_command::LastNodeItem::MuGlue(spec, origin)),
+        } => Some(crate::cmd::LastNodeItem::MuGlue(spec, origin)),
         tex_state::node_view::NodeView::Glue { spec, origin, .. } => {
-            Some(tex_command::LastNodeItem::Glue(spec, origin))
+            Some(crate::cmd::LastNodeItem::Glue(spec, origin))
         }
         // TeX82 keeps a discretionary's no-break replacement nodes in
         // the surrounding list (§1119), immediately after the disc node.

@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tex_command::{
+use tex_exec::{CheckpointSink, EngineBoundary};
+use tex_exec::{
     CommandProfile, FontResource, PdfImageResource, RegisteredSourceKind, SourceRegistration,
 };
-use tex_exec::{CheckpointSink, EngineBoundary};
 use tex_out::dvi::{DviError, DviPagePlan, DviStreamWriter};
 use tex_state::env::banks::IntParam;
 use tex_state::{
@@ -282,7 +282,7 @@ impl ResourceHost for FileSessionResolvers {
                                 name,
                                 RegisteredSourceKind::Generated,
                                 Arc::from(text.into_bytes()),
-                                tex_command::SourceRole::GeneratedInput,
+                                tex_exec::SourceRole::GeneratedInput,
                             ))
                         }
                         Err(crate::input_search::RestrictedPipeError::Invalid(_)) => {
@@ -381,7 +381,7 @@ pub struct RunResult {
     /// distinct mode reached after a committed main-control step.
     pub mode_transitions: Vec<tex_exec::Mode>,
     /// TeX82's defined fatal terminal state, distinct from runner failure.
-    pub fatal: Option<tex_command::FatalError>,
+    pub fatal: Option<tex_exec::FatalError>,
     /// First committed recoverable diagnostic, when the run reported one.
     pub first_recoverable_diagnostic: Option<Box<tex_exec::FirstRecoverableDiagnostic>>,
     pub artifacts: Vec<ContentHash>,
@@ -637,7 +637,7 @@ pub fn prepare_initex_stores(stores: &mut Universe) {
             tex_state::AssignmentScope::Global,
         )
         .expect("fresh end-line character assignment");
-    tex_command::install_tex82_expandable_primitives(stores);
+    tex_exec::install_tex82_expandable_primitives(stores);
     tex_exec::install_unexpandable_primitives(stores);
     stores.intern("par").expect("fresh par symbol");
 }
@@ -659,7 +659,7 @@ pub fn prepare_run_stores(stores: &mut Universe) {
 /// Installs the primitive/state setup used by `umber run --etex`.
 pub fn prepare_etex_run_stores(stores: &mut Universe) {
     prepare_run_stores(stores);
-    tex_command::install_etex_expandable_primitives(stores);
+    tex_exec::install_etex_expandable_primitives(stores);
     tex_exec::install_etex_unexpandable_primitives(stores);
 }
 
@@ -675,8 +675,8 @@ pub fn install_pdftex_format_primitives(
     stores: &mut Universe,
 ) -> Result<(), tex_state::FormatError> {
     tex_exec::register_unexpandable_primitives(stores)?;
-    tex_command::register_tex82_expandable_primitives(stores);
-    tex_command::register_etex_expandable_primitives(stores);
+    tex_exec::register_tex82_expandable_primitives(stores);
+    tex_exec::register_etex_expandable_primitives(stores);
     tex_exec::register_etex_unexpandable_primitives(stores);
     pdftex::register_pdftex_layer(stores);
     stores.enable_pdf_output();
@@ -684,7 +684,7 @@ pub fn install_pdftex_format_primitives(
 }
 
 fn install_latex_compatibility_layer(stores: &mut Universe) {
-    tex_command::install_latex_expandable_primitives(stores);
+    tex_exec::install_latex_expandable_primitives(stores);
     for character in ['{', '}', '$', '&', '#', '^', '_'] {
         stores
             .assign_code(
@@ -745,7 +745,7 @@ pub fn install_pdflatex_format_primitives(
     stores: &mut Universe,
 ) -> Result<(), tex_state::FormatError> {
     install_pdftex_format_primitives(stores)?;
-    tex_command::register_latex_expandable_primitives(stores);
+    tex_exec::register_latex_expandable_primitives(stores);
     Ok(())
 }
 
@@ -1561,7 +1561,7 @@ mod tests {
     };
     use crate::FileSessionResolvers;
     use std::path::{Path, PathBuf};
-    use tex_command::{CommandProfile, RegisteredSourceKind};
+    use tex_exec::{CommandProfile, RegisteredSourceKind};
     use tex_state::{Universe, World};
 
     const CMR10: &[u8] = include_bytes!("../../tex-fonts/tests/fixtures/cm/cmr10.tfm");
@@ -1799,9 +1799,9 @@ mod tests {
                 vec![PathBuf::from("/tree")],
                 Vec::new(),
             );
-            let probe = tex_command::FileEnquiryRequest::new(
+            let probe = tex_exec::FileEnquiryRequest::new(
                 "child",
-                tex_command::FileEnquiryIntent::OpenInProbe,
+                tex_exec::FileEnquiryIntent::OpenInProbe,
             );
             {
                 let mut resource_world = tex_exec::ResourceWorld::new(stores);
@@ -1866,9 +1866,9 @@ mod tests {
                     &mut host,
                     &mut resource_world,
                     &tex_exec::ResourceNeed::InputProbe {
-                        request: tex_command::FileEnquiryRequest::new(
+                        request: tex_exec::FileEnquiryRequest::new(
                             "missing",
-                            tex_command::FileEnquiryIntent::OpenInProbe,
+                            tex_exec::FileEnquiryIntent::OpenInProbe,
                         ),
                     },
                 );
@@ -1959,7 +1959,7 @@ mod tests {
                 .register_retained_fragment_with_invocation(
                     "texput",
                     "texput",
-                    tex_command::SourceRegistration::new(RegisteredSourceKind::Generated, source),
+                    tex_exec::SourceRegistration::new(RegisteredSourceKind::Generated, source),
                 )
                 .expect("root registers");
             session

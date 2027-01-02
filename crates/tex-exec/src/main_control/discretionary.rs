@@ -265,12 +265,20 @@ impl MainControl {
             )?;
             let font = stores.current_font();
             match u8::try_from(stores.font_hyphen_char(font)) {
-                Ok(hyphen) if stores.fonts().get(font).metrics().character(hyphen).is_some() => stores
-                    .publish_page_nodes(vec![Node::Char {
+                Ok(hyphen)
+                    if stores
+                        .fonts()
+                        .get(font)
+                        .metrics()
+                        .character(hyphen)
+                        .is_some() =>
+                {
+                    stores.publish_page_nodes(vec![Node::Char {
                         font,
                         ch: char::from(hyphen),
                         origin,
-                    }]),
+                    }])
+                }
                 Ok(hyphen) => {
                     // TeX82 §1113 delegates the in-range hyphen to §581's
                     // `new_character`: an absent glyph warns and leaves the

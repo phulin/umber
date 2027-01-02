@@ -75,7 +75,12 @@ fn latex_initex_dumps_more_than_tex82s_exception_capacity() {
             let usage = context.detach_engine_usage_statistics();
             assert_eq!(usage.hyphenation_exceptions, 400);
             assert_eq!(usage.hyphenation_exception_capacity, 8_191);
-            assert_eq!(context.hyphenation().hyphen_positions_for_language(0, "aaaa", 1, 1), [2]);
+            assert_eq!(
+                context
+                    .hyphenation()
+                    .hyphen_positions_for_language(0, "aaaa", 1, 1),
+                [2]
+            );
         },
     )
     .expect("materialize dumped format");

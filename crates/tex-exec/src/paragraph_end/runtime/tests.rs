@@ -190,7 +190,8 @@ fn final_font_expansion_includes_the_preceding_margin_kern_width() {
             tex_fonts::FontMetrics::new(characters, Vec::new(), None, None, Vec::new()),
         ));
         stores
-            .fonts_mut().set_expansion(
+            .fonts_mut()
+            .set_expansion(
                 font,
                 tex_state::font::FontExpansion {
                     stretch: 20,

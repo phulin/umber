@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use tex_command::{RegisteredSourceKind, SourceRegistration};
+use crate::cmd::{RegisteredSourceKind, SourceRegistration};
 
 use super::{EpisodeCommitBoundary, SemanticEpisodeBarrier};
 use crate::{AdvanceOutcome, AdvanceReadiness, MainControl, ResourceNeed, StepResult};

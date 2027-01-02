@@ -21,7 +21,7 @@ pub(crate) fn append_character_with_fuel(
     ch: char,
     origin: OriginId,
     etex_extended: bool,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     debug_assert!(matches!(
         nest.current_mode(),
@@ -44,7 +44,7 @@ pub(crate) fn append_space_with_fuel(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     debug_assert!(matches!(
         nest.current_mode(),
@@ -58,7 +58,7 @@ pub(crate) fn flush_pending_hchars(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     let insert_hyphen_discs = nest.current_mode() == Mode::Horizontal;
     flush_pending_hchar_run_with_fuel(
@@ -75,7 +75,7 @@ pub(crate) fn flush_pending_hchars_with_fuel(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     flush_pending_hchars(nest, stores, diagnostic_effects, fuel)
 }
@@ -87,7 +87,7 @@ pub(crate) fn flush_pending_hchars_without_right_boundary(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     let insert_hyphen_discs = nest.current_mode() == Mode::Horizontal;
     flush_pending_hchar_run_with_fuel(
@@ -118,7 +118,7 @@ pub(crate) fn append_whatsit(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     whatsit: tex_state::node::Whatsit,
 ) -> Result<(), ExecError> {
     flush_pending_hchars(nest, stores, diagnostic_effects, fuel)?;
@@ -143,7 +143,7 @@ pub(crate) fn commit_current_list(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<crate::mode::ModeLevelSummary, ExecError> {
     flush_pending_hchars(nest, stores, diagnostic_effects, fuel)?;
     nest.pop()
@@ -155,7 +155,7 @@ pub(crate) fn flush_pending_hchar_run_with_fuel(
     diagnostic_effects: &mut DiagnosticEffects,
     insert_hyphen_discs: bool,
     suppress_right_boundary: bool,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     let Some(pending) = nest.current_list().pending_hchars() else {
         return Ok(());
@@ -239,7 +239,8 @@ fn prepare_candidate_positions_for_chars(
     }
     for entry in chars {
         let Some(mapped) = stores
-            .hyphenation().saved_hyphen_code(language, entry.ch)
+            .hyphenation()
+            .saved_hyphen_code(language, entry.ch)
             .unwrap_or_else(|| {
                 char::from_u32(stores.lccode(entry.ch)).filter(|&mapped| mapped != '\0')
             })
@@ -321,7 +322,7 @@ pub(crate) fn append_control_space_with_fuel(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     debug_assert!(matches!(
         nest.current_mode(),
@@ -347,13 +348,17 @@ pub(crate) fn append_hchar_with_fuel(
     ch: char,
     origin: OriginId,
     etex_extended: bool,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     let mode = nest.current_mode();
     fix_hyphen_language_with_fuel(nest, stores, diagnostic_effects, mode, fuel)?;
     let font = stores.current_font();
     let character_exists = stores.fonts().get(font).character_exists(ch);
-    let font_is_ltr_shaping = stores.fonts().get(font).opentype().is_some_and(|font| font.direction == tex_fonts::WritingDirection::LeftToRight);
+    let font_is_ltr_shaping = stores
+        .fonts()
+        .get(font)
+        .opentype()
+        .is_some_and(|font| font.direction == tex_fonts::WritingDirection::LeftToRight);
     let false_boundary_character = font_code(ch)
         .ok()
         .is_some_and(|code| stores.fonts().get(font).metrics().false_boundary_char() == Some(code));
@@ -442,7 +447,7 @@ pub(crate) fn indent_in_hmode(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     indent: bool,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     if !indent {
         return Ok(());
@@ -485,7 +490,7 @@ pub(crate) fn fix_hyphen_language_with_fuel(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     mode: Mode,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     if mode != Mode::Horizontal {
         return Ok(());
@@ -567,7 +572,11 @@ pub(crate) fn is_supported_script(script: tex_fonts::Script) -> bool {
 }
 
 pub(crate) fn is_ltr_shaping_font(stores: &Universe, font: FontId) -> bool {
-    stores.fonts().get(font).opentype().is_some_and(|font| font.direction == tex_fonts::WritingDirection::LeftToRight)
+    stores
+        .fonts()
+        .get(font)
+        .opentype()
+        .is_some_and(|font| font.direction == tex_fonts::WritingDirection::LeftToRight)
 }
 
 /// Final nodes emitted by shaping and reconstitution.
@@ -600,8 +609,8 @@ pub(crate) trait FinalHNodeSink {
         glyph: LigatureGlyphCell,
         work: &mut LigatureWorkList,
         _diagnostic_effects: &mut DiagnosticEffects,
-        _fuel: &mut tex_command::CommandFuel,
-    ) -> Result<(), tex_command::CommandError> {
+        _fuel: &mut crate::cmd::CommandFuel,
+    ) -> Result<(), crate::cmd::CommandError> {
         let source = work.source(glyph.provenance);
         self.glyph_cell(stores, glyph, source);
         Ok(())
@@ -618,8 +627,8 @@ pub(crate) trait FinalHNodeSink {
         kind: KernKind,
         _work: &mut LigatureWorkList,
         _diagnostic_effects: &mut DiagnosticEffects,
-        _fuel: &mut tex_command::CommandFuel,
-    ) -> Result<(), tex_command::CommandError> {
+        _fuel: &mut crate::cmd::CommandFuel,
+    ) -> Result<(), crate::cmd::CommandError> {
         self.kern(stores, amount, kind);
         Ok(())
     }
@@ -823,7 +832,9 @@ fn plan_open_type_adjustments(
         }
         scratch.nominal_widths.push(i64::from(
             stores
-                .fonts().get(entry.font).character_metrics(entry.ch)
+                .fonts()
+                .get(entry.font)
+                .character_metrics(entry.ch)
                 .map_or(0, |metrics| metrics.width.raw()),
         ));
     }
@@ -841,7 +852,12 @@ fn plan_open_type_adjustments(
     let cluster_seen = &mut scratch.cluster_seen;
     let cluster_advances = &mut scratch.cluster_advances;
     let _metadata = stores
-        .fonts().get(first.font).shape_run_with_scratch(tex_fonts::ShapingRequest::with_breaks(&scratch.text, &scratch.break_bytes), &mut scratch.shaping, |glyph| {
+        .fonts()
+        .get(first.font)
+        .shape_run_with_scratch(
+            tex_fonts::ShapingRequest::with_breaks(&scratch.text, &scratch.break_bytes),
+            &mut scratch.shaping,
+            |glyph| {
                 let cluster_byte = glyph.cluster as usize;
                 if !fallback {
                     if last_cluster.is_some_and(|previous| cluster_byte < previous) {
@@ -868,7 +884,8 @@ fn plan_open_type_adjustments(
                     .partition_point(|&start| start <= cluster_byte)
                     .saturating_sub(1);
                 cluster_advances.push((source_index, i64::from(glyph.x_advance.raw())));
-            })
+            },
+        )
         .expect("OpenType run font");
     if fallback {
         scratch
@@ -1573,10 +1590,10 @@ pub(crate) fn run_tfm_ligature_machine_with_work(
     no_left_boundary: bool,
     right_boundary: LigatureRightBoundary,
     insert_hyphen_discs: bool,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     work: &mut LigatureWorkList,
     sink: &mut impl FinalHNodeSink,
-) -> Result<(), tex_command::CommandError> {
+) -> Result<(), crate::cmd::CommandError> {
     run_tfm_ligature_machine_with_work_mode(
         stores,
         diagnostic_effects,
@@ -1603,10 +1620,10 @@ pub(crate) fn run_tfm_ligature_machine_nested_with_work(
     no_left_boundary: bool,
     right_boundary: LigatureRightBoundary,
     insert_hyphen_discs: bool,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     work: &mut LigatureWorkList,
     sink: &mut impl FinalHNodeSink,
-) -> Result<(), tex_command::CommandError> {
+) -> Result<(), crate::cmd::CommandError> {
     run_tfm_ligature_machine_with_work_mode(
         stores,
         diagnostic_effects,
@@ -1629,11 +1646,11 @@ fn run_tfm_ligature_machine_with_work_mode(
     no_left_boundary: bool,
     right_boundary: LigatureRightBoundary,
     insert_hyphen_discs: bool,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     work: &mut LigatureWorkList,
     sink: &mut impl FinalHNodeSink,
     nested: bool,
-) -> Result<(), tex_command::CommandError> {
+) -> Result<(), crate::cmd::CommandError> {
     let work_guard = if nested {
         LigatureWorkReset::nested(work)
     } else {
@@ -2132,7 +2149,7 @@ pub(crate) fn append_italic_correction_with_fuel(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     flush_pending_hchars_with_fuel(nest, stores, diagnostic_effects, fuel)?;
     let Some((font, ch)) = last_font_char(nest.current_list().nodes(stores)) else {

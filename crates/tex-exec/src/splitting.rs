@@ -195,12 +195,7 @@ pub(crate) fn natural_vlist_size(
     diagnostic_context: &crate::pack_report::ExecutionDiagnosticContext<'_>,
     content: PageListId,
 ) -> Result<Scaled, ExecError> {
-    let packed = vpack_natural(
-        stores,
-        diagnostic_effects,
-        diagnostic_context,
-        content,
-    );
+    let packed = vpack_natural(stores, diagnostic_effects, diagnostic_context, content);
     packed
         .height
         .checked_add(packed.depth)

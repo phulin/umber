@@ -18,7 +18,7 @@ pub(crate) fn execute_scanned_unbox_with_error_context<F>(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     error_context: F,
 ) -> Result<(), ExecError>
 where
@@ -41,7 +41,7 @@ fn execute_scanned_unbox_impl<F>(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     error_context: F,
 ) -> Result<(), ExecError>
 where
@@ -100,7 +100,7 @@ pub(crate) fn execute_scanned_saved_vertical_discards(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     let nodes = match primitive {
         UnexpandablePrimitive::PageDiscards => stores.page_mut().take_page_discards(),
@@ -122,7 +122,7 @@ pub(crate) fn execute_delete_last<F>(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError>
 where
     F: FnOnce(&Universe) -> Result<String, ExecError>,
@@ -169,7 +169,8 @@ fn execute_delete_last_outer_vertical<F>(
 where
     F: FnOnce(&Universe) -> Result<String, ExecError>,
 {
-    let Some(tail) = crate::effective_tail::EffectiveTail::find(stores.page().contribution().iter())
+    let Some(tail) =
+        crate::effective_tail::EffectiveTail::find(stores.page().contribution().iter())
     else {
         // TeX82 §1105: `(mode=vmode)and(tail=head)` -- the contribution list
         // is empty because `build_page` has already swept every prior item
@@ -319,7 +320,7 @@ pub(crate) fn append_prepared_box_wrapper(
     diagnostic_effects: &mut DiagnosticEffects,
     prepared: &mut PreparedBoxAppend,
     baseline_prepared: bool,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<Option<tex_state::page_node_arena::PageListId>, ExecError> {
     let node = prepared
         .node
@@ -355,7 +356,7 @@ pub(crate) fn append_box_node_to_current_list(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     node: Node,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<Option<tex_state::page_node_arena::PageListId>, ExecError> {
     let mut prepared = prepare_box_append(nest.current_mode(), stores, node);
     append_prepared_box_pre_migrations(nest, stores, &mut prepared);
@@ -456,7 +457,7 @@ fn append_unboxed(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     children: tex_state::page_node_arena::PageListId,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     flush_pending_hchars(nest, stores, diagnostic_effects, fuel)?;
     // pdfTeX's margin-kern nodes are line-breaking annotations owned by the

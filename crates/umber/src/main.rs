@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use sha2::{Digest, Sha256};
-use tex_command::{
+use tex_exec::{
     CatcodeQueries, CharacterCode, CommandDialect, CommandProfile, CommandState,
     SourceControlSequenceKind, SourceRegistration, SourceToken, SourceTokenizationStep,
 };

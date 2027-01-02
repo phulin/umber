@@ -1,4 +1,4 @@
-use tex_command::{
+use crate::cmd::{
     CommandHostCapabilities, CommandProcessor, CommandProfile, CommandRestoreError, CommandState,
 };
 use tex_state::env::AssignmentScope;
@@ -39,7 +39,9 @@ fn capture_mode_checkpoint(
         control
             .mode_nest_mut_for_test()
             .push_current_node(universe, tex_state::node::Node::Penalty(penalty));
-        universe.page_mut().push_contribution(tex_state::node::Node::Penalty(penalty));
+        universe
+            .page_mut()
+            .push_contribution(tex_state::node::Node::Penalty(penalty));
     }
     (checkpoint, control.into_parked_command())
 }
@@ -120,7 +122,7 @@ fn engine_checkpoint_rejects_an_open_tex_group_before_publishing_roots() {
                     universe,
                     ExecutionBudgetCounters::default(),
                 ),
-                Err(tex_command::CommandSummaryError::CheckpointIneligible)
+                Err(crate::cmd::CommandSummaryError::CheckpointIneligible)
             ),
             "capture fails before publishing command or page roots"
         );
@@ -298,7 +300,7 @@ fn retained_checkpoint_restores_command_tokens_and_scalar_mode_state() {
             .expect("retained checkpoint restores into its owning timeline");
 
         let mut capabilities = CommandHostCapabilities::default();
-        let mut fuel = tex_command::CommandFuelLedger::default();
+        let mut fuel = crate::cmd::CommandFuelLedger::default();
         let context = &mut *universe;
         let mut processor = CommandProcessor::new(
             &mut command,
@@ -312,7 +314,7 @@ fn retained_checkpoint_restores_command_tokens_and_scalar_mode_state() {
             processor
                 .get_next_into(&mut destination)
                 .expect("restored command delivery"),
-            tex_command::DeliveryStatus::Command
+            crate::cmd::DeliveryStatus::Command
         );
         assert_eq!(
             destination.expect("restored command token").meaning(),

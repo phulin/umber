@@ -90,12 +90,12 @@ pub(super) fn command_uses_pdf_output(meaning: ResolvedMeaning) -> bool {
 /// [`CommandProcessor`] borrow.
 pub(super) enum FetchedStep {
     EndOfInput,
-    ReplayCompleted(tex_command::CommandReplayEpisode),
-    NoBoundaryRight(Option<tex_command::SourceRole>),
+    ReplayCompleted(crate::cmd::CommandReplayEpisode),
+    NoBoundaryRight(Option<crate::cmd::SourceRole>),
     AlignmentOrDisplayTail,
     Command {
-        command: tex_command::CurrentCommand,
-        cursor: Option<tex_command::CommandDeliveryCursor>,
+        command: crate::cmd::CurrentCommand,
+        cursor: Option<crate::cmd::CommandDeliveryCursor>,
     },
 }
 
@@ -103,7 +103,7 @@ pub(super) enum FetchedStep {
 pub(super) fn command_requires_transaction_from_facts(
     mode: Mode,
     boxes: &ReplayBoxes,
-    command: &tex_command::CurrentCommand,
+    command: &crate::cmd::CurrentCommand,
     pdf_output: Option<i32>,
     innermost_group: Option<GroupKind>,
 ) -> bool {
@@ -156,7 +156,7 @@ pub(super) fn command_requires_transaction_from_facts(
 /// trace boundary.
 pub(super) fn command_continues_main_loop(
     main_loop_active: bool,
-    command: &tex_command::CurrentCommand,
+    command: &crate::cmd::CurrentCommand,
 ) -> bool {
     main_loop_active
         && matches!(
@@ -193,7 +193,7 @@ impl MainControl {
         let mut cursor = None;
         let mut trace_reported = false;
         let delivery_status = {
-            let mut host_facts = ExecutorHostFacts {
+            let host_facts = ExecutorHostFacts {
                 modes: &self.modes,
                 pdf_ignore_depth: self.pdf_ignore_depth,
                 telemetry: &mut self.episode_telemetry,
@@ -202,7 +202,7 @@ impl MainControl {
                 &mut self.command,
                 self.fuel.fuel_mut(),
                 &mut self.capabilities,
-                &mut host_facts,
+                host_facts,
                 resource_provider.as_deref_mut(),
                 &mut self.declined_resource_attempt,
                 diagnostic_effects,
@@ -231,7 +231,7 @@ impl MainControl {
             if processor.command_trace_printed() {
                 self.shown_mode = Some(mode);
             }
-            if diagnostics.is_empty() && status == tex_command::DeliveryStatus::Command {
+            if diagnostics.is_empty() && status == crate::cmd::DeliveryStatus::Command {
                 let current = command
                     .as_ref()
                     .expect("command status initializes command slot");
@@ -247,7 +247,7 @@ impl MainControl {
                     trace_reported = true;
                 }
             }
-            if status == tex_command::DeliveryStatus::Command {
+            if status == crate::cmd::DeliveryStatus::Command {
                 cursor = Some(processor.delivery_cursor());
             }
             status
@@ -258,21 +258,21 @@ impl MainControl {
         report_pending_diagnostics(stores, diagnostic_effects, diagnostics)?;
 
         match delivery_status {
-            tex_command::DeliveryStatus::End => {
+            crate::cmd::DeliveryStatus::End => {
                 debug_assert!(command.is_none());
                 return Ok(FetchedStep::EndOfInput);
             }
-            tex_command::DeliveryStatus::ReplayCompleted(episode) => {
+            crate::cmd::DeliveryStatus::ReplayCompleted(episode) => {
                 debug_assert!(command.is_none());
                 return Ok(FetchedStep::ReplayCompleted(episode));
             }
-            tex_command::DeliveryStatus::Command => {}
+            crate::cmd::DeliveryStatus::Command => {}
             _ => unreachable!("raw preflight delivery has no alignment event"),
         }
 
         let command = command.expect("command status initializes command slot");
         if !command_continues_main_loop(self.main_loop_active, &command) && !trace_reported {
-            let mut host_facts = ExecutorHostFacts {
+            let host_facts = ExecutorHostFacts {
                 modes: &self.modes,
                 pdf_ignore_depth: self.pdf_ignore_depth,
                 telemetry: &mut self.episode_telemetry,
@@ -281,7 +281,7 @@ impl MainControl {
                 &mut self.command,
                 self.fuel.fuel_mut(),
                 &mut self.capabilities,
-                &mut host_facts,
+                host_facts,
                 diagnostic_effects,
                 stores,
             );
@@ -367,12 +367,12 @@ impl ForgottenGroupOpener {
 pub(super) fn report_command_trace(
     processor: &mut CommandProcessor<'_>,
     mode: Mode,
-    command: &tex_command::CurrentCommand,
+    command: &crate::cmd::CurrentCommand,
     shown_mode: &mut Option<Mode>,
 ) {
     if processor.int_param(IntParam::TRACING_COMMANDS) > 0 {
         *shown_mode = Some(mode);
-        processor.print_command_trace(tex_command::PrintCommand::from_current(command));
+        processor.print_command_trace(crate::cmd::PrintCommand::from_current(command));
     }
 }
 
@@ -398,7 +398,7 @@ pub(super) fn report_command_trace(
 pub(super) fn report_main_control_command_trace(
     processor: &mut CommandProcessor<'_>,
     mode: Mode,
-    command: &tex_command::CurrentCommand,
+    command: &crate::cmd::CurrentCommand,
     boxes: &ReplayBoxes,
     shown_mode: &mut Option<Mode>,
 ) {

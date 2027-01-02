@@ -141,7 +141,7 @@ impl MainControl {
     fn scan_pdf_only<R>(
         &mut self,
         env: &mut StepEnv<'_, '_>,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         origin: OriginId,
         primitive: UnexpandablePrimitive,
         f: impl FnOnce(&mut CommandProcessor<'_>) -> Result<R, CommandError>,
@@ -159,7 +159,7 @@ impl MainControl {
 
     pub(super) fn execute_pdf_or_whatsit_command(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         env: &mut StepEnv<'_, '_>,
         origin: OriginId,
         mode: Mode,
@@ -261,7 +261,12 @@ impl MainControl {
                 require_pdf_mode(env.stores, primitive)?;
                 let object = u32::try_from(request.object)
                     .ok()
-                    .filter(|object| env.stores.pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(*object)).is_some())
+                    .filter(|object| {
+                        env.stores
+                            .pdf()
+                            .raw_object(tex_state::PdfRawObjectId::from_allocated(*object))
+                            .is_some()
+                    })
                     .ok_or(TypedOperationError::Application(
                         ExecError::PdfReferencedObjectNotFound,
                     ))?;
@@ -412,7 +417,8 @@ impl MainControl {
                     Ok((font, spec))
                 })?;
                 env.stores
-                    .fonts_mut().set_expansion(
+                    .fonts_mut()
+                    .set_expansion(
                         font,
                         tex_state::font::FontExpansion {
                             stretch: spec.stretch() as u16,
@@ -475,25 +481,29 @@ impl MainControl {
                         let bytes = first.expect("map file scanned text");
                         if bytes.iter().all(u8::is_ascii_whitespace) {
                             env.stores
-                                .pdf_mut().push_font_map(tex_state::PdfFontMapOperation::BlockDefault);
+                                .pdf_mut()
+                                .push_font_map(tex_state::PdfFontMapOperation::BlockDefault);
                         } else {
                             let parsed = tex_fonts::PdfFontMapFile::parse(&bytes)
                                 .map_err(|error| TypedOperationError::Application(error.into()))?;
                             env.stores
-                                .pdf_mut().push_font_map(tex_state::PdfFontMapOperation::File(parsed));
+                                .pdf_mut()
+                                .push_font_map(tex_state::PdfFontMapOperation::File(parsed));
                         }
                     }
                     UnexpandablePrimitive::PdfMapLine => {
                         let bytes = first.expect("map line scanned text");
                         if bytes.iter().all(u8::is_ascii_whitespace) {
                             env.stores
-                                .pdf_mut().push_font_map(tex_state::PdfFontMapOperation::BlockDefault);
+                                .pdf_mut()
+                                .push_font_map(tex_state::PdfFontMapOperation::BlockDefault);
                         } else {
                             let duplicate_count = env.stores.pdf().font_map_duplicate_names().len();
                             let parsed = tex_fonts::PdfFontMapEntry::parse(&bytes)
                                 .map_err(|error| TypedOperationError::Application(error.into()))?;
                             env.stores
-                                .pdf_mut().push_font_map(tex_state::PdfFontMapOperation::Line(parsed));
+                                .pdf_mut()
+                                .push_font_map(tex_state::PdfFontMapOperation::Line(parsed));
                             let duplicates = env.stores.pdf().font_map_duplicate_names();
                             if duplicates.len() > duplicate_count
                                 && env.stores.int_param(IntParam::PDF_SUPPRESS_WARNING_DUP_MAP) <= 0
@@ -531,17 +541,15 @@ impl MainControl {
                     Ok((font, character, p.scan_integer()?.value))
                 })?;
                 let table = pdf_font_code_table(primitive);
-                AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(|stores| {
-                    stores.set_pdf_font_code(table, font, character, value)
-                });
+                AssignmentCommitter::new(env.stores, env.diagnostic_effects)
+                    .unscoped(|stores| stores.set_pdf_font_code(table, font, character, value));
                 Ok(StepOutcome::assignment())
             }
             UnexpandablePrimitive::PdfNoLigatures => {
                 let font =
                     self.scan_cmd(env, Some(&command), origin, |p| Ok(p.scan_font_selector()?))?;
-                AssignmentCommitter::new(env.stores, env.diagnostic_effects).unscoped(|stores| {
-                    stores.disable_pdf_font_ligatures(font)
-                });
+                AssignmentCommitter::new(env.stores, env.diagnostic_effects)
+                    .unscoped(|stores| stores.disable_pdf_font_ligatures(font));
                 Ok(StepOutcome::assignment())
             }
             UnexpandablePrimitive::Immediate => {
@@ -573,7 +581,8 @@ impl MainControl {
                     ImmediateExtension::OpenOut { stream, file_name } => {
                         let target = replay_openout_target(file_name.packed());
                         env.stores
-                            .world_mut().open_out(StreamSlot::new(stream), target.clone());
+                            .world_mut()
+                            .open_out(StreamSlot::new(stream), target.clone());
                         self.capabilities
                             .invalidate_input_unavailability_for_output(&target);
                         self.capabilities.invalidate_font_unavailability_for_output(
@@ -624,7 +633,7 @@ impl MainControl {
                         }
                     }
                     ImmediateExtension::PdfObject(request) => {
-                        if matches!(request, tex_command::PdfObjectRequest::Reserve) {
+                        if matches!(request, crate::cmd::PdfObjectRequest::Reserve) {
                             return Err(TypedOperationError::Application(
                                 ExecError::PdfImmediateReservedObject,
                             ));
@@ -769,7 +778,8 @@ impl MainControl {
             .map(|tokens| pdf_graphics_text(tokens, stores))
             .unwrap_or_default();
         stores
-            .pdf_mut().allocate_external_image(source, dimensions, request.color_space_object, attributes)
+            .pdf_mut()
+            .allocate_external_image(source, dimensions, request.color_space_object, attributes)
             .map_err(|_| TypedOperationError::Application(ExecError::PdfObjectCapacity))?;
         Ok(())
     }

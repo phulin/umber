@@ -64,7 +64,7 @@ impl MainControl {
     /// the newly delivered command as TeX82 §1078's following glue.
     pub(super) fn execute_pending_leader_glue(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         mode: Mode,
         env: &mut StepEnv<'_, '_>,
     ) -> Result<StepOutcome, TypedOperationError> {
@@ -87,7 +87,7 @@ impl MainControl {
                 let mut destination = None;
                 if next_non_blank_non_relax_x_token_into(processor, &mut destination)
                     .map_err(command_error)?
-                    != tex_command::DeliveryStatus::Command
+                    != crate::cmd::DeliveryStatus::Command
                 {
                     return Err(ExecError::MissingToken {
                         context: "leader glue",
@@ -108,7 +108,7 @@ impl MainControl {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn execute_box_or_rule_command(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         env: &mut StepEnv<'_, '_>,
         origin: OriginId,
         mode: Mode,
@@ -269,7 +269,7 @@ impl MainControl {
                         state
                             .render_diagnostic_context(error_context, stores)
                             .map_err(|_| {
-                                ExecError::Command(tex_command::CommandError::StaleDelivery)
+                                ExecError::Command(crate::cmd::CommandError::StaleDelivery)
                             })
                     },
                 )
@@ -290,7 +290,7 @@ impl MainControl {
                         state
                             .render_diagnostic_context(error_context, stores)
                             .map_err(|_| {
-                                ExecError::Command(tex_command::CommandError::StaleDelivery)
+                                ExecError::Command(crate::cmd::CommandError::StaleDelivery)
                             })
                     },
                 )
@@ -634,7 +634,7 @@ fn scan_next_leader_glue(
 ) -> Result<Option<ScannedLeaderGlue>, ExecError> {
     let mut destination = None;
     if next_non_blank_non_relax_x_token_into(processor, &mut destination).map_err(command_error)?
-        != tex_command::DeliveryStatus::Command
+        != crate::cmd::DeliveryStatus::Command
     {
         return Err(ExecError::MissingToken {
             context: "leader glue",
@@ -648,7 +648,7 @@ fn scan_next_leader_glue(
 
 fn scan_leader_glue_from_command(
     processor: &mut CommandProcessor<'_>,
-    command: tex_command::CurrentCommand,
+    command: crate::cmd::CurrentCommand,
     mode: Mode,
 ) -> Result<Option<ScannedLeaderGlue>, ExecError> {
     let horizontal = matches!(

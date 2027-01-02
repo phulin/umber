@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 mod support;
 
-use tex_command::{RegisteredSourceKind, SourceRegistration};
 use tex_exec::{MainControl, MainControlStep, RootCompletionPolicy, StepResult};
+use tex_exec::{RegisteredSourceKind, SourceRegistration};
 use tex_state::{EffectRecord, PrintSink, Universe};
 
 const MAX_MAIN_CONTROL_STEPS: usize = 2_048;

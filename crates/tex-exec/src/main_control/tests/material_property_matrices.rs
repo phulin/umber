@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use tex_command::{FontResource, RegisteredSourceKind, SourceRegistration};
+use crate::cmd::{FontResource, RegisteredSourceKind, SourceRegistration};
 use tex_state::env::banks::{DimenParam, GlueParam, IntParam};
 use tex_state::glue::Order;
 use tex_state::node::{GlueKind, KernKind, Node, Whatsit};
@@ -241,7 +241,9 @@ fn page_mark_text(universe: &mut Universe, mark: PageMark) -> String {
 }
 
 fn page_mark_is_none(universe: &mut Universe, mark: PageMark) -> bool {
-    crate::test_harness::with_admitted(universe, |context| context.page().mark_value(mark).is_none())
+    crate::test_harness::with_admitted(universe, |context| {
+        context.page().mark_value(mark).is_none()
+    })
 }
 
 fn page_vec_context(context: &Universe, root: tex_state::page_node_arena::PageListId) -> Vec<Node> {

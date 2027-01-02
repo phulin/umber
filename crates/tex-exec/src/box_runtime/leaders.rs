@@ -65,7 +65,7 @@ pub(crate) fn append_leader_contribution(
     payload: LeaderPayload,
     spec: GlueSpec,
     origin: tex_state::node::GlueSpecOrigin,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
     append_node_to_current_list(
         nest,

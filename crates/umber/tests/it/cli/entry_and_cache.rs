@@ -73,7 +73,7 @@ fn format_cache_cli_stores_restores_and_reports_misses() {
     let format = umber::with_engine_universe(|stores| {
         umber::EngineMode::Tex82.prepare_initex(stores);
         let mut session =
-            umber::EngineSession::prepared_initex(stores, tex_command::CommandProfile::TEX82);
+            umber::EngineSession::prepared_initex(stores, tex_exec::CommandProfile::TEX82);
         session
             .register_authored_job("format.tex", std::sync::Arc::from(&b"\\dump"[..]))
             .expect("format root registers");

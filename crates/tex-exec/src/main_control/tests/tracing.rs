@@ -1052,7 +1052,7 @@ fn tracingrestores_reports_macro_old_value() {
 fn tracingassigns_reports_setbox_change_and_committed_box() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let _initialized = MainControl::tex82_initex(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::with_profile(CommandProfile::ETEX26);
         register_source(
@@ -1078,7 +1078,7 @@ fn tracingassigns_reports_setbox_change_and_committed_box() {
 fn tracingassigns_same_register_take_sees_void_after_source_clear() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let _initialized = MainControl::tex82_initex(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::with_profile(CommandProfile::ETEX26);
         register_source(

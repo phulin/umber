@@ -260,15 +260,15 @@ impl TexInputSearchPath {
         )
     }
 
-    pub(crate) fn source_role(&self, content: &FileContent) -> tex_command::SourceRole {
+    pub(crate) fn source_role(&self, content: &FileContent) -> tex_exec::SourceRole {
         if content.path().starts_with(&self.user_area) {
             if is_package_class_path(content.path()) {
-                tex_command::SourceRole::ProjectPackageClass
+                tex_exec::SourceRole::ProjectPackageClass
             } else {
-                tex_command::SourceRole::UserDocumentInclude
+                tex_exec::SourceRole::UserDocumentInclude
             }
         } else {
-            tex_command::SourceRole::DistributionPackageClass
+            tex_exec::SourceRole::DistributionPackageClass
         }
     }
 

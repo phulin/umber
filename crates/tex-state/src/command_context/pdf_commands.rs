@@ -152,13 +152,8 @@ impl crate::Universe {
         thread: Option<crate::PdfDestinationIdentity>,
     ) -> Result<crate::PdfActionRecord, crate::PdfObjectCapacityError> {
         let fingerprint = action.fingerprint(|tokens| self.token_semantic_id(tokens));
-        self.pdf.set_catalog_open_action(
-            action,
-            fingerprint,
-            destination,
-            structure,
-            thread,
-        )
+        self.pdf
+            .set_catalog_open_action(action, fingerprint, destination, structure, thread)
     }
 
     fn token_semantic_id(&self, tokens: TokenListId) -> crate::state_hash::StateHashFragment {

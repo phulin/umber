@@ -64,7 +64,7 @@ impl HyphenationScanNode {
 struct HyphenationWalk<'walk, 'projection> {
     out: &'walk mut tex_state::page_node_arena::PageMaterialActiveListBuilder,
     tfm_work: &'walk mut crate::box_runtime::hmode::LigatureWorkList,
-    fuel: &'walk mut tex_command::CommandFuel,
+    fuel: &'walk mut crate::cmd::CommandFuel,
     projection: &'walk mut HyphenationProjection<'projection>,
     output_len: usize,
     retained_start: usize,
@@ -153,7 +153,8 @@ pub(crate) fn apply_scanned_patterns(
     let language = current_language(stores);
     for pattern in patterns {
         stores
-            .hyphenation_mut().add_pattern_for_language(language, pattern)
+            .hyphenation_mut()
+            .add_pattern_for_language(language, pattern)
             .map_err(pattern_capacity_error)?;
     }
     if stores.int_param(IntParam::SAVING_HYPH_CODES) > 0 {
@@ -173,7 +174,7 @@ pub(crate) fn apply_scanned_patterns(
 pub(crate) fn pattern_capacity_error(
     error: tex_state::hyphenation::HyphenationCapacityError,
 ) -> ExecError {
-    ExecError::Fatal(tex_command::FatalError::overflow(
+    ExecError::Fatal(crate::cmd::FatalError::overflow(
         "pattern memory",
         i32::try_from(error.capacity).unwrap_or(i32::MAX),
     ))
@@ -181,14 +182,16 @@ pub(crate) fn pattern_capacity_error(
 
 /// Installs exception words the canonical live scanner already normalized, so
 /// §935's `Not a letter` was reported where §82 could still show the offending
-/// character (`tex_command::ScannedHyphenationData`).
+/// character (`crate::cmd::ScannedHyphenationData`).
 pub(crate) fn apply_scanned_hyphenation_exceptions(stores: &mut Universe, words: Vec<Vec<char>>) {
     let language = current_language(stores);
     for word in words {
         let (exception, not_letters) = parse_exception_word(stores, language, &word, false);
         debug_assert_eq!(not_letters, 0);
         if let Some(exception) = exception {
-            stores.hyphenation_mut().add_exception_for_language(language, exception);
+            stores
+                .hyphenation_mut()
+                .add_exception_for_language(language, exception);
         }
     }
 }
@@ -199,7 +202,7 @@ fn hyphenated_hlist_with_projections(
     source: tex_state::page_node_arena::PageListId,
     initial_context: HyphenationContext,
     tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     projection: &mut HyphenationProjection<'_>,
 ) -> Result<(tex_state::page_node_arena::PageListId, HyphenationContext), ExecError> {
     // TeX82 §919 initializes the trie on entry to the first hyphenation pass,
@@ -254,7 +257,7 @@ pub(crate) fn hyphenated_hlist_with_initial_context(
     source: tex_state::page_node_arena::PageListId,
     initial_context: (u8, u8, u8),
     scratch: &mut crate::mode::HorizontalModeScratch,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<HyphenatedHlist, ExecError> {
     let mut physical_post_overrides = Vec::new();
     let mut missing_hyphens = Vec::new();
@@ -299,7 +302,7 @@ fn hyphenated_hlist_with_fuel(
     diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
     source: tex_state::page_node_arena::PageListId,
     scratch: &mut crate::mode::HorizontalModeScratch,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<HyphenatedHlist, ExecError> {
     let initial = crate::box_runtime::hmode::current_hyphen_context(stores);
     hyphenated_hlist_with_initial_context(
@@ -318,7 +321,7 @@ fn project_physical_hlist(
     semantic: &tex_state::page_node_arena::PageListId,
     post_overrides: &[(usize, tex_state::page_node_arena::PageListId)],
     tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
     let mut physical = tex_state::page_node_arena::PageMaterialActiveListBuilder::default();
     stores.open_page_active_list(&mut physical);
@@ -505,7 +508,7 @@ fn hyphenate_candidate_after_glue(
     out: &mut tex_state::page_node_arena::PageMaterialActiveListBuilder,
     tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
     output_len: &mut usize,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     projection: &mut HyphenationProjection<'_>,
 ) -> Result<usize, ExecError> {
     let HyphenationCandidate {
@@ -519,7 +522,9 @@ fn hyphenate_candidate_after_glue(
     } = candidate;
 
     let lowercase: String = word.iter().map(|ch| ch.lower).collect();
-    let positions = stores.hyphenation().hyphen_positions_for_language(language, &lowercase, left, right);
+    let positions = stores
+        .hyphenation()
+        .hyphen_positions_for_language(language, &lowercase, left, right);
     if positions.is_empty() {
         stores.append_page_active_list_range(out, source, start..index);
         *output_len += index - start;
@@ -877,7 +882,8 @@ fn normalized_lccode(stores: &Universe, ch: char) -> Option<char> {
 
 fn normalized_hyphen_code(stores: &Universe, language: u8, ch: char) -> Option<char> {
     stores
-        .hyphenation().saved_hyphen_code(language, ch)
+        .hyphenation()
+        .saved_hyphen_code(language, ch)
         .unwrap_or_else(|| normalized_lccode(stores, ch))
 }
 
@@ -902,7 +908,7 @@ fn reconstitute_branch(
     source: &[PendingHChar],
     no_left_boundary: bool,
     right_boundary: LigatureRightBoundary,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
 ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
     if source.is_empty() {
@@ -1099,7 +1105,7 @@ fn pre_break_branch(
     previous: Option<PreviousOutput>,
     fallback: PendingHRunChar,
     source: &[PendingHChar],
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
 ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
     if source.is_empty() {
@@ -1240,8 +1246,8 @@ impl FinalHNodeSink for PhysicalMeasureSink {
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
         work: &mut crate::box_runtime::hmode::LigatureWorkList,
         _diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-        _fuel: &mut tex_command::CommandFuel,
-    ) -> Result<(), tex_command::CommandError> {
+        _fuel: &mut crate::cmd::CommandFuel,
+    ) -> Result<(), crate::cmd::CommandError> {
         self.nodes += 1;
         self.position = self.position.saturating_add(glyph.provenance.len);
         self.observe(work);
@@ -1260,8 +1266,8 @@ impl FinalHNodeSink for PhysicalMeasureSink {
         _kind: KernKind,
         work: &mut crate::box_runtime::hmode::LigatureWorkList,
         _diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-        _fuel: &mut tex_command::CommandFuel,
-    ) -> Result<(), tex_command::CommandError> {
+        _fuel: &mut crate::cmd::CommandFuel,
+    ) -> Result<(), crate::cmd::CommandError> {
         self.nodes += 1;
         self.observe(work);
         Ok(())
@@ -1365,7 +1371,7 @@ fn physical_post_branch(
     source: &[PendingHChar],
     right_boundary: LigatureRightBoundary,
     nodes: usize,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
 ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
     if source.is_empty() || nodes == 0 {
@@ -1409,7 +1415,7 @@ fn physical_projection_for_glyph(
     current_len: usize,
     current: usize,
     right_boundary: LigatureRightBoundary,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
 ) -> Result<(u8, tex_state::page_node_arena::PageListId), ExecError> {
     let minor_pending = pending_word_range(word, position..word.len());
@@ -1480,7 +1486,7 @@ struct HyphenationReconstitutionCursor<'output, 'word, 'projection, 'vectors> {
     pending_boundary_glyph: Option<crate::box_runtime::hmode::LigatureGlyphCell>,
 }
 
-fn command_error(error: ExecError) -> tex_command::CommandError {
+fn command_error(error: ExecError) -> crate::cmd::CommandError {
     match error {
         ExecError::Command(error) => error,
         _ => unreachable!("hyphenation branch construction only reports command errors"),
@@ -1496,7 +1502,7 @@ impl<'output, 'word, 'projection, 'vectors>
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
         position: usize,
         full_branch_start: Option<usize>,
-        fuel: &mut tex_command::CommandFuel,
+        fuel: &mut crate::cmd::CommandFuel,
         tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
     ) -> Result<tex_state::page_node_arena::PageListId, ExecError> {
         let previous = self.word[position - 1];
@@ -1567,7 +1573,7 @@ impl<'output, 'word, 'projection, 'vectors>
             Scaled,
             KernKind,
         )>,
-        fuel: &mut tex_command::CommandFuel,
+        fuel: &mut crate::cmd::CommandFuel,
         tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
     ) -> Result<(), ExecError> {
         let position = self
@@ -1624,7 +1630,7 @@ impl<'output, 'word, 'projection, 'vectors>
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
         current: usize,
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
-        fuel: &mut tex_command::CommandFuel,
+        fuel: &mut crate::cmd::CommandFuel,
         tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
     ) -> Result<usize, ExecError> {
         let position = self.positions[self.position_index];
@@ -1690,8 +1696,8 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
         glyph: crate::box_runtime::hmode::LigatureGlyphCell,
         work: &mut crate::box_runtime::hmode::LigatureWorkList,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-        fuel: &mut tex_command::CommandFuel,
-    ) -> Result<(), tex_command::CommandError> {
+        fuel: &mut crate::cmd::CommandFuel,
+    ) -> Result<(), crate::cmd::CommandError> {
         let source_len = glyph.provenance.len;
         let char_end = self.char_start.saturating_add(source_len);
         let boundary = self.positions.get(self.position_index) == Some(&self.char_start);
@@ -1761,8 +1767,8 @@ impl FinalHNodeSink for HyphenationReconstitutionCursor<'_, '_, '_, '_> {
         kind: KernKind,
         work: &mut crate::box_runtime::hmode::LigatureWorkList,
         diagnostic_effects: &mut tex_state::diagnostic::DiagnosticEffects,
-        fuel: &mut tex_command::CommandFuel,
-    ) -> Result<(), tex_command::CommandError> {
+        fuel: &mut crate::cmd::CommandFuel,
+    ) -> Result<(), crate::cmd::CommandError> {
         if kind == KernKind::Font
             && self.positions.get(self.position_index) == Some(&self.char_start)
         {
@@ -1825,7 +1831,7 @@ fn append_hyphenated_word(
     right_boundary: HyphenationRightBoundary,
     output: &mut tex_state::page_node_arena::PageMaterialActiveListBuilder,
     output_len: &mut usize,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     projection: &mut HyphenationProjection<'_>,
     tfm_work: &mut crate::box_runtime::hmode::LigatureWorkList,
 ) -> Result<(), ExecError> {
@@ -1864,7 +1870,9 @@ fn append_hyphenated_word(
 fn usable_hyphen_char(stores: &Universe, font: tex_state::ids::FontId) -> Option<char> {
     let code = u8::try_from(stores.font_hyphen_char(font)).ok()?;
     stores
-        .fonts().get(font).character_exists(char::from(code))
+        .fonts()
+        .get(font)
+        .character_exists(char::from(code))
         .then(|| char::from(code))
 }
 
@@ -2072,7 +2080,7 @@ mod tests {
             let source = hyphenation_source(stores, font);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
-            let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
+            let mut fuel = crate::cmd::CommandFuelLedger::new(10_000).expect("bounded fuel");
             let result = hyphenated_hlist_with_fuel(
                 stores,
                 &mut effects,
@@ -2214,7 +2222,7 @@ mod tests {
             let source = hyphenation_source(stores, font);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
-            let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
+            let mut fuel = crate::cmd::CommandFuelLedger::new(10_000).expect("bounded fuel");
 
             let hyphenated = hyphenated_hlist_with_fuel(
                 stores,
@@ -2285,7 +2293,7 @@ mod tests {
             let source = hyphenation_source(stores, font);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
-            let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
+            let mut fuel = crate::cmd::CommandFuelLedger::new(10_000).expect("bounded fuel");
 
             let hyphenated = hyphenated_hlist_with_fuel(
                 stores,
@@ -2403,7 +2411,7 @@ mod tests {
             let source = stores.publish_page_nodes(source);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
-            let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
+            let mut fuel = crate::cmd::CommandFuelLedger::new(10_000).expect("bounded fuel");
             let result = hyphenated_hlist_with_fuel(
                 stores,
                 &mut effects,
@@ -2500,7 +2508,7 @@ mod tests {
                 let source = hyphenation_source(stores, font);
                 let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
                 let mut scratch = crate::mode::HorizontalModeScratch::default();
-                let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
+                let mut fuel = crate::cmd::CommandFuelLedger::new(10_000).expect("bounded fuel");
                 let result = hyphenated_hlist_with_fuel(
                     stores,
                     &mut effects,
@@ -2612,7 +2620,7 @@ mod tests {
             let source = stores.publish_page_nodes(nodes);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
-            let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
+            let mut fuel = crate::cmd::CommandFuelLedger::new(10_000).expect("bounded fuel");
             let result = hyphenated_hlist_with_fuel(
                 stores,
                 &mut effects,
@@ -2676,7 +2684,7 @@ mod tests {
             let source = hyphenation_source(stores, font);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
-            let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
+            let mut fuel = crate::cmd::CommandFuelLedger::new(10_000).expect("bounded fuel");
             let hyphenated = hyphenated_hlist_with_fuel(
                 stores,
                 &mut effects,
@@ -2725,7 +2733,7 @@ mod tests {
             let source = hyphenation_source(stores, font);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
-            let mut exhausted = tex_command::CommandFuelLedger::new(1).expect("bounded fuel");
+            let mut exhausted = crate::cmd::CommandFuelLedger::new(1).expect("bounded fuel");
             assert!(
                 hyphenated_hlist_with_fuel(
                     stores,
@@ -2744,7 +2752,7 @@ mod tests {
                 6,
                 "fuel abort leaves the pending semantic source untouched"
             );
-            let mut retry = tex_command::CommandFuelLedger::default();
+            let mut retry = crate::cmd::CommandFuelLedger::default();
             let retried = hyphenated_hlist_with_fuel(
                 stores,
                 &mut effects,
@@ -2772,7 +2780,7 @@ mod tests {
             let source = hyphenation_source(stores, font);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
-            let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
+            let mut fuel = crate::cmd::CommandFuelLedger::new(10_000).expect("bounded fuel");
 
             let unchanged = hyphenated_hlist_with_fuel(
                 stores,
@@ -2901,7 +2909,7 @@ mod tests {
             let source = stores.publish_page_nodes(nodes);
             let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
             let mut scratch = crate::mode::HorizontalModeScratch::default();
-            let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
+            let mut fuel = crate::cmd::CommandFuelLedger::new(10_000).expect("bounded fuel");
             let result = hyphenated_hlist_with_initial_context(
                 stores,
                 &mut effects,
@@ -2979,7 +2987,7 @@ mod tests {
                 let source = stores.publish_page_nodes(nodes);
                 let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
                 let mut scratch = crate::mode::HorizontalModeScratch::default();
-                let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
+                let mut fuel = crate::cmd::CommandFuelLedger::new(10_000).expect("bounded fuel");
                 let output = hyphenated_hlist_with_initial_context(
                     stores,
                     &mut effects,
@@ -3048,7 +3056,7 @@ mod tests {
                 let source = stores.publish_page_nodes(nodes);
                 let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
                 let mut scratch = crate::mode::HorizontalModeScratch::default();
-                let mut fuel = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
+                let mut fuel = crate::cmd::CommandFuelLedger::new(10_000).expect("bounded fuel");
                 let hyphenated = hyphenated_hlist_with_fuel(
                     stores,
                     &mut effects,
@@ -3126,7 +3134,7 @@ mod tests {
                     right_hyphen_min: 3,
                 }),
             ];
-            let mut fuel = tex_command::CommandFuelLedger::new(1_000).expect("bounded fuel");
+            let mut fuel = crate::cmd::CommandFuelLedger::new(1_000).expect("bounded fuel");
 
             let source = stores.publish_page_nodes(nodes.clone());
             let mut scratch = crate::mode::HorizontalModeScratch::default();

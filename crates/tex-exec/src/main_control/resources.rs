@@ -22,7 +22,7 @@ impl MainControl {
             .map(Some)
             .map_err(|_| ExecError::ResourceFailure {
                 need: Box::new(need.clone()),
-                failure: Box::new(tex_command::ResourceFailure::message(
+                failure: Box::new(crate::cmd::ResourceFailure::message(
                     "resource provider returned a mismatched typed answer",
                 )),
             })
@@ -60,7 +60,7 @@ impl MainControl {
                     continue;
                 };
                 if let Some(metrics) = font_metrics(&actual) {
-                    let dependencies = tex_command::dependencies_for_actual_content(
+                    let dependencies = crate::cmd::dependencies_for_actual_content(
                         &dependencies,
                         metrics.path(),
                         metrics.hash(),
@@ -99,12 +99,12 @@ impl MainControl {
 
     pub(super) fn resolve_input_stream_resource(
         &mut self,
-        request: &mut tex_command::InputStreamRequest,
+        request: &mut crate::cmd::InputStreamRequest,
         stores: &mut Universe,
         resource_provider: &mut Option<&mut dyn ResourceProvider>,
     ) -> Result<Option<SourceRegistration>, ExecError> {
         let resolved_source = match request {
-            tex_command::InputStreamRequest::Open { file_name, .. } => {
+            crate::cmd::InputStreamRequest::Open { file_name, .. } => {
                 // tex.web §1275: `if cur_ext="" then cur_ext:=".tex";
                 // pack_cur_name`. The packed name is what is opened, so it is
                 // written back into the request rather than recomputed.
@@ -116,9 +116,9 @@ impl MainControl {
                 // suspends the step so the driver can acquire it, and only a
                 // host that reports the file absent reaches the closed-stream
                 // outcome.
-                let error_request = tex_command::FileEnquiryRequest::new(
+                let error_request = crate::cmd::FileEnquiryRequest::new(
                     packed_name.clone(),
-                    tex_command::FileEnquiryIntent::OpenInProbe,
+                    crate::cmd::FileEnquiryIntent::OpenInProbe,
                 );
                 loop {
                     if let Some(retained) = self.capabilities.input_probe_resource(&packed_name) {
@@ -165,8 +165,8 @@ impl MainControl {
                     }
                 }
             }
-            tex_command::InputStreamRequest::Close { .. }
-            | tex_command::InputStreamRequest::Read { .. } => None,
+            crate::cmd::InputStreamRequest::Close { .. }
+            | crate::cmd::InputStreamRequest::Read { .. } => None,
         };
         Ok(resolved_source)
     }
@@ -241,7 +241,7 @@ impl MainControl {
                     Some((path, hash))
                         if Self::pdf_image_identity(&resolved_resource) == Some(hash) =>
                     {
-                        tex_command::dependencies_for_actual_content(&dependencies, &path, hash)
+                        crate::cmd::dependencies_for_actual_content(&dependencies, &path, hash)
                     }
                     Some(_) => {
                         self.capabilities.invalidate_pdf_image(&host_request);

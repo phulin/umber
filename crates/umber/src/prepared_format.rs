@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tex_command::RegisteredSourceKind;
+use tex_exec::RegisteredSourceKind;
 use tex_state::{InteractionMode, JobClock, ProvenanceDemand, World};
 
 use crate::format_fixture::LoadedRunConfiguration;

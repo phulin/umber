@@ -28,7 +28,7 @@ pub fn retry_unavailable_stream_open(
             .print_err("I can't write on file `")
             .print(&failed_name)
             .print("'.");
-        return Err(ExecError::Fatal(tex_command::FatalError::emergency_stop(
+        return Err(ExecError::Fatal(crate::cmd::FatalError::emergency_stop(
             "job aborted, file error in nonstop mode",
         )));
     }
@@ -42,7 +42,7 @@ pub fn retry_unavailable_stream_open(
     drop(report);
     let replacement = stores
         .input_ln(tex_state::CommandLineSource::Terminal { prompt: ": " })
-        .ok_or(ExecError::Fatal(tex_command::FatalError::emergency_stop(
+        .ok_or(ExecError::Fatal(crate::cmd::FatalError::emergency_stop(
             "End of file on the terminal!",
         )))?;
     let replacement = direct::terminal_output_name(&replacement);

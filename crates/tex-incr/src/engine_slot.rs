@@ -109,7 +109,7 @@ pub(crate) struct EngineSlot {
     store: ReachabilityStore,
     universe: Option<Universe>,
     ledger: OutputLedger,
-    parked_command: Option<tex_command::CommandState>,
+    parked_command: Option<tex_exec::CommandState>,
     control: Option<MainControl>,
     pub(crate) entries: Vec<RetainedEntry>,
     pub(crate) prior_suffix: Vec<RetainedEntry>,

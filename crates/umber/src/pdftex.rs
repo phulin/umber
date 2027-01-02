@@ -11,15 +11,15 @@ use tex_state::meaning::{InternalInteger, Meaning, UnexpandablePrimitive};
 use tex_state::scaled::Scaled;
 
 pub(crate) fn install_pdftex_layer(stores: &mut Universe) {
-    tex_command::install_pdftex_unexpandable_primitives(stores);
-    tex_command::install_pdftex_expandable_primitives(stores);
+    tex_exec::install_pdftex_unexpandable_primitives(stores);
+    tex_exec::install_pdftex_expandable_primitives(stores);
 }
 
 /// Reconstructs pdfTeX's original primitive table after a format load without
 /// replacing live meanings restored from the format image.
 pub(crate) fn register_pdftex_layer(stores: &mut Universe) {
-    tex_command::register_pdftex_unexpandable_primitives(stores);
-    tex_command::register_pdftex_expandable_primitives(stores);
+    tex_exec::register_pdftex_unexpandable_primitives(stores);
+    tex_exec::register_pdftex_expandable_primitives(stores);
 }
 
 #[cfg(test)]
@@ -345,7 +345,7 @@ mod tests {
             crate::run_memory_collecting_initex_artifacts_with_profile(
                 "\\dump",
                 self,
-                tex_command::CommandProfile::PDFTEX14029,
+                tex_exec::CommandProfile::PDFTEX14029,
             )
             .map_err(|error| error.to_string())?
             .format_dump
@@ -355,11 +355,11 @@ mod tests {
     }
 
     fn pdftex_primitive_names() -> Vec<&'static str> {
-        tex_command::primitive_names(tex_command::PrimitiveProfile::Pdftex14029)
+        tex_exec::primitive_names(tex_exec::PrimitiveProfile::Pdftex14029)
     }
 
-    fn pdftex_parameters() -> Vec<tex_command::PrimitiveParameterView> {
-        tex_command::primitive_parameter_views(tex_command::PrimitiveProfile::Pdftex14029)
+    fn pdftex_parameters() -> Vec<tex_exec::PrimitiveParameterView> {
+        tex_exec::primitive_parameter_views(tex_exec::PrimitiveProfile::Pdftex14029)
     }
 
     fn run_pdf_memory(source: &str, stores: &mut Universe) -> Result<String, crate::SessionError> {
@@ -371,7 +371,7 @@ mod tests {
         crate::run_memory_with_stores_and_profile(
             source,
             stores,
-            tex_command::CommandProfile::PDFTEX14029,
+            tex_exec::CommandProfile::PDFTEX14029,
             false,
         )
     }
@@ -384,7 +384,7 @@ mod tests {
         crate::run_memory_collecting_artifacts_with_profile(
             source,
             stores,
-            tex_command::CommandProfile::PDFTEX14029,
+            tex_exec::CommandProfile::PDFTEX14029,
             false,
         )
     }
@@ -2157,19 +2157,19 @@ mod tests {
             assert_eq!(parameters.len(), 57);
             for row in parameters {
                 match row.default {
-                    tex_command::ParameterDefault::Integer(expected) => assert_eq!(
+                    tex_exec::ParameterDefault::Integer(expected) => assert_eq!(
                         stores.int_param(IntParam::new(row.cell.index)),
                         expected,
                         "{}",
                         row.name
                     ),
-                    tex_command::ParameterDefault::Scaled(expected) => assert_eq!(
+                    tex_exec::ParameterDefault::Scaled(expected) => assert_eq!(
                         stores.dimen_param(DimenParam::new(row.cell.index)).raw(),
                         expected,
                         "{}",
                         row.name
                     ),
-                    tex_command::ParameterDefault::EmptyTokens => assert_eq!(
+                    tex_exec::ParameterDefault::EmptyTokens => assert_eq!(
                         stores.tok_param(TokParam::new(row.cell.index)),
                         None,
                         "{}",
@@ -2705,20 +2705,20 @@ mod tests {
             let parameters = pdftex_parameters();
             for row in parameters
                 .iter()
-                .filter(|row| row.cell.class == tex_command::ParameterBankClass::Dimension)
+                .filter(|row| row.cell.class == tex_exec::ParameterBankClass::Dimension)
             {
                 source.push_str(&format!("\\{}=1pt ", row.name));
             }
             for row in parameters
                 .iter()
-                .filter(|row| row.cell.class == tex_command::ParameterBankClass::Tokens)
+                .filter(|row| row.cell.class == tex_exec::ParameterBankClass::Tokens)
             {
                 source.push_str(&format!("\\{}{{outer-{}}} ", row.name, row.name));
             }
             source.push('{');
             for row in parameters
                 .iter()
-                .filter(|row| row.cell.class == tex_command::ParameterBankClass::Dimension)
+                .filter(|row| row.cell.class == tex_exec::ParameterBankClass::Dimension)
             {
                 source.push_str(&format!(
                     "\\{}=2pt \\message{{L{}=\\the\\{}}} ",
@@ -2727,7 +2727,7 @@ mod tests {
             }
             for row in parameters
                 .iter()
-                .filter(|row| row.cell.class == tex_command::ParameterBankClass::Tokens)
+                .filter(|row| row.cell.class == tex_exec::ParameterBankClass::Tokens)
             {
                 source.push_str(&format!(
                     "\\{}{{inner-{}}} \\message{{L{}=\\the\\{}}} ",
@@ -2740,7 +2740,7 @@ mod tests {
                 run_pdf_memory(&source, stores).expect("all pdfTeX page parameters assign");
             for row in parameters
                 .iter()
-                .filter(|row| row.cell.class == tex_command::ParameterBankClass::Dimension)
+                .filter(|row| row.cell.class == tex_exec::ParameterBankClass::Dimension)
             {
                 assert!(
                     output.contains(&format!("L{}=2.0pt", row.name)),
@@ -2754,7 +2754,7 @@ mod tests {
             }
             for row in parameters
                 .iter()
-                .filter(|row| row.cell.class == tex_command::ParameterBankClass::Tokens)
+                .filter(|row| row.cell.class == tex_exec::ParameterBankClass::Tokens)
             {
                 assert!(
                     output.contains(&format!("L{}=inner-{}", row.name, row.name)),

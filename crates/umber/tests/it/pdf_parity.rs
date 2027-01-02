@@ -276,7 +276,7 @@ fn detach_pdf_run(stores: &mut Universe, source: &str) -> DetachedPdfCompletion 
     umber::run_memory_with_stores_and_profile(
         source,
         stores,
-        tex_command::CommandProfile::PDFTEX14029,
+        tex_exec::CommandProfile::PDFTEX14029,
         false,
     )
     .expect("PDF execution");

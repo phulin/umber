@@ -144,7 +144,7 @@ fn noad_dump_renders_the_packed_delimiter_field() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             concat!(
@@ -185,7 +185,7 @@ fn deferred_write_dump_uses_show_token_list_control_word_separator() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "\\write*{\\help !}\n",
@@ -210,7 +210,7 @@ fn whatsit_dump_uses_live_escape_character() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "|write-{}\n",
@@ -233,7 +233,7 @@ fn special_dump_prints_eight_bit_payload_as_tex_character_strings() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "\\special{A^^@^^_^^?^^80^^ff}\n",
@@ -262,7 +262,7 @@ fn ligature_dump_includes_original_character_list() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "\\f X (ligature ab)\n",
@@ -291,7 +291,7 @@ fn node_dump_honors_live_newline_character_in_ligature_components() {
         let config = || DumpConfig {
             breadth: 10,
             depth: 10,
-            profile: tex_command::CommandProfile::TEX82,
+            profile: crate::cmd::CommandProfile::TEX82,
         };
 
         assert_eq!(
@@ -333,7 +333,7 @@ fn physical_character_nodes_use_tex_eight_bit_print_ascii_spelling() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "\\f ^^82\n\\f ^^82 (ligature CA)\n",
@@ -384,7 +384,7 @@ fn ligature_dump_marks_left_and_right_boundaries() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "\\f X (ligature |ab|)\n",
@@ -475,7 +475,7 @@ fn node_dump_covers_leader_kern_math_penalty_and_adjustment_rows() {
                 DumpConfig {
                     breadth: 100,
                     depth: 100,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             concat!(
@@ -564,7 +564,7 @@ fn kern_subtype_dump_matrix_preserves_canonical_spacing_and_annotations() {
                 DumpConfig {
                     breadth: 100,
                     depth: 100,
-                    profile: tex_command::CommandProfile::PDFTEX14029,
+                    profile: crate::cmd::CommandProfile::PDFTEX14029,
                 },
             ),
             concat!(
@@ -660,7 +660,7 @@ fn glue_subtype_dump_matrix_preserves_canonical_subtype_units() {
                     DumpConfig {
                         breadth: 10,
                         depth: 10,
-                        profile: tex_command::CommandProfile::TEX82,
+                        profile: crate::cmd::CommandProfile::TEX82,
                     }
                 ),
                 expected,
@@ -702,7 +702,7 @@ fn zero_glue_dump_distinguishes_nonscript_sentinel_from_printed_specs() {
                     DumpConfig {
                         breadth: 10,
                         depth: 10,
-                        profile: tex_command::CommandProfile::TEX82,
+                        profile: crate::cmd::CommandProfile::TEX82,
                     },
                 ),
                 expected,
@@ -728,7 +728,7 @@ fn zero_glue_dump_distinguishes_nonscript_sentinel_from_printed_specs() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "\\glue(\\nonscript)\n\\kern 1.0\n",
@@ -793,7 +793,7 @@ fn glue_unit_order_and_sign_matrix_is_exact_and_immutable() {
                         DumpConfig {
                             breadth: 10,
                             depth: 10,
-                            profile: tex_command::CommandProfile::TEX82,
+                            profile: crate::cmd::CommandProfile::TEX82,
                         }
                     ),
                     format!("{prefix}{expected}\n"),
@@ -913,7 +913,7 @@ fn box_lr_projects_profile_specific_canonical_node_dump_evidence() {
             glue_order: Order::Normal,
             children: empty,
         }))]);
-        let config = DumpConfig::read(context).for_profile(tex_command::CommandProfile::ETEX26);
+        let config = DumpConfig::read(context).for_profile(crate::cmd::CommandProfile::ETEX26);
         assert_eq!(
             dump_page_list(context, display, config),
             "\\hbox(0.0+0.0)x0.0, display\n",
@@ -1043,7 +1043,7 @@ fn explicit_positive_breadth_still_truncates_with_etc() {
         let config = DumpConfig {
             breadth: 2,
             depth: 0,
-            profile: tex_command::CommandProfile::TEX82,
+            profile: crate::cmd::CommandProfile::TEX82,
         };
         let text = dump_page_list(context, list, config);
         assert_eq!(text, "\\kern 1.0\n\\kern 2.0\netc.\n");
@@ -1087,7 +1087,7 @@ fn unset_box_prints_encoded_column_count_and_glue_fields() {
                 DumpConfig {
                     breadth: 100,
                     depth: 100,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             concat!(
@@ -1109,7 +1109,7 @@ fn unset_box_prints_encoded_column_count_and_glue_fields() {
                 DumpConfig {
                     breadth: 100,
                     depth: 0,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "\\unsetbox(5.0+6.0)x4.0 (2 columns), stretch 2.0fil, shrink 3.0 []\n",
@@ -1160,7 +1160,7 @@ fn showbox_depth_limits_nested_boxes_at_exact_thresholds() {
                 DumpConfig {
                     breadth: 5,
                     depth,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             )
         };
@@ -1220,7 +1220,7 @@ fn showbox_limits_side_lists_leaders_and_discretionaries_without_mutation() {
                 DumpConfig {
                     breadth: 1,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             )
         };
@@ -1279,7 +1279,7 @@ fn discretionary_dump_suppresses_replacement_and_marks_post_break() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "\\discretionary replacing 1\n.\\kern 1.0\n|\\kern 2.0\n|\\kern 4.0\n",
@@ -1319,7 +1319,7 @@ fn discretionary_dump_uses_live_escape_character() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "|discretionary\n",
@@ -1355,7 +1355,7 @@ fn discretionary_dump_retains_the_physical_replacement_span() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             concat!(
@@ -1419,7 +1419,7 @@ fn diagnostic_box_reorders_boundary_disc_and_retains_multi_disc_spans() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             concat!(
@@ -1455,7 +1455,7 @@ fn etex_mlr_boundaries_dump_with_exact_identity() {
                 DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 }
             ),
             "\\beginM\n\\endM\n\\beginL\n\\endL\n\\beginR\n\\endR\n"
@@ -1513,7 +1513,7 @@ fn pdftex_insertion_and_numbered_mark_dump_exact_identity_in_source_order() {
         let config = DumpConfig {
             breadth: 100,
             depth: 100,
-            profile: tex_command::CommandProfile::TEX82,
+            profile: crate::cmd::CommandProfile::TEX82,
         };
         assert_eq!(dump_page_list(context, source.clone(), config), expected);
         assert_eq!(page_vec(context, source), nodes, "dumping is immutable");
@@ -1567,7 +1567,7 @@ fn mark_dump_prints_token_list_once() {
                 DumpConfig {
                     breadth: 100,
                     depth: 100,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "\\mark{A}\n\\mark{\\foo}\n\\mark{}\n"
@@ -1632,7 +1632,7 @@ fn insertion_node_dump_prints_all_web_fields() {
                 DumpConfig {
                     breadth: 100,
                     depth: 100,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             concat!(
@@ -1684,7 +1684,7 @@ fn etex_numbered_mark_dump_renders_dense_and_sparse_boundary_classes_exactly() {
                 DumpConfig {
                     breadth: 100,
                     depth: 100,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "\\mark{x}\n\\marks255{x}\n\\marks256{x}\n"
@@ -1770,7 +1770,7 @@ fn showlists_renders_all_math_noad_variants_and_empty_fields() {
                 DumpConfig {
                     breadth: 100,
                     depth: 100,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             concat!(
@@ -1823,7 +1823,7 @@ fn showlists_depth_cutoff_prints_nonempty_math_field_marker() {
                 DumpConfig {
                     breadth: 100,
                     depth: 0,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "\\mathord [] []\n",
@@ -1856,7 +1856,7 @@ fn math_dump_distinguishes_empty_submlist() {
                 DumpConfig {
                     breadth: 100,
                     depth: 100,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             "\\mathord\n\\mathord\n.{}\n",
@@ -1879,7 +1879,7 @@ fn subsidiary_math_field_matrix_preserves_empty_tags_and_indentation() {
         let config = DumpConfig {
             breadth: 100,
             depth: 100,
-            profile: tex_command::CommandProfile::TEX82,
+            profile: crate::cmd::CommandProfile::TEX82,
         };
 
         for (field, expected) in [
@@ -1964,7 +1964,7 @@ fn subsidiary_markers_propagate_through_nested_boxes_and_adjacent_noads() {
                 DumpConfig {
                     breadth: 100,
                     depth: 100,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             concat!(
@@ -1985,7 +1985,7 @@ fn subsidiary_markers_propagate_through_nested_boxes_and_adjacent_noads() {
             &DumpConfig {
                 breadth: 100,
                 depth: 100,
-                profile: tex_command::CommandProfile::TEX82,
+                profile: crate::cmd::CommandProfile::TEX82,
             },
             2,
             '^',
@@ -2027,7 +2027,7 @@ fn math_dump_depth_and_choice_arms() {
                 DumpConfig {
                     breadth: 100,
                     depth: 0,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             ),
             concat!(

@@ -18,7 +18,7 @@ use anyhow::{Context, Result, bail};
 use fixturegen::reference::{RefTex, RunOpts, generate_reference_fixture};
 use tempfile::TempDir;
 use test_support::{corpus_cases, corpus_root, fixture_path, normalize};
-use tex_command::{
+use tex_exec::{
     CatcodeQueries, CharacterCode, CommandDialect, CommandProfile, CommandState,
     SourceRegistration, SourceToken, SourceTokenizationStep,
 };

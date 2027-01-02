@@ -928,8 +928,8 @@ fn etex_sparse_word_reassignment_preserves_default_values() {
     // e-TeX 2.6 [49.1236-1237] routes sparse count and dimen words through
     // `sa_w_def`, not §§277-278's dense `eq_word_define`.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
@@ -953,8 +953,8 @@ fn etex_sparse_register_reads_keep_the_extended_index_after_group_exit() {
     // chosen register-zero sentinel distinct so an eight-bit recovery cannot
     // masquerade as a state-restoration failure.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
@@ -1154,8 +1154,8 @@ fn etex_identical_local_code_reassignment_is_a_save_stack_noop() {
     // assignment must not create a save-stack entry that can roll back over
     // the later global assignment.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
@@ -1222,8 +1222,8 @@ fn etex_zero_glue_parameter_reassignment_uses_canonical_pointer_identity() {
     // Separately scanned equal nonzero literals remain distinct pointers and
     // are the negative control.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
@@ -1286,8 +1286,8 @@ fn etex_signed_internal_glue_is_not_an_identical_pointer_reassignment() {
 fn etex_sparse_skip_reassignment_preserves_assigned_value() {
     // e-TeX 2.6 [49.1221--1237] sends the sparse shorthand through `sa_def`.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
@@ -1651,7 +1651,8 @@ fn fontdimen_reports_an_unusable_parameter_number_and_leaves_the_font_alone() {
         assert_eq!(stores.count(0).expect("count register"), 1);
         assert_eq!(
             admitted!(stores, |context| context
-                .hyphenation().hyphen_positions_for_language(0, "ab", 0, 0)),
+                .hyphenation()
+                .hyphen_positions_for_language(0, "ab", 0, 0)),
             Vec::<usize>::new(),
             "§963 diagnoses the duplicate before replacing it with a2b"
         );

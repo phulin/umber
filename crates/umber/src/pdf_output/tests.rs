@@ -38,10 +38,10 @@ fn accepted_pdf_finalization_retains_artifact_payloads_and_page_suffix() {
                         "\\shipout\\vbox{\\hrule width3pt height3pt}\\end",
                     )
                     .as_bytes(),
-                    tex_command::CommandProfile::PDFTEX14029,
+                    tex_exec::CommandProfile::PDFTEX14029,
                 ),
                 &mut host,
-                tex_command::CommandProfile::PDFTEX14029,
+                tex_exec::CommandProfile::PDFTEX14029,
             )
             .expect("three package-independent pages ship");
             let completion = stores
@@ -125,10 +125,10 @@ fn external_pdf_resource_keeps_one_owner_through_finalization() {
                     "\\shipout\\hbox{\\pdfrefximage\\pdflastximage}\\end",
                 )
                 .as_bytes(),
-                tex_command::CommandProfile::PDFTEX14029,
+                tex_exec::CommandProfile::PDFTEX14029,
             ),
             &mut host,
-            tex_command::CommandProfile::PDFTEX14029,
+            tex_exec::CommandProfile::PDFTEX14029,
         )
         .expect("external PDF page ships");
         let completion = stores
@@ -257,10 +257,10 @@ fn pdf_form_retains_a_nested_external_image_resource() {
                     "\\pdfxform0\\shipout\\hbox{\\pdfrefxform\\pdflastxform}\\end",
                 )
                 .as_bytes(),
-                tex_command::CommandProfile::PDFTEX14029,
+                tex_exec::CommandProfile::PDFTEX14029,
             ),
             &mut host,
-            tex_command::CommandProfile::PDFTEX14029,
+            tex_exec::CommandProfile::PDFTEX14029,
         )
         .expect("form containing an external image ships");
         stores
@@ -372,10 +372,10 @@ fn detached_nested_vf_preserves_exact_local_tfm_identity_and_resources() {
                         "\\shipout\\hbox{\\f A}\\end",
                     )
                     .as_bytes(),
-                    tex_command::CommandProfile::PDFTEX14029,
+                    tex_exec::CommandProfile::PDFTEX14029,
                 ),
                 &mut host,
-                tex_command::CommandProfile::PDFTEX14029,
+                tex_exec::CommandProfile::PDFTEX14029,
             )
             .expect("nested VF root page ships");
             stores
@@ -566,10 +566,10 @@ fn detached_vf_retains_selected_default_resource_but_not_unreached_definitions()
                     "\\shipout\\hbox{\\g B}\\end",
                 )
                 .as_bytes(),
-                tex_command::CommandProfile::PDFTEX14029,
+                tex_exec::CommandProfile::PDFTEX14029,
             ),
             &mut host,
-            tex_command::CommandProfile::PDFTEX14029,
+            tex_exec::CommandProfile::PDFTEX14029,
         )
         .expect("VF root page ships");
         let completion = stores

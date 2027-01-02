@@ -18,7 +18,7 @@ pub(in crate::main_control) fn write_text(
     text
 }
 
-fn encode_write_text(profile: tex_command::CommandProfile, text: &str) -> Vec<u8> {
+fn encode_write_text(profile: crate::cmd::CommandProfile, text: &str) -> Vec<u8> {
     profile
         .encode_output_text(text)
         .expect("token display belongs to the active command character domain")
@@ -94,18 +94,18 @@ fn node_pdf_navigation_identifier(
 
 fn allocate_pdf_identifier(
     stores: &mut tex_state::Universe,
-    identifier: &tex_command::PdfActionIdentifier,
+    identifier: &crate::cmd::PdfActionIdentifier,
 ) -> Result<tex_state::PdfActionIdentifier, ExecError> {
     Ok(match identifier {
-        tex_command::PdfActionIdentifier::Name(tokens) => tex_state::PdfActionIdentifier::Name(
+        crate::cmd::PdfActionIdentifier::Name(tokens) => tex_state::PdfActionIdentifier::Name(
             stores
                 .allocate_token_list(tokens)
                 .map_err(|_| ExecError::PdfObjectCapacity)?,
         ),
-        tex_command::PdfActionIdentifier::Number(number) => {
+        crate::cmd::PdfActionIdentifier::Number(number) => {
             tex_state::PdfActionIdentifier::Number(*number)
         }
-        tex_command::PdfActionIdentifier::Raw(tokens) => tex_state::PdfActionIdentifier::Raw(
+        crate::cmd::PdfActionIdentifier::Raw(tokens) => tex_state::PdfActionIdentifier::Raw(
             stores
                 .allocate_token_list(tokens)
                 .map_err(|_| ExecError::PdfObjectCapacity)?,
@@ -115,14 +115,14 @@ fn allocate_pdf_identifier(
 
 pub(in crate::main_control) fn allocate_pdf_action(
     stores: &mut tex_state::Universe,
-    action: &tex_command::PdfActionSpec,
+    action: &crate::cmd::PdfActionSpec,
 ) -> Result<tex_state::PdfActionSpec, ExecError> {
     fn destination(
         stores: &mut tex_state::Universe,
-        destination: &tex_command::PdfActionDestination,
+        destination: &crate::cmd::PdfActionDestination,
     ) -> Result<tex_state::PdfActionDestination, ExecError> {
         let target = match &destination.target {
-            tex_command::PdfActionTarget::Page { number, view } => {
+            crate::cmd::PdfActionTarget::Page { number, view } => {
                 tex_state::PdfActionTarget::Page {
                     number: *number,
                     view: stores
@@ -130,7 +130,7 @@ pub(in crate::main_control) fn allocate_pdf_action(
                         .map_err(|_| ExecError::PdfObjectCapacity)?,
                 }
             }
-            tex_command::PdfActionTarget::Destination(identifier) => {
+            crate::cmd::PdfActionTarget::Destination(identifier) => {
                 tex_state::PdfActionTarget::Destination(allocate_pdf_identifier(
                     stores, identifier,
                 )?)
@@ -159,39 +159,40 @@ pub(in crate::main_control) fn allocate_pdf_action(
     }
 
     Ok(match action {
-        tex_command::PdfActionSpec::User(tokens) => tex_state::PdfActionSpec::User(
+        crate::cmd::PdfActionSpec::User(tokens) => tex_state::PdfActionSpec::User(
             stores
                 .allocate_token_list(tokens)
                 .map_err(|_| ExecError::PdfObjectCapacity)?,
         ),
-        tex_command::PdfActionSpec::GoTo(value) => {
+        crate::cmd::PdfActionSpec::GoTo(value) => {
             tex_state::PdfActionSpec::GoTo(destination(stores, value)?)
         }
-        tex_command::PdfActionSpec::Thread(value) => {
+        crate::cmd::PdfActionSpec::Thread(value) => {
             tex_state::PdfActionSpec::Thread(destination(stores, value)?)
         }
     })
 }
 
 pub(in crate::main_control) fn apply_pdf_navigation_request(
-    request: &tex_command::PdfNavigationRequest,
+    request: &crate::cmd::PdfNavigationRequest,
     stores: &mut tex_state::Universe,
     modes: &mut ModeNest,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<ReplayStep, ExecError> {
     match request {
-        tex_command::PdfNavigationRequest::Annotation(request) => {
+        crate::cmd::PdfNavigationRequest::Annotation(request) => {
             if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
                 return Err(ExecError::PdfExtensionInDviMode("pdfannot"));
             }
             match request {
-                tex_command::PdfAnnotationRequest::Reserve => {
+                crate::cmd::PdfAnnotationRequest::Reserve => {
                     stores
-                        .pdf_mut().reserve_annotation()
+                        .pdf_mut()
+                        .reserve_annotation()
                         .map_err(|_| ExecError::PdfObjectCapacity)?;
                 }
-                tex_command::PdfAnnotationRequest::Define {
+                crate::cmd::PdfAnnotationRequest::Define {
                     use_object,
                     dimensions,
                     entries,
@@ -226,7 +227,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 }
             }
         }
-        tex_command::PdfNavigationRequest::StartLink(tex_command::PdfStartLinkRequest {
+        crate::cmd::PdfNavigationRequest::StartLink(crate::cmd::PdfStartLinkRequest {
             dimensions,
             attributes,
             action,
@@ -268,7 +269,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 },
             )?;
         }
-        tex_command::PdfNavigationRequest::EndLink => {
+        crate::cmd::PdfNavigationRequest::EndLink => {
             if matches!(
                 modes.current_mode(),
                 Mode::Vertical | Mode::InternalVertical
@@ -279,7 +280,8 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 return Err(ExecError::PdfExtensionInDviMode("pdfendlink"));
             }
             let open = stores
-                .pdf_mut().end_link()
+                .pdf_mut()
+                .end_link()
                 .ok_or(ExecError::PdfEndLinkWithoutStart)?;
             if usize::try_from(open.nesting_depth).ok() != Some(stores.execution_group_depth()) {
                 stores.printer().print_rendered("\npdfTeX warning: \\pdfendlink ended up in different nesting level than \\pdfstartlink\n");
@@ -294,7 +296,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 },
             )?;
         }
-        tex_command::PdfNavigationRequest::Outline(tex_command::PdfOutlineRequest {
+        crate::cmd::PdfNavigationRequest::Outline(crate::cmd::PdfOutlineRequest {
             attributes,
             action,
             count,
@@ -320,7 +322,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 .map_err(|_| ExecError::PdfObjectCapacity)?;
             reserve_navigation_action_targets(stores, &action)?;
         }
-        tex_command::PdfNavigationRequest::Destination(tex_command::PdfDestinationRequest {
+        crate::cmd::PdfNavigationRequest::Destination(crate::cmd::PdfDestinationRequest {
             structure,
             identifier,
             kind,
@@ -331,7 +333,8 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
             let identifier = allocate_pdf_identifier(stores, identifier)?;
             let identity = pdf_navigation_identity(stores, &identifier);
             if stores
-                .pdf().destination(&identity, structure.is_some())
+                .pdf()
+                .destination(&identity, structure.is_some())
                 .is_some_and(|record| record.defined())
             {
                 if let Some((_, text)) = warn_pdf_destination_duplicate(stores, &identity) {
@@ -351,7 +354,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 })),
             )?;
         }
-        tex_command::PdfNavigationRequest::Thread(tex_command::PdfThreadRequest {
+        crate::cmd::PdfNavigationRequest::Thread(crate::cmd::PdfThreadRequest {
             dimensions,
             attributes,
             identifier,
@@ -385,7 +388,7 @@ pub(in crate::main_control) fn apply_pdf_navigation_request(
                 })),
             )?;
         }
-        tex_command::PdfNavigationRequest::EndThread => {
+        crate::cmd::PdfNavigationRequest::EndThread => {
             if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
                 return Err(ExecError::PdfExtensionInDviMode("pdfendthread"));
             }
@@ -408,17 +411,20 @@ pub(in crate::main_control) fn reserve_navigation_action_targets(
     let (destination, structure, thread) = pdf_action_target_identities(stores, action);
     if let Some(identity) = thread {
         stores
-            .pdf_mut().reserve_thread(identity)
+            .pdf_mut()
+            .reserve_thread(identity)
             .map_err(|_| ExecError::PdfObjectCapacity)?;
     }
     if let Some(identity) = destination {
         stores
-            .pdf_mut().reserve_destination(identity, false)
+            .pdf_mut()
+            .reserve_destination(identity, false)
             .map_err(|_| ExecError::PdfObjectCapacity)?;
     }
     if let Some(identity) = structure {
         stores
-            .pdf_mut().reserve_destination(identity, true)
+            .pdf_mut()
+            .reserve_destination(identity, true)
             .map_err(|_| ExecError::PdfObjectCapacity)?;
     }
     Ok(())
@@ -459,34 +465,34 @@ pub(in crate::main_control) fn pdf_action_target_identities(
 }
 
 pub(in crate::main_control) fn apply_pdf_graphics_request(
-    request: &tex_command::PdfGraphicsRequest,
+    request: &crate::cmd::PdfGraphicsRequest,
     stores: &mut tex_state::Universe,
     modes: &mut ModeNest,
     command: &CommandState,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<ReplayStep, ExecError> {
-    use tex_command::PdfColorStackActionRequest as Action;
+    use crate::cmd::PdfColorStackActionRequest as Action;
 
-    if !matches!(request, tex_command::PdfGraphicsRequest::SavePosition)
+    if !matches!(request, crate::cmd::PdfGraphicsRequest::SavePosition)
         && stores.int_param(IntParam::PDF_OUTPUT) <= 0
     {
         let primitive = match request {
-            tex_command::PdfGraphicsRequest::Literal { .. } => "pdfliteral",
-            tex_command::PdfGraphicsRequest::SetMatrix { .. } => "pdfsetmatrix",
-            tex_command::PdfGraphicsRequest::Save => "pdfsave",
-            tex_command::PdfGraphicsRequest::Restore => "pdfrestore",
-            tex_command::PdfGraphicsRequest::ColorStack { .. } => "pdfcolorstack",
-            tex_command::PdfGraphicsRequest::SavePosition => unreachable!(),
-            tex_command::PdfGraphicsRequest::SnapReferencePoint => "pdfsnaprefpoint",
-            tex_command::PdfGraphicsRequest::SnapY { .. } => "pdfsnapy",
-            tex_command::PdfGraphicsRequest::SnapYComp { .. } => "pdfsnapycomp",
+            crate::cmd::PdfGraphicsRequest::Literal { .. } => "pdfliteral",
+            crate::cmd::PdfGraphicsRequest::SetMatrix { .. } => "pdfsetmatrix",
+            crate::cmd::PdfGraphicsRequest::Save => "pdfsave",
+            crate::cmd::PdfGraphicsRequest::Restore => "pdfrestore",
+            crate::cmd::PdfGraphicsRequest::ColorStack { .. } => "pdfcolorstack",
+            crate::cmd::PdfGraphicsRequest::SavePosition => unreachable!(),
+            crate::cmd::PdfGraphicsRequest::SnapReferencePoint => "pdfsnaprefpoint",
+            crate::cmd::PdfGraphicsRequest::SnapY { .. } => "pdfsnapy",
+            crate::cmd::PdfGraphicsRequest::SnapYComp { .. } => "pdfsnapycomp",
         };
         return Err(ExecError::PdfExtensionInDviMode(primitive));
     }
 
     let whatsit = match request {
-        tex_command::PdfGraphicsRequest::Literal {
+        crate::cmd::PdfGraphicsRequest::Literal {
             mode,
             deferred: true,
             text,
@@ -496,18 +502,18 @@ pub(in crate::main_control) fn apply_pdf_graphics_request(
                 .allocate_node_token_list(&text.tokens)
                 .map_err(|_| ExecError::PdfObjectCapacity)?,
         },
-        tex_command::PdfGraphicsRequest::Literal { mode, text, .. } => Whatsit::PdfLiteral {
+        crate::cmd::PdfGraphicsRequest::Literal { mode, text, .. } => Whatsit::PdfLiteral {
             mode: *mode,
             payload: pdf_graphics_text(&text.tokens, stores),
         },
-        tex_command::PdfGraphicsRequest::SetMatrix { text } => Whatsit::PdfSetMatrix {
+        crate::cmd::PdfGraphicsRequest::SetMatrix { text } => Whatsit::PdfSetMatrix {
             payload: pdf_graphics_text(&text.tokens, stores),
         },
-        tex_command::PdfGraphicsRequest::Save => Whatsit::PdfSave,
-        tex_command::PdfGraphicsRequest::Restore => Whatsit::PdfRestore,
-        tex_command::PdfGraphicsRequest::SavePosition => Whatsit::PdfSavePos,
-        tex_command::PdfGraphicsRequest::SnapReferencePoint => Whatsit::PdfSnapRefPoint,
-        tex_command::PdfGraphicsRequest::SnapY { glue } => {
+        crate::cmd::PdfGraphicsRequest::Save => Whatsit::PdfSave,
+        crate::cmd::PdfGraphicsRequest::Restore => Whatsit::PdfRestore,
+        crate::cmd::PdfGraphicsRequest::SavePosition => Whatsit::PdfSavePos,
+        crate::cmd::PdfGraphicsRequest::SnapReferencePoint => Whatsit::PdfSnapRefPoint,
+        crate::cmd::PdfGraphicsRequest::SnapY { glue } => {
             if glue.width.raw() < 0 {
                 return Err(ExecError::PdfNavigation(
                     "pdfTeX error (ext1): negative snap glue",
@@ -515,10 +521,10 @@ pub(in crate::main_control) fn apply_pdf_graphics_request(
             }
             Whatsit::PdfSnapY { glue: *glue }
         }
-        tex_command::PdfGraphicsRequest::SnapYComp { ratio } => {
+        crate::cmd::PdfGraphicsRequest::SnapYComp { ratio } => {
             Whatsit::PdfSnapYComp { ratio: *ratio }
         }
-        tex_command::PdfGraphicsRequest::ColorStack { id, action } => {
+        crate::cmd::PdfGraphicsRequest::ColorStack { id, action } => {
             // pdftex.web's `<Implement \pdfcolorstack>` reports all three of
             // these through `print_err`/`error`, so each is a counted error
             // with a context display, not a bare note.
@@ -586,7 +592,7 @@ pub(in crate::main_control) fn apply_pdf_graphics_request(
 }
 
 pub(in crate::main_control) fn apply_pdf_object_request(
-    request: &tex_command::PdfObjectRequest,
+    request: &crate::cmd::PdfObjectRequest,
     stores: &mut tex_state::Universe,
     immediate: bool,
 ) -> Result<ReplayStep, ExecError> {
@@ -594,12 +600,13 @@ pub(in crate::main_control) fn apply_pdf_object_request(
         return Err(ExecError::PdfExtensionInDviMode("pdfobj"));
     }
     match request {
-        tex_command::PdfObjectRequest::Reserve => {
+        crate::cmd::PdfObjectRequest::Reserve => {
             stores
-                .pdf_mut().reserve_raw_object()
+                .pdf_mut()
+                .reserve_raw_object()
                 .map_err(|_| ExecError::PdfObjectCapacity)?;
         }
-        tex_command::PdfObjectRequest::Define {
+        crate::cmd::PdfObjectRequest::Define {
             use_object,
             stream,
             stream_attr,
@@ -609,7 +616,8 @@ pub(in crate::main_control) fn apply_pdf_object_request(
             let requested = use_object.and_then(|raw| {
                 u32::try_from(raw).ok().and_then(|raw| {
                     stores
-                        .pdf().raw_object(tex_state::PdfRawObjectId::from_allocated(raw))
+                        .pdf()
+                        .raw_object(tex_state::PdfRawObjectId::from_allocated(raw))
                         .filter(|record| record.data().is_none())
                         .map(|r| r.id())
                 })
@@ -626,7 +634,8 @@ pub(in crate::main_control) fn apply_pdf_object_request(
                         );
                     }
                     stores
-                        .pdf_mut().reserve_raw_object()
+                        .pdf_mut()
+                        .reserve_raw_object()
                         .map_err(|_| ExecError::PdfObjectCapacity)?
                 }
             };
@@ -652,20 +661,20 @@ pub(in crate::main_control) fn apply_pdf_object_request(
 impl MainControl {
     pub(in crate::main_control) fn apply_pdf_form_request(
         &mut self,
-        request: &tex_command::PdfFormRequest,
+        request: &crate::cmd::PdfFormRequest,
         stores: &mut tex_state::Universe,
         diagnostic_effects: &mut DiagnosticEffects,
         immediate: bool,
     ) -> Result<Option<tex_state::PdfFormRecord>, ExecError> {
         if stores.int_param(IntParam::PDF_OUTPUT) <= 0 {
             let name = match request {
-                tex_command::PdfFormRequest::Create { .. } => "pdfxform",
-                tex_command::PdfFormRequest::Reference { .. } => "pdfrefxform",
+                crate::cmd::PdfFormRequest::Create { .. } => "pdfxform",
+                crate::cmd::PdfFormRequest::Reference { .. } => "pdfrefxform",
             };
             return Err(ExecError::PdfExtensionInDviMode(name));
         }
         match request {
-            tex_command::PdfFormRequest::Reference { object } => {
+            crate::cmd::PdfFormRequest::Reference { object } => {
                 let form = u32::try_from(*object)
                     .ok()
                     .and_then(|object| stores.pdf().form(object))
@@ -684,14 +693,15 @@ impl MainControl {
                 )?;
                 Ok(None)
             }
-            tex_command::PdfFormRequest::Create {
+            crate::cmd::PdfFormRequest::Create {
                 attr,
                 resources,
                 box_register,
             } => {
                 // pdfTeX allocates the form identity before it consumes the box.
                 let identity = stores
-                    .pdf_mut().reserve_form()
+                    .pdf_mut()
+                    .reserve_form()
                     .map_err(|_| ExecError::PdfObjectCapacity)?;
                 let Some(list) = stores.take_box_to_page(*box_register) else {
                     return Err(ExecError::PdfXFormVoidBox);
@@ -779,7 +789,9 @@ impl MainControl {
         for effect in shipout_diagnostics.drain() {
             diag.push(effect);
         }
-        stores.pdf_mut().publish_traversal_positions(artifact.last_position(), artifact.snap_reference());
+        stores
+            .pdf_mut()
+            .publish_traversal_positions(artifact.last_position(), artifact.snap_reference());
         stores.pdf_mut().set_form_artifact(object, artifact);
         Ok(())
     }
@@ -936,12 +948,12 @@ impl MainControl {
 /// (selector=term_and_log) then selector:=log_only`) and 16 to the terminal
 /// and log.
 pub(in crate::main_control) fn replay_write_sink(
-    value: tex_command::WriteStreamSelector,
+    value: crate::cmd::WriteStreamSelector,
 ) -> PrintSink {
     match value {
-        tex_command::WriteStreamSelector::Stream(slot) => PrintSink::Stream(StreamSlot::new(slot)),
-        tex_command::WriteStreamSelector::Negative => PrintSink::Log,
-        tex_command::WriteStreamSelector::AboveRange => PrintSink::TerminalAndLog,
+        crate::cmd::WriteStreamSelector::Stream(slot) => PrintSink::Stream(StreamSlot::new(slot)),
+        crate::cmd::WriteStreamSelector::Negative => PrintSink::Log,
+        crate::cmd::WriteStreamSelector::AboveRange => PrintSink::TerminalAndLog,
     }
 }
 
@@ -951,7 +963,7 @@ pub(in crate::main_control) fn replay_write_sink(
 /// and stream 16 keep the current interaction-mode selector; stream 17 only
 /// redirects `term_and_log` to `log_only`.
 pub(in crate::main_control) fn immediate_write_sink(
-    value: tex_command::WriteStreamSelector,
+    value: crate::cmd::WriteStreamSelector,
     stores: &tex_state::Universe,
 ) -> Option<PrintSink> {
     let interaction = match stores.interaction_mode_value() {
@@ -962,20 +974,22 @@ pub(in crate::main_control) fn immediate_write_sink(
     };
     let selector = tex_state::print::Selector::for_interaction(interaction);
     match value {
-        tex_command::WriteStreamSelector::Stream(slot) => {
+        crate::cmd::WriteStreamSelector::Stream(slot) => {
             let slot = StreamSlot::new(slot);
             stores
-                .world().write_stream_is_open(slot)
+                .world()
+                .write_stream_is_open(slot)
                 .then_some(PrintSink::Stream(slot))
                 .or_else(|| selector.sink())
         }
-        tex_command::WriteStreamSelector::Negative
+        crate::cmd::WriteStreamSelector::Negative
             if selector == tex_state::print::Selector::TermAndLog =>
         {
             Some(PrintSink::Log)
         }
-        tex_command::WriteStreamSelector::Negative
-        | tex_command::WriteStreamSelector::AboveRange => selector.sink(),
+        crate::cmd::WriteStreamSelector::Negative | crate::cmd::WriteStreamSelector::AboveRange => {
+            selector.sink()
+        }
     }
 }
 
@@ -1088,15 +1102,15 @@ pub(in crate::main_control) fn apply_pdf_image_compatibility_policy(
 /// ensuring the host sees the effective page-box identity.
 pub(in crate::main_control) fn pdf_image_page_box(
     stores: &tex_state::Universe,
-    request: &tex_command::PdfImageRequest,
-) -> tex_command::PdfImagePageBox {
+    request: &crate::cmd::PdfImageRequest,
+) -> crate::cmd::PdfImagePageBox {
     let page_box = |value| match value {
-        1 => tex_command::PdfImagePageBox::Media,
-        2 => tex_command::PdfImagePageBox::Crop,
-        3 => tex_command::PdfImagePageBox::Bleed,
-        4 => tex_command::PdfImagePageBox::Trim,
-        5 => tex_command::PdfImagePageBox::Art,
-        _ => tex_command::PdfImagePageBox::Crop,
+        1 => crate::cmd::PdfImagePageBox::Media,
+        2 => crate::cmd::PdfImagePageBox::Crop,
+        3 => crate::cmd::PdfImagePageBox::Bleed,
+        4 => crate::cmd::PdfImagePageBox::Trim,
+        5 => crate::cmd::PdfImagePageBox::Art,
+        _ => crate::cmd::PdfImagePageBox::Crop,
     };
     let forced = stores.int_param(IntParam::PDF_FORCE_PAGE_BOX);
     if forced > 0 {
@@ -1434,7 +1448,7 @@ impl MainControl {
                         }
                         result
                     }?;
-                    let tex_command::ExpandedWriteText {
+                    let crate::cmd::ExpandedWriteText {
                         tokens,
                         unbalanced,
                         error_context,
@@ -1529,7 +1543,9 @@ impl MainControl {
         }
         stores.world_mut().finish_page_effect_interval();
         stores.publish_effect_prefix(stores.world().effect_pos())?;
-        stores.page_mut().set_integer(tex_state::page::PageInteger::DeadCycles, 0);
+        stores
+            .page_mut()
+            .set_integer(tex_state::page::PageInteger::DeadCycles, 0);
         Ok(receipt)
     }
 }

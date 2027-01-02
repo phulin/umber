@@ -130,7 +130,7 @@ fn hyphenated_nodes(stores: &mut Universe, font: FontId, first: Node, word: &str
     let source = stores.publish_page_nodes(nodes);
     let mut effects = tex_state::diagnostic::DiagnosticEffects::new();
     let mut scratch = crate::mode::HorizontalModeScratch::default();
-    let mut ledger = tex_command::CommandFuelLedger::new(10_000).expect("bounded fuel");
+    let mut ledger = crate::cmd::CommandFuelLedger::new(10_000).expect("bounded fuel");
     let result = hyphenated_hlist_with_fuel(
         stores,
         &mut effects,

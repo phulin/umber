@@ -3,7 +3,7 @@ use std::sync::Arc;
 mod support;
 
 use test_support::{CompileFailDependency, assert_compile_fail};
-use tex_command::{CommandProfile, RegisteredSourceKind, SourceRegistration};
+use tex_exec::{CommandProfile, RegisteredSourceKind, SourceRegistration};
 use tex_exec::{ExecError, MainControl, MainControlStep, ResourceNeed, StepResult};
 use tex_state::{
     EffectRecord, PrintSink, ResolvedMeaning, Universe,
@@ -61,8 +61,8 @@ fn run_tex82(source: &[u8], tracing_online: bool) -> String {
 }
 
 fn etex_session(stores: &mut Universe, source: &[u8]) -> MainControl {
-    tex_command::install_tex82_expandable_primitives(stores);
-    tex_command::install_etex_expandable_primitives(stores);
+    tex_exec::install_tex82_expandable_primitives(stores);
+    tex_exec::install_etex_expandable_primitives(stores);
     tex_exec::install_unexpandable_primitives(stores);
     tex_exec::install_etex_unexpandable_primitives(stores);
     let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
@@ -446,8 +446,7 @@ fn text_accent_in_math_reports_before_scanning_its_character() {
 #[test]
 fn command_fuel_can_only_be_owned_by_a_session_ledger() {
     let manifest_dir = test_support::repository_root().join("crates/tex-exec");
-    let tex_command_dir = manifest_dir.join("../tex-command");
-    let dependencies = [CompileFailDependency::path("tex-command", &tex_command_dir)];
+    let dependencies = [CompileFailDependency::path("tex-exec", &manifest_dir)];
     assert_compile_fail(
         "command-fuel-construction-forbidden",
         &manifest_dir.join("tests/ui/command_fuel_construction_forbidden.rs"),
@@ -467,12 +466,11 @@ fn command_fuel_can_only_be_owned_by_a_session_ledger() {
 
 #[test]
 fn session_ledger_lends_typed_fuel_without_transferring_ownership() {
-    fn leaf_operation(fuel: &mut tex_command::CommandFuel) {
+    fn leaf_operation(fuel: &mut tex_exec::CommandFuel) {
         fuel.charge().expect("session funds leaf operation");
     }
 
-    let mut session =
-        tex_command::CommandFuelLedger::new(2).expect("valid top-level session limit");
+    let mut session = tex_exec::CommandFuelLedger::new(2).expect("valid top-level session limit");
     leaf_operation(session.fuel_mut());
     leaf_operation(session.fuel_mut());
     assert_eq!(session.burned(), 2);

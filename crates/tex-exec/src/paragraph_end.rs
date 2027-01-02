@@ -51,7 +51,7 @@ impl<'a> ParagraphEnd<'a> {
         nest: &mut ModeNest,
         stores: &mut Universe,
         diagnostic_effects: &mut DiagnosticEffects,
-        fuel: &mut tex_command::CommandFuel,
+        fuel: &mut crate::cmd::CommandFuel,
     ) -> Result<ParagraphBreakResult, ExecError> {
         let is_display = self.continuation == ParagraphEndContinuation::DisplayInterruption;
         if !is_display && nest.current_mode() != Mode::Horizontal {
@@ -93,14 +93,9 @@ pub(crate) fn end_paragraph_with_fuel(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     diagnostic_context: ExecutionDiagnosticContext<'_>,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
 ) -> Result<(), ExecError> {
-    ParagraphEnd::end(diagnostic_context).finish(
-        nest,
-        stores,
-        diagnostic_effects,
-        fuel,
-    )?;
+    ParagraphEnd::end(diagnostic_context).finish(nest, stores, diagnostic_effects, fuel)?;
     Ok(())
 }
 
@@ -108,15 +103,10 @@ pub(crate) fn end_paragraph_with_context(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     diagnostic_context: ExecutionDiagnosticContext<'_>,
 ) -> Result<(), ExecError> {
-    ParagraphEnd::end(diagnostic_context).finish(
-        nest,
-        stores,
-        diagnostic_effects,
-        fuel,
-    )?;
+    ParagraphEnd::end(diagnostic_context).finish(nest, stores, diagnostic_effects, fuel)?;
     Ok(())
 }
 
@@ -124,7 +114,7 @@ pub(crate) fn interrupt_paragraph_for_display(
     nest: &mut ModeNest,
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
-    fuel: &mut tex_command::CommandFuel,
+    fuel: &mut crate::cmd::CommandFuel,
     diagnostic_context: ExecutionDiagnosticContext<'_>,
 ) -> Result<ParagraphBreakResult, ExecError> {
     let result = ParagraphEnd::display_interruption(diagnostic_context).finish(

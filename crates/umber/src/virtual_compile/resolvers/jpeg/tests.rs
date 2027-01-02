@@ -1,6 +1,6 @@
 use super::{dimensions, resolution};
 use crate::pdf_import::PdfImageSourceKey;
-use tex_command::{PdfImagePageBox, PdfImagePageSelection};
+use tex_exec::{PdfImagePageBox, PdfImagePageSelection};
 use tex_state::World;
 
 fn segment(marker: u8, data: &[u8]) -> Vec<u8> {

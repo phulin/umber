@@ -248,8 +248,8 @@ fn interaction_transition_prints_its_unconditional_newline_after_the_command_tra
 #[test]
 fn interactionmode_rejects_out_of_range_values_without_changing_mode() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         stores.set_interaction_mode(tex_state::InteractionMode::Nonstop);

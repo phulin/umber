@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use tex_command::{RegisteredSourceKind, SourceRegistration};
+use crate::cmd::{RegisteredSourceKind, SourceRegistration};
 use tex_state::{EffectRecord, World};
 
 use super::*;
@@ -13,12 +13,11 @@ fn capture(source: &[u8], demand: EngineCompletionDemand) -> DetachedEngineCompl
             .expect("test execution retains host effects");
         let mut control = if demand.pdf() {
             universe.enable_pdf_output();
-            tex_command::install_etex_expandable_primitives(universe);
-            tex_command::install_pdftex_expandable_primitives(universe);
+            crate::cmd::install_etex_expandable_primitives(universe);
+            crate::cmd::install_pdftex_expandable_primitives(universe);
             crate::install_etex_unexpandable_primitives(universe);
-            tex_command::install_pdftex_unexpandable_primitives(universe);
-            let mut control =
-                MainControl::prepared_initex(tex_command::CommandProfile::PDFTEX14029);
+            crate::cmd::install_pdftex_unexpandable_primitives(universe);
+            let mut control = MainControl::prepared_initex(crate::cmd::CommandProfile::PDFTEX14029);
             control.set_engine_binary(crate::EngineBinaryIdentity::Pdftex14029);
             control
         } else {
@@ -115,7 +114,7 @@ fn fatal_state_without_a_runner_terminal_step_cannot_mint_a_receipt() {
     crate::test_harness::with_nonstop_plain_universe(|universe| {
         let mut control = MainControl::tex82_initex(universe);
         let ledger = OutputLedger::default();
-        let guessed_step = control.succumb(tex_command::FatalError::confusion("probe"));
+        let guessed_step = control.succumb(crate::cmd::FatalError::confusion("probe"));
         control.mark_ended();
         assert!(matches!(
             ledger.terminal_receipt(&control, universe, guessed_step),
@@ -163,7 +162,7 @@ fn fatal_jump_out_detaches_only_committed_output_after_an_active_alignment() {
         };
         assert_eq!(
             control.fatal_error(),
-            Some(tex_command::FatalError::confusion("256 spans"))
+            Some(crate::cmd::FatalError::confusion("256 spans"))
         );
         assert_eq!(universe.count(0).expect("count register"), 0);
         assert!(!control.terminal_is_quiescent(universe));

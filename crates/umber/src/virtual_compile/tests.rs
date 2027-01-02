@@ -3936,7 +3936,7 @@ fn virtual_initex_installs_the_canonical_profile_registry() {
 fn latex_dvi_session_retains_pdftex_engine_identity() {
     assert_eq!(
         EngineMode::Latex.command_profile(),
-        tex_command::CommandProfile::PDFTEX14029
+        tex_exec::CommandProfile::PDFTEX14029
     );
     let mut session = VirtualCompileSession::new(SessionOptions {
         engine: EngineMode::Latex,
@@ -4123,7 +4123,7 @@ fn modern_policy_rejects_classic_preloaded_format_fonts_before_execution() {
         crate::run_memory_collecting_initex_artifacts_with_profile(
             "\\dump",
             stores,
-            tex_command::CommandProfile::TEX82,
+            tex_exec::CommandProfile::TEX82,
         )
         .expect("dump classic font format")
         .format_dump
@@ -5798,20 +5798,20 @@ fn attempt_and_hard_limits_are_enforced() {
 fn command_fuel_configuration_uses_the_canonical_hard_maximum() {
     assert_eq!(
         SessionLimits::HARD_MAX.engine_fuel,
-        tex_command::MAX_COMMAND_FUEL_LIMIT
+        tex_exec::MAX_COMMAND_FUEL_LIMIT
     );
-    assert_eq!(tex_command::MAX_COMMAND_FUEL_LIMIT, 100_000_000_000);
+    assert_eq!(tex_exec::MAX_COMMAND_FUEL_LIMIT, 100_000_000_000);
 
     VirtualCompileSession::new(SessionOptions {
         limits: SessionLimits {
-            engine_fuel: tex_command::MAX_COMMAND_FUEL_LIMIT,
+            engine_fuel: tex_exec::MAX_COMMAND_FUEL_LIMIT,
             ..SessionLimits::default()
         },
         ..SessionOptions::default()
     })
     .expect("canonical hard maximum is valid");
 
-    for invalid in [0, tex_command::MAX_COMMAND_FUEL_LIMIT + 1, u64::MAX] {
+    for invalid in [0, tex_exec::MAX_COMMAND_FUEL_LIMIT + 1, u64::MAX] {
         let result = VirtualCompileSession::new(SessionOptions {
             limits: SessionLimits {
                 engine_fuel: invalid,
@@ -5827,7 +5827,7 @@ fn command_fuel_configuration_uses_the_canonical_hard_maximum() {
             error.to_string(),
             format!(
                 "canonical command fuel limit {invalid} is outside 1..={}",
-                tex_command::MAX_COMMAND_FUEL_LIMIT
+                tex_exec::MAX_COMMAND_FUEL_LIMIT
             )
         );
     }

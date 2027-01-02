@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use tex_command::{CommandProfile, SourceRegistration};
 use tex_exec::DiagnosticStep;
+use tex_exec::{CommandProfile, SourceRegistration};
 use tex_state::meaning::Meaning;
 use tex_state::token::Token;
 use tex_state::{StateError, World, WorldError};
@@ -59,7 +59,7 @@ pub fn expand_dump(path: &str) -> Result<(), ExpandDumpError> {
 fn render_undefined(
     path: &Path,
     bytes: &[u8],
-    provenance: Option<tex_command::SourceProvenance>,
+    provenance: Option<tex_exec::SourceProvenance>,
     interned_name: Option<&str>,
 ) -> String {
     let mut byte = provenance

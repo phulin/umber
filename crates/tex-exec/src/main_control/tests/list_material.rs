@@ -267,8 +267,8 @@ fn etex_lastnodetype_reads_each_live_mode_tail_without_mutation() {
     // e-TeX 2.6 `etex.ch` [26.424]: `find_effective_tail` returns -1 for an
     // empty list, otherwise the e-TRIP node code of the real current tail.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
@@ -305,8 +305,8 @@ fn etex_lastnodetype_covers_every_node_code() {
     // the alignment row is observed from `\noalign`, where it is an unset
     // node until `fin_align` resolves it.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
@@ -419,7 +419,8 @@ fn end_inside_unterminated_box_reaches_outer_cleanup() {
             .is_empty()
         );
         assert!(admitted!(stores, |context| context
-            .page().contribution()
+            .page()
+            .contribution()
             .is_empty()));
         assert_eq!(
             admitted!(stores, |context| context.execution_group_depth()),

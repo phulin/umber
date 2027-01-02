@@ -536,11 +536,10 @@ fn init_row_halign_valign_leading_tabskip_template_span_and_aux_matrix() {
                 &mut span_control,
                 br"\setbox0=\vbox{\halign{#&#\cr x\span y\cr\omit z&z\cr}}\end",
             );
-            let spanned = step_until_alignment_snapshot(
-                &mut span_control,
-                span_stores,
-                |snapshot| snapshot.column == 1 && snapshot.cell_span == 2,
-            );
+            let spanned =
+                step_until_alignment_snapshot(&mut span_control, span_stores, |snapshot| {
+                    snapshot.column == 1 && snapshot.cell_span == 2
+                });
             assert_eq!(
                 spanned.captured_cells, 0,
                 "span keeps the first cell list open"
@@ -1033,7 +1032,7 @@ fn alignment_preamble_span_expansion_rejects_same_stack_retry() {
             };
             control.capabilities_mut().register_input_probe(
                 request.name.clone(),
-                tex_command::FileEnquiryResource::new(
+                crate::cmd::FileEnquiryResource::new(
                     SourceRegistration::new(
                         RegisteredSourceKind::Generated,
                         Arc::<[u8]>::from(&b"AB"[..]),
@@ -1059,7 +1058,7 @@ fn alignment_preamble_span_expansion_abort_releases_its_resource_child() {
 
         control.capabilities_mut().register_input_probe(
             "second",
-            tex_command::FileEnquiryResource::new(
+            crate::cmd::FileEnquiryResource::new(
                 SourceRegistration::new(
                     RegisteredSourceKind::Generated,
                     Arc::<[u8]>::from(&b"AB"[..]),

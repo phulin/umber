@@ -6,7 +6,7 @@ use super::*;
 fn traced_same_register_output_take_observes_cleared_destination() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let _initialized = MainControl::tex82_initex(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::with_profile(CommandProfile::ETEX26);
         register_source(
@@ -232,9 +232,9 @@ fn terminal_write_uses_live_line_width_and_breaks_after_message() {
                 .expect("e-TRIP line width is valid"),
         );
         let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
-        tex_command::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         register_source(
         &mut control,
@@ -586,7 +586,9 @@ fn post_apply_facts_preserve_character_font_and_page_output_decisions() {
         context
             .assign_current_font(font, tex_state::AssignmentScope::Global)
             .expect("test font assignment");
-        context.page_mut().record_best_break(0, Scaled::from_raw(0), 0);
+        context
+            .page_mut()
+            .record_best_break(0, Scaled::from_raw(0), 0);
         context.page_mut().record_fire_up(0);
 
         let present_main_loop = MainControlParking {
@@ -626,7 +628,7 @@ fn outer_vertical_kern_joins_contributions_without_running_page_builder() {
     // vertical material lives in the page contribution queue rather than the
     // otherwise-empty root mode list.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         let mut control = MainControl::prepared_initex(CommandProfile::TEX82);
         register_source(&mut control, br"\kern-50pt");
@@ -641,7 +643,8 @@ fn outer_vertical_kern_joins_contributions_without_running_page_builder() {
         ));
         assert_eq!(
             admitted!(stores, |context| context
-                .page().dimension(PageDimension::Total, false)),
+                .page()
+                .dimension(PageDimension::Total, false)),
             Scaled::from_raw(0)
         );
     });
@@ -652,8 +655,8 @@ fn etex_marks_scans_extended_classes_and_expanded_text_in_every_mode() {
     // number before TeX82 §1101's expanded mark text and appends the node in
     // every mode. Invalid selectors recover to class zero before the text.
     crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);

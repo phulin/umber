@@ -121,13 +121,13 @@ impl Mode {
 impl ModeNest {
     /// Projects the live executor-owned mode nest for command conditionals.
     #[must_use]
-    pub fn conditional_state(&self) -> tex_command::ConditionalState {
+    pub fn conditional_state(&self) -> crate::cmd::ConditionalState {
         let mode = match self.current_mode().engine_mode() {
-            EngineMode::Vertical => tex_command::ConditionalMode::Vertical,
-            EngineMode::Horizontal => tex_command::ConditionalMode::Horizontal,
-            EngineMode::Math => tex_command::ConditionalMode::Math,
+            EngineMode::Vertical => crate::cmd::ConditionalMode::Vertical,
+            EngineMode::Horizontal => crate::cmd::ConditionalMode::Horizontal,
+            EngineMode::Math => crate::cmd::ConditionalMode::Math,
         };
-        tex_command::ConditionalState::new(mode, self.current_mode().is_inner())
+        crate::cmd::ConditionalState::new(mode, self.current_mode().is_inner())
     }
 }
 
@@ -1549,7 +1549,7 @@ impl ModeNest {
             return Err(ExecError::EmptyModeNestSummary);
         }
         if summary.levels.len() > Self::MAX_LIVE_LEVELS {
-            return Err(ExecError::Fatal(tex_command::FatalError::overflow(
+            return Err(ExecError::Fatal(crate::cmd::FatalError::overflow(
                 "semantic nest size",
                 Self::TEX82_NEST_SIZE as i32,
             )));
@@ -1665,7 +1665,7 @@ impl ModeNest {
     pub(crate) fn push_at_line(&mut self, mode: Mode, entry_line: i32) -> Result<(), ExecError> {
         let depth = self.storage.levels.len();
         if depth > Self::TEX82_NEST_SIZE {
-            return Err(ExecError::Fatal(tex_command::FatalError::overflow(
+            return Err(ExecError::Fatal(crate::cmd::FatalError::overflow(
                 "semantic nest size",
                 Self::TEX82_NEST_SIZE as i32,
             )));

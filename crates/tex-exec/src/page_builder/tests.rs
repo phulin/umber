@@ -1,6 +1,6 @@
 use super::*;
 
-use tex_command::FatalError;
+use crate::cmd::FatalError;
 use tex_state::env::banks::{DimenParam, GlueParam, IntParam};
 use tex_state::glue::{GlueSpec, Order};
 use tex_state::ids::FontId;
@@ -195,7 +195,10 @@ fn page_state_freezes_specs_and_tracks_sorted_insertion_records() {
         let stores = &mut *universe;
         params(stores, 1_000, 17, 0);
         freeze_page_specs(stores, PageContents::InsertsOnly);
-        assert_eq!(stores.page().dimension(PageDimension::Goal, false), s(1_000));
+        assert_eq!(
+            stores.page().dimension(PageDimension::Goal, false),
+            s(1_000)
+        );
         assert_eq!(stores.page().page_max_depth(), s(17));
         stores
             .assign_dimen_param(
@@ -211,7 +214,10 @@ fn page_state_freezes_specs_and_tracks_sorted_insertion_records() {
                 tex_state::AssignmentScope::Global,
             )
             .expect("parameter");
-        assert_eq!(stores.page().dimension(PageDimension::Goal, false), s(1_000));
+        assert_eq!(
+            stores.page().dimension(PageDimension::Goal, false),
+            s(1_000)
+        );
         assert_eq!(stores.page().page_max_depth(), s(17));
         for class in [9, 3] {
             ins_class(stores, class, 1_000, 100, 0, 0);
@@ -226,7 +232,8 @@ fn page_state_freezes_specs_and_tracks_sorted_insertion_records() {
         }
         assert_eq!(
             stores
-                .page().page_insertions()
+                .page()
+                .page_insertions()
                 .iter()
                 .map(|insertion| insertion.class())
                 .collect::<Vec<_>>(),
@@ -254,7 +261,9 @@ fn page_builder_output_active_boundary_preserves_pending_contributions() {
         ] {
             stores.page_mut().set_dimension(dimension, s(value));
         }
-        stores.page_mut().set_integer(PageInteger::InsertPenalties, 11);
+        stores
+            .page_mut()
+            .set_integer(PageInteger::InsertPenalties, 11);
         stores.page_mut().record_best_break(0, s(23), 0);
         stores.page_mut().record_fire_up(0);
         stores.page_mut().push_contribution(Node::Penalty(17));
@@ -262,14 +271,18 @@ fn page_builder_output_active_boundary_preserves_pending_contributions() {
         build_page_without_error_context(stores).expect("white-box operation succeeds");
         assert_eq!(
             stores
-                .page().contribution()
+                .page()
+                .contribution()
                 .iter()
                 .cloned()
                 .collect::<Vec<_>>(),
             [Node::Penalty(17), rule(5, 2)]
         );
         assert_eq!(stores.page().contents(), PageContents::BoxThere);
-        assert_eq!(stores.page().dimension(PageDimension::Goal, false), s(1_000));
+        assert_eq!(
+            stores.page().dimension(PageDimension::Goal, false),
+            s(1_000)
+        );
         assert_eq!(stores.page().page_max_depth(), s(19));
         for (dimension, value) in [
             (PageDimension::Total, 101),
@@ -285,7 +298,8 @@ fn page_builder_output_active_boundary_preserves_pending_contributions() {
         assert_eq!(stores.page().insert_penalties(), 11);
         assert_eq!(
             stores
-                .page().fire_up()
+                .page()
+                .fire_up()
                 .expect("white-box operation succeeds")
                 .best_size(),
             s(23)
@@ -311,7 +325,9 @@ fn new_current_page_resets_nodes_totals_depth_and_last_item_state() {
         ] {
             stores.page_mut().set_dimension(d, s(7));
         }
-        stores.page_mut().set_integer(PageInteger::InsertPenalties, 12);
+        stores
+            .page_mut()
+            .set_integer(PageInteger::InsertPenalties, 12);
         stores.page_mut().update_last_from_node(&Node::Kern {
             amount: s(33),
             kind: KernKind::Explicit,
@@ -319,7 +335,9 @@ fn new_current_page_resets_nodes_totals_depth_and_last_item_state() {
         stores.page_mut().record_best_break(1, s(77), 4);
         stores.page_mut().record_fire_up(1);
         stores.page_mut().start_page_after_output();
-        stores.page_mut().freeze_specs(PageContents::Empty, Scaled::MAX_DIMEN, s(0));
+        stores
+            .page_mut()
+            .freeze_specs(PageContents::Empty, Scaled::MAX_DIMEN, s(0));
         assert_eq!(stores.page().contents(), PageContents::Empty);
         assert_eq!(stores.page().current_page_len(), 0);
         assert_eq!(stores.page().page_max_depth(), s(0));
@@ -354,7 +372,9 @@ fn output_page_reset_retains_totals_until_the_next_page_starts() {
         freeze_page_specs(stores, PageContents::BoxThere);
         stores.page_mut().push_current_page(Node::Penalty(41));
         stores.page_mut().set_dimension(PageDimension::Total, s(52));
-        stores.page_mut().set_dimension(PageDimension::Shrink, s(51));
+        stores
+            .page_mut()
+            .set_dimension(PageDimension::Shrink, s(51));
 
         stores.page_mut().start_page_after_output();
 
@@ -362,26 +382,14 @@ fn output_page_reset_retains_totals_until_the_next_page_starts() {
         assert_eq!(stores.page().current_page_len(), 0);
         assert_eq!(stores.page().dimension(PageDimension::Total, false), s(0));
         assert_eq!(stores.page().dimension(PageDimension::Shrink, false), s(0));
-        assert_eq!(
-            stores.page().dimension(PageDimension::Total, true),
-            s(52)
-        );
-        assert_eq!(
-            stores.page().dimension(PageDimension::Shrink, true),
-            s(51)
-        );
+        assert_eq!(stores.page().dimension(PageDimension::Total, true), s(52));
+        assert_eq!(stores.page().dimension(PageDimension::Shrink, true), s(51));
 
         freeze_page_specs(stores, PageContents::BoxThere);
         assert_eq!(stores.page().dimension(PageDimension::Total, false), s(0));
         assert_eq!(stores.page().dimension(PageDimension::Shrink, false), s(0));
-        assert_eq!(
-            stores.page().dimension(PageDimension::Total, true),
-            s(0)
-        );
-        assert_eq!(
-            stores.page().dimension(PageDimension::Shrink, true),
-            s(0)
-        );
+        assert_eq!(stores.page().dimension(PageDimension::Total, true), s(0));
+        assert_eq!(stores.page().dimension(PageDimension::Shrink, true), s(0));
     });
 }
 
@@ -567,7 +575,9 @@ fn outer_vertical_contribution_routes_every_node_kind_canonically() {
             tokens: mark,
         });
         stores.page_mut().push_contribution(rule(5, 1));
-        stores.page_mut().push_contribution(Node::Penalty(INF_PENALTY));
+        stores
+            .page_mut()
+            .push_contribution(Node::Penalty(INF_PENALTY));
         build_page_without_error_context(stores).expect("white-box operation succeeds");
         assert_eq!(stores.page_mut().take_page_discards().len(), 3);
         let current_page = stores.current_page_nodes().cloned().collect::<Vec<_>>();
@@ -673,7 +683,10 @@ fn page_builder_rejects_impossible_contribution_nodes_with_page_confusion() {
             assert_eq!(error.as_fatal(), Some(FatalError::confusion("page")));
             assert_eq!(stores.page().contribution().len(), 1);
             assert_eq!(
-                stores.page().contribution_front().map(|view| view.to_owned()),
+                stores
+                    .page()
+                    .contribution_front()
+                    .map(|view| view.to_owned()),
                 Some(node)
             );
             assert_eq!(
@@ -705,7 +718,9 @@ fn page_topskip_totals_depth_and_terminal_kern_boundaries_match_tex82() {
             stores.page().contribution_front(),
             Some(tex_state::NodeView::Kern { .. })
         ));
-        stores.page_mut().push_contribution(Node::Penalty(INF_PENALTY));
+        stores
+            .page_mut()
+            .push_contribution(Node::Penalty(INF_PENALTY));
         build_page_without_error_context(stores).expect("white-box operation succeeds");
         assert_eq!(stores.page().dimension(PageDimension::Total, false), s(16));
         assert_eq!(stores.page().dimension(PageDimension::Depth, false), s(0));
@@ -875,7 +890,9 @@ fn page_break_badness_cost_and_equal_champion_boundaries_match_tex82() {
         let stores = &mut *universe;
         stores.page_mut().set_contents(PageContents::BoxThere);
         stores.page_mut().set_dimension(PageDimension::Goal, s(100));
-        stores.page_mut().set_dimension(PageDimension::Stretch, s(100));
+        stores
+            .page_mut()
+            .set_dimension(PageDimension::Stretch, s(100));
         assert_eq!(
             page_badness(stores).expect("white-box operation succeeds"),
             100
@@ -887,7 +904,8 @@ fn page_break_badness_cost_and_equal_champion_boundaries_match_tex82() {
         stores.page_mut().record_fire_up(len);
         assert_eq!(
             stores
-                .page().fire_up()
+                .page()
+                .fire_up()
                 .expect("the first breakpoint becomes champion")
                 .best_break(),
             PageBreak::new(0)
@@ -900,19 +918,28 @@ fn page_break_badness_cost_and_equal_champion_boundaries_match_tex82() {
         stores.page_mut().record_fire_up(len);
         assert_eq!(
             stores
-                .page().fire_up()
+                .page()
+                .fire_up()
                 .expect("the equal-cost breakpoint becomes champion")
                 .best_break(),
             PageBreak::new(1)
         );
-        stores.page_mut().set_dimension(PageDimension::FilStretch, s(1));
+        stores
+            .page_mut()
+            .set_dimension(PageDimension::FilStretch, s(1));
         assert_eq!(
             page_badness(stores).expect("white-box operation succeeds"),
             0
         );
-        stores.page_mut().set_dimension(PageDimension::FilStretch, s(0));
-        stores.page_mut().set_dimension(PageDimension::Total, s(110));
-        stores.page_mut().set_dimension(PageDimension::Shrink, s(10));
+        stores
+            .page_mut()
+            .set_dimension(PageDimension::FilStretch, s(0));
+        stores
+            .page_mut()
+            .set_dimension(PageDimension::Total, s(110));
+        stores
+            .page_mut()
+            .set_dimension(PageDimension::Shrink, s(10));
         assert_eq!(
             page_badness(stores).expect("white-box operation succeeds"),
             100
@@ -929,7 +956,9 @@ fn page_break_higher_cost_preserves_the_champion() {
         let stores = &mut *universe;
         stores.page_mut().set_contents(PageContents::BoxThere);
         stores.page_mut().set_dimension(PageDimension::Goal, s(100));
-        stores.page_mut().set_dimension(PageDimension::Stretch, s(100));
+        stores
+            .page_mut()
+            .set_dimension(PageDimension::Stretch, s(100));
 
         check_break(stores, &mut DiagnosticEffects::new(), 0)
             .expect("the cost-100 candidate succeeds");
@@ -941,7 +970,8 @@ fn page_break_higher_cost_preserves_the_champion() {
         let len = stores.page().current_page_len();
         stores.page_mut().record_fire_up(len);
         let fire_up = stores
-            .page().fire_up()
+            .page()
+            .fire_up()
             .expect("the selected champion can be observed");
         assert_eq!(fire_up.best_break(), PageBreak::new(0));
         assert_eq!(fire_up.best_size(), s(100));
@@ -961,7 +991,8 @@ fn page_break_eject_and_awful_cost_paths_fire_the_selected_champion() {
         assert_eq!(forced.page().least_page_cost(), EJECT_PENALTY);
         assert_eq!(
             forced
-                .page().fire_up()
+                .page()
+                .fire_up()
                 .expect("white-box operation succeeds")
                 .best_break(),
             PageBreak::new(0)
@@ -976,7 +1007,8 @@ fn page_break_eject_and_awful_cost_paths_fire_the_selected_champion() {
         assert_eq!(awful.page().least_page_cost(), AWFUL_BAD);
         assert_eq!(
             awful
-                .page().fire_up()
+                .page()
+                .fire_up()
                 .expect("white-box operation succeeds")
                 .best_break(),
             PageBreak::new(0)
@@ -985,10 +1017,18 @@ fn page_break_eject_and_awful_cost_paths_fire_the_selected_champion() {
 
     crate::test_harness::with_nonstop_universe(|universe| {
         let insertion_overflow = &mut *universe;
-        insertion_overflow.page_mut().set_contents(PageContents::BoxThere);
-        insertion_overflow.page_mut().set_dimension(PageDimension::Goal, s(10));
-        insertion_overflow.page_mut().set_dimension(PageDimension::Total, s(10));
-        insertion_overflow.page_mut().set_integer(PageInteger::InsertPenalties, INF_PENALTY);
+        insertion_overflow
+            .page_mut()
+            .set_contents(PageContents::BoxThere);
+        insertion_overflow
+            .page_mut()
+            .set_dimension(PageDimension::Goal, s(10));
+        insertion_overflow
+            .page_mut()
+            .set_dimension(PageDimension::Total, s(10));
+        insertion_overflow
+            .page_mut()
+            .set_integer(PageInteger::InsertPenalties, INF_PENALTY);
         check_break(insertion_overflow, &mut DiagnosticEffects::new(), 0)
             .expect("white-box operation succeeds");
         assert_eq!(insertion_overflow.page().least_page_cost(), AWFUL_BAD);
@@ -998,8 +1038,12 @@ fn page_break_eject_and_awful_cost_paths_fire_the_selected_champion() {
     crate::test_harness::with_nonstop_universe(|universe| {
         let prohibited = &mut *universe;
         prohibited.page_mut().set_contents(PageContents::BoxThere);
-        prohibited.page_mut().set_dimension(PageDimension::Goal, s(10));
-        prohibited.page_mut().set_dimension(PageDimension::Total, s(10));
+        prohibited
+            .page_mut()
+            .set_dimension(PageDimension::Goal, s(10));
+        prohibited
+            .page_mut()
+            .set_dimension(PageDimension::Total, s(10));
         check_break(prohibited, &mut DiagnosticEffects::new(), INF_PENALTY)
             .expect("white-box operation succeeds");
         assert_eq!(prohibited.page().fire_up(), None);
@@ -1039,7 +1083,10 @@ fn page_insertion_class_order_scaling_skip_and_fit_match_tex82() {
             (records[0].height(), records[1].height()),
             (s(8_000), s(20_000))
         );
-        assert_eq!(stores.page().dimension(PageDimension::Goal, false), s(81_986));
+        assert_eq!(
+            stores.page().dimension(PageDimension::Goal, false),
+            s(81_986)
+        );
         assert_eq!(stores.page().dimension(PageDimension::Stretch, false), s(6));
     });
 }
@@ -1061,7 +1108,8 @@ fn page_insertion_split_float_penalty_and_invalid_box_recovery_match_tex82() {
         .expect("white-box operation succeeds");
         assert!(matches!(
             stores
-                .page().page_insertion(7)
+                .page()
+                .page_insertion(7)
                 .expect("white-box operation succeeds")
                 .status(),
             PageInsertionStatus::SplitUp { .. }
@@ -1152,11 +1200,20 @@ fn page_insertion_count_capacity_and_null_split_matrix() {
             &crate::diagnostics::ExecutionDiagnosticContext::default(),
         )
         .expect("repeated insertion fits");
-        let record = repeated.page().page_insertion(2).expect("class record is present");
+        let record = repeated
+            .page()
+            .page_insertion(2)
+            .expect("class record is present");
         assert_eq!(record.height(), s(30_000));
         assert_eq!(record.last_ins_index(), Some(0));
-        assert_eq!(repeated.page().dimension(PageDimension::Goal, false), s(78_000));
-        assert_eq!(repeated.page().dimension(PageDimension::Stretch, false), s(3_000));
+        assert_eq!(
+            repeated.page().dimension(PageDimension::Goal, false),
+            s(78_000)
+        );
+        assert_eq!(
+            repeated.page().dimension(PageDimension::Stretch, false),
+            s(3_000)
+        );
     });
 
     crate::test_harness::with_nonstop_universe(|universe| {
@@ -1178,7 +1235,11 @@ fn page_insertion_count_capacity_and_null_split_matrix() {
             Some(s(10))
         );
         assert_eq!(
-            exact.page().page_insertion(3).expect("class record").status(),
+            exact
+                .page()
+                .page_insertion(3)
+                .expect("class record")
+                .status(),
             PageInsertionStatus::Inserting
         );
     });
@@ -1197,12 +1258,19 @@ fn page_insertion_count_capacity_and_null_split_matrix() {
         )
         .expect("null split is recorded");
         assert_eq!(
-            null_split.page().page_insertion(5).map(|record| record.height()),
+            null_split
+                .page()
+                .page_insertion(5)
+                .map(|record| record.height()),
             Some(s(9))
         );
         assert_eq!(null_split.page().insert_penalties(), EJECT_PENALTY);
         assert!(matches!(
-            null_split.page().page_insertion(5).expect("class record").status(),
+            null_split
+                .page()
+                .page_insertion(5)
+                .expect("class record")
+                .status(),
             PageInsertionStatus::SplitUp {
                 broken_at: None,
                 ..

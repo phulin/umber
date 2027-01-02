@@ -128,7 +128,7 @@ fn unavailable_input_fatal_does_not_accept_the_revision() {
     };
     assert_eq!(
         error.as_fatal(),
-        Some(tex_command::FatalError::emergency_stop(
+        Some(tex_exec::FatalError::emergency_stop(
             "job aborted, file error in nonstop mode"
         ))
     );
@@ -150,10 +150,7 @@ fn too_many_errors_reports_the_fatal_instead_of_terminal_completion_failure() {
     let SessionError::Execute(error) = error else {
         panic!("too many errors returned the wrong error family: {error:?}");
     };
-    assert_eq!(
-        error.as_fatal(),
-        Some(tex_command::FatalError::TooManyErrors)
-    );
+    assert_eq!(error.as_fatal(), Some(tex_exec::FatalError::TooManyErrors));
 }
 
 #[test]
@@ -851,7 +848,7 @@ impl RetainedInputLifecycleHost {
                 ResourceOutcome::Fulfilled(ResourceFulfillment::world_input_with_role(
                     name,
                     content,
-                    tex_command::SourceRole::UserDocumentInclude,
+                    tex_exec::SourceRole::UserDocumentInclude,
                 ))
             }
             Err(error) if error.io_error_kind() == Some(std::io::ErrorKind::NotFound) => {

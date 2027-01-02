@@ -11,8 +11,8 @@ use crate::{
     FormatFingerprint, FormatFixtureIdentity, ValidatedFormatImage,
 };
 use sha2::{Digest, Sha256};
-use tex_command::{FileEnquiryResource, FontResource, RegisteredSourceKind, SourceRegistration};
 use tex_exec::{CheckpointSink, ResourceNeed};
+use tex_exec::{FileEnquiryResource, FontResource, RegisteredSourceKind, SourceRegistration};
 use tex_state::{
     FormatMaterializationConfig, JobClock, ProvenanceBudgets, ProvenanceDemand, World,
     with_format_destination,
@@ -466,7 +466,7 @@ impl LoadedFormatFixture {
                         });
                         session.set_engine_binary(config.engine_binary);
                         session.set_fuel_limit(guards.command_fuel)?;
-                        let source = tex_command::SourceRegistration::new(source_kind, source)
+                        let source = tex_exec::SourceRegistration::new(source_kind, source)
                             .with_name(format!("./{source_name}"));
                         let root_source = match config.completion {
                             tex_exec::RootCompletionPolicy::RequireTeXEnd => session
@@ -665,7 +665,7 @@ impl ResourceHost for LoadedResourceHost<'_> {
 
 fn register_format_tfm_resource(
     world: &mut ResourceWorld<'_>,
-    request: &tex_command::FontLoadRequest,
+    request: &tex_exec::FontLoadRequest,
     logical_name: &str,
     bytes: &[u8],
 ) -> ResourceOutcome {
@@ -894,7 +894,7 @@ pub(crate) fn construct_format(
                 &recipe.construction_source_name,
                 SourceRegistration::new(RegisteredSourceKind::Generated, source_bytes)
                     .with_name(format!("./{}", recipe.construction_source_name))
-                    .with_role(tex_command::SourceRole::FormatInitialization),
+                    .with_role(tex_exec::SourceRole::FormatInitialization),
             )?;
             let guards = GuardCheckpoints::new(recipe.guards)?;
             let mut checkpoints = &guards;
@@ -1201,7 +1201,7 @@ pub enum FormatFixtureError {
     Format(String),
     Cache(FormatCacheError),
     Session(Box<SessionError>),
-    Fuel(tex_command::CommandFuelLimitError),
+    Fuel(tex_exec::CommandFuelLimitError),
     ProviderProfileMismatch {
         expected: EngineMode,
         actual: EngineMode,
@@ -1243,8 +1243,8 @@ impl From<SessionError> for FormatFixtureError {
     }
 }
 
-impl From<tex_command::CommandFuelLimitError> for FormatFixtureError {
-    fn from(error: tex_command::CommandFuelLimitError) -> Self {
+impl From<tex_exec::CommandFuelLimitError> for FormatFixtureError {
+    fn from(error: tex_exec::CommandFuelLimitError) -> Self {
         Self::Fuel(error)
     }
 }

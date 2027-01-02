@@ -7,7 +7,10 @@ fn ready_input_provider_stays_in_one_execution() {
     let (terminal, calls, replayed) = run_immediate_input_provider_route();
     assert!(terminal.contains("done"), "{terminal:?}");
     assert_eq!(calls, 1, "ordinary route resolves input exactly once");
-    assert_eq!(replayed, 0, "ready input does not rewind ordinary execution");
+    assert_eq!(
+        replayed, 0,
+        "ready input does not rewind ordinary execution"
+    );
 }
 #[test]
 fn unavailable_input_provider_continues_to_existing_diagnostic_path() {
@@ -130,7 +133,7 @@ fn math_choice_nested_input_and_probe_execute_without_duplicate_effects() {
             if probe {
                 control.capabilities_mut().register_input_probe(
                     "child.tex",
-                    tex_command::FileEnquiryResource::new(child.clone(), None),
+                    crate::cmd::FileEnquiryResource::new(child.clone(), None),
                 );
             } else {
                 control
@@ -433,7 +436,7 @@ fn retained_native_probe_actual_use_tracks_pending_and_committed_overwrites() {
             .capabilities_mut()
             .register_input_probe_with_dependencies(
                 "child.tex",
-                tex_command::FileEnquiryResource::world(initial),
+                crate::cmd::FileEnquiryResource::world(initial),
                 vec![dependency],
             );
         let retained = control
@@ -551,7 +554,7 @@ fn retained_native_probe_actual_use_tracks_pending_and_committed_overwrites() {
                 .capabilities_mut()
                 .register_input_probe_with_dependencies(
                     "rolled-back.tex",
-                    tex_command::FileEnquiryResource::world(content),
+                    crate::cmd::FileEnquiryResource::world(content),
                     vec![tex_state::InputDependency::new(
                         generated_path,
                         tex_state::InputDependencyOutcome::Present(hash),
@@ -583,7 +586,7 @@ fn superscript_math_group_propagates_through_preloaded_input_probe() {
         let mut control = MainControl::tex82_initex(stores);
         control.capabilities_mut().register_input_probe(
             "child.tex",
-            tex_command::FileEnquiryResource::new(
+            crate::cmd::FileEnquiryResource::new(
                 SourceRegistration::new(
                     RegisteredSourceKind::Generated,
                     Arc::<[u8]>::from(&b""[..]),
@@ -627,7 +630,7 @@ fn nested_file_probe_executes_expandafter_collector_csname_and_integer_frames_wi
             let mut control = pdftex_initex(stores);
             control.capabilities_mut().register_input_probe(
                 "child",
-                tex_command::FileEnquiryResource::new(child.clone(), None),
+                crate::cmd::FileEnquiryResource::new(child.clone(), None),
             );
             register_source(&mut control, source);
             run_to_end(&mut control, stores);
@@ -844,7 +847,7 @@ fn sequential_generated_reference_probes_preserve_the_macro_cursor() {
         ] {
             control.capabilities_mut().register_input_probe(
                 name,
-                tex_command::FileEnquiryResource::new(
+                crate::cmd::FileEnquiryResource::new(
                     SourceRegistration::new(
                         RegisteredSourceKind::Generated,
                         Arc::<[u8]>::from(bytes),
@@ -1345,11 +1348,13 @@ fn frozen_page_scalar_rejection_is_checkpoint_atomic() {
            \advance\pagegoal by 3pt \edef\snapshot{\the\pagegoal/\the\insertpenalties}",
         );
         while admitted!(stores, |context| context
-            .page().dimension(PageDimension::Goal, false))
+            .page()
+            .dimension(PageDimension::Goal, false))
         .raw()
             != 12 * Scaled::UNITY
             || admitted!(stores, |context| context
-                .page().integer(PageInteger::InsertPenalties))
+                .page()
+                .integer(PageInteger::InsertPenalties))
                 != 4
         {
             assert_eq!(
@@ -1370,7 +1375,8 @@ fn frozen_page_scalar_rejection_is_checkpoint_atomic() {
         let first_snapshot = macro_semantic_tokens(stores, "snapshot").to_vec();
         assert_eq!(
             admitted!(stores, |context| context
-                .page().dimension(PageDimension::Goal, false))
+                .page()
+                .dimension(PageDimension::Goal, false))
             .raw(),
             12 * Scaled::UNITY
         );
@@ -1382,13 +1388,15 @@ fn frozen_page_scalar_rejection_is_checkpoint_atomic() {
         run_to_end(&mut control, stores);
         assert_eq!(
             admitted!(stores, |context| context
-                .page().dimension(PageDimension::Goal, false))
+                .page()
+                .dimension(PageDimension::Goal, false))
             .raw(),
             12 * Scaled::UNITY
         );
         assert_eq!(
             admitted!(stores, |context| context
-                .page().integer(PageInteger::InsertPenalties)),
+                .page()
+                .integer(PageInteger::InsertPenalties)),
             4
         );
         assert_eq!(macro_semantic_tokens(stores, "snapshot"), first_snapshot);

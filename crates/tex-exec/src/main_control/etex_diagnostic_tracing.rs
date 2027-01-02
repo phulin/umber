@@ -8,9 +8,9 @@ use super::*;
 fn with_etex_control<R>(test: impl FnOnce(&mut Universe, &mut MainControl) -> R) -> R {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         let _initialized = MainControl::tex82_initex(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
-        let mut control = MainControl::with_profile(tex_command::CommandProfile::ETEX26);
+        let mut control = MainControl::with_profile(crate::cmd::CommandProfile::ETEX26);
         test(stores, &mut control)
     })
 }

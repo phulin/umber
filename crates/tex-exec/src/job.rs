@@ -29,7 +29,7 @@
 //! - §1333 `close_files_and_terminate`: §642's DVI page report and the
 //!   "Transcript written on..." note.
 
-use tex_command::{CommandHostCapabilities, CommandProfile};
+use crate::cmd::{CommandHostCapabilities, CommandProfile};
 use tex_state::env::banks::IntParam;
 use tex_state::print::{ErrorHistory, Printer, Selector};
 use tex_state::world::PrintSink;
@@ -64,9 +64,9 @@ pub enum EngineBinaryIdentity {
 impl EngineBinaryIdentity {
     pub(crate) const fn for_profile(profile: CommandProfile) -> Self {
         match profile.dialect() {
-            tex_command::CommandDialect::Tex82 => Self::Tex82,
-            tex_command::CommandDialect::Etex26 => Self::Etex26,
-            tex_command::CommandDialect::Pdftex14029 => Self::Pdftex14029,
+            crate::cmd::CommandDialect::Tex82 => Self::Tex82,
+            crate::cmd::CommandDialect::Etex26 => Self::Etex26,
+            crate::cmd::CommandDialect::Pdftex14029 => Self::Pdftex14029,
         }
     }
 
@@ -86,11 +86,11 @@ impl EngineBinaryIdentity {
 
     /// Canonical compiled command semantics supplied by this binary.
     #[must_use]
-    pub const fn command_semantics(self) -> tex_command::CommandEngineSemantics {
+    pub const fn command_semantics(self) -> crate::cmd::CommandEngineSemantics {
         match self {
-            Self::Tex82 => tex_command::CommandEngineSemantics::Tex82,
-            Self::Etex26 => tex_command::CommandEngineSemantics::Etex26,
-            Self::Pdftex14029 => tex_command::CommandEngineSemantics::Pdftex14029,
+            Self::Tex82 => crate::cmd::CommandEngineSemantics::Tex82,
+            Self::Etex26 => crate::cmd::CommandEngineSemantics::Etex26,
+            Self::Pdftex14029 => crate::cmd::CommandEngineSemantics::Pdftex14029,
         }
     }
 
@@ -634,7 +634,7 @@ fn terminal_exhausted_context(
 /// later root-exhaustion step returns here for the next `*` prompt.
 pub(crate) enum EndOfInputAction {
     Line(String),
-    Fatal(tex_command::FatalError),
+    Fatal(crate::cmd::FatalError),
 }
 
 pub(crate) fn prompt_for_more_input(
@@ -680,7 +680,7 @@ fn report_emergency_stop(
     stores: &mut Universe,
     startup_terminal_line: &str,
     interactive: bool,
-) -> tex_command::FatalError {
+) -> crate::cmd::FatalError {
     let context = terminal_exhausted_context(stores, startup_terminal_line, interactive);
     let mut report = stores.print_err("Emergency stop");
     report.context(context);
@@ -691,7 +691,7 @@ fn report_emergency_stop(
     };
     report.help(&[help]);
     report.succumb();
-    tex_command::FatalError::emergency_stop(help)
+    crate::cmd::FatalError::emergency_stop(help)
 }
 
 /// tex.web §1333's `close_files_and_terminate`, minus §1378's write-stream

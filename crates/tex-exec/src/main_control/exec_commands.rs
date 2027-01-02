@@ -48,7 +48,7 @@ fn is_math_request_meaning(meaning: ResolvedMeaning) -> bool {
 }
 
 fn unimplemented_meaning(
-    command: &tex_command::CurrentCommand,
+    command: &crate::cmd::CurrentCommand,
     meaning: Meaning,
     mode: Mode,
 ) -> ExecError {
@@ -60,7 +60,7 @@ fn unimplemented_meaning(
 }
 
 impl MainControl {
-    fn material_origin(&self, command: &tex_command::CurrentCommand) -> OriginId {
+    fn material_origin(&self, command: &crate::cmd::CurrentCommand) -> OriginId {
         self.command
             .active_macro_origin()
             .unwrap_or_else(|| command.origin())
@@ -87,11 +87,11 @@ impl MainControl {
     /// command is not handled by these gates (returning ownership of `command`).
     pub(super) fn try_execute_math_early_command(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         origin: OriginId,
         mode: Mode,
         env: &mut StepEnv<'_, '_>,
-    ) -> Result<Result<StepOutcome, tex_command::CurrentCommand>, TypedOperationError> {
+    ) -> Result<Result<StepOutcome, crate::cmd::CurrentCommand>, TypedOperationError> {
         if !matches!(mode, Mode::Math | Mode::DisplayMath) {
             return Ok(Err(command));
         }
@@ -134,9 +134,9 @@ impl MainControl {
                 MathScriptKind::Subscript
             };
             return Ok(Ok(self.apply_math_request_direct(
-                MathRequest::Script(tex_command::ScannedMathScript {
+                MathRequest::Script(crate::cmd::ScannedMathScript {
                     kind,
-                    provenance: tex_command::StructuredProvenance {
+                    provenance: crate::cmd::StructuredProvenance {
                         primary: command.origin(),
                     },
                 }),
@@ -151,12 +151,12 @@ impl MainControl {
     /// dispatch.
     pub(super) fn try_execute_brace_command(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         origin: OriginId,
         mode: Mode,
         innermost_group: Option<GroupKind>,
         env: &mut StepEnv<'_, '_>,
-    ) -> Result<Result<StepOutcome, tex_command::CurrentCommand>, TypedOperationError> {
+    ) -> Result<Result<StepOutcome, crate::cmd::CurrentCommand>, TypedOperationError> {
         let ResolvedMeaning::Static(Meaning::CharToken {
             cat: cat @ (Catcode::BeginGroup | Catcode::EndGroup),
             ..
@@ -392,7 +392,7 @@ impl MainControl {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn execute_remaining_command(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         origin: OriginId,
         mode: Mode,
         innermost_group: Option<GroupKind>,
@@ -1029,7 +1029,7 @@ impl MainControl {
                         state
                             .render_diagnostic_context(context, stores)
                             .map_err(|_| {
-                                ExecError::Command(tex_command::CommandError::StaleDelivery)
+                                ExecError::Command(crate::cmd::CommandError::StaleDelivery)
                             })
                     },
                     &mut self.modes,
@@ -1103,7 +1103,7 @@ impl MainControl {
 
     fn execute_end_or_dump(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         dump: bool,
         origin: OriginId,
         mode: Mode,
@@ -1155,11 +1155,15 @@ impl MainControl {
         self.scan_consuming(env, command, origin, |p, cmd| {
             p.back_input(cmd).map_err(command_error)
         })?;
-        let progress = env.stores.page_mut().begin_end_job_ejection().map_err(|_| {
-            TypedOperationError::Application(ExecError::Fatal(FatalError::confusion(
-                "end job page progress",
-            )))
-        })?;
+        let progress = env
+            .stores
+            .page_mut()
+            .begin_end_job_ejection()
+            .map_err(|_| {
+                TypedOperationError::Application(ExecError::Fatal(FatalError::confusion(
+                    "end job page progress",
+                )))
+            })?;
         crate::page_output::append_end_job_contributions(env.stores);
         crate::page_builder::build_page(env.stores, env.diagnostic_effects, &self.command)
             .map_err(TypedOperationError::Application)?;
@@ -1173,7 +1177,7 @@ impl MainControl {
 
     fn execute_diagnostic_command(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         primitive: UnexpandablePrimitive,
         origin: OriginId,
         env: &mut StepEnv<'_, '_>,
@@ -1296,14 +1300,14 @@ impl MainControl {
 
     fn execute_align_error(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         origin: OriginId,
         env: &mut StepEnv<'_, '_>,
     ) -> Result<StepOutcome, TypedOperationError> {
         enum AlignErrorAction {
             Misplaced {
                 token: Token,
-                context: Box<tex_command::DiagnosticContextCoordinate>,
+                context: Box<crate::cmd::DiagnosticContextCoordinate>,
             },
             Recovery(Catcode),
         }
@@ -1365,7 +1369,7 @@ impl MainControl {
 
     fn execute_illegal_last_item(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         origin: OriginId,
         env: &mut StepEnv<'_, '_>,
     ) -> Result<StepOutcome, TypedOperationError> {
@@ -1389,7 +1393,7 @@ impl MainControl {
     /// primitives fail to compile until explicitly routed.
     fn execute_unclassified_primitive(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         primitive: UnexpandablePrimitive,
         origin: OriginId,
         mode: Mode,
@@ -1743,7 +1747,7 @@ impl MainControl {
     #[allow(clippy::too_many_arguments)]
     fn execute_unclassified_meaning(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         meaning: Meaning,
         origin: OriginId,
         mode: Mode,
@@ -1821,7 +1825,7 @@ impl MainControl {
 
     fn execute_unclassified_char_token(
         &mut self,
-        command: tex_command::CurrentCommand,
+        command: crate::cmd::CurrentCommand,
         ch: char,
         cat: Catcode,
         origin: OriginId,

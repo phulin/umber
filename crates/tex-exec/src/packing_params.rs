@@ -214,14 +214,7 @@ pub(crate) fn vtop(
 ) -> PackedBox {
     // TeX82 packages the vertical list in §668, including observation-worthy
     // dimensions and diagnostics, before §1087 readjusts the returned vtop.
-    let mut packed = vpack(
-        stores,
-        diagnostic_effects,
-        context,
-        list,
-        spec,
-        params,
-    );
+    let mut packed = vpack(stores, diagnostic_effects, context, list, spec, params);
     let children = packed.node.children.clone();
     tex_typeset::readjust_vtop(
         &crate::typeset_context::TypesetContext::new(stores),

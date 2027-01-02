@@ -17,16 +17,16 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use tex_command::{
-    CommandProfile, RegisteredSourceKind, SourceFramingPolicy, SourceRegistration,
-    SourceRegistrationError,
-};
 use tex_exec::{
     Cancellation, CanonicalStepFailure, CanonicalStepResult, CanonicalStepRunner, CheckpointSink,
     DetachedEngineCompletion, DetachedFormatDump, DetachedPreparedPage, EngineBoundary,
     EngineCheckpoint, EngineCompletionDemand, MainControl, MainControlStep, OutputLedger,
     ResourceFailure, ResourceFulfillment, ResourceHost, ResourceHostProvider, ResourceNeed,
     ResourceOutcome, ResourceWorld, canonical_font_resource_path,
+};
+use tex_exec::{
+    CommandProfile, RegisteredSourceKind, SourceFramingPolicy, SourceRegistration,
+    SourceRegistrationError,
 };
 use tex_out::dvi::{DviError, DviStreamWriter};
 pub use tex_out::html::RenderedOutputId;
@@ -1334,7 +1334,7 @@ fn initialize_candidate_runtime(
     ));
     prepare_candidate_control(universe, candidate, control, materialized_job_start)?;
     if !rooted_restart
-        && candidate.profile.dialect() == tex_command::CommandDialect::Pdftex14029
+        && candidate.profile.dialect() == tex_exec::CommandDialect::Pdftex14029
         && let Some(enabled) = candidate.pdf_output_mode
     {
         universe
@@ -1605,7 +1605,7 @@ fn execute_plan_inner(
                         universe,
                         &terminal,
                         EngineCompletionDemand::new(
-                            candidate.profile.dialect() == tex_command::CommandDialect::Pdftex14029,
+                            candidate.profile.dialect() == tex_exec::CommandDialect::Pdftex14029,
                         ),
                         0,
                     )?;
@@ -1675,17 +1675,17 @@ fn register_materialized_primitives(
     compatibility: CommandCompatibility,
 ) -> Result<(), SessionError> {
     tex_exec::register_unexpandable_primitives(universe).map_err(SessionError::Format)?;
-    tex_command::register_tex82_expandable_primitives(universe);
+    tex_exec::register_tex82_expandable_primitives(universe);
     if profile.capabilities().supports_etex() {
-        tex_command::register_etex_expandable_primitives(universe);
+        tex_exec::register_etex_expandable_primitives(universe);
         tex_exec::register_etex_unexpandable_primitives(universe);
     }
     if profile.capabilities().supports_pdftex() {
-        tex_command::register_pdftex_expandable_primitives(universe);
-        tex_command::register_pdftex_unexpandable_primitives(universe);
+        tex_exec::register_pdftex_expandable_primitives(universe);
+        tex_exec::register_pdftex_unexpandable_primitives(universe);
     }
     if compatibility == CommandCompatibility::Latex {
-        tex_command::register_latex_expandable_primitives(universe);
+        tex_exec::register_latex_expandable_primitives(universe);
     }
     Ok(())
 }
@@ -1707,7 +1707,7 @@ fn validate_materialized_font_policy(
 }
 
 fn install_latex_compatibility(universe: &mut Universe) -> Result<(), SessionError> {
-    tex_command::install_latex_expandable_primitives(universe);
+    tex_exec::install_latex_expandable_primitives(universe);
     for character in ['{', '}', '$', '&', '#', '^', '_'] {
         universe
             .assign_code(
@@ -1763,19 +1763,19 @@ fn prepare_candidate_control(
         )));
     }
     if control.is_none() && candidate.initex && !materialized_job_start {
-        tex_command::install_tex82_expandable_primitives(universe);
+        tex_exec::install_tex82_expandable_primitives(universe);
         tex_exec::install_unexpandable_primitives(universe);
         if matches!(
             candidate.profile.dialect(),
-            tex_command::CommandDialect::Etex26 | tex_command::CommandDialect::Pdftex14029
+            tex_exec::CommandDialect::Etex26 | tex_exec::CommandDialect::Pdftex14029
         ) {
-            tex_command::install_etex_expandable_primitives(universe);
+            tex_exec::install_etex_expandable_primitives(universe);
             tex_exec::install_etex_unexpandable_primitives(universe);
         }
-        if candidate.profile.dialect() == tex_command::CommandDialect::Pdftex14029 {
+        if candidate.profile.dialect() == tex_exec::CommandDialect::Pdftex14029 {
             universe.enable_pdf_output();
-            tex_command::install_pdftex_expandable_primitives(universe);
-            tex_command::install_pdftex_unexpandable_primitives(universe);
+            tex_exec::install_pdftex_expandable_primitives(universe);
+            tex_exec::install_pdftex_unexpandable_primitives(universe);
         }
         if candidate.compatibility == CommandCompatibility::Latex {
             install_latex_compatibility(universe)?;
@@ -1793,7 +1793,7 @@ fn prepare_candidate_control(
         .expect("candidate control was inserted in the owner slot");
     debug_assert_eq!(control.command_profile(), candidate.profile);
     control.set_initex_mode(candidate.initex);
-    if candidate.profile.dialect() == tex_command::CommandDialect::Pdftex14029 {
+    if candidate.profile.dialect() == tex_exec::CommandDialect::Pdftex14029 {
         control.set_engine_binary(tex_exec::EngineBinaryIdentity::Pdftex14029);
     }
     // The frozen JobStart anchor is captured before startup framing invokes
@@ -3034,9 +3034,9 @@ impl ResourceHost for DirectResourceHost {
                         .and_then(std::ffi::OsStr::to_str)
                         .is_some_and(|extension| matches!(extension, "sty" | "cls"))
                     {
-                        tex_command::SourceRole::ProjectPackageClass
+                        tex_exec::SourceRole::ProjectPackageClass
                     } else {
-                        tex_command::SourceRole::UserDocumentInclude
+                        tex_exec::SourceRole::UserDocumentInclude
                     };
                     ResourceOutcome::Fulfilled(ResourceFulfillment::world_input_with_role(
                         name, content, role,
@@ -3056,7 +3056,7 @@ impl ResourceHost for DirectResourceHost {
                 match world.read_file(canonical_font_resource_path(&request.name)) {
                     Ok(metrics) => ResourceOutcome::Fulfilled(ResourceFulfillment::Font {
                         request: request.clone(),
-                        resource: Box::new(tex_command::FontResource::Tfm {
+                        resource: Box::new(tex_exec::FontResource::Tfm {
                             metrics,
                             opentype: None,
                         }),
@@ -3128,7 +3128,7 @@ pub enum SessionError {
         failure: ResourceFailure,
     },
     SourceRegistration(SourceRegistrationError),
-    CommandSummary(tex_command::CommandSummaryError),
+    CommandSummary(tex_exec::CommandSummaryError),
     Execute(tex_exec::ExecError),
     Format(tex_state::FormatError),
     FormatDump(tex_exec::FormatDumpError),
@@ -3242,8 +3242,8 @@ impl From<tex_exec::EngineCompletionError> for SessionError {
     }
 }
 
-impl From<tex_command::CommandSummaryError> for SessionError {
-    fn from(value: tex_command::CommandSummaryError) -> Self {
+impl From<tex_exec::CommandSummaryError> for SessionError {
+    fn from(value: tex_exec::CommandSummaryError) -> Self {
         Self::CommandSummary(value)
     }
 }

@@ -4,9 +4,7 @@ Read the repository-level `AGENTS.md` before editing here. This crate owns TeX's
 
 ## Crate Role
 
-`tex-exec` consumes completed commands from `tex-command` and applies unexpandable TeX semantics to `tex-state::Universe`. `MainControl` is the only command-processing front. It installs and dispatches unexpandable primitives, manages the mode nest, performs assignments and grouping-sensitive state changes, builds horizontal and vertical material, invokes pure typesetting kernels, lowers shipped pages into `tex-out` artifacts, and emits diagnostics through the state/world boundary.
-
-Command operands are scanned by `tex-command` into typed request and result values. Execution code must apply those completed values after the processor borrow ends; it must not add another source cursor, raw-token delivery loop, scanner facade, or command compatibility adapter.
+`tex-exec` owns TeX's complete mouth and stomach: tokenization, expansion, conditionals, macro calls, command scanning (`src/cmd/`), and main-control execution (`MainControl`). It installs and dispatches primitives, manages the mode nest, performs assignments and grouping-sensitive state changes, builds horizontal and vertical material, invokes pure typesetting kernels, lowers shipped pages into `tex-out` artifacts, and emits diagnostics through the state/world boundary.
 
 ## Boundaries
 
@@ -23,6 +21,10 @@ Command operands are scanned by `tex-command` into typed request and result valu
 
 - `Cargo.toml`: execution-layer dependencies and workspace lints; neither normal nor development dependencies include a retired command crate.
 - `src/lib.rs`: public surface and module wiring. Do not add a second command front or a crate-wide dead-code allowance.
+- `src/cmd/`: merged mouth, input stack, tokenizer, macro-call matcher,
+  conditionals, primitive tables, command processor, typed scanners, execution
+  scratch, host capability ledger, and command-state snapshots (formerly the
+  separate `tex-command` crate).
 - `src/episode.rs` and `src/episode/tests.rs`: typed semantic commit/barrier
   protocol, fixed-size operational counters, and focused
   rollback/publication perturbation tests. Internal group/rollback stops are

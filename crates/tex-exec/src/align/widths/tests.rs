@@ -175,7 +175,7 @@ fn alignment_prototype_diagnostic_retains_unset_columns() {
                 crate::node_dump::DumpConfig {
                     breadth: 10,
                     depth: 10,
-                    profile: tex_command::CommandProfile::TEX82,
+                    profile: crate::cmd::CommandProfile::TEX82,
                 },
             );
             assert!(dump.contains(expected), "prototype dump: {dump}");

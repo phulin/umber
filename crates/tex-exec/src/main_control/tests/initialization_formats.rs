@@ -51,7 +51,7 @@ fn fresh_initex_installs_canonical_parameters_and_clock_before_execution() {
             admitted!(stores, |context| context
                 .assign_int_param(IntParam::MAG, 1_200, tex_state::AssignmentScope::Global)
                 .expect("plain prelude magnification"));
-            tex_command::install_tex82_expandable_primitives(stores);
+            crate::cmd::install_tex82_expandable_primitives(stores);
             crate::install_unexpandable_primitives(stores);
             admitted!(stores, |context| assert_eq!(
                 context.int_param(IntParam::MAG),
@@ -115,12 +115,12 @@ fn restored_profile_registration_preserves_format_parameters_except_clock() {
                     .expect("restored PDF token parameter");
             });
 
-            tex_command::register_tex82_expandable_primitives(stores);
+            crate::cmd::register_tex82_expandable_primitives(stores);
             crate::register_unexpandable_primitives(stores).expect("valid format activation");
-            tex_command::register_etex_expandable_primitives(stores);
+            crate::cmd::register_etex_expandable_primitives(stores);
             crate::register_etex_unexpandable_primitives(stores);
-            tex_command::register_pdftex_expandable_primitives(stores);
-            tex_command::register_pdftex_unexpandable_primitives(stores);
+            crate::cmd::register_pdftex_expandable_primitives(stores);
+            crate::cmd::register_pdftex_unexpandable_primitives(stores);
             let mut control = MainControl::with_profile(CommandProfile::PDFTEX14029);
             control.set_preloaded_format(crate::PreloadedFormat {
                 dump_name: "plain".to_owned(),
@@ -202,7 +202,7 @@ fn format_font_suspension_while_closing_box_retains_active_owner() {
         tex_state::World::memory(),
         image,
         |stores| {
-            tex_command::install_tex82_expandable_primitives(stores);
+            crate::cmd::install_tex82_expandable_primitives(stores);
             crate::install_unexpandable_primitives(stores);
             let mut control = MainControl::with_profile(CommandProfile::TEX82);
             control.set_preloaded_format(crate::PreloadedFormat {
@@ -271,7 +271,7 @@ fn loaded_format_everyjob_preserves_number_signs_and_internal_operands() {
                     .is_some(),
                 "dumped everyjob token list must survive format materialization"
             ));
-            tex_command::register_tex82_expandable_primitives(stores);
+            crate::cmd::register_tex82_expandable_primitives(stores);
             crate::register_unexpandable_primitives(stores).expect("valid format activation");
             let mut control = MainControl::with_profile(CommandProfile::TEX82);
             control.set_preloaded_format(crate::PreloadedFormat {
@@ -691,9 +691,15 @@ fn font_definition_identity_is_case_sensitive_and_tracks_newest_identifier() {
         let (first_identifier, newest_symbol, upper_identifier, upper_symbol) =
             admitted!(stores, |context| {
                 (
-                    context.fonts().identifier(first).map(tex_state::interner::SymbolId::symbol),
+                    context
+                        .fonts()
+                        .identifier(first)
+                        .map(tex_state::interner::SymbolId::symbol),
                     context.symbol("newest"),
-                    context.fonts().identifier(upper).map(tex_state::interner::SymbolId::symbol),
+                    context
+                        .fonts()
+                        .identifier(upper)
+                        .map(tex_state::interner::SymbolId::symbol),
                     context.symbol("upper"),
                 )
             });
@@ -846,7 +852,8 @@ fn nonletter_zero_pattern_uses_the_edge_sentinel() {
         let word = "\u{1}\u{1}bbbbc\u{1}c\u{1}";
         assert_eq!(
             admitted!(stores, |context| context
-                .hyphenation().hyphen_positions_for_language(0, word, 2, 3)),
+                .hyphenation()
+                .hyphen_positions_for_language(0, word, 2, 3)),
             [2, 3, 6],
             "{}",
             terminal_text(stores)
@@ -1038,7 +1045,8 @@ fn committed_and_pending_pattern_paths_share_replacement_order() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
         assert!(
             !admitted!(stores, |context| context
-                .hyphenation_mut().add_pattern_for_language(
+                .hyphenation_mut()
+                .add_pattern_for_language(
                     0,
                     PatternSpec {
                         letters: vec!['b', 'b'],

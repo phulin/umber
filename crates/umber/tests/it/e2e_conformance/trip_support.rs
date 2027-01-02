@@ -108,7 +108,7 @@ pub(super) fn trip_format_recipe(
         .and_then(|widths| widths.with_max_print_line(72))
         .expect("canonical TRIP print widths");
     recipe.guards = FormatGenerationGuards {
-        command_fuel: tex_command::DEFAULT_COMMAND_FUEL_LIMIT,
+        command_fuel: tex_exec::DEFAULT_COMMAND_FUEL_LIMIT,
         wall_time: Duration::from_secs(1_800),
         resident_bytes: 6 * 1024 * 1024 * 1024,
     };

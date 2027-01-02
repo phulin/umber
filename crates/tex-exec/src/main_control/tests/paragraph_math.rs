@@ -239,8 +239,8 @@ fn vertical_unbox_in_horizontal_mode_ends_the_paragraph_before_splicing() {
 #[test]
 fn etex_lastnodetype_code_seven_after_unboxing_ligature() {
     crate::test_harness::with_nonstop_plain_universe(|stores| {
-        tex_command::install_tex82_expandable_primitives(stores);
-        tex_command::install_etex_expandable_primitives(stores);
+        crate::cmd::install_tex82_expandable_primitives(stores);
+        crate::cmd::install_etex_expandable_primitives(stores);
         crate::install_unexpandable_primitives(stores);
         crate::install_etex_unexpandable_primitives(stores);
         let mut control = MainControl::prepared_initex(CommandProfile::ETEX26);
@@ -460,7 +460,8 @@ fn vertical_par_resets_normal_paragraph_parameters_without_material() {
                 .is_empty()
             );
             assert!(admitted!(stores, |context| context
-                .page().contribution()
+                .page()
+                .contribution()
                 .is_empty()));
         },
     );

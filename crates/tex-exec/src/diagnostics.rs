@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use tex_command::{DimensionDiagnostic, FatalError};
+use crate::cmd::{DimensionDiagnostic, FatalError};
 use tex_state::diagnostic::DiagnosticEffects;
 use tex_state::env::banks::IntParam;
 use tex_state::page::{PageContents, PageDimension, PageInsertion, PageInsertionStatus};
@@ -25,7 +25,7 @@ mod tests;
 /// rendered at that boundary.
 pub(crate) enum DiagnosticOutputContext<'a> {
     Rendered(String),
-    Live(&'a tex_command::CommandState),
+    Live(&'a crate::cmd::CommandState),
 }
 
 impl Clone for DiagnosticOutputContext<'_> {
@@ -103,7 +103,7 @@ impl<'a> ExecutionDiagnosticContext<'a> {
     pub(crate) fn live(
         current_line: i32,
         output_routine_active: bool,
-        command: &'a tex_command::CommandState,
+        command: &'a crate::cmd::CommandState,
     ) -> Self {
         Self {
             current_line,
@@ -286,7 +286,7 @@ fn report_illegal_case(
     context: Option<String>,
     site: Option<tex_state::diagnostic::DiagnosticSite>,
 ) -> Result<(), ExecError> {
-    let command = tex_command::command_token_text(stores, token);
+    let command = crate::cmd::command_token_text(stores, token);
     let mode = mode_name(mode);
     // TeX82 §§82 and 1111: `report_illegal_case` installs help and then
     // calls the ordinary error routine. The context therefore precedes help
@@ -362,7 +362,7 @@ pub(crate) fn report_misplaced_alignment_delimiter(
             ch,
             cat: Catcode::EndLine,
         } => format!("end of line character {ch}"),
-        _ => tex_command::command_token_text(stores, token),
+        _ => crate::cmd::command_token_text(stores, token),
     };
     let tab_mark = matches!(
         token,
@@ -471,7 +471,7 @@ pub(crate) fn execute_showbox(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     index: u16,
-    profile: tex_command::CommandProfile,
+    profile: crate::cmd::CommandProfile,
 ) {
     // TeX82 §1296's `<Show the current contents of a box>`: `begin_diagnostic`
     // and `print_nl("> \box"); print_int; print_char("=")`, then `show_box`
@@ -566,7 +566,7 @@ pub(crate) fn execute_showlists(
     stores: &mut Universe,
     diagnostic_effects: &mut DiagnosticEffects,
     nest: &ModeNest,
-    profile: tex_command::CommandProfile,
+    profile: crate::cmd::CommandProfile,
 ) -> Result<(), ExecError> {
     let mut text = String::new();
     let levels = nest.levels();
@@ -711,10 +711,10 @@ fn page_activity_snapshot(
     stores: &Universe,
     output_routine_active: bool,
 ) -> Result<PageActivitySnapshot, ExecError> {
-    let dimension =
-        |dimension| stores.page().dimension(dimension, output_routine_active);
+    let dimension = |dimension| stores.page().dimension(dimension, output_routine_active);
     let insertions = stores
-        .page().page_insertions()
+        .page()
+        .page_insertions()
         .iter()
         .map(|insertion| {
             let count = stores
@@ -729,7 +729,8 @@ fn page_activity_snapshot(
             .map(|node| node.to_owned())
             .collect(),
         contributions: stores
-            .page().contribution()
+            .page()
+            .contribution()
             .iter()
             .map(|node| node.to_owned())
             .collect(),
@@ -839,11 +840,7 @@ pub(crate) fn report_dimension_diagnostic(stores: &mut Universe, diagnostic: Dim
         DimensionDiagnostic::IllegalMagnification { attempted } => {
             write_diagnostic(stores, &format!("\n! {diagnostic} ({attempted}).\n"))
         }
-        DimensionDiagnostic::MissingNumber
-        | DimensionDiagnostic::IllegalUnit { .. }
-        | DimensionDiagnostic::IncompatibleGlueUnits
-        | DimensionDiagnostic::TooLarge
-        | DimensionDiagnostic::IncompatibleMagnification { .. } => {
+        DimensionDiagnostic::TooLarge | DimensionDiagnostic::IncompatibleMagnification { .. } => {
             write_diagnostic(stores, &format!("\n! {diagnostic}.\n"));
         }
     }

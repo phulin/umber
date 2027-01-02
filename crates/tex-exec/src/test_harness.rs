@@ -40,7 +40,7 @@ pub(crate) fn with_nonstop_universe<R>(test: impl FnOnce(&mut Universe) -> R) ->
 /// pre-profile invariants.
 pub(crate) fn with_tex82_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
     with_universe(|universe| {
-        tex_command::install_tex82_expandable_primitives(universe);
+        crate::cmd::install_tex82_expandable_primitives(universe);
         crate::install_unexpandable_primitives(universe);
         test(universe)
     })
@@ -49,7 +49,7 @@ pub(crate) fn with_tex82_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R
 /// Installs the TeX82 profile after explicitly selecting Nonstop interaction.
 pub(crate) fn with_nonstop_tex82_universe<R>(test: impl FnOnce(&mut Universe) -> R) -> R {
     with_nonstop_universe(|universe| {
-        tex_command::install_tex82_expandable_primitives(universe);
+        crate::cmd::install_tex82_expandable_primitives(universe);
         crate::install_unexpandable_primitives(universe);
         test(universe)
     })

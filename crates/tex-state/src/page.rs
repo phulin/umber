@@ -776,11 +776,7 @@ impl PageBuilderState {
             && self.mark_class_positions.is_empty()
     }
 
-    pub fn dimension(
-        &self,
-        dimension: PageDimension,
-        output_routine_active: bool,
-    ) -> Scaled {
+    pub fn dimension(&self, dimension: PageDimension, output_routine_active: bool) -> Scaled {
         if self.contents.is_empty() && !output_routine_active {
             return match dimension {
                 PageDimension::Goal => Scaled::MAX_DIMEN,
@@ -970,12 +966,7 @@ impl PageBuilderState {
         }
     }
 
-    pub fn freeze_specs(
-        &mut self,
-        contents: PageContents,
-        vsize: Scaled,
-        max_depth: Scaled,
-    ) {
+    pub fn freeze_specs(&mut self, contents: PageContents, vsize: Scaled, max_depth: Scaled) {
         self.insertions.clear();
         self.insertion_positions.clear();
         self.semantic_roots.insertions = 0;
@@ -1248,11 +1239,7 @@ impl PageBuilderState {
         self.current_page = PageListId::append(prev, list, self.identity_enabled);
     }
 
-    pub fn push_current_page_replacement(
-        &mut self,
-        carrier: PageNodeCarrier,
-        replacement: Node,
-    ) {
+    pub fn push_current_page_replacement(&mut self, carrier: PageNodeCarrier, replacement: Node) {
         self.discard_carrier(carrier);
         self.push_current_page(replacement);
     }
@@ -1307,10 +1294,7 @@ impl PageBuilderState {
         );
     }
 
-    pub fn take_current_page_prefix(
-        &mut self,
-        split_index: usize,
-    ) -> (PageListId, PageListId) {
+    pub fn take_current_page_prefix(&mut self, split_index: usize) -> (PageListId, PageListId) {
         let split_index = split_index.min(self.current_page.len());
         let prefix = self
             .current_page

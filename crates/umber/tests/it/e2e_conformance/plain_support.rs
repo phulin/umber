@@ -12,7 +12,7 @@ pub(super) const PLAIN_CLOCK: JobClock = JobClock {
 
 pub(super) fn plain_guards() -> FormatGenerationGuards {
     FormatGenerationGuards {
-        command_fuel: tex_command::DEFAULT_COMMAND_FUEL_LIMIT,
+        command_fuel: tex_exec::DEFAULT_COMMAND_FUEL_LIMIT,
         wall_time: Duration::from_secs(1_800),
         resident_bytes: 6 * 1024 * 1024 * 1024,
     }

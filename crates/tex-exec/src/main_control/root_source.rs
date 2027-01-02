@@ -18,7 +18,7 @@ impl MainControl {
         let source = if source.role().is_some() {
             source
         } else {
-            source.with_role(tex_command::SourceRole::RootDocument)
+            source.with_role(crate::cmd::SourceRole::RootDocument)
         };
         let id = self.command.register_source(source)?;
         // `id` was just allocated by this command state, so this can fail
@@ -104,7 +104,7 @@ impl MainControl {
                     .register_source(source)
                     .expect("finite command fuel bounds terminal source identities");
                 self.command
-                    .open_registered_source_as(id, tex_command::SourceNameClass::Terminal)
+                    .open_registered_source_as(id, crate::cmd::SourceNameClass::Terminal)
                     .expect("fresh terminal source must be openable");
                 ReplayStep::Continue
             }
@@ -121,7 +121,7 @@ impl MainControl {
         resolved_name: Option<&str>,
     ) {
         if self.initex {
-            let components = tex_command::FileNameComponents::from_tex_name(requested_name);
+            let components = crate::cmd::FileNameComponents::from_tex_name(requested_name);
             let stem = components.name;
             // §§534--536 retain the startup name component as `job_name`
             // and the transcript's opened name before §537 retains the
